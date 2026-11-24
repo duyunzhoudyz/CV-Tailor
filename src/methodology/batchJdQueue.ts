@@ -1,0 +1,277 @@
+import { z } from 'zod';
+import { DEFAULT_TARGET_PROFILE, createStableId, type ResumeDocument, type RoleCategory } from '../core/resumeSchema';
+import type { ResumeDocMetaPatch } from '../core/storageRepository';
+import { ROLE_CATEGORY_PROFILES, getRoleCategoryProfile } from './careerProfiles';
+import { analyzeJdGapWithMaster, extractJobMetadataFromJd } from './jdGapAnalyzer';
+import { auditResumeDocument, extractJdKeywords } from './resumeAuditEngine';
+
+export const BATCH_JD_QUEUE_KEY = 'rmp_batch_jd_queue_v1';
+
+const actionSchema = z.object({
+  id: z.string(),
+  severity: z.enum(['high', 'medium', 'low']),
+  module: z.string(),
+  message: z.string(),
+  fixHint: z.string(),
+  targetRef: z.object({
+    section: z.enum(['target', 'basics', 'experience', 'projects', 'skills', 'education', 'layout']),
+    itemId: z.string().optional(),
+    bulletId: z.string().optional(),
+  }).optional(),
+});
+const resultSchema = z.object({
+  overallScore: z.number().finite(),
+  jdFitScore: z.number().finite(),
+  matchedKeywords: z.array(z.string()),
+  masterRecoverableKeywords: z.array(z.string()),
+  missingKeywords: z.array(z.string()),
+  priorityActions: z.array(actionSchema),
+  recommendedTemplateId: z.string(),
+});
+const itemSchema = z.object({
+  id: z.string().min(1),
+  company: z.string(),
+  roleTitle: z.string(),
+  jdText: z.string(),
+  status: z.enum(['pending', 'analyzing', 'done', 'error']),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  result: resultSchema.optional().catch(undefined),
+  tailoredDocId: z.string().optional(),
+  errorMessage: z.string().optional(),
+});
+
+export type BatchJdAnalysisResult = z.infer<typeof resultSchema>;
+export type BatchJdItem = z.infer<typeof itemSchema>;
+
+export function loadBatchJdQueue(): BatchJdItem[] {
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(BATCH_JD_QUEUE_KEY) ?? '[]');
+    if (!Array.isArray(stored)) return [];
+    return stored.flatMap((row): BatchJdItem[] => {
+      const parsed = itemSchema.safeParse(row);
+      if (!parsed.success) return [];
+      const item = parsed.data;
+      // An interrupted or damaged analysis can be retried with the original JD.
+      return [item.status === 'analyzing' || (item.status === 'done' && !item.result)
+        ? { ...item, status: 'pending' }
+        : item];
+    });
+  } catch {
+    return [];
+  }
+}
+
+/** False indicates the browser could not save the queue. The caller can keep using its in-memory copy. */
+export function saveBatchJdQueue(items: readonly BatchJdItem[]): boolean {
+  try {
+    localStorage.setItem(BATCH_JD_QUEUE_KEY, JSON.stringify(items));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const jobHeading = /^\s*#\s*岗位\s*[:：]\s*(.*)$/;
+const jobDivider = /^\s*(?:-{3,}|={3,})\s*$/;
+const metadataLabel = /^(?:招聘(?:岗位|职位|公司|团队|编号)|目标岗位|职位(?:名称|编号)?|岗位(?:名称|编号)?|(?:所属)?公司(?:名称)?|(?:所属)?团队|部门|编号|job\s*(?:title|id|code)|position|role|title|company|org(?:anization)?|team|employer|req(?:uisition)?\s*id)\s*[:：]/i;
+const jobTitleHint = /工程师|架构师|经理|总监|专家|科学家|设计师|分析师|开发|研发|算法|运维|测试|产品|运营|负责人|\b(?:engineer|architect|developer|manager|director|lead|designer|scientist|analyst|specialist)\b/i;
+
+/** Separators and Markdown job headings start a new JD. Unlabelled text is kept intact. */
+export function parseBulkJdInput(rawText: string): BatchJdItem[] {
+  const blocks: Array<{ heading: string; lines: string[] }> = [];
+  let block = { heading: '', lines: [] as string[] };
+  for (const line of rawText.split(/\r\n?|\n/)) {
+    const heading = jobHeading.exec(line);
+    if (heading || jobDivider.test(line)) {
+      blocks.push(block);
+      block = { heading: heading?.[1].trim() ?? '', lines: [] };
+    } else {
+      block.lines.push(line);
+    }
+  }
+  blocks.push(block);
+
+  const now = new Date().toISOString();
+  return blocks.flatMap(({ heading, lines }): BatchJdItem[] => {
+    const text = lines.join('\n').trim();
+    if (!text && !heading) return [];
+    const bodyMeta = extractJobMetadataFromJd(text);
+    const content = text.split('\n');
+    const firstLineMeta = extractJobMetadataFromJd(content[0]);
+    const hasInferredHeading = content.length > 1 && firstLineMeta.company && jobTitleHint.test(firstLineMeta.role);
+    let bodyStart = hasInferredHeading ? 1 : 0;
+    while (bodyStart < content.length && (!content[bodyStart].trim() || content[bodyStart]
+      .split(/[|｜]/).every((part) => metadataLabel.test(part.trim())))) {
+      bodyStart += 1;
+    }
+    const headingMeta = extractJobMetadataFromJd(heading);
+    return [{
+      id: createStableId('jd'),
+      company: headingMeta.company || bodyMeta.company,
+      roleTitle: headingMeta.role || heading || bodyMeta.role,
+      jdText: content.slice(bodyStart).join('\n').trim(),
+      status: 'pending',
+      createdAt: now,
+      updatedAt: now,
+    }];
+  });
+}
+
+const roleTitlePatterns: ReadonlyArray<readonly [RoleCategory, RegExp]> = [
+  ['management', /总监|副总裁|首席|高管|\b(?:director|vp|cto|ceo)\b/i],
+  ['ai-algorithm', /算法|机器学习|人工智能|大模型|\b(?:machine learning|data scientist|ai|ml)\b/i],
+  ['product', /产品经理|产品负责人|\bproduct (?:manager|lead|owner)\b/i],
+  ['design', /设计师|交互设计|视觉设计|\b(?:designer|ux researcher)\b/i],
+  ['operations', /运营|增长营销|\b(?:marketing|operations)\b/i],
+  ['frontend', /前端|\b(?:front[ -]?end|web developer)\b/i],
+  ['backend', /后端|服务端|基础架构|\b(?:back[ -]?end|devops|sre)\b/i],
+  ['general-function', /财务|会计|人力资源|\b(?:accountant|recruiter|finance|human resources)\b/i],
+];
+
+function resolveRoleCategory(item: BatchJdItem, fallback: RoleCategory): RoleCategory {
+  const titleMatch = roleTitlePatterns.find(([, pattern]) => pattern.test(item.roleTitle));
+  if (titleMatch) return titleMatch[0];
+
+  const keywords = new Set(extractJdKeywords(item.jdText).map((keyword) => keyword.toLowerCase()));
+  let best = fallback;
+  let bestScore = 0;
+  for (const profile of Object.values(ROLE_CATEGORY_PROFILES)) {
+    const score = [...profile.domainKeywordsZh, ...profile.domainKeywordsEn]
+      .filter((keyword) => keywords.has(keyword.toLowerCase())).length;
+    if (score > bestScore || (score === bestScore && profile.id === fallback)) {
+      best = profile.id;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+const severityRank = { high: 0, medium: 1, low: 2 };
+
+function analyzeItem(masterResume: ResumeDocument, currentResume: ResumeDocument, item: BatchJdItem): BatchJdAnalysisResult {
+  if (!item.jdText.trim()) throw new Error('JD is empty.');
+  const targetProfile = currentResume.targetProfile ?? DEFAULT_TARGET_PROFILE;
+  const roleCategory = resolveRoleCategory(item, targetProfile.roleCategory);
+  const currentDoc: ResumeDocument = {
+    ...currentResume,
+    targetJd: item.jdText,
+    targetRole: item.roleTitle,
+    targetProfile: { ...targetProfile, roleCategory },
+  };
+  const audit = auditResumeDocument(currentDoc);
+  const gaps = analyzeJdGapWithMaster({ currentDoc, masterDoc: masterResume });
+  const jdDimension = audit.dimensions.find((dimension) => dimension.key === 'jdAlignment');
+  return {
+    overallScore: audit.overallScore,
+    jdFitScore: audit.jdMatch.hasTargetJd ? jdDimension?.score ?? 0 : 0,
+    matchedKeywords: gaps.matchedKeywords,
+    masterRecoverableKeywords: gaps.injectableFromMaster,
+    missingKeywords: gaps.trueMissingKeywords,
+    priorityActions: [...audit.actionableChecklist]
+      .sort((a, b) => severityRank[a.severity] - severityRank[b.severity])
+      .slice(0, 3),
+    recommendedTemplateId: getRoleCategoryProfile(roleCategory).recommendedTemplateId,
+  };
+}
+
+export interface RunBatchJdAnalysisOptions {
+  concurrency?: number;
+  signal?: AbortSignal;
+  /** Defaults to the master. Pass the selected draft to distinguish omitted evidence from true gaps. */
+  currentResume?: ResumeDocument;
+  /** Reports transitions with the zero-based input index, before sorting. */
+  onProgress?: (item: BatchJdItem, index: number, total: number) => void;
+}
+
+// Yield a browser task between reports so user input can trigger cancellation.
+function yieldForAnalysis(signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const finish = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, 0);
+    signal?.addEventListener('abort', finish, { once: true });
+  });
+}
+
+/** Cancellation returns finished results and restores unfinished rows to their original state. */
+export async function runBatchJdAnalysis(
+  masterResume: ResumeDocument,
+  items: readonly BatchJdItem[],
+  options: RunBatchJdAnalysisOptions = {},
+): Promise<BatchJdItem[]> {
+  const { concurrency = 1, signal, currentResume = masterResume, onProgress } = options;
+  const rows = items.map((item) => item.status === 'analyzing' ? { ...item, status: 'pending' as const } : item);
+  const total = rows.length;
+  const workerCount = Math.min(total, Number.isFinite(concurrency) ? Math.max(1, Math.floor(concurrency)) : 1);
+  let nextIndex = 0;
+
+  function update(index: number, item: BatchJdItem) {
+    rows[index] = item;
+    onProgress?.(item, index, total);
+  }
+
+  async function work() {
+    while (!signal?.aborted && nextIndex < total) {
+      const index = nextIndex++;
+      const original = rows[index];
+      const item: BatchJdItem = {
+        ...original,
+        status: 'analyzing',
+        updatedAt: new Date().toISOString(),
+        result: undefined,
+        errorMessage: undefined,
+      };
+      update(index, item);
+      await yieldForAnalysis(signal);
+      if (signal?.aborted) {
+        update(index, original);
+        return;
+      }
+
+      let finished: BatchJdItem;
+      try {
+        finished = { ...item, status: 'done', result: analyzeItem(masterResume, currentResume, item) };
+      } catch (error) {
+        finished = {
+          ...item,
+          status: 'error',
+          errorMessage: error instanceof Error ? error.message : 'JD analysis failed.',
+        };
+      }
+      update(index, { ...finished, updatedAt: new Date().toISOString() });
+    }
+  }
+
+  await Promise.all(Array.from({ length: workerCount }, work));
+  return rows.sort((a, b) => (b.result?.jdFitScore ?? -1) - (a.result?.jdFitScore ?? -1));
+}
+
+/** Produces a document and index metadata for the caller's edition-gated library write. */
+export function buildTailoredDocumentFromJd(masterResume: ResumeDocument, item: BatchJdItem): {
+  doc: ResumeDocument;
+  meta: ResumeDocMetaPatch;
+  masterRecoverableKeywords: string[];
+} {
+  const doc = structuredClone(masterResume);
+  const title = [item.company, item.roleTitle].filter(Boolean).join(' · ') || masterResume.title;
+  Object.assign(doc, {
+    id: createStableId('tailored'),
+    title,
+    targetRole: item.roleTitle,
+    targetJd: item.jdText,
+    updatedAt: new Date().toISOString(),
+  });
+  return {
+    doc,
+    meta: { title, role: 'tailored', parentId: masterResume.id, targetJobTitle: item.roleTitle, updatedAt: doc.updatedAt },
+    masterRecoverableKeywords: [...(item.result?.masterRecoverableKeywords ?? [])],
+  };
+}
