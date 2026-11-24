@@ -1,0 +1,982 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  RiAddLine,
+  RiAlertLine,
+  RiArrowRightUpLine,
+  RiCheckboxCircleLine,
+  RiDeleteBinLine,
+  RiFileList3Line,
+  RiFolderAddLine,
+  RiPlayLine,
+  RiSparkling2Line,
+  RiStackLine,
+  RiStopCircleLine,
+  RiVipCrownLine,
+} from '@remixicon/react';
+import { Button } from '@/components/base/buttons/button';
+import { IconButton } from '@/components/base/buttons/icon-button';
+import { Chip, type ChipColor } from '@/components/base/badges/chip';
+import { Checkbox } from '@/components/base/checkbox/checkbox';
+import { Input } from '@/components/base/input/input';
+import { Modal, ModalBody, ModalFooter, ModalHeader } from '@/components/base/modal/modal';
+import { ProgressBar } from '@/components/base/progress/progress';
+import { Tab, TabList, TabPanel, Tabs } from '@/components/base/tabs/tabs';
+import { Textarea } from '@/components/base/textarea/textarea';
+import { ScrollFade, useScrollFade } from '@/components/foundations/scroll-fade/scroll-fade';
+import { useI18n, type UiLocale } from '@/core/i18n';
+import { createStableId, type ResumeDocument } from '@/core/resumeSchema';
+import {
+  buildTailoredDocumentFromJd,
+  loadBatchJdQueue,
+  parseBulkJdInput,
+  runBatchJdAnalysis,
+  saveBatchJdQueue,
+  type BatchJdItem,
+} from '@/methodology/batchJdQueue';
+import { getTemplateById } from '@/templates/templateCatalog';
+import { cx } from '@/utils/cx';
+
+export interface BatchJdQueueModalProps {
+  isOpen: boolean;
+  onOpenChange: (open: boolean) => void;
+  masterResume: ResumeDocument;
+  existingDocCount: number;
+  maxDocs: number;
+  isPro: boolean;
+  onCreateTailoredDoc: (
+    tailoredDoc: ResumeDocument,
+    meta: { company: string; roleTitle: string; jdText: string },
+  ) => string | null;
+  onOpenDocument?: (docId: string) => void;
+  onOpenUpgrade?: () => void;
+}
+
+const SAMPLE_BULK_JDS_ZH = `# 岗位：字节跳动 - 高级前端架构师（AI 工作台）
+岗位职责：
+1. 负责企业级 AI 文档与协作工作台前端架构设计，主导 TypeScript、React 19 核心基础设施与性能优化（LCP/INP）；
+2. 设计多模型 LLM 流式渲染（SSE）、Zod Schema 校验与前端自动化测试（Vitest / Playwright）门禁。
+任职要求：
+- 4 年以上复杂 Web 应用研发经验，精通 TypeScript、React、Vite、Monorepo 与性能调优；
+- 熟悉 AI 应用工程或 Web Worker 并发计算优先。
+---
+# 岗位：MiniMax - 高级 AI 应用工程师（Agent / RAG）
+岗位职责：
+1. 负责企业级知识库 RAG 检索增强、多智能体 Agent 工作流编排与大模型评测体系建设；
+2. 优化流式交互体验，降低推理首字延迟（TTFT）并控制模型输出幻觉率。
+任职要求：
+- 精通 TypeScript 或 Python，具备 LLM、RAG、Prompt Engineering、SSE 流式渲染与结构化校验实战经验；
+- 熟悉 MCP 协议、vLLM 或向量检索优先。
+---
+# 岗位：Stripe - Staff Frontend Engineer (Design Systems & Platform)
+Responsibilities:
+1. Architect accessible React + TypeScript design systems and high-density enterprise dashboards across multiple product teams.
+2. Drive Core Web Vitals optimization, CI/CD release gates, and automated visual regression pipelines.
+Requirements:
+- 5+ years building production React, TypeScript, and Monorepo frontend architectures;
+- Experience with WCAG accessibility, Zod validation, and developer tooling is a plus.`;
+
+const SAMPLE_BULK_JDS_EN = `# 岗位：ByteDance - Senior Frontend Architect (AI Workbench)
+Responsibilities:
+1. Architect enterprise AI document workbenches using TypeScript, React 19, Vite, and Web Workers with measurable LCP/INP gains.
+2. Build multi-model SSE streaming pipelines, Zod structured validation, and Vitest CI/CD quality gates.
+Requirements:
+- 4+ years in TypeScript, React, Monorepo engineering, and browser performance tuning.
+---
+# 岗位：Linear - Staff Product Engineer (Design Systems)
+Responsibilities:
+1. Own WCAG-compliant component primitives, keyboard-first workflows, and rendering performance at scale.
+2. Collaborate across product squads to standardize tokens, automated tests, and release pipelines.
+Requirements:
+- Strong TypeScript, React, Monorepo, and Core Web Vitals optimization track record.
+---
+# 岗位：Anthropic - Full-Stack AI Application Engineer
+Responsibilities:
+1. Build production LLM evaluation harnesses, RAG retrieval pipelines, and prompt debugging tools.
+2. Reduce streaming latency (TTFT), enforce schema validation, and ship reliable developer workflows.
+Requirements:
+- Proficient in TypeScript and Python with hands-on LLM, RAG, Agent, and SSE streaming experience.`;
+
+interface BatchCopy {
+  closeLabel: string;
+  localOnlyBadge: string;
+  masterLabel: string;
+  quotaLabel: string;
+  quotaUnlimited: string;
+  quotaReached: string;
+  upgradeCta: string;
+  tabBulk: string;
+  tabSingle: string;
+  fillSamples: string;
+  bulkPreviewCount: (count: number) => string;
+  companyPlaceholder: string;
+  rolePlaceholder: string;
+  singleJdLabel: string;
+  singleJdPlaceholder: string;
+  addSingleCta: string;
+  clearQueue: string;
+  confirmClear: string;
+  selectAllReady: string;
+  deriveSelected: (count: number) => string;
+  overallScoreLabel: string;
+  fitScoreLabel: string;
+  recoverableHint: string;
+  firstActionLabel: string;
+  derivedBadge: string;
+  removeItemLabel: string;
+  saveWarning: string;
+  quotaBlockedNotice: (max: number) => string;
+  derivedSuccessNotice: (count: number) => string;
+  partialDeriveNotice: (created: number, skipped: number) => string;
+  untitledRole: string;
+  unnamedCompany: string;
+  selectRowAria: (label: string) => string;
+}
+
+const BATCH_COPY: Record<UiLocale, BatchCopy> = {
+  'zh-CN': {
+    closeLabel: '关闭多 JD 批量队列弹窗',
+    localOnlyBadge: '纯浏览器本地分析 · 绝不自动海投',
+    masterLabel: '基准母版',
+    quotaLabel: '文档库额度',
+    quotaUnlimited: 'Pro 无限岗位定向版',
+    quotaReached: '已达免费上限',
+    upgradeCta: '升级 Pro 解锁无限定向版',
+    tabBulk: '批量分隔粘贴导入（3–10 岗）',
+    tabSingle: '单条添加岗位',
+    fillSamples: '填入 3 个真实示例岗位',
+    bulkPreviewCount: (count) => `预计识别 ${count} 个岗位 JD`,
+    companyPlaceholder: '例如：字节跳动…',
+    rolePlaceholder: '例如：高级前端架构师…',
+    singleJdLabel: '目标岗位 JD 正文',
+    singleJdPlaceholder: '粘贴完整岗位职责与任职要求…',
+    addSingleCta: '添加到队列',
+    clearQueue: '清空队列',
+    confirmClear: '确认清空全部？',
+    selectAllReady: '全选可派生岗位',
+    deriveSelected: (count) => `批量派生所选 (${count})`,
+    overallScoreLabel: '综合分',
+    fitScoreLabel: 'JD 匹配',
+    recoverableHint: '母版已有 · 零幻觉可直接补回',
+    firstActionLabel: '首选优先动作',
+    derivedBadge: '已派生至文档库',
+    removeItemLabel: '从队列移除该岗位',
+    saveWarning: '浏览器本地存储空间受限，队列当前仅保留在内存会话中。',
+    quotaBlockedNotice: (max) =>
+      `当前免费基础版文档库已达 ${max} 份上限，无法继续派生定向版。请清理旧文档或升级 Pro 解锁无限定向版。`,
+    derivedSuccessNotice: (count) => `已零编造派生 ${count} 份定向简历版至文档库。`,
+    partialDeriveNotice: (created, skipped) =>
+      `已派生 ${created} 份定向版；剩余 ${skipped} 份因达到免费版文档上限未派生，可升级 Pro 解锁。`,
+    untitledRole: '未命名岗位',
+    unnamedCompany: '未标注公司',
+    selectRowAria: (label) => `选择派生 ${label}`,
+  },
+  'en-US': {
+    closeLabel: 'Close batch JD queue modal',
+    localOnlyBadge: 'Local browser engine · Never auto-applies',
+    masterLabel: 'Master résumé',
+    quotaLabel: 'Library slots',
+    quotaUnlimited: 'Pro unlimited tailored copies',
+    quotaReached: 'Free limit reached',
+    upgradeCta: 'Upgrade to Pro for unlimited roles',
+    tabBulk: 'Bulk paste (3–10 roles)',
+    tabSingle: 'Add single role',
+    fillSamples: 'Load 3 sample roles',
+    bulkPreviewCount: (count) => `Detected ${count} job description(s)`,
+    companyPlaceholder: 'e.g. Stripe…',
+    rolePlaceholder: 'e.g. Senior Frontend Architect…',
+    singleJdLabel: 'Job description',
+    singleJdPlaceholder: 'Paste responsibilities and requirements…',
+    addSingleCta: 'Add to queue',
+    clearQueue: 'Clear queue',
+    confirmClear: 'Confirm clear all?',
+    selectAllReady: 'Select all ready',
+    deriveSelected: (count) => `Create ${count} tailored`,
+    overallScoreLabel: 'Overall',
+    fitScoreLabel: 'JD Fit',
+    recoverableHint: 'In master · zero-fabrication recovery',
+    firstActionLabel: 'Top priority edit',
+    derivedBadge: 'Saved to library',
+    removeItemLabel: 'Remove job from queue',
+    saveWarning: 'Browser storage is unavailable; the queue is kept in memory for this session.',
+    quotaBlockedNotice: (max) =>
+      `Free edition is limited to ${max} documents in your library. Remove an existing document or upgrade to Pro for unlimited tailored résumés.`,
+    derivedSuccessNotice: (count) => `Created ${count} tailored résumé(s) in your library.`,
+    partialDeriveNotice: (created, skipped) =>
+      `Created ${created} tailored résumé(s); ${skipped} skipped due to the Free library limit.`,
+    untitledRole: 'Untitled role',
+    unnamedCompany: 'Unspecified company',
+    selectRowAria: (label) => `Select ${label} to create tailored résumé`,
+  },
+};
+
+const STATUS_COLOR: Record<BatchJdItem['status'], ChipColor> = {
+  pending: 'neutral',
+  analyzing: 'blue',
+  done: 'lime',
+  error: 'rose',
+};
+
+export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
+  isOpen,
+  onOpenChange,
+  masterResume,
+  existingDocCount,
+  maxDocs,
+  isPro,
+  onCreateTailoredDoc,
+  onOpenDocument,
+  onOpenUpgrade,
+}) => {
+  const { locale, t } = useI18n();
+  const copy = BATCH_COPY[locale];
+
+  const [items, setItems] = useState<BatchJdItem[]>(() => loadBatchJdQueue());
+  const [inputTab, setInputTab] = useState<'bulk' | 'single'>('bulk');
+  const [bulkInput, setBulkInput] = useState('');
+  const [singleCompany, setSingleCompany] = useState('');
+  const [singleRole, setSingleRole] = useState('');
+  const [singleJd, setSingleJd] = useState('');
+
+  const [isRunning, setIsRunning] = useState(false);
+  const [progress, setProgress] = useState({ completed: 0, total: 0 });
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [confirmClearArmed, setConfirmClearArmed] = useState(false);
+  const [storageWarning, setStorageWarning] = useState(false);
+  const [notice, setNotice] = useState<{ tone: 'info' | 'warn' | 'ok'; text: string } | null>(null);
+
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const queueScrollFade = useScrollFade();
+
+  useEffect(() => {
+    if (isOpen) {
+      setItems(loadBatchJdQueue());
+      setConfirmClearArmed(false);
+      setNotice(null);
+      return;
+    }
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setIsRunning(false);
+  }, [isOpen]);
+
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
+
+  const persistItems = (next: BatchJdItem[]) => {
+    setItems(next);
+    const saved = saveBatchJdQueue(next);
+    setStorageWarning(!saved);
+  };
+
+  const remainingSlots = isPro ? Number.POSITIVE_INFINITY : Math.max(0, maxDocs - existingDocCount);
+  const isAtDocLimit = !isPro && remainingSlots <= 0;
+
+  const bulkPreviewCount = useMemo(() => {
+    if (!bulkInput.trim()) return 0;
+    return parseBulkJdInput(bulkInput).length;
+  }, [bulkInput]);
+
+  const sortedItems = useMemo(() => {
+    return [...items].sort((a, b) => {
+      const scoreA = a.result?.jdFitScore ?? -1;
+      const scoreB = b.result?.jdFitScore ?? -1;
+      if (scoreB !== scoreA) return scoreB - scoreA;
+      return b.createdAt.localeCompare(a.createdAt);
+    });
+  }, [items]);
+
+  const derivableReadyIds = useMemo(
+    () =>
+      sortedItems
+        .filter((item) => item.status === 'done' && !item.tailoredDocId)
+        .map((item) => item.id),
+    [sortedItems],
+  );
+
+  const selectedDerivableIds = useMemo(
+    () => derivableReadyIds.filter((id) => selectedIds.has(id)),
+    [derivableReadyIds, selectedIds],
+  );
+
+  const handleAddBulk = () => {
+    const parsed = parseBulkJdInput(bulkInput);
+    if (parsed.length === 0) return;
+    persistItems([...parsed, ...items]);
+    setBulkInput('');
+    setNotice(null);
+  };
+
+  const handleAddSingle = () => {
+    if (!singleJd.trim()) return;
+    const now = new Date().toISOString();
+    const parsedFromSingle = parseBulkJdInput(singleJd)[0];
+    const nextItem: BatchJdItem = {
+      id: createStableId('jd'),
+      company: singleCompany.trim() || parsedFromSingle?.company || '',
+      roleTitle: singleRole.trim() || parsedFromSingle?.roleTitle || '',
+      jdText: singleJd.trim(),
+      status: 'pending',
+      createdAt: now,
+      updatedAt: now,
+    };
+    persistItems([nextItem, ...items]);
+    setSingleCompany('');
+    setSingleRole('');
+    setSingleJd('');
+    setNotice(null);
+  };
+
+  const handleRemoveItem = (id: string) => {
+    const next = items.filter((item) => item.id !== id);
+    persistItems(next);
+    setSelectedIds((prev) => {
+      const copySet = new Set(prev);
+      copySet.delete(id);
+      return copySet;
+    });
+  };
+
+  const handleClearAll = () => {
+    if (!confirmClearArmed) {
+      setConfirmClearArmed(true);
+      return;
+    }
+    abortControllerRef.current?.abort();
+    setIsRunning(false);
+    setSelectedIds(new Set());
+    setConfirmClearArmed(false);
+    setNotice(null);
+    persistItems([]);
+  };
+
+  const handleRunAnalysis = async () => {
+    if (items.length === 0 || isRunning) return;
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    setIsRunning(true);
+    setNotice(null);
+    setProgress({ completed: 0, total: items.length });
+
+    const snapshot = [...items];
+    const finishedIds = new Set<string>();
+
+    try {
+      const ranked = await runBatchJdAnalysis(masterResume, snapshot, {
+        concurrency: 1,
+        signal: controller.signal,
+        onProgress: (updatedItem, _index, total) => {
+          if (updatedItem.status === 'done' || updatedItem.status === 'error') {
+            finishedIds.add(updatedItem.id);
+          }
+          setProgress({ completed: finishedIds.size, total });
+          setItems((prev) =>
+            prev.map((row) => (row.id === updatedItem.id ? updatedItem : row)),
+          );
+        },
+      });
+      persistItems(ranked);
+      if (controller.signal.aborted) {
+        setNotice({ tone: 'info', text: t('batch.status.stopped') });
+      }
+    } finally {
+      abortControllerRef.current = null;
+      setIsRunning(false);
+    }
+  };
+
+  const handleAbortAnalysis = () => {
+    abortControllerRef.current?.abort();
+  };
+
+  const handleDeriveItems = (targetIds: string[]) => {
+    if (targetIds.length === 0) return;
+    if (isAtDocLimit) {
+      setNotice({ tone: 'warn', text: copy.quotaBlockedNotice(maxDocs) });
+      return;
+    }
+
+    let slotsLeft = remainingSlots;
+    let createdCount = 0;
+    let skippedCount = 0;
+    const createdMap = new Map<string, string>();
+
+    for (const id of targetIds) {
+      const item = items.find((row) => row.id === id);
+      if (!item || item.tailoredDocId) continue;
+      if (slotsLeft <= 0) {
+        skippedCount += 1;
+        continue;
+      }
+      const built = buildTailoredDocumentFromJd(masterResume, item);
+      const docId = onCreateTailoredDoc(built.doc, {
+        company: item.company,
+        roleTitle: item.roleTitle,
+        jdText: item.jdText,
+      });
+      if (docId) {
+        createdMap.set(item.id, docId);
+        createdCount += 1;
+        if (Number.isFinite(slotsLeft)) slotsLeft -= 1;
+      } else {
+        skippedCount += 1;
+      }
+    }
+
+    if (createdMap.size > 0) {
+      const next = items.map((row) =>
+        createdMap.has(row.id)
+          ? { ...row, tailoredDocId: createdMap.get(row.id), updatedAt: new Date().toISOString() }
+          : row,
+      );
+      persistItems(next);
+      setSelectedIds((prev) => {
+        const nextSet = new Set(prev);
+        for (const id of createdMap.keys()) nextSet.delete(id);
+        return nextSet;
+      });
+    }
+
+    if (createdCount > 0 && skippedCount === 0) {
+      setNotice({ tone: 'ok', text: copy.derivedSuccessNotice(createdCount) });
+    } else if (createdCount > 0 && skippedCount > 0) {
+      setNotice({ tone: 'warn', text: copy.partialDeriveNotice(createdCount, skippedCount) });
+    } else if (skippedCount > 0) {
+      setNotice({ tone: 'warn', text: copy.quotaBlockedNotice(maxDocs) });
+    }
+  };
+
+  const allReadySelected =
+    derivableReadyIds.length > 0 && selectedDerivableIds.length === derivableReadyIds.length;
+
+  return (
+    <Modal isOpen={isOpen} onOpenChange={onOpenChange} size="xl">
+      <ModalHeader
+        icon={RiStackLine}
+        title={t('batch.title')}
+        description={`${t('batch.description')} · ${copy.localOnlyBadge}`}
+        closeLabel={copy.closeLabel}
+      />
+
+      <ModalBody className="space-y-4">
+        {/* Top Master & Document Quota Status Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-separator-border bg-background-secondary-default px-3.5 py-2.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="text-caption-1-medium text-text-tertiary">{copy.masterLabel}:</span>
+            <span className="max-w-[240px] truncate text-body-2-medium text-text-primary">
+              {masterResume.title}
+            </span>
+            <Chip color={isAtDocLimit ? 'orange' : isPro ? 'blue' : 'neutral'} variant="caption">
+              {isPro
+                ? copy.quotaUnlimited
+                : `${copy.quotaLabel} ${existingDocCount}/${maxDocs}${isAtDocLimit ? ` · ${copy.quotaReached}` : ''}`}
+            </Chip>
+          </div>
+
+          {!isPro && onOpenUpgrade ? (
+            <Button
+              variant={isAtDocLimit ? 'primary' : 'secondary'}
+              size="xs"
+              leadingIcon={RiVipCrownLine}
+              onClick={onOpenUpgrade}
+            >
+              {copy.upgradeCta}
+            </Button>
+          ) : null}
+        </div>
+
+        {/* Add JDs: Bulk Paste or Single Form */}
+        <div className="rounded-3xl border border-border-button-default bg-background-primary-default p-4">
+          <Tabs
+            selectedKey={inputTab}
+            onSelectionChange={(key) => setInputTab(String(key) as 'bulk' | 'single')}
+          >
+            <TabList aria-label={t('batch.add')}>
+              <Tab id="bulk" icon={RiFileList3Line}>
+                {copy.tabBulk}
+              </Tab>
+              <Tab id="single" icon={RiAddLine}>
+                {copy.tabSingle}
+              </Tab>
+            </TabList>
+
+            <TabPanel id="bulk" className="space-y-2.5 pt-1">
+              <Textarea
+                label={t('batch.input')}
+                hint={t('batch.inputHint')}
+                rows={5}
+                value={bulkInput}
+                onChange={setBulkInput}
+                placeholder={
+                  locale === 'zh-CN'
+                    ? '# 岗位：公司 - 职位名\n粘贴 JD 要求…\n---\n# 岗位：另一家公司 - 职位名\n…'
+                    : '# 岗位: Company - Role\nPaste JD details…\n---\n# 岗位: Next Company - Role\n…'
+                }
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    variant="secondary"
+                    size="small"
+                    leadingIcon={RiSparkling2Line}
+                    onClick={() =>
+                      setBulkInput(locale === 'zh-CN' ? SAMPLE_BULK_JDS_ZH : SAMPLE_BULK_JDS_EN)
+                    }
+                  >
+                    {copy.fillSamples}
+                  </Button>
+                  {bulkPreviewCount > 0 ? (
+                    <Chip color="blue" variant="caption" className="tabular-nums">
+                      {copy.bulkPreviewCount(bulkPreviewCount)}
+                    </Chip>
+                  ) : null}
+                </div>
+                <Button
+                  variant="primary"
+                  size="small"
+                  leadingIcon={RiAddLine}
+                  disabled={bulkPreviewCount === 0}
+                  onClick={handleAddBulk}
+                >
+                  {t('batch.add')}
+                </Button>
+              </div>
+            </TabPanel>
+
+            <TabPanel id="single" className="space-y-3 pt-1">
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <Input
+                  label={t('batch.company')}
+                  size="small"
+                  value={singleCompany}
+                  onChange={setSingleCompany}
+                  placeholder={copy.companyPlaceholder}
+                />
+                <Input
+                  label={t('batch.role')}
+                  size="small"
+                  value={singleRole}
+                  onChange={setSingleRole}
+                  placeholder={copy.rolePlaceholder}
+                />
+              </div>
+              <Textarea
+                label={copy.singleJdLabel}
+                rows={4}
+                value={singleJd}
+                onChange={setSingleJd}
+                placeholder={copy.singleJdPlaceholder}
+              />
+              <div className="flex justify-end">
+                <Button
+                  variant="primary"
+                  size="small"
+                  leadingIcon={RiAddLine}
+                  disabled={!singleJd.trim()}
+                  onClick={handleAddSingle}
+                >
+                  {copy.addSingleCta}
+                </Button>
+              </div>
+            </TabPanel>
+          </Tabs>
+        </div>
+
+        {/* Execution Controls & Progress */}
+        <div className="space-y-2.5 rounded-2xl border border-separator-border bg-background-secondary-default p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-body-2-semibold text-text-primary">
+                {t('batch.count', { count: items.length })}
+              </span>
+              {derivableReadyIds.length > 0 ? (
+                <Checkbox
+                  size="sm"
+                  isSelected={allReadySelected}
+                  isIndeterminate={
+                    selectedDerivableIds.length > 0 &&
+                    selectedDerivableIds.length < derivableReadyIds.length
+                  }
+                  onChange={(checked) => {
+                    setSelectedIds(checked ? new Set(derivableReadyIds) : new Set());
+                  }}
+                >
+                  <span className="text-caption-1-medium text-text-secondary">
+                    {copy.selectAllReady}
+                  </span>
+                </Checkbox>
+              ) : null}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedDerivableIds.length > 0 ? (
+                <Button
+                  variant="secondary"
+                  size="small"
+                  leadingIcon={RiFolderAddLine}
+                  onClick={() => handleDeriveItems(selectedDerivableIds)}
+                >
+                  {copy.deriveSelected(selectedDerivableIds.length)}
+                </Button>
+              ) : null}
+
+              {items.length > 0 ? (
+                confirmClearArmed ? (
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      variant="danger"
+                      size="small"
+                      leadingIcon={RiDeleteBinLine}
+                      disabled={isRunning}
+                      onClick={handleClearAll}
+                    >
+                      {copy.confirmClear}
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="small"
+                      disabled={isRunning}
+                      onClick={() => setConfirmClearArmed(false)}
+                    >
+                      {t('common.cancel')}
+                    </Button>
+                  </div>
+                ) : (
+                  <Button
+                    variant="secondary"
+                    size="small"
+                    leadingIcon={RiDeleteBinLine}
+                    disabled={isRunning}
+                    onClick={handleClearAll}
+                  >
+                    {copy.clearQueue}
+                  </Button>
+                )
+              ) : null}
+
+              {isRunning ? (
+                <Button
+                  variant="danger"
+                  size="small"
+                  leadingIcon={RiStopCircleLine}
+                  onClick={handleAbortAnalysis}
+                >
+                  {t('batch.abort')}
+                </Button>
+              ) : (
+                <Button
+                  variant="primary"
+                  size="small"
+                  leadingIcon={RiPlayLine}
+                  disabled={items.length === 0}
+                  onClick={handleRunAnalysis}
+                >
+                  {t('batch.run')}
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {isRunning ? (
+            <ProgressBar
+              label={t('batch.progress', {
+                completed: progress.completed,
+                total: progress.total,
+              })}
+              value={progress.completed}
+              maxValue={Math.max(1, progress.total)}
+              valueLabel={`${progress.completed} / ${progress.total}`}
+              size="md"
+            />
+          ) : null}
+        </div>
+
+        {/* Notices / Storage Warnings */}
+        {storageWarning ? (
+          <div
+            role="status"
+            className="flex items-start gap-2 rounded-2xl border border-status-yellow-text/25 bg-status-yellow-background/60 px-3.5 py-2.5 text-caption-1-medium text-status-yellow-text"
+          >
+            <RiAlertLine className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <span>{copy.saveWarning}</span>
+          </div>
+        ) : null}
+
+        {notice ? (
+          <div
+            role={notice.tone === 'warn' ? 'alert' : 'status'}
+            className={cx(
+              'flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 text-body-2-medium',
+              notice.tone === 'ok' &&
+                'border-status-lime-text/25 bg-status-lime-background/65 text-status-lime-text',
+              notice.tone === 'warn' &&
+                'border-status-orange-text/25 bg-status-orange-background/65 text-status-orange-text',
+              notice.tone === 'info' &&
+                'border-status-blue-text/25 bg-status-blue-background/65 text-status-blue-text',
+            )}
+          >
+            <span>{notice.text}</span>
+            {notice.tone === 'warn' && !isPro && onOpenUpgrade ? (
+              <Button
+                variant="secondary"
+                size="xs"
+                leadingIcon={RiVipCrownLine}
+                onClick={onOpenUpgrade}
+              >
+                {copy.upgradeCta}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+
+        {/* Ranked Queue Leaderboard */}
+        {sortedItems.length === 0 ? (
+          <div className="rounded-3xl border border-dashed border-border-button-default bg-background-secondary-default/60 px-5 py-8 text-center">
+            <p className="text-body-medium text-text-secondary">{t('batch.empty')}</p>
+          </div>
+        ) : (
+          <div className="relative">
+            <div
+              onScroll={queueScrollFade.onScroll}
+              className="max-h-[380px] space-y-3 overflow-y-auto pe-1"
+            >
+              {sortedItems.map((item, idx) => {
+                const label = [item.company || copy.unnamedCompany, item.roleTitle || copy.untitledRole]
+                  .filter(Boolean)
+                  .join(' · ');
+                const canSelect = item.status === 'done' && !item.tailoredDocId;
+                const isSelected = selectedIds.has(item.id);
+                const tplMeta = item.result
+                  ? getTemplateById(item.result.recommendedTemplateId)
+                  : null;
+                const firstAction = item.result?.priorityActions[0];
+
+                return (
+                  <article
+                    key={item.id}
+                    className="rounded-3xl border border-border-button-default bg-background-primary-default p-4 shadow-2xs"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                        <div className="pt-0.5">
+                          <Checkbox
+                            size="sm"
+                            aria-label={copy.selectRowAria(label)}
+                            isSelected={isSelected}
+                            isDisabled={!canSelect}
+                            onChange={(checked) => {
+                              setSelectedIds((prev) => {
+                                const nextSet = new Set(prev);
+                                if (checked) nextSet.add(item.id);
+                                else nextSet.delete(item.id);
+                                return nextSet;
+                              });
+                            }}
+                          />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-caption-1-semibold text-text-tertiary tabular-nums">
+                              #{idx + 1}
+                            </span>
+                            <h3 className="truncate text-body-semibold text-text-primary">
+                              {item.roleTitle || copy.untitledRole}
+                            </h3>
+                            {item.company ? (
+                              <Chip color="soft" variant="caption">
+                                {item.company}
+                              </Chip>
+                            ) : null}
+                            <Chip color={STATUS_COLOR[item.status]} variant="caption">
+                              {t(`batch.status.${item.status}`)}
+                            </Chip>
+                          </div>
+                          {item.errorMessage ? (
+                            <p className="mt-1 text-caption-1-medium text-text-error-primary">
+                              {item.errorMessage}
+                            </p>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-2">
+                        {item.result ? (
+                          <div className="flex items-center gap-2">
+                            <div className="rounded-xl border border-separator-border bg-background-secondary-default px-2.5 py-1 text-center">
+                              <div className="text-caption-2-medium text-text-tertiary">
+                                {copy.fitScoreLabel}
+                              </div>
+                              <div
+                                className={cx(
+                                  'font-mono text-body-semibold tabular-nums',
+                                  item.result.jdFitScore >= 75
+                                    ? 'text-status-lime-text'
+                                    : item.result.jdFitScore >= 50
+                                      ? 'text-status-orange-text'
+                                      : 'text-status-rose-text',
+                                )}
+                              >
+                                {item.result.jdFitScore}
+                              </div>
+                            </div>
+                            <div className="rounded-xl border border-separator-border bg-background-secondary-default px-2.5 py-1 text-center">
+                              <div className="text-caption-2-medium text-text-tertiary">
+                                {copy.overallScoreLabel}
+                              </div>
+                              <div className="font-mono text-body-semibold text-text-primary tabular-nums">
+                                {item.result.overallScore}
+                              </div>
+                            </div>
+                          </div>
+                        ) : null}
+
+                        <IconButton
+                          size="small"
+                          icon={RiDeleteBinLine}
+                          disabled={isRunning}
+                          onClick={() => handleRemoveItem(item.id)}
+                          aria-label={copy.removeItemLabel}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Detailed Diagnostics When Done */}
+                    {item.result ? (
+                      <div className="mt-3 space-y-2.5 border-t border-separator-border pt-3">
+                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                          {/* Matched */}
+                          <div>
+                            <div className="text-caption-2-semibold text-text-tertiary">
+                              {t('batch.matched')} ({item.result.matchedKeywords.length})
+                            </div>
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              {item.result.matchedKeywords.slice(0, 6).map((kw) => (
+                                <Chip key={`m-${kw}`} color="lime" variant="caption">
+                                  {kw}
+                                </Chip>
+                              ))}
+                              {item.result.matchedKeywords.length === 0 ? (
+                                <span className="text-caption-2-regular text-text-tertiary">—</span>
+                              ) : null}
+                            </div>
+                          </div>
+
+                          {/* Master Recoverable (Zero-Fabrication) */}
+                          <div>
+                            <div className="text-caption-2-semibold text-status-cyan-text">
+                              {t('batch.recoverable')} ({item.result.masterRecoverableKeywords.length})
+                            </div>
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              {item.result.masterRecoverableKeywords.length > 0 ? (
+                                item.result.masterRecoverableKeywords.slice(0, 6).map((kw) => (
+                                  <Chip key={`rec-${kw}`} color="cyan" variant="caption">
+                                    {kw}
+                                  </Chip>
+                                ))
+                              ) : (
+                                <span className="text-caption-2-regular text-text-tertiary">—</span>
+                              )}
+                            </div>
+                            {item.result.masterRecoverableKeywords.length > 0 ? (
+                              <div className="mt-1 text-caption-2-regular text-text-tertiary">
+                                {copy.recoverableHint}
+                              </div>
+                            ) : null}
+                          </div>
+
+                          {/* True Missing Gaps */}
+                          <div>
+                            <div className="text-caption-2-semibold text-text-tertiary">
+                              {t('batch.missing')} ({item.result.missingKeywords.length})
+                            </div>
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              {item.result.missingKeywords.slice(0, 6).map((kw) => (
+                                <Chip key={`gap-${kw}`} color="rose" variant="caption">
+                                  {kw}
+                                </Chip>
+                              ))}
+                              {item.result.missingKeywords.length === 0 ? (
+                                <span className="text-caption-2-regular text-text-tertiary">—</span>
+                              ) : null}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Top Priority Action + Recommended Template + Derive CTA */}
+                        <div className="flex flex-col justify-between gap-2.5 rounded-2xl bg-background-secondary-default px-3 py-2.5 sm:flex-row sm:items-center">
+                          <div className="min-w-0 flex-1 space-y-1">
+                            {firstAction ? (
+                              <div className="text-caption-1-regular text-text-secondary">
+                                <span className="text-caption-1-semibold text-text-primary">
+                                  {copy.firstActionLabel}（{firstAction.module}）：
+                                </span>
+                                {firstAction.message}
+                              </div>
+                            ) : null}
+                            {tplMeta ? (
+                              <div className="flex flex-wrap items-center gap-1.5 text-caption-2-medium text-text-tertiary">
+                                <span>{t('batch.template')}:</span>
+                                <Chip color="blue" variant="caption">
+                                  {locale === 'zh-CN' ? tplMeta.name : tplMeta.englishCode}
+                                </Chip>
+                              </div>
+                            ) : null}
+                          </div>
+
+                          <div className="flex shrink-0 flex-wrap items-center gap-2">
+                            {item.tailoredDocId ? (
+                              <>
+                                <Chip color="lime" variant="caption" className="gap-1">
+                                  <RiCheckboxCircleLine className="size-3" aria-hidden="true" />
+                                  {copy.derivedBadge}
+                                </Chip>
+                                {onOpenDocument ? (
+                                  <Button
+                                    variant="secondary"
+                                    size="small"
+                                    trailingIcon={RiArrowRightUpLine}
+                                    onClick={() => {
+                                      onOpenDocument(item.tailoredDocId!);
+                                      onOpenChange(false);
+                                    }}
+                                  >
+                                    {t('batch.openTailored')}
+                                  </Button>
+                                ) : null}
+                              </>
+                            ) : (
+                              <Button
+                                variant="secondary"
+                                size="small"
+                                leadingIcon={RiFolderAddLine}
+                                onClick={() => handleDeriveItems([item.id])}
+                              >
+                                {t('batch.createTailored')}
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    ) : null}
+                  </article>
+                );
+              })}
+            </div>
+            <ScrollFade
+              progress={queueScrollFade.progress}
+              surfaceClassName="from-background-full"
+            />
+          </div>
+        )}
+      </ModalBody>
+
+      <ModalFooter>
+        <Button variant="secondary" onClick={() => onOpenChange(false)}>
+          {t('common.close')}
+        </Button>
+      </ModalFooter>
+    </Modal>
+  );
+};
