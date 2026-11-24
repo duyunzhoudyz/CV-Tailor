@@ -2,247 +2,56 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { IncomingMessage, ServerResponse } from 'node:http';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
-import { processLicenseAction, type LicenseRecord } from './api/license';
-import {
-  ALLOWED_PROXY_METHODS,
-  MAX_PROXY_RESPONSE_BYTES,
-  isEventStreamContentType,
-  isStreamProxyRequest,
-  pipeBoundedSseResponse,
-  readBoundedResponseText,
-  resolveAndVerifyProxyHost,
-  validateProxyTarget,
-} from './api/byok-proxy';
+import licenseHandler, { isLocalLicenseDevelopment, type LicenseRecord } from './api/license';
+import proxyHandler from './api/byok-proxy';
 
-function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    req.on('data', (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
-    req.on('end', () => {
-      try {
-        const raw = Buffer.concat(chunks).toString('utf8');
-        resolve(raw ? (JSON.parse(raw) as Record<string, unknown>) : {});
-      } catch (err) {
-        reject(err);
-      }
-    });
-    req.on('error', reject);
-  });
-}
-
-function createLocalApiMiddleware() {
-  const localLicenseFile = path.join(os.tmpdir(), 'jianjiang-license-store-v1.json');
-  // Process-scoped random secret for local Vite dev only; never kept as a public constant in api/license.ts.
-  const localDevSecret =
-    process.env.LICENSE_SIGNING_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
-
-  const readLocalStore = (): Record<string, LicenseRecord> => {
-    try {
-      if (fs.existsSync(localLicenseFile)) {
-        return JSON.parse(fs.readFileSync(localLicenseFile, 'utf8')) as Record<string, LicenseRecord>;
-      }
-    } catch {
-      // ignore corrupted local temp store
-    }
-    return {};
-  };
-
-  const writeLocalStore = (map: Record<string, LicenseRecord>) => {
-    fs.writeFileSync(localLicenseFile, JSON.stringify(map, null, 2), 'utf8');
-  };
-
-  return async (req: IncomingMessage, res: ServerResponse, next: () => void) => {
-    const pathname = (req.url || '').split('?')[0];
-
-    if (pathname === '/api/byok-proxy') {
-      res.setHeader('Cache-Control', 'no-store');
-      if (req.method === 'OPTIONS') {
-        res.statusCode = 204;
-        res.end();
-        return;
-      }
-      if (req.method !== 'POST') {
-        res.statusCode = 405;
-        res.end(JSON.stringify({ error: 'Method Not Allowed' }));
-        return;
-      }
-      try {
-        const body = await readJsonBody(req);
-        const rawMethod =
-          body.method === undefined || body.method === null || body.method === ''
-            ? 'POST'
-            : String(body.method).trim().toUpperCase();
-        if (!ALLOWED_PROXY_METHODS.has(rawMethod)) {
-          res.statusCode = 400;
-          res.setHeader('Content-Type', 'application/json; charset=utf-8');
-          res.end(JSON.stringify({ error: '仅允许 GET 或 POST 请求方法' }));
-          return;
-        }
-        const apiKey = String(body.apiKey || '').trim();
-
-        const validation = validateProxyTarget(String(body.baseUrl || ''), String(body.path || ''), {
-          allowLocalhost: true,
-        });
-        if (!validation.ok) {
-          res.statusCode = validation.status;
-          res.setHeader('Content-Type', 'application/json; charset=utf-8');
-          res.end(JSON.stringify({ error: validation.error }));
-          return;
-        }
-
-        const dnsCheck = await resolveAndVerifyProxyHost(validation.url.hostname, {
-          allowLocalhost: true,
-        });
-        if (!dnsCheck.ok) {
-          res.statusCode = dnsCheck.status;
-          res.setHeader('Content-Type', 'application/json; charset=utf-8');
-          res.end(JSON.stringify({ error: dnsCheck.error }));
-          return;
-        }
-
-        const wantsStream = isStreamProxyRequest(body);
-        const headers: Record<string, string> = {
-          Accept: wantsStream ? 'text/event-stream, application/json' : 'application/json',
-        };
-        if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-        if (rawMethod === 'POST') headers['Content-Type'] = 'application/json';
-
-        const abortController = new AbortController();
-        let clientDisconnected = false;
-        const timeoutId = setTimeout(() => abortController.abort(), 90000);
-        const abortOnDisconnect = () => {
-          clientDisconnected = true;
-          abortController.abort();
-        };
-        const onResClose = () => {
-          if (!res.writableEnded) {
-            abortOnDisconnect();
-          }
-        };
-        req.on('aborted', abortOnDisconnect);
-        res.on('close', onResClose);
-
-        try {
-          const upstream = await fetch(validation.url.toString(), {
-            method: rawMethod,
-            headers,
-            body: rawMethod === 'POST' ? JSON.stringify(body.payload ?? {}) : undefined,
-            redirect: 'manual',
-            signal: abortController.signal,
-          });
-
-          if (upstream.status >= 300 && upstream.status < 400) {
-            res.statusCode = 403;
-            res.setHeader('Content-Type', 'application/json; charset=utf-8');
-            res.end(
-              JSON.stringify({
-                error: '为防 SSRF 跳转绕过，代理禁止上游重定向，请填写最终直连 Base URL',
-              })
-            );
-            return;
-          }
-
-          const contentType = upstream.headers.get('content-type') || 'application/json; charset=utf-8';
-          if (wantsStream && isEventStreamContentType(contentType)) {
-            await pipeBoundedSseResponse(upstream, res, {
-              maxBytes: MAX_PROXY_RESPONSE_BYTES,
-              isClientAborted: () => clientDisconnected || abortController.signal.aborted,
-            });
-            return;
-          }
-
-          const bodyResult = await readBoundedResponseText(upstream);
-          if (!bodyResult.ok) {
-            res.statusCode = bodyResult.status;
-            res.setHeader('Content-Type', 'application/json; charset=utf-8');
-            res.end(JSON.stringify({ error: bodyResult.error }));
-            return;
-          }
-
-          res.statusCode = upstream.status;
-          res.setHeader('Content-Type', contentType);
-          res.end(bodyResult.text);
-        } finally {
-          clearTimeout(timeoutId);
-          req.off('aborted', abortOnDisconnect);
-          res.off('close', onResClose);
-        }
-      } catch (err) {
-        if (res.writableEnded || res.headersSent) {
-          res.end();
-          return;
-        }
-        res.statusCode = 502;
-        res.setHeader('Content-Type', 'application/json; charset=utf-8');
-        res.end(
-          JSON.stringify({
-            error: `代理转发失败：${err instanceof Error ? err.message : '网络异常'}`,
-          })
-        );
-      }
-      return;
-    }
-
-    if (pathname === '/api/license') {
-      res.setHeader('Cache-Control', 'no-store');
-      if (req.method === 'OPTIONS') {
-        res.statusCode = 204;
-        res.end();
-        return;
-      }
-      if (req.method !== 'POST') {
-        res.statusCode = 405;
-        res.end(JSON.stringify({ ok: false, message: 'Method Not Allowed' }));
-        return;
-      }
-      try {
-        const body = await readJsonBody(req);
-        const result = await processLicenseAction(
-          body,
-          {
-            read: async (code) => readLocalStore()[code] || null,
-            write: async (rec) => {
-              const store = readLocalStore();
-              store[rec.code] = rec;
-              writeLocalStore(store);
-            },
-          },
-          { secret: localDevSecret }
-        );
-        res.statusCode = result.status;
-        res.setHeader('Content-Type', 'application/json; charset=utf-8');
-        res.end(JSON.stringify(result.payload));
-      } catch (err) {
-        res.statusCode = 500;
-        res.setHeader('Content-Type', 'application/json; charset=utf-8');
-        res.end(
-          JSON.stringify({
-            ok: false,
-            message: err instanceof Error ? err.message : '授权处理异常',
-          })
-        );
-      }
-      return;
-    }
-
-    next();
-  };
+function clientLicensePublicKey() {
+  const pem = process.env.LICENSE_ED25519_PUBLIC_KEY?.trim();
+  if (!pem || process.env.VITE_LICENSE_ED25519_PUBLIC_KEY) return undefined;
+  const key = crypto.createPublicKey(pem.replace(/\\n/g, '\n'));
+  if (key.asymmetricKeyType !== 'ed25519') throw new Error('LICENSE_ED25519_PUBLIC_KEY must be an Ed25519 key');
+  return { 'import.meta.env.VITE_LICENSE_ED25519_PUBLIC_KEY': JSON.stringify(key.export({ type: 'spki', format: 'pem' })) };
 }
 
 function localApiRelayPlugin(): Plugin {
-  const middleware = createLocalApiMiddleware();
+  const localLicenseFile = path.join(os.tmpdir(), 'jianjiang-license-store-v1.json');
+  const readLocalStore = (): Record<string, LicenseRecord> => {
+    try {
+      return JSON.parse(fs.readFileSync(localLicenseFile, 'utf8')) as Record<string, LicenseRecord>;
+    } catch {
+      return {};
+    }
+  };
+  const installMiddleware = (server: { middlewares: import('vite').Connect.Server }, preview: boolean) => {
+    const local = !preview && isLocalLicenseDevelopment() ? {
+      store: {
+        read: async (code: string) => readLocalStore()[code] ?? null,
+        write: async (record: LicenseRecord) => {
+          const store = readLocalStore();
+          store[record.code] = record;
+          fs.writeFileSync(localLicenseFile, JSON.stringify(store, null, 2), 'utf8');
+        },
+      },
+      options: {
+        localDevelopment: true,
+        secret: process.env.LICENSE_SIGNING_SECRET?.trim() || crypto.randomBytes(32).toString('hex'),
+      },
+    } : undefined;
+    server.middlewares.use((req, res, next) => {
+      switch (req.url?.split('?')[0]) {
+        case '/api/byok-proxy': return void proxyHandler(req, res, { development: !preview });
+        case '/api/license': return void licenseHandler(req, res, local ?? { options: { localDevelopment: false } });
+        default: next();
+      }
+    });
+  };
   return {
     name: 'jianjiang-local-api-relay',
-    configureServer(server) {
-      server.middlewares.use(middleware);
-    },
-    configurePreviewServer(server) {
-      server.middlewares.use(middleware);
-    },
+    configureServer(server) { installMiddleware(server, false); },
+    configurePreviewServer(server) { installMiddleware(server, true); },
   };
 }
 
@@ -296,6 +105,7 @@ function pdfjsAssetsPlugin(): Plugin {
 // Vercel root domain ('/') and GitHub Pages repository subpaths ('/<repo>/').
 export default defineConfig({
   base: process.env.VERCEL ? '/' : './',
+  define: clientLicensePublicKey(),
   plugins: [react(), tailwindcss(), pdfjsAssetsPlugin(), localApiRelayPlugin()],
   resolve: {
     alias: {

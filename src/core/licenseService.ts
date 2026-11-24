@@ -1,6 +1,18 @@
-import { LicensePlanType, verifyLicenseKey } from './editionManager';
+import { ed25519 } from '@noble/curves/ed25519';
+import type { LicensePlanType, LicenseState } from './editionManager';
 
 const DEVICE_ID_STORAGE_KEY = 'jj_device_fingerprint_v1';
+const LICENSE_STATE_STORAGE_KEY = 'rmp_license_state_v1';
+const DEMO_KEY = 'RMP-PRO-2026-OPEN';
+const PRO_KEY_PATTERN = /^(?:JJ-PRO-[ML]-[A-Z0-9]{4}-(?:[A-Z0-9]{4}|[0-9A-F]{12})|RMP-PRO-[A-Z0-9]{4}-[A-Z0-9]{4})$/i;
+
+export function verifyLicenseKey(rawKey: string): boolean {
+  return PRO_KEY_PATTERN.test(rawKey.trim());
+}
+
+function allowLocalDemo(): boolean {
+  return import.meta.env.DEV || import.meta.env.MODE === 'test';
+}
 
 /**
  * Generates or loads a stable browser device identifier for single-device license binding.
@@ -64,15 +76,18 @@ export async function redeemSingleUseLicense(
     });
     const contentType = res.headers.get('content-type') || '';
     if (contentType.includes('application/json')) {
-      return (await res.json()) as RedeemLicenseResponse;
+      const result = (await res.json()) as RedeemLicenseResponse;
+      if (result.ok && normalizedKey === DEMO_KEY && allowLocalDemo()) {
+        return { ...result, deviceToken: `local.${DEMO_KEY}.${deviceId}` };
+      }
+      return result;
     }
   } catch {
     // Network failure falls through. A real 16688 key must still be redeemed server-side.
   }
 
   // Only allow offline demo key in local dev/test; production builds always require server-side redemption.
-  const allowLocalDemo = import.meta.env.DEV || import.meta.env.MODE === 'test';
-  if (allowLocalDemo && normalizedKey === 'RMP-PRO-2026-OPEN' && verifyLicenseKey(normalizedKey)) {
+  if (allowLocalDemo() && normalizedKey === DEMO_KEY) {
     return {
       ok: true,
       plan: 'lifetime',
@@ -179,33 +194,33 @@ function decodeSpkiPem(pem: string): Uint8Array | null {
   }
 }
 
-async function verifyEd25519TicketWebCrypto(
-  deviceToken: string,
-  publicKeyPem: string
-): Promise<boolean> {
-  const parts = deviceToken.split('.');
-  if (parts.length !== 2 || !parts[0] || !parts[1]) return false;
-  const subtle = globalThis.crypto?.subtle;
-  if (!subtle) return false;
-  const spkiBytes = decodeSpkiPem(publicKeyPem);
-  if (!spkiBytes) return false;
+const ED25519_SPKI_PREFIX = [0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00];
+let lastSignature: { token: string; key: string; valid: boolean } | undefined;
 
-  try {
-    const spkiBuf = new Uint8Array(spkiBytes);
-    const sigBuf = new Uint8Array(decodeBase64ToBytes(parts[1]));
-    const dataBuf = new Uint8Array(new TextEncoder().encode(parts[0]));
-    const key = await subtle.importKey('spki', spkiBuf, { name: 'Ed25519' }, false, ['verify']);
-    return await subtle.verify('Ed25519', key, sigBuf, dataBuf);
-  } catch {
-    return false;
+function verifyEd25519Ticket(token: string, key: string): boolean {
+  // Capabilities and the initial storage read are synchronous; cache only the signature, never the expiry.
+  if (lastSignature?.token === token && lastSignature.key === key) return lastSignature.valid;
+  const [body, sig] = token.split('.');
+  const spki = decodeSpkiPem(key);
+  let valid = false;
+  if (spki?.length === 44 && ED25519_SPKI_PREFIX.every((byte, i) => spki[i] === byte)) {
+    try {
+      valid = ed25519.verify(decodeBase64ToBytes(sig), new TextEncoder().encode(body), spki.subarray(12), {
+        zip215: false,
+      });
+    } catch {
+      // Malformed key or signature is not a verified ticket.
+    }
   }
+  lastSignature = { token, key, valid };
+  return valid;
 }
 
 /**
  * Parses and validates the structural claims of a signed base64url device ticket payload.
  */
 export function parseTicketPayload(deviceToken: string): ParsedTicketPayload | null {
-  if (!deviceToken || typeof deviceToken !== 'string') return null;
+  if (typeof deviceToken !== 'string' || deviceToken.length > 4096 || !/^[\w-]+\.[\w-]+$/.test(deviceToken)) return null;
   const parts = deviceToken.split('.');
   if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
   try {
@@ -223,10 +238,10 @@ export function parseTicketPayload(deviceToken: string): ParsedTicketPayload | n
       typeof parsed.deviceId !== 'string' ||
       !parsed.deviceId.trim() ||
       typeof parsed.iat !== 'number' ||
-      !Number.isFinite(parsed.iat) ||
+      !Number.isSafeInteger(parsed.iat) ||
       parsed.iat <= 0 ||
       typeof parsed.exp !== 'number' ||
-      !Number.isFinite(parsed.exp) ||
+      !Number.isSafeInteger(parsed.exp) ||
       parsed.exp <= 0 ||
       (parsed.alg !== 'Ed25519' && parsed.alg !== 'HS256') ||
       (parsed.expiresAt !== undefined &&
@@ -238,8 +253,8 @@ export function parseTicketPayload(deviceToken: string): ParsedTicketPayload | n
     return {
       code: parsed.code,
       deviceId: parsed.deviceId,
-      iat: Math.floor(parsed.iat),
-      exp: Math.floor(parsed.exp),
+      iat: parsed.iat,
+      exp: parsed.exp,
       alg: parsed.alg,
       expiresAt: parsed.expiresAt ?? null,
     };
@@ -256,151 +271,107 @@ export function parseTicketExpiry(deviceToken: string): number | null {
   return parseTicketPayload(deviceToken)?.exp ?? null;
 }
 
+interface DeviceVerification {
+  valid: boolean;
+  reason?: string;
+  message?: string;
+}
+
+function verifyLocalDeviceToken(deviceToken: string, options?: VerifyDeviceTokenOptions): DeviceVerification {
+  if (!deviceToken) return { valid: false, reason: 'MISSING_TOKEN', message: '缺少设备凭证。' };
+  if (deviceToken.startsWith('local.')) {
+    return allowLocalDemo() && deviceToken === `local.${DEMO_KEY}.${getOrCreateDeviceId()}`
+      ? { valid: true }
+      : { valid: false, reason: 'LOCAL_TOKEN_REJECTED', message: '本机演示凭证无效。' };
+  }
+
+  const payload = parseTicketPayload(deviceToken);
+  const nowSec = options?.nowSec ?? Math.floor(Date.now() / 1000);
+  if (!payload || payload.exp <= payload.iat || payload.iat > nowSec + 60 ||
+      payload.exp - payload.iat > OFFLINE_TICKET_MAX_TTL_SEC) {
+    return { valid: false, reason: 'INVALID_OFFLINE_TICKET', message: '离线授权凭证无效，请重新激活。' };
+  }
+  if (payload.deviceId !== getOrCreateDeviceId()) {
+    return { valid: false, reason: 'DEVICE_MISMATCH', message: '授权凭证不属于当前设备，请使用换机迁移。' };
+  }
+  if (nowSec >= payload.exp) {
+    return { valid: false, reason: 'TICKET_EXPIRED', message: '设备授权票据已过期，请联网重新激活。' };
+  }
+  if (!isUnexpired(payload.expiresAt, nowSec * 1000)) {
+    return { valid: false, reason: 'EXPIRED', message: '该授权已到期，请续费后重新激活。' };
+  }
+  const key = (options?.ed25519PublicKeyPem ?? import.meta.env.VITE_LICENSE_ED25519_PUBLIC_KEY ?? '').trim();
+  if (!key || payload.alg !== 'Ed25519' || !verifyEd25519Ticket(deviceToken, key)) {
+    return { valid: false, reason: 'INVALID_OFFLINE_SIGNATURE', message: '授权票据未通过 Ed25519 验签，请联网重新激活。' };
+  }
+  return { valid: true };
+}
+
+function isUnexpired(expiresAt: string | null | undefined, nowMs: number): boolean {
+  return expiresAt == null || Date.parse(expiresAt) > nowMs;
+}
+
+/** A paid state is usable only with a verified, current ticket for this license and browser. */
+export function isProStateStructurallyValid(state: LicenseState, options?: VerifyDeviceTokenOptions): boolean {
+  const { deviceToken, licenseKey } = state;
+  if (state.tier !== 'pro' || typeof deviceToken !== 'string' || typeof licenseKey !== 'string' ||
+      !isUnexpired(state.expiresAt, options?.nowSec === undefined ? Date.now() : options.nowSec * 1000)) return false;
+  const code = deviceToken.startsWith('local.') ? DEMO_KEY : parseTicketPayload(deviceToken)?.code;
+  return code === licenseKey.trim().toUpperCase() && verifyLocalDeviceToken(deviceToken, options).valid;
+}
+
+export function verifyBootLicenseState(state: LicenseState, options?: VerifyDeviceTokenOptions): LicenseState {
+  if (state.tier !== 'pro' || isProStateStructurallyValid(state, options)) return state;
+  return { ...state, tier: 'community', deviceToken: undefined };
+}
+
 export async function verifyCurrentDeviceToken(
   deviceToken: string,
   fetchImpl: typeof fetch = fetch,
   nowSecOrOptions?: number | VerifyDeviceTokenOptions
-): Promise<{ valid: boolean; reason?: string; message?: string }> {
-  const opts: VerifyDeviceTokenOptions =
-    typeof nowSecOrOptions === 'number'
-      ? { nowSec: nowSecOrOptions }
-      : nowSecOrOptions || {};
+): Promise<DeviceVerification> {
+  const opts = typeof nowSecOrOptions === 'number' ? { nowSec: nowSecOrOptions } : nowSecOrOptions;
+  const local = verifyLocalDeviceToken(deviceToken, opts);
+  if (!local.valid || deviceToken.startsWith('local.')) return local;
 
-  // A local token only proves the public demo was unlocked on THIS browser in dev/test builds.
-  if (deviceToken.startsWith('local.')) {
-    const allowLocalDemo = import.meta.env.DEV || import.meta.env.MODE === 'test';
-    const [, code, boundDevice] = deviceToken.split('.');
-    const mine = getOrCreateDeviceId();
-    if (allowLocalDemo && code === 'RMP-PRO-2026-OPEN' && boundDevice === mine) {
-      return { valid: true };
-    }
-    return {
-      valid: false,
-      reason: 'LOCAL_TOKEN_REJECTED',
-      message: '本机演示凭证无效。正式卡密请联网后重新激活。',
-    };
-  }
-  if (!deviceToken) {
-    return { valid: false, reason: 'MISSING_TOKEN', message: '缺少设备凭证。' };
-  }
   try {
     const res = await fetchImpl('/api/license', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'verify', deviceToken }),
+      signal: AbortSignal.timeout(8_000),
     });
     const contentType = res.headers?.get?.('content-type') || '';
     const isJson = !contentType || contentType.includes('application/json');
-
-    // Explicit server rejections (400/401/403 or 200 JSON valid:false) must NEVER fall back to offline mode.
-    if (res.status === 400 || res.status === 401 || res.status === 403) {
-      let json: { reason?: string; message?: string } = {};
-      if (isJson && typeof res.json === 'function') {
-        try {
-          json = (await res.json()) as { reason?: string; message?: string };
-        } catch {
-          // ignore non-JSON body on explicit 4xx rejection
-        }
+    if ([400, 401, 403].includes(res.status)) {
+      let json: DeviceVerification | undefined;
+      if (isJson) {
+        try { json = await res.json() as DeviceVerification; } catch { /* This status is authoritative even without a body. */ }
       }
-      return {
-        valid: false,
-        reason: json.reason || `SERVER_REJECTED_${res.status}`,
-        message: json.message || '授权校验被服务端拒绝，请重新激活。',
-      };
+      return { valid: false, reason: json?.reason || `SERVER_REJECTED_${res.status}`, message: json?.message };
     }
-
     if (res.ok && isJson) {
-      const json = (await res.json()) as { valid?: boolean; reason?: string; message?: string };
-      return { valid: Boolean(json.valid), reason: json.reason, message: json.message };
+      const json = (await res.json()) as DeviceVerification;
+      return { valid: json.valid === true, reason: json.reason, message: json.message };
     }
   } catch {
-    // Network unreachable: fall through to strictly bounded offline ticket verification.
+    // Network failure cannot grant privileges that the local Ed25519 verification did not prove.
   }
+  return verifyLocalDeviceToken(deviceToken, opts);
+}
 
-  const payload = parseTicketPayload(deviceToken);
-  if (!payload) {
-    return {
-      valid: false,
-      reason: 'INVALID_OFFLINE_TICKET',
-      message: '离线授权凭证无效，请联网重新校验。',
-    };
-  }
-
-  const configuredPubKey = (
-    opts.ed25519PublicKeyPem ??
-    import.meta.env.VITE_LICENSE_ED25519_PUBLIC_KEY ??
-    ''
-  ).trim();
-  if (configuredPubKey) {
-    if (payload.alg !== 'Ed25519') {
-      return {
-        valid: false,
-        reason: 'INVALID_OFFLINE_SIGNATURE',
-        message: '离线授权票据签名算法不受信任，请联网重新校验。',
-      };
+// The SPA reads this key during its first render. Repair it before the UI mounts without changing the storage key.
+if (typeof window !== 'undefined') {
+  try {
+    const raw = localStorage.getItem(LICENSE_STATE_STORAGE_KEY);
+    if (raw) {
+      const state = JSON.parse(raw) as LicenseState;
+      if (state?.tier === 'pro') {
+        const verified = verifyBootLicenseState(state);
+        if (verified !== state) localStorage.setItem(LICENSE_STATE_STORAGE_KEY, JSON.stringify(verified));
+      }
     }
-    const sigOk = await verifyEd25519TicketWebCrypto(deviceToken, configuredPubKey);
-    if (!sigOk) {
-      return {
-        valid: false,
-        reason: 'INVALID_OFFLINE_SIGNATURE',
-        message: '离线授权票据数字签名校验失败，请联网重新激活。',
-      };
-    }
+  } catch {
+    // Storage may be unavailable; the edition gate still defaults to community.
   }
-
-  if (payload.deviceId !== getOrCreateDeviceId()) {
-    return {
-      valid: false,
-      reason: 'DEVICE_MISMATCH',
-      message: '离线授权凭证与当前设备指纹不匹配，禁止跨设备复制。',
-    };
-  }
-
-  if (
-    !Number.isFinite(payload.iat) ||
-    !Number.isFinite(payload.exp) ||
-    payload.exp <= payload.iat ||
-    payload.exp - payload.iat > OFFLINE_TICKET_MAX_TTL_SEC
-  ) {
-    return {
-      valid: false,
-      reason: 'INVALID_OFFLINE_TICKET',
-      message: '离线授权票据有效期范围异常，请联网重新校验。',
-    };
-  }
-
-  const currentSec =
-    typeof opts.nowSec === 'number' && Number.isFinite(opts.nowSec)
-      ? Math.floor(opts.nowSec)
-      : Math.floor(Date.now() / 1000);
-
-  if (currentSec >= payload.exp) {
-    return {
-      valid: false,
-      reason: 'TICKET_EXPIRED',
-      message: '离线授权票据已超过 7 天有效期，请联网续签以继续使用 Pro 功能。',
-    };
-  }
-
-  if (payload.exp - currentSec > OFFLINE_TICKET_MAX_TTL_SEC) {
-    return {
-      valid: false,
-      reason: 'INVALID_OFFLINE_TICKET',
-      message: '离线授权票据到期时间超出允许上限，请联网重新校验。',
-    };
-  }
-
-  if (payload.expiresAt) {
-    const licenseExpiryMs = new Date(payload.expiresAt).getTime();
-    if (!Number.isFinite(licenseExpiryMs) || licenseExpiryMs <= currentSec * 1000) {
-      return {
-        valid: false,
-        reason: 'EXPIRED',
-        message: '该授权已到期，请续费后重新激活。',
-      };
-    }
-  }
-
-  return { valid: true };
 }

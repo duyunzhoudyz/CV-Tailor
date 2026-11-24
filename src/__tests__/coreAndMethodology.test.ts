@@ -36,7 +36,7 @@ import {
   type LicenseRecord,
 } from '../../api/license';
 import { validateProxyTarget } from '../../api/byok-proxy';
-import { redeemSingleUseLicense, verifyCurrentDeviceToken } from '../core/licenseService';
+import { getOrCreateDeviceId, redeemSingleUseLicense, verifyCurrentDeviceToken } from '../core/licenseService';
 import { translateResumeToEnglishWithByok } from '../core/bilingualTranslator';
 import { PRO_PRICING_PLANS } from '../core/editionManager';
 import {
@@ -123,6 +123,7 @@ describe('resumemaker-pro Core Determinism, BYOK & Methodology Suite', () => {
     const proCaps = getEffectiveCapabilities({
       tier: 'pro',
       licenseKey: 'RMP-PRO-2026-OPEN',
+      deviceToken: `local.RMP-PRO-2026-OPEN.${getOrCreateDeviceId()}`,
       sandboxPreviewEnabled: false,
     });
     expect(proCaps.allowProTemplates).toBe(true);
@@ -154,11 +155,11 @@ describe('resumemaker-pro Core Determinism, BYOK & Methodology Suite', () => {
   });
 
   it('prioritizes domestic providers, uses DeepSeek V4.1 Flash, supports OpenAI-compatible & Ollama model fetching', async () => {
-    // Domestic providers come first; no official OpenAI/Anthropic/Gemini direct presets
+    // Keep domestic providers first; official presets cover all canonical protocols.
     expect(PROVIDER_PRESETS[0].id).toBe('deepseek');
     expect(DEFAULT_BYOK_CONFIG.model).toBe('deepseek-v4.1-flash');
-    expect(PROVIDER_PRESETS.every((p) => p.protocol === 'openai-compatible' || p.protocol === 'ollama')).toBe(true);
-    expect(PROVIDER_PRESETS.some((p) => p.id === 'openai' || p.id === 'anthropic' || p.id === 'gemini')).toBe(false);
+    expect(new Set(PROVIDER_PRESETS.map((p) => p.protocol)).size).toBe(5);
+    expect(PROVIDER_PRESETS.map((p) => p.id)).toEqual(expect.arrayContaining(['openai', 'anthropic', 'gemini']));
 
     // CORS failure on overseas gateway falls back cleanly to same-origin /api/byok-proxy
     const corsProxyMock = vi
@@ -174,7 +175,7 @@ describe('resumemaker-pro Core Determinism, BYOK & Methodology Suite', () => {
     const proxiedModels = await fetchAvailableByokModels(
       {
         protocol: 'openai-compatible',
-        baseUrl: 'https://api.1keyapi.com/v1',
+        baseUrl: 'https://gateway.example/v1',
         apiKey: 'sk-test-proxy',
       },
       corsProxyMock as unknown as typeof fetch
@@ -217,10 +218,9 @@ describe('resumemaker-pro Core Determinism, BYOK & Methodology Suite', () => {
     );
     expect(fetchedList).toEqual(['deepseek-flash', 'deepseek-v4-pro']);
 
-    // Fetch models from Ollama /api/tags fallback
+    // Fetch local models directly from Ollama /api/tags, with a legacy protocol/base URL.
     const ollamaFetchMock = vi
       .fn()
-      .mockResolvedValueOnce({ ok: false, status: 404, text: async () => '' })
       .mockResolvedValueOnce({
         ok: true,
         status: 200,
@@ -832,7 +832,7 @@ describe('resumemaker-pro Core Determinism, BYOK & Methodology Suite', () => {
     expect(validateProxyTarget('http://[::ffff:127.0.0.1]', '/models').ok).toBe(false);
     expect(validateProxyTarget('http://[fe80::1]', '/models').ok).toBe(false);
     expect(validateProxyTarget('https://attacker.com/any?x=', '/models').ok).toBe(false);
-    expect(validateProxyTarget('https://api.1keyapi.com/v1', '/models').ok).toBe(true);
+    expect(validateProxyTarget('https://gateway.example/v1', '/models').ok).toBe(true);
     expect(validateProxyTarget('https://api.featherless.ai/v1', '/models').ok).toBe(true);
     expect(validateProxyTarget('https://fcloud.example.com/v1', '/models').ok).toBe(true);
 
@@ -855,7 +855,7 @@ describe('resumemaker-pro Core Determinism, BYOK & Methodology Suite', () => {
     const opaqueModels = await fetchAvailableByokModels(
       {
         protocol: 'openai-compatible',
-        baseUrl: 'https://api.1keyapi.com/v1',
+        baseUrl: 'https://gateway.example/v1',
         apiKey: 'sk-opaque-test',
       },
       opaqueFallbackMock as unknown as typeof fetch
@@ -906,7 +906,7 @@ describe('resumemaker-pro Core Determinism, BYOK & Methodology Suite', () => {
       config: {
         presetId: 'openai-gateway',
         protocol: 'openai-compatible',
-        baseUrl: 'https://api.1keyapi.com/v1',
+        baseUrl: 'https://gateway.example/v1',
         apiKey: 'sk-test-tr',
         model: 'deepseek-v4.1-flash',
         persistenceMode: 'session-only',

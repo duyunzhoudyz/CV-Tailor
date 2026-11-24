@@ -365,6 +365,7 @@ describe('P1-B3a Post-LLM Risk Guard, Vision 3-Tier Probe, SSE Stream & Intervie
         }),
         mockRes,
         {
+          allowMissingOrigin: true,
           lookupImpl: async () => [{ address: '104.18.2.3', family: 4 }],
           fetchImpl: vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
             capturedAccept = String((init?.headers as Record<string, string>)?.Accept || '');
@@ -411,6 +412,7 @@ describe('P1-B3a Post-LLM Risk Guard, Vision 3-Tier Probe, SSE Stream & Intervie
         }),
         abortRes,
         {
+          allowMissingOrigin: true,
           lookupImpl: async () => [{ address: '104.18.2.3', family: 4 }],
           fetchImpl: vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
             const signal = init?.signal;

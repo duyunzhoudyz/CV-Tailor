@@ -9,12 +9,10 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: 'pages'
-  cancel-in-progress: true
+  group: ${{ github.ref == 'refs/heads/main' && 'pages-main' || format('ci-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   verify-and-build:
@@ -26,20 +24,26 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: .nvmrc
           cache: npm
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
       - name: Typecheck
         run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
 
       - name: Run unit & integration tests
         run: npm test
 
       - name: Build static web bundle
         run: npm run build
+
+      - name: Verify PDF.js assets
+        run: npm run check:pdf-assets
 
       - name: Upload Pages artifact
         if: github.ref == 'refs/heads/main'
@@ -51,6 +55,9 @@ jobs:
     if: github.ref == 'refs/heads/main'
     needs: verify-and-build
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

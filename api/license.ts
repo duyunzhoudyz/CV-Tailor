@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { clientIp, createRateLimiter, getUpstashConfig, readApiJson, sendJson, type ApiRequest } from './_http';
 
 /**
  * Vercel Serverless Function: /api/license
@@ -42,6 +43,8 @@ export interface LicenseActionOptions {
   ed25519PublicKey?: string;
   allowHs256?: boolean;
   nowSec?: number;
+  localDevelopment?: boolean;
+  requireEd25519?: boolean;
 }
 
 export interface DeviceTokenPayload {
@@ -79,7 +82,8 @@ export class LicenseStoreUnavailableError extends Error {
   }
 }
 
-const KEY_PATTERN = /^(?:JJ-PRO-[ML]-[A-Z0-9]{4}-[A-Z0-9]{4}|RMP-PRO-[A-Z0-9]{4}-[A-Z0-9]{4})$/i;
+const KEY_PATTERN = /^(?:JJ-PRO-[ML]-[A-Z0-9]{4}-(?:[A-Z0-9]{4}|[0-9A-F]{12})|RMP-PRO-[A-Z0-9]{4}-[A-Z0-9]{4})$/i;
+const checkLicenseRate = createRateLimiter('license', { maxRequests: 12, windowMs: 60_000 });
 
 export function getSigningSecret(override?: string): string {
   const secret = (override ?? process.env.LICENSE_SIGNING_SECRET ?? '').trim();
@@ -99,29 +103,41 @@ function resolveEd25519PrivateKey(override?: string): crypto.KeyObject | null {
   const pem = normalizePem(override ?? process.env.LICENSE_ED25519_PRIVATE_KEY);
   if (!pem) return null;
   try {
-    return crypto.createPrivateKey(pem);
-  } catch {
-    throw new LicenseConfigError('LICENSE_ED25519_PRIVATE_KEY 格式无效，无法加载私钥。');
-  }
+    const key = crypto.createPrivateKey(pem);
+    if (key.asymmetricKeyType === 'ed25519') return key;
+  } catch { /* Invalid PEM. */ }
+  throw new LicenseConfigError('LICENSE_ED25519_PRIVATE_KEY 格式无效，无法加载 Ed25519 私钥。');
 }
 
 function resolveEd25519PublicKey(options?: {
   ed25519PublicKey?: string;
   ed25519PrivateKey?: string;
 }): crypto.KeyObject | null {
-  const pubPem = normalizePem(options?.ed25519PublicKey ?? process.env.LICENSE_ED25519_PUBLIC_KEY);
+  const pubPem = normalizePem(options?.ed25519PublicKey ?? process.env.LICENSE_ED25519_PUBLIC_KEY ?? process.env.VITE_LICENSE_ED25519_PUBLIC_KEY);
   if (pubPem) {
     try {
-      return crypto.createPublicKey(pubPem);
-    } catch {
-      throw new LicenseConfigError('LICENSE_ED25519_PUBLIC_KEY 格式无效，无法加载公钥。');
-    }
+      const key = crypto.createPublicKey(pubPem);
+      if (key.asymmetricKeyType === 'ed25519') return key;
+    } catch { /* Invalid PEM. */ }
+    throw new LicenseConfigError('LICENSE_ED25519_PUBLIC_KEY 格式无效，无法加载 Ed25519 公钥。');
   }
   const privKey = resolveEd25519PrivateKey(options?.ed25519PrivateKey);
   if (privKey) {
     return crypto.createPublicKey(privKey);
   }
   return null;
+}
+
+function requireUsableSigningKey(options?: LicenseActionOptions): void {
+  if (!options?.requireEd25519) return;
+  const privateKey = resolveEd25519PrivateKey(options.ed25519PrivateKey);
+  const published = normalizePem(process.env.VITE_LICENSE_ED25519_PUBLIC_KEY ?? process.env.LICENSE_ED25519_PUBLIC_KEY);
+  const verifierKey = resolveEd25519PublicKey(options);
+  if (!privateKey || !published || !verifierKey ||
+      !crypto.createPublicKey(privateKey).equals(verifierKey) ||
+      !resolveEd25519PublicKey({ ed25519PublicKey: published })?.equals(verifierKey)) {
+    throw new LicenseConfigError('正式授权需要匹配的 Ed25519 签名密钥和公开验签密钥。');
+  }
 }
 
 export function generateEd25519KeyPairPem(): { privateKeyPem: string; publicKeyPem: string } {
@@ -161,31 +177,37 @@ export function generateSignedShopKey(
     .padEnd(4, 'A');
   const tag = crypto
     .createHmac('sha256', secret)
-    .update(`shop-key:${prefix}:${rawSeed}`)
+    .update(`shop-key-v2:${prefix}:${rawSeed}`)
     .digest('hex')
-    .slice(0, 4)
+    .slice(0, 12)
     .toUpperCase();
   return `${prefix}-${rawSeed}-${tag}`;
 }
 
-export function isDemoLicenseAllowed(): boolean {
+export function isLocalLicenseDevelopment(): boolean {
+  return process.env.NODE_ENV === 'development' && process.env.VERCEL !== '1' && process.env.CI !== 'true';
+}
+
+export function isDemoLicenseAllowed(localDevelopment = isLocalLicenseDevelopment()): boolean {
   if (process.env.ALLOW_DEMO_LICENSE === 'true') return true;
   if (process.env.ALLOW_DEMO_LICENSE === 'false') return false;
-  return !(process.env.VERCEL === '1' || process.env.NODE_ENV === 'production');
+  return localDevelopment && isLocalLicenseDevelopment();
 }
 
 export function isValidSignedShopKey(rawCode: string, secretOverride?: string): boolean {
   const secret = getSigningSecret(secretOverride);
   const code = rawCode.trim().toUpperCase();
   if (code === 'RMP-PRO-2026-OPEN') return isDemoLicenseAllowed();
-  const m = code.match(/^(JJ-PRO-[ML])-([A-Z0-9]{4})-([A-Z0-9]{4})$/);
+  const m = code.match(/^(JJ-PRO-[ML])-([A-Z0-9]{4})-([0-9A-F]{12}|[0-9A-F]{4})$/);
   if (!m) return false;
   const [, prefix, seed, sig] = m;
+  const legacy = sig.length === 4;
+  if (legacy && process.env.LICENSE_ALLOW_LEGACY_SHOP_KEYS !== 'true') return false;
   const expected = crypto
     .createHmac('sha256', secret)
-    .update(`shop-key:${prefix}:${seed}`)
+    .update(`${legacy ? 'shop-key' : 'shop-key-v2'}:${prefix}:${seed}`)
     .digest('hex')
-    .slice(0, 4)
+    .slice(0, sig.length)
     .toUpperCase();
   const sigBuf = Buffer.from(sig, 'utf8');
   const expectedBuf = Buffer.from(expected, 'utf8');
@@ -334,19 +356,17 @@ export function verifyDeviceTokenSignature(
   };
 }
 
-function getUpstashConfig(): { kvUrl: string; kvToken: string } {
-  const kvUrl = (process.env.UPSTASH_REDIS_REST_URL ?? '').trim().replace(/\/+$/, '');
-  const kvToken = (process.env.UPSTASH_REDIS_REST_TOKEN ?? '').trim();
-  if (!kvUrl || !kvToken) {
-    throw new LicenseStoreUnavailableError();
-  }
-  return { kvUrl, kvToken };
+function requireUpstashConfig(): { kvUrl: string; kvToken: string } {
+  const config = getUpstashConfig();
+  if (!config) throw new LicenseStoreUnavailableError();
+  return config;
 }
 
 async function readRecord(code: string): Promise<LicenseRecord | null> {
-  const { kvUrl, kvToken } = getUpstashConfig();
+  const { kvUrl, kvToken } = requireUpstashConfig();
   const res = await fetch(`${kvUrl}/get/jj_lic:${encodeURIComponent(code)}`, {
     headers: { Authorization: `Bearer ${kvToken}` },
+    redirect: 'error',
     signal: AbortSignal.timeout(10000),
   });
   if (!res.ok) {
@@ -359,7 +379,7 @@ async function readRecord(code: string): Promise<LicenseRecord | null> {
 }
 
 async function writeRecord(record: LicenseRecord): Promise<void> {
-  const { kvUrl, kvToken } = getUpstashConfig();
+  const { kvUrl, kvToken } = requireUpstashConfig();
   const res = await fetch(`${kvUrl}/set/jj_lic:${encodeURIComponent(record.code)}`, {
     method: 'POST',
     headers: {
@@ -367,6 +387,7 @@ async function writeRecord(record: LicenseRecord): Promise<void> {
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(record),
+    redirect: 'error',
     signal: AbortSignal.timeout(10000),
   });
   if (!res.ok) {
@@ -391,10 +412,19 @@ export async function processLicenseAction(
     const ownerAccount = String(body.ownerAccount || '').trim().toLowerCase();
     const recoveryCode = String(body.recoveryCode || '').trim().toUpperCase();
     const deviceToken = String(body.deviceToken || '').trim();
+    const demoAllowed = isDemoLicenseAllowed(options?.localDevelopment);
+
+    if (code === 'RMP-PRO-2026-OPEN' && !demoAllowed) {
+      return {
+        status: 403,
+        payload: { ok: false, code: 'UNISSUED_KEY', message: '此环境不允许使用演示码。' },
+      };
+    }
 
     if (action === 'redeem') {
       // Fail-closed config check before issuing or validating shop keys
       getSigningSecret(options?.secret);
+      requireUsableSigningKey(options);
 
       if (!isValidKeyFormat(code)) {
         return {
@@ -445,7 +475,7 @@ export async function processLicenseAction(
       }
 
       // One-time global redemption check (demo code only allowed when explicitly enabled or non-prod)
-      const demoBypass = code === 'RMP-PRO-2026-OPEN' && isDemoLicenseAllowed();
+      const demoBypass = code === 'RMP-PRO-2026-OPEN' && demoAllowed;
       if (demoBypass && existing && existing.status === 'REDEEMED') {
         const token = issueDeviceToken(
           code,
@@ -473,6 +503,9 @@ export async function processLicenseAction(
           existing.activeDeviceId === deviceId &&
           timingSafeEqualHex(existing.ownerHash, sha256(ownerAccount))
         ) {
+          if (existing.expiresAt && Date.parse(existing.expiresAt) <= nowMs) {
+            return { status: 403, payload: { ok: false, code: 'EXPIRED', message: '该授权已到期，请使用新卡密激活。' } };
+          }
           const token = issueDeviceToken(
             code,
             deviceId,
@@ -547,6 +580,7 @@ export async function processLicenseAction(
     }
 
     if (action === 'transfer') {
+      requireUsableSigningKey(options);
       // Require valid signing credentials before processing transfer
       if (!resolveEd25519PrivateKey(options?.ed25519PrivateKey)) {
         getSigningSecret(options?.secret);
@@ -636,14 +670,14 @@ export async function processLicenseAction(
       }
 
       const parsed = verifyDeviceTokenSignature(deviceToken, options);
-      if (!parsed) {
+      if (!parsed || (parsed.code === 'RMP-PRO-2026-OPEN' && !demoAllowed)) {
         return { status: 200, payload: { ok: false, valid: false, reason: 'INVALID_TOKEN' } };
       }
       if (parsed.expiresAt && new Date(parsed.expiresAt).getTime() < nowMs) {
         return { status: 200, payload: { ok: false, valid: false, reason: 'EXPIRED' } };
       }
       const existing = await getRec(parsed.code);
-      const demoBypass = parsed.code === 'RMP-PRO-2026-OPEN' && isDemoLicenseAllowed();
+      const demoBypass = parsed.code === 'RMP-PRO-2026-OPEN' && demoAllowed;
       if (demoBypass) {
         if (existing && existing.status === 'REVOKED') {
           return {
@@ -738,32 +772,52 @@ export async function processLicenseAction(
   }
 }
 
-export default async function handler(req: any, res: any) {
+export default async function handler(
+  req: ApiRequest,
+  res: any,
+  local?: { store?: LicenseStore; options: LicenseActionOptions }
+) {
   res.setHeader('Cache-Control', 'no-store');
   if (req.method === 'OPTIONS') {
-    res.status(204).end();
+    res.statusCode = 204;
+    res.end();
     return;
   }
   if (req.method !== 'POST') {
-    res.status(405).json({ ok: false, message: 'Method Not Allowed' });
+    sendJson(res, 405, { ok: false, message: 'Method Not Allowed' });
     return;
   }
   try {
-    const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body || {};
-    const result = await processLicenseAction(body);
-    res.status(result.status).json(result.payload);
+    const retryAfter = await checkLicenseRate(clientIp(req), !local?.store);
+    if (retryAfter === null) {
+      if (!getUpstashConfig()) getSigningSecret();
+      throw new LicenseStoreUnavailableError('授权存储或限流服务不可用，请稍后重试。');
+    }
+    if (retryAfter) {
+      res.setHeader('Retry-After', String(retryAfter));
+      sendJson(res, 429, { ok: false, code: 'RATE_LIMITED', message: '授权操作过于频繁，请稍后重试。' });
+      return;
+    }
+    const body = await readApiJson(req, 12 * 1024);
+    if (!body) {
+      sendJson(res, 400, { ok: false, message: '授权请求必须是有效的 JSON 对象。' });
+      return;
+    }
+    const localDemo = Boolean(local?.store) && String(body.licenseKey ?? '').trim().toUpperCase() === 'RMP-PRO-2026-OPEN';
+    const result = await processLicenseAction(body, local?.store, { ...local?.options, requireEd25519: !localDemo });
+    sendJson(res, result.status, result.payload);
   } catch (err) {
     if (err instanceof LicenseConfigError) {
-      res.status(err.status).json({ ok: false, code: err.code, message: err.message });
+      sendJson(res, err.status, { ok: false, code: err.code, message: err.message });
       return;
     }
     if (err instanceof LicenseStoreUnavailableError) {
-      res.status(err.status).json({ ok: false, code: err.code, message: err.message });
+      sendJson(res, err.status, { ok: false, code: err.code, message: err.message });
       return;
     }
-    res.status(500).json({
+    sendJson(res, 500, {
       ok: false,
-      message: err instanceof Error ? err.message : '授权服务处理异常',
+      message: '授权服务处理异常',
     });
   }
 }
