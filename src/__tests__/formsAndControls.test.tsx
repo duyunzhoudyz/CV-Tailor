@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { act, render, screen } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { DEFAULT_RESUME_DOCUMENT, SAMPLE_PRESETS } from '../core/sampleResumes';
@@ -10,8 +10,14 @@ import { BasicsSection } from '../components/editor/BasicsSection';
 import { SkillsEducationSection } from '../components/editor/SkillsEducationSection';
 import { CascaderField } from '../components/form/CascaderField';
 import { RegionCascaderField } from '../components/form/RegionCascaderField';
-import { ROLE_CASCADER_TREE } from '../methodology/careerProfiles';
-import { ResumeSheetRenderer } from '../templates/ResumeSheetRenderer';
+import { TreeSelectField } from '../components/form/TreeSelectField';
+import { TemplateGalleryPanel } from '../components/TemplateGalleryPanel';
+import { ROLE_CASCADER_TREE, SKILL_CATEGORY_TREE } from '../methodology/careerProfiles';
+import { EDITION_CATALOG } from '../core/editionManager';
+import {
+  ResumeSheetRenderer,
+  resetR2FontRuntime,
+} from '../templates/ResumeSheetRenderer';
 
 function BasicsHarness({ initial }: { initial: ResumeDocument }) {
   const [doc, setDoc] = useState(initial);
@@ -208,5 +214,129 @@ describe('Complex Form Controls & Synchronization Regression Suite', () => {
     );
     expect(dupKeyErrors).toHaveLength(0);
     errSpy.mockRestore();
+  });
+
+  it('opens TreeSelectField skill tree popover without Checkbox slot crash and toggles leaf selection', async () => {
+    const user = userEvent.setup();
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    function TreeHarness() {
+      const [vals, setVals] = useState<string[]>(['TypeScript']);
+      return (
+        <TreeSelectField
+          label="技能词清单"
+          treeOptions={SKILL_CATEGORY_TREE}
+          values={vals}
+          onChange={setVals}
+        />
+      );
+    }
+
+    render(<TreeHarness />);
+    const treeBtn = screen.getByRole('button', { name: '打开技能树选择器' });
+    await user.click(treeBtn);
+
+    expect(await screen.findByText('按领域分类勾选标准 ATS 技能')).toBeInTheDocument();
+    expect(screen.getByText('已选 1 项')).toBeInTheDocument();
+
+    const firstLeaf = SKILL_CATEGORY_TREE[0].children?.[0];
+    expect(firstLeaf).toBeDefined();
+    const treeGrid = screen.getByRole('treegrid', { name: '技能树' });
+    await user.click(within(treeGrid).getByRole('row', { name: new RegExp(firstLeaf!.label) }));
+    const expectedCount = firstLeaf!.label.toLowerCase() === 'typescript' ? '已选 0 项' : '已选 2 项';
+    await waitFor(() => {
+      expect(screen.getByText(expectedCount)).toBeInTheDocument();
+    });
+
+    const slotErrors = errSpy.mock.calls.filter((args) =>
+      String(args[0] || '').includes('slot prop')
+    );
+    expect(slotErrors).toHaveLength(0);
+    const pressableWarns = warnSpy.mock.calls.filter((args) =>
+      String(args[0] || '').includes('Pressable')
+    );
+    expect(pressableWarns).toHaveLength(0);
+    errSpy.mockRestore();
+    warnSpy.mockRestore();
+  });
+
+  it('wires optional R2 sliced font panel in TemplateGalleryPanel to ResumeSheetRenderer with zero default requests and clean unload fallback', async () => {
+    const user = userEvent.setup();
+    localStorage.clear();
+    resetR2FontRuntime();
+
+    const fontsDescriptor = Object.getOwnPropertyDescriptor(document, 'fonts');
+    const loadMock = vi.fn().mockResolvedValue([{} as FontFace]);
+    Object.defineProperty(document, 'fonts', {
+      configurable: true,
+      value: { load: loadMock },
+    });
+
+    try {
+      const capabilities = EDITION_CATALOG.community;
+      render(
+        <div>
+          <TemplateGalleryPanel
+            document={DEFAULT_RESUME_DOCUMENT}
+            capabilities={capabilities}
+            onSelectTemplate={() => {}}
+            onChangeLayout={() => {}}
+            onChangeLocale={() => {}}
+            onOpenUpgradeModal={() => {}}
+          />
+          <ResumeSheetRenderer document={DEFAULT_RESUME_DOCUMENT} />
+        </div>
+      );
+
+      // Default OFF: zero remote <link> stylesheets injected
+      expect(document.querySelectorAll('link[data-r2-font-pack]')).toHaveLength(0);
+      const sheet = document.getElementById('resume-a4-sheet') as HTMLElement;
+      expect(sheet.style.getPropertyValue('--rs-font-body')).not.toContain('"Noto Serif SC"');
+
+      // Expand R2 font panel, configure custom HTTPS R2 domain, enable switch, and choose Noto Serif SC
+      await user.click(screen.getByRole('button', { name: /出版级 R2 切片字体包/ }));
+      const urlInput = screen.getByLabelText('自有 Cloudflare R2 域名（可选）');
+      await user.type(urlInput, 'https://fonts.tailorcv.example');
+      await user.click(screen.getByRole('button', { name: '保存域名' }));
+      await user.click(screen.getByRole('switch', { name: '启用 R2 切片字体包' }));
+
+      // Trigger load on injected default pack link first, then switch to 思源宋体
+      const firstLink = document.querySelector<HTMLLinkElement>('link[data-r2-font-pack]');
+      expect(firstLink).not.toBeNull();
+      await act(async () => {
+        firstLink!.dispatchEvent(new Event('load'));
+        await Promise.resolve();
+      });
+
+      await user.click(screen.getByRole('button', { name: '思源宋体' }));
+      const serifLink = document.querySelector<HTMLLinkElement>(
+        'link[data-r2-font-pack="noto-serif-sc"]'
+      );
+      expect(serifLink).not.toBeNull();
+      await act(async () => {
+        serifLink!.dispatchEvent(new Event('load'));
+        await Promise.resolve();
+      });
+
+      await waitFor(() => {
+        expect(sheet.style.getPropertyValue('--rs-font-body')).toContain('"Noto Serif SC"');
+        expect(sheet.style.getPropertyValue('--rs-font-heading')).toContain('"Noto Serif SC"');
+      });
+
+      // Turning OFF cleanly unloads links and restores pure offline system stack
+      await user.click(screen.getByRole('switch', { name: '启用 R2 切片字体包' }));
+      await waitFor(() => {
+        expect(document.querySelectorAll('link[data-r2-font-pack]')).toHaveLength(0);
+        expect(sheet.style.getPropertyValue('--rs-font-body')).not.toContain('"Noto Serif SC"');
+      });
+    } finally {
+      act(() => {
+        resetR2FontRuntime();
+      });
+      localStorage.clear();
+      if (fontsDescriptor) Object.defineProperty(document, 'fonts', fontsDescriptor);
+      else Reflect.deleteProperty(document, 'fonts');
+    }
   });
 });

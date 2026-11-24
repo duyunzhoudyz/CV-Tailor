@@ -30,7 +30,7 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     const clinicTab = screen.getByRole('radio', { name: /方法论体检/ });
     await user.click(clinicTab);
     expect(await screen.findByText(/简历体检/)).toBeInTheDocument();
-    expect(screen.getByText(/方法论造句工坊/)).toBeInTheDocument();
+    expect(screen.getByText(/造句工坊/)).toBeInTheDocument();
 
     // Click "定位修复" on weak verbs issue and verify navigation back to editor
     const locateButtons = screen.getAllByRole('button', { name: /定位修复/ });

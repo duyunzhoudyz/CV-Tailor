@@ -10,7 +10,7 @@ import {
   RiFileList3Line,
   RiGitBranchLine,
   RiLockLine,
-  RiSparklingLine,
+  RiSparkling2Line,
   RiStarFill,
   RiStarLine,
   RiVipCrownLine,
@@ -496,7 +496,7 @@ export const DocumentHubDrawer: React.FC<DocumentHubDrawerProps> = ({
           <div className="shrink-0 px-4">
             <TabList aria-label="文档库与版本对比">
               <Tab id="hub" icon={RiFileList3Line} count={capacityLabel}>
-                一母多投文档库
+                文档列表
               </Tab>
               <Tab
                 id="diff"
@@ -523,7 +523,7 @@ export const DocumentHubDrawer: React.FC<DocumentHubDrawerProps> = ({
                   className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md text-start outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
                 >
                   <div className="flex min-w-0 items-center gap-2">
-                    <RiSparklingLine className="size-4 shrink-0 text-accent-600" />
+                    <RiSparkling2Line className="size-4 shrink-0 text-accent-600" />
                     <span className="truncate text-body-medium text-text-primary">
                       从当前母版按 JD 一键派生岗位定制版
                     </span>
@@ -699,7 +699,7 @@ export const DocumentHubDrawer: React.FC<DocumentHubDrawerProps> = ({
                 <div className="space-y-2.5 rounded-2xl border border-separator-border bg-background-secondary-default p-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5">
-                      <RiSparklingLine className="size-4 shrink-0 text-accent-600" />
+                      <RiSparkling2Line className="size-4 shrink-0 text-accent-600" />
                       <span className="text-body-medium text-text-primary">
                         母版已有但当前版漏掉的关键词
                       </span>

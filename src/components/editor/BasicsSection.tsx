@@ -118,7 +118,7 @@ export const BasicsSection: React.FC<BasicsSectionProps> = ({
         onAvatarShapeChange={(shape: AvatarShape) => patchLayout({ avatarShape: shape })}
       />
 
-      <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Input
           label="姓名"
           size="small"
@@ -162,13 +162,14 @@ export const BasicsSection: React.FC<BasicsSectionProps> = ({
 
         <RegionCascaderField
           label="所在地区"
+          labelClassName="flex min-h-7 items-center"
           value={doc.basics.location}
           onChange={(loc) => patchBasics({ location: loc })}
         />
 
         {/* Social years NumberField vs Campus graduation year Select */}
-        <div className="space-y-1">
-          <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-col gap-1">
+          <div className="flex min-h-7 items-center justify-between gap-2">
             <Label>年限 / 届别</Label>
             <SegmentedControl
               aria-label="切换社招年限或校招届别"
@@ -214,6 +215,7 @@ export const BasicsSection: React.FC<BasicsSectionProps> = ({
             <Select
               aria-label="校招届别"
               size="sm"
+              triggerClassName="h-8"
               selectedKey={
                 campusYearOptions.includes(doc.basics.yearsOfExperience || '')
                   ? doc.basics.yearsOfExperience

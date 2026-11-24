@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  RiBriefcaseLine,
+  RiBriefcase4Line,
   RiCheckLine,
   RiClipboardLine,
   RiFileCopy2Line,
-  RiFolderLine,
+  RiFolder3Line,
   RiGraduationCapLine,
   RiUser3Line,
 } from '@remixicon/react';
@@ -683,10 +683,10 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
             <Tab id="basics" icon={RiUser3Line}>
               基本信息
             </Tab>
-            <Tab id="experience" icon={RiBriefcaseLine} count={resolved.experience.length}>
+            <Tab id="experience" icon={RiBriefcase4Line} count={resolved.experience.length}>
               工作经历
             </Tab>
-            <Tab id="projects" icon={RiFolderLine} count={resolved.projects.length}>
+            <Tab id="projects" icon={RiFolder3Line} count={resolved.projects.length}>
               项目经历
             </Tab>
             <Tab

@@ -1,7 +1,7 @@
 "use client";
 
 import { Children, cloneElement, createContext, isValidElement, useContext, useRef, useState } from "react";
-import type { ReactElement, ReactNode, RefObject } from "react";
+import type { MouseEvent, ReactElement, ReactNode, Ref, RefObject } from "react";
 import {
   Button as AriaButton,
   Dialog as AriaDialog,
@@ -9,7 +9,6 @@ import {
   Heading as AriaHeading,
   OverlayArrow as AriaOverlayArrow,
   Popover as AriaPopover,
-  Pressable,
 } from "react-aria-components";
 import type { DialogRenderProps, PopoverProps as AriaPopoverProps } from "react-aria-components";
 import { TOOLTIP_CARETS } from "@/components/base/tooltip/tooltip";
@@ -45,6 +44,9 @@ import { useDismissOnOutsidePress, useTriggerToggle } from "@/utils/use-dismiss-
 
 interface PopoverContextValue {
   popoverRef: RefObject<HTMLElement | null>;
+  triggerRef?: RefObject<HTMLElement | null>;
+  isOpen?: boolean;
+  onOpenChange?: (isOpen: boolean) => void;
 }
 
 const PopoverContext = createContext<PopoverContextValue | null>(null);
@@ -78,19 +80,56 @@ export function PopoverTrigger({ isOpen: controlledOpen, defaultOpen = false, on
   const isNativeAriaTrigger =
     isValidElement(trigger) && trigger.type === AriaButton;
 
+  if (isValidElement(trigger) && !isNativeAriaTrigger) {
+    const triggerProps = trigger.props as {
+      onClick?: (event: MouseEvent<HTMLElement>) => void;
+      ref?: Ref<HTMLElement>;
+    };
+    const existingOnClick = triggerProps.onClick;
+    const existingRef = triggerProps.ref;
+    const handleOpenChange = (next: boolean) => {
+      if (allowOpenChange(next)) setOpen(next);
+    };
+
+    return (
+      <PopoverContext.Provider
+        value={{
+          popoverRef,
+          triggerRef,
+          isOpen,
+          onOpenChange: handleOpenChange,
+        }}
+      >
+        {cloneElement(trigger as ReactElement<Record<string, unknown>>, {
+          ref: (node: HTMLElement | null) => {
+            triggerRef.current = node;
+            if (typeof existingRef === "function") {
+              existingRef(node);
+            } else if (existingRef && typeof existingRef === "object") {
+              (existingRef as { current: HTMLElement | null }).current = node;
+            }
+          },
+          "aria-expanded": isOpen,
+          "aria-haspopup": "dialog",
+          onClick: (event: MouseEvent<HTMLElement>) => {
+            existingOnClick?.(event);
+            if (!event.defaultPrevented) {
+              handleOpenChange(!isOpen);
+            }
+          },
+        })}
+        {rest}
+      </PopoverContext.Provider>
+    );
+  }
+
   return (
     <PopoverContext.Provider value={{ popoverRef }}>
       <AriaDialogTrigger isOpen={isOpen} onOpenChange={(next) => allowOpenChange(next) && setOpen(next)}>
         {isValidElement(trigger) ? (
-          isNativeAriaTrigger ? (
-            cloneElement(trigger as ReactElement<Record<string, unknown>>, {
-              ref: triggerRef,
-            })
-          ) : (
-            <Pressable ref={triggerRef}>
-              {trigger as ReactElement<Record<string, unknown>, string>}
-            </Pressable>
-          )
+          cloneElement(trigger as ReactElement<Record<string, unknown>>, {
+            ref: triggerRef,
+          })
         ) : (
           trigger
         )}
@@ -130,6 +169,9 @@ export function Popover({
     <AriaPopover
       {...props}
       ref={context?.popoverRef}
+      triggerRef={props.triggerRef ?? context?.triggerRef}
+      isOpen={props.isOpen ?? context?.isOpen}
+      onOpenChange={props.onOpenChange ?? context?.onOpenChange}
       dir={direction}
       // Standalone (triggerRef + isOpen) popovers keep React Aria's own
       // dismissal; inside PopoverTrigger the trigger restores it.

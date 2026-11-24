@@ -4,9 +4,9 @@ import {
   RiBriefcase4Line,
   RiCheckboxCircleLine,
   RiFileTextLine,
-  RiFileUploadLine,
   RiFocus3Line,
   RiSparkling2Line,
+  RiUploadCloud2Line,
 } from '@remixicon/react';
 import { Modal, ModalBody, ModalFooter, ModalHeader } from '@/components/base/modal/modal';
 import { Tabs, Tab, TabList, TabPanel } from '@/components/base/tabs/tabs';
@@ -167,7 +167,7 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
       size="xl"
     >
       <ModalHeader
-        icon={RiFileUploadLine}
+        icon={RiUploadCloud2Line}
         title="导入老简历并初诊"
         description="支持 PDF / Word (.docx) / JSON / 文本，解析后自动锁定原始基线"
         closeLabel="关闭导入弹窗"
@@ -201,7 +201,7 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
           <div className="space-y-4">
             <Tabs defaultSelectedKey="upload">
               <TabList aria-label="导入方式">
-                <Tab id="upload" icon={RiFileUploadLine}>
+                <Tab id="upload" icon={RiUploadCloud2Line}>
                   上传文件（PDF / Word / JSON）
                 </Tab>
                 <Tab id="paste" icon={RiFileTextLine}>
@@ -387,7 +387,7 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
                         key={issue.id}
                         className="rounded-xl border border-separator-border p-2.5 text-caption-1-regular"
                       >
-                        <div className="flex items-center gap-1.5 text-caption-1-semibold text-text-primary">
+                        <div className="flex items-start gap-1.5 text-caption-1-semibold text-text-primary">
                           <Chip
                             color={
                               issue.severity === 'high'
@@ -397,10 +397,13 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
                                   : 'neutral'
                             }
                             variant="caption"
+                            className="shrink-0"
                           >
                             {issue.module}
                           </Chip>
-                          <span className="truncate">{issue.message}</span>
+                          <span className="min-w-0 flex-1 line-clamp-2" title={issue.message}>
+                            {issue.message}
+                          </span>
                         </div>
                         <p className="mt-1 text-text-secondary">{issue.fixHint}</p>
                       </div>

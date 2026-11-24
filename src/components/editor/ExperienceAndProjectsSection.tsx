@@ -212,89 +212,89 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                   isDragOver && 'ring-2 ring-accent-500/40'
                 )}
               >
-                <Button
-                  iconOnly
-                  variant="ghost"
-                  size="xs"
-                  leadingIcon={RiDraggable}
-                  draggable={dragProps.draggable}
-                  aria-label={`拖动排序经历 ${exp.company || '未命名公司'}（支持 Alt+上下键）`}
-                  title="拖动调整顺序（聚焦后支持 Alt+↑/↓ 键盘排序）"
-                  onDragStart={dragProps.onDragStart}
-                  onDragEnd={dragProps.onDragEnd}
-                  onKeyDown={dragProps.onKeyDown}
-                  onClick={(e) => e.stopPropagation()}
-                  onPointerDown={(e) => e.stopPropagation()}
-                  className="absolute start-2.5 top-3.5 z-10 size-7 cursor-grab rounded-lg bg-transparent text-foreground-icon-tertiary hover:bg-background-secondary-hover hover:text-foreground-icon-primary active:cursor-grabbing"
-                />
                 <AccordionItem
                   id={exp.id}
-                  className="[&_h3>button]:ps-10"
+                  leadingControl={
+                    <Button
+                      iconOnly
+                      variant="ghost"
+                      size="xs"
+                      leadingIcon={RiDraggable}
+                      draggable={dragProps.draggable}
+                      aria-label={`拖动排序经历 ${exp.company || '未命名公司'}（支持 Alt+上下键）`}
+                      title="拖动调整顺序（聚焦后支持 Alt+↑/↓ 键盘排序）"
+                      onDragStart={dragProps.onDragStart}
+                      onDragEnd={dragProps.onDragEnd}
+                      onKeyDown={dragProps.onKeyDown}
+                      onClick={(e) => e.stopPropagation()}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      className="size-7 cursor-grab rounded-lg bg-transparent text-foreground-icon-tertiary hover:bg-background-secondary-hover hover:text-foreground-icon-primary active:cursor-grabbing"
+                    />
+                  }
                   title={`${exp.company || '未命名公司'} · ${exp.role || '职位待填'}`}
                   description={`${exp.startDate || '?'} – ${exp.endDate || '?'} · ${exp.bullets.length} 条要点${exp.employmentType === 'internship' ? ' · 实习' : ''}`}
                 >
                   <div id={`item-card-${exp.id}`} className="space-y-3 pt-1">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="space-y-1">
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
                         <Label>雇佣性质</Label>
-                        <RadioGroup
-                          aria-label="雇佣性质"
-                          orientation="horizontal"
-                          value={exp.employmentType || 'full-time'}
-                          onChange={(val) =>
-                            patchExperience(expIdx, {
-                              employmentType: val as ExperienceItem['employmentType'],
-                            })
-                          }
-                          className="flex-row flex-wrap gap-3"
-                        >
-                          <Radio value="full-time" size="sm">
-                            全职
-                          </Radio>
-                          <Radio value="internship" size="sm">
-                            实习
-                          </Radio>
-                          <Radio value="part-time" size="sm">
-                            兼职
-                          </Radio>
-                          <Radio value="freelance" size="sm">
-                            自由职业
-                          </Radio>
-                        </RadioGroup>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <IconButton
+                            size="small"
+                            icon={RiArrowUpLine}
+                            disabled={expIdx === 0}
+                            aria-label={`上移经历 ${exp.company}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              moveExperience(expIdx, -1);
+                            }}
+                          />
+                          <IconButton
+                            size="small"
+                            icon={RiArrowDownLine}
+                            disabled={expIdx === doc.experience.length - 1}
+                            aria-label={`下移经历 ${exp.company}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              moveExperience(expIdx, 1);
+                            }}
+                          />
+                          <IconButton
+                            size="small"
+                            icon={RiDeleteBinLine}
+                            aria-label={`删除经历 ${exp.company}`}
+                            className="text-text-error-primary"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConfirmDelete({ id: exp.id, title: `${exp.company} · ${exp.role}` });
+                            }}
+                          />
+                        </div>
                       </div>
-
-                      <div className="flex items-center gap-1">
-                        <IconButton
-                          size="small"
-                          icon={RiArrowUpLine}
-                          disabled={expIdx === 0}
-                          aria-label={`上移经历 ${exp.company}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            moveExperience(expIdx, -1);
-                          }}
-                        />
-                        <IconButton
-                          size="small"
-                          icon={RiArrowDownLine}
-                          disabled={expIdx === doc.experience.length - 1}
-                          aria-label={`下移经历 ${exp.company}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            moveExperience(expIdx, 1);
-                          }}
-                        />
-                        <IconButton
-                          size="small"
-                          icon={RiDeleteBinLine}
-                          aria-label={`删除经历 ${exp.company}`}
-                          className="text-text-error-primary"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setConfirmDelete({ id: exp.id, title: `${exp.company} · ${exp.role}` });
-                          }}
-                        />
-                      </div>
+                      <RadioGroup
+                        aria-label="雇佣性质"
+                        orientation="horizontal"
+                        value={exp.employmentType || 'full-time'}
+                        onChange={(val) =>
+                          patchExperience(expIdx, {
+                            employmentType: val as ExperienceItem['employmentType'],
+                          })
+                        }
+                        className="flex-row flex-wrap gap-3"
+                      >
+                        <Radio value="full-time" size="sm">
+                          全职
+                        </Radio>
+                        <Radio value="internship" size="sm">
+                          实习
+                        </Radio>
+                        <Radio value="part-time" size="sm">
+                          兼职
+                        </Radio>
+                        <Radio value="freelance" size="sm">
+                          自由职业
+                        </Radio>
+                      </RadioGroup>
                     </div>
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -525,89 +525,89 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                 isDragOver && 'ring-2 ring-accent-500/40'
               )}
             >
-              <Button
-                iconOnly
-                variant="ghost"
-                size="xs"
-                leadingIcon={RiDraggable}
-                draggable={dragProps.draggable}
-                aria-label={`拖动排序项目 ${proj.name || '未命名项目'}（支持 Alt+上下键）`}
-                title="拖动调整顺序（聚焦后支持 Alt+↑/↓ 键盘排序）"
-                onDragStart={dragProps.onDragStart}
-                onDragEnd={dragProps.onDragEnd}
-                onKeyDown={dragProps.onKeyDown}
-                onClick={(e) => e.stopPropagation()}
-                onPointerDown={(e) => e.stopPropagation()}
-                className="absolute start-2.5 top-3.5 z-10 size-7 cursor-grab rounded-lg bg-transparent text-foreground-icon-tertiary hover:bg-background-secondary-hover hover:text-foreground-icon-primary active:cursor-grabbing"
-              />
               <AccordionItem
                 id={proj.id}
-                className="[&_h3>button]:ps-10"
+                leadingControl={
+                  <Button
+                    iconOnly
+                    variant="ghost"
+                    size="xs"
+                    leadingIcon={RiDraggable}
+                    draggable={dragProps.draggable}
+                    aria-label={`拖动排序项目 ${proj.name || '未命名项目'}（支持 Alt+上下键）`}
+                    title="拖动调整顺序（聚焦后支持 Alt+↑/↓ 键盘排序）"
+                    onDragStart={dragProps.onDragStart}
+                    onDragEnd={dragProps.onDragEnd}
+                    onKeyDown={dragProps.onKeyDown}
+                    onClick={(e) => e.stopPropagation()}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className="size-7 cursor-grab rounded-lg bg-transparent text-foreground-icon-tertiary hover:bg-background-secondary-hover hover:text-foreground-icon-primary active:cursor-grabbing"
+                  />
+                }
                 title={`${proj.name || '未命名项目'} · ${proj.role || '角色待填'}`}
                 description={`${proj.startDate || '?'} – ${proj.endDate || '?'} · ${proj.bullets.length} 条要点`}
               >
                 <div id={`item-card-${proj.id}`} className="space-y-3 pt-1">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="space-y-1">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
                       <Label>项目性质</Label>
-                      <RadioGroup
-                        aria-label="项目性质"
-                        orientation="horizontal"
-                        value={proj.projectType || 'work'}
-                        onChange={(val) =>
-                          patchProject(projIdx, {
-                            projectType: val as ProjectItem['projectType'],
-                          })
-                        }
-                        className="flex-row flex-wrap gap-3"
-                      >
-                        <Radio value="work" size="sm">
-                          企业核心项目
-                        </Radio>
-                        <Radio value="open-source" size="sm">
-                          开源项目
-                        </Radio>
-                        <Radio value="academic" size="sm">
-                          科研 / 课程
-                        </Radio>
-                        <Radio value="personal" size="sm">
-                          独立作品
-                        </Radio>
-                      </RadioGroup>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <IconButton
+                          size="small"
+                          icon={RiArrowUpLine}
+                          disabled={projIdx === 0}
+                          aria-label={`上移项目 ${proj.name}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            moveProject(projIdx, -1);
+                          }}
+                        />
+                        <IconButton
+                          size="small"
+                          icon={RiArrowDownLine}
+                          disabled={projIdx === doc.projects.length - 1}
+                          aria-label={`下移项目 ${proj.name}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            moveProject(projIdx, 1);
+                          }}
+                        />
+                        <IconButton
+                          size="small"
+                          icon={RiDeleteBinLine}
+                          aria-label={`删除项目 ${proj.name}`}
+                          className="text-text-error-primary"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setConfirmDelete({ id: proj.id, title: proj.name });
+                          }}
+                        />
+                      </div>
                     </div>
-
-                    <div className="flex items-center gap-1">
-                      <IconButton
-                        size="small"
-                        icon={RiArrowUpLine}
-                        disabled={projIdx === 0}
-                        aria-label={`上移项目 ${proj.name}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          moveProject(projIdx, -1);
-                        }}
-                      />
-                      <IconButton
-                        size="small"
-                        icon={RiArrowDownLine}
-                        disabled={projIdx === doc.projects.length - 1}
-                        aria-label={`下移项目 ${proj.name}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          moveProject(projIdx, 1);
-                        }}
-                      />
-                      <IconButton
-                        size="small"
-                        icon={RiDeleteBinLine}
-                        aria-label={`删除项目 ${proj.name}`}
-                        className="text-text-error-primary"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setConfirmDelete({ id: proj.id, title: proj.name });
-                        }}
-                      />
-                    </div>
+                    <RadioGroup
+                      aria-label="项目性质"
+                      orientation="horizontal"
+                      value={proj.projectType || 'work'}
+                      onChange={(val) =>
+                        patchProject(projIdx, {
+                          projectType: val as ProjectItem['projectType'],
+                        })
+                      }
+                      className="flex-row flex-wrap gap-3"
+                    >
+                      <Radio value="work" size="sm">
+                        企业核心项目
+                      </Radio>
+                      <Radio value="open-source" size="sm">
+                        开源项目
+                      </Radio>
+                      <Radio value="academic" size="sm">
+                        科研 / 课程
+                      </Radio>
+                      <Radio value="personal" size="sm">
+                        独立作品
+                      </Radio>
+                    </RadioGroup>
                   </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

@@ -29,6 +29,8 @@ import {
   RiAddLine,
   RiAlertLine,
   RiArrowDownSLine,
+  RiArrowRightLine,
+  RiArrowRightSLine,
   RiArrowRightUpLine,
   RiArrowUpSLine,
   RiBookOpenLine,
@@ -39,11 +41,13 @@ import {
   RiLockLine,
   RiMagicLine,
   RiMessage3Line,
+  RiPulseLine,
   RiQuestionAnswerLine,
   RiShieldCheckLine,
   RiSparkling2Line,
   RiStopCircleLine,
   RiUserVoiceLine,
+  RiVipCrownLine,
 } from '@remixicon/react';
 import { Button } from '@/components/base/buttons/button';
 import { Chip } from '@/components/base/badges/chip';
@@ -51,6 +55,7 @@ import { Meter } from '@/components/base/meter/meter';
 import { Tabs, Tab, TabList, TabPanel } from '@/components/base/tabs/tabs';
 import { Textarea } from '@/components/base/textarea/textarea';
 import { Select, SelectItem } from '@/components/base/select/select';
+import { ScrollFade, useScrollFade } from '@/components/foundations/scroll-fade/scroll-fade';
 import { cx } from '@/utils/cx';
 
 interface MethodologyClinicPanelProps {
@@ -79,6 +84,13 @@ interface MethodologyClinicPanelProps {
 }
 
 type ClinicTabKey = 'audit' | 'coach' | 'advisory' | 'interview';
+
+const COACH_TAB_LABELS: Record<MethodologyFramework, string> = {
+  XYZ: 'XYZ 量化',
+  STAR: 'STAR 行为',
+  CAR: 'CAR 排障',
+  ATS: 'ATS 匹配',
+};
 
 const INTERVIEW_CATEGORY_LABELS: Record<string, { label: string; color: 'blue' | 'orange' | 'rose' | 'purple' | 'cyan' }> = {
   'resume-change': { label: '履历改动深挖', color: 'blue' },
@@ -227,6 +239,8 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
   const [localVerifiedFacts, setLocalVerifiedFacts] = useState<VerifiedFact[]>(
     () => doc.verifiedFacts || []
   );
+  const jdHighlightFade = useScrollFade();
+  const evidencePreviewFade = useScrollFade();
 
   // Tab 3: Read-only advisory consult state
   const [advisoryQuestion, setAdvisoryQuestion] = useState('');
@@ -266,7 +280,9 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
     setAdvisoryError(null);
     setInterviewError(null);
     setInterviewSourceTag(null);
-  }, [doc.id]);
+    jdHighlightFade.reset();
+    evidencePreviewFade.reset();
+  }, [doc.id, jdHighlightFade.reset, evidencePreviewFade.reset]);
 
   const verifiedFacts = onUpdateVerifiedFacts ? doc.verifiedFacts || [] : localVerifiedFacts;
   const activeInterviewPack = onUpdateInterviewPrep
@@ -539,10 +555,11 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
           variant="ghost"
           size="xs"
           aria-pressed={clinicView === 'audit'}
+          leadingIcon={RiPulseLine}
           onClick={() => setClinicView('audit')}
           className={tabButtonClass(clinicView === 'audit')}
         >
-          6维体检 ({audit.overallScore})
+          6 维体检（{audit.overallScore}）
         </Button>
         <Button
           variant="ghost"
@@ -552,7 +569,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
           onClick={() => setClinicView('coach')}
           className={tabButtonClass(clinicView === 'coach')}
         >
-          方法论造句工坊
+          造句工坊
         </Button>
         <Button
           variant="ghost"
@@ -649,6 +666,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                     <Button
                       variant="secondary"
                       size="xs"
+                      leadingIcon={RiVipCrownLine}
                       onClick={onOpenUpgradeModal}
                     >
                       升级 Pro
@@ -723,7 +741,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                         </Chip>
                         <span>{item.message}</span>
                       </div>
-                      <p className="ps-5 text-caption-1-regular text-text-secondary">
+                      <p className="ps-6 text-caption-1-regular text-text-secondary">
                         {item.fixHint}
                       </p>
                     </div>
@@ -869,48 +887,66 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
 
                   {/* Side-by-side Highlighted JD & Resume Evidence */}
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    <div className="space-y-1 rounded-xl border border-separator-border bg-background-secondary-default/50 p-3">
-                      <div className="text-caption-1-semibold text-text-secondary">
+                    <div className="flex flex-col gap-1 rounded-xl border border-separator-border bg-background-secondary-default/50 p-3">
+                      <div className="shrink-0 text-caption-1-semibold text-text-secondary">
                         目标 JD 关键词高亮
                       </div>
-                      <p className="max-h-36 overflow-y-auto whitespace-pre-wrap text-caption-1-regular leading-relaxed text-text-secondary">
-                        {jdHighlightSegments.map((seg, idx) => (
-                          <span
-                            key={idx}
-                            className={cx(
-                              seg.kind === 'matched' &&
-                                'rounded-sm bg-status-lime-background px-0.5 text-status-lime-text',
-                              seg.kind === 'forced' &&
-                                'rounded-sm bg-status-blue-background px-0.5 text-status-blue-text'
-                            )}
-                          >
-                            {seg.text}
-                          </span>
-                        ))}
-                      </p>
-                    </div>
-
-                    <div className="space-y-1 rounded-xl border border-separator-border bg-background-secondary-default/50 p-3">
-                      <div className="text-caption-1-semibold text-text-secondary">
-                        当前简历实证双向呼应
-                      </div>
-                      <p className="max-h-36 overflow-y-auto whitespace-pre-wrap text-caption-1-regular leading-relaxed text-text-secondary">
-                        {resumeEvidencePreviewSegments.length > 0 ? (
-                          resumeEvidencePreviewSegments.map((seg, idx) => (
+                      <div className="relative">
+                        <p
+                          onScroll={jdHighlightFade.onScroll}
+                          className="max-h-36 overflow-y-auto overscroll-contain whitespace-pre-wrap text-caption-1-regular leading-relaxed text-text-secondary"
+                        >
+                          {jdHighlightSegments.map((seg, idx) => (
                             <span
                               key={idx}
                               className={cx(
                                 seg.kind === 'matched' &&
-                                  'rounded-sm bg-status-lime-background px-0.5 text-status-lime-text'
+                                  'rounded-sm bg-status-lime-background px-0.5 text-status-lime-text',
+                                seg.kind === 'forced' &&
+                                  'rounded-sm bg-status-blue-background px-0.5 text-status-blue-text'
                               )}
                             >
                               {seg.text}
                             </span>
-                          ))
-                        ) : (
-                          <span className="text-text-tertiary">暂无经历正文可供对照。</span>
-                        )}
-                      </p>
+                          ))}
+                        </p>
+                        <ScrollFade
+                          progress={jdHighlightFade.progress}
+                          surfaceClassName="from-background-secondary-default"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col gap-1 rounded-xl border border-separator-border bg-background-secondary-default/50 p-3">
+                      <div className="shrink-0 text-caption-1-semibold text-text-secondary">
+                        当前简历实证双向呼应
+                      </div>
+                      <div className="relative">
+                        <p
+                          onScroll={evidencePreviewFade.onScroll}
+                          className="max-h-36 overflow-y-auto overscroll-contain whitespace-pre-wrap text-caption-1-regular leading-relaxed text-text-secondary"
+                        >
+                          {resumeEvidencePreviewSegments.length > 0 ? (
+                            resumeEvidencePreviewSegments.map((seg, idx) => (
+                              <span
+                                key={idx}
+                                className={cx(
+                                  seg.kind === 'matched' &&
+                                    'rounded-sm bg-status-lime-background px-0.5 text-status-lime-text'
+                                )}
+                              >
+                                {seg.text}
+                              </span>
+                            ))
+                          ) : (
+                            <span className="text-text-tertiary">暂无经历正文可供对照。</span>
+                          )}
+                        </p>
+                        <ScrollFade
+                          progress={evidencePreviewFade.progress}
+                          surfaceClassName="from-background-secondary-default"
+                        />
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -949,12 +985,13 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                       className="space-y-2 rounded-2xl border border-separator-border bg-background-secondary-default/70 p-3"
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <p className="text-body-2-medium text-text-primary">
+                        <p className="min-w-0 flex-1 text-body-2-medium text-text-primary">
                           Q{index + 1}. {q.question}
                         </p>
                         <Button
                           variant="ghost"
                           size="xs"
+                          className="shrink-0 whitespace-nowrap"
                           onClick={() =>
                             setSkippedQuestionIds((prev) =>
                               prev.includes(q.id) ? prev : [...prev, q.id]
@@ -1015,6 +1052,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                       size="xs"
                       aria-label="删除已核实事实"
                       leadingIcon={RiDeleteBinLine}
+                      className="shrink-0 whitespace-nowrap"
                       onClick={() => handleDeleteVerifiedFact(fact.id)}
                     >
                       删除
@@ -1049,10 +1087,14 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
             }}
             className="mt-3"
           >
-            <TabList aria-label="简历方法论选择" className="overflow-x-auto">
+            <TabList aria-label="简历方法论选择" className="grid grid-cols-4 gap-0">
               {(Object.keys(METHODOLOGY_SPECS) as MethodologyFramework[]).map((key) => (
-                <Tab key={key} id={key}>
-                  {METHODOLOGY_SPECS[key].name}
+                <Tab
+                  key={key}
+                  id={key}
+                  className="justify-center px-1.5"
+                >
+                  {COACH_TAB_LABELS[key]}
                 </Tab>
               ))}
             </TabList>
@@ -1106,6 +1148,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                           <Select
                             label="写入位置"
                             size="sm"
+                            triggerClassName="h-8"
                             placeholder={
                               targetChoices.length > 0 ? '选择经历或项目' : '请先新增经历'
                             }
@@ -1275,7 +1318,13 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                 <h4 className="text-caption-1-semibold text-text-tertiary">职级升维策略</h4>
                 <ul className="space-y-1 text-body-2-regular text-text-primary">
                   {advisoryResult.roleLevelUpgradeStrategy.map((tip, idx) => (
-                    <li key={idx}>• {tip}</li>
+                    <li key={idx} className="flex items-start gap-1.5">
+                      <RiArrowRightSLine
+                        className="mt-0.5 size-3.5 shrink-0 text-foreground-icon-tertiary"
+                        aria-hidden
+                      />
+                      <span className="min-w-0 flex-1">{tip}</span>
+                    </li>
                   ))}
                 </ul>
               </div>
@@ -1351,7 +1400,12 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <Button variant="primary" size="xs" onClick={onOpenUpgradeModal}>
+                <Button
+                  variant="primary"
+                  size="xs"
+                  leadingIcon={RiVipCrownLine}
+                  onClick={onOpenUpgradeModal}
+                >
                   升级 Pro 解锁
                 </Button>
                 <Button
@@ -1456,7 +1510,13 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                   </div>
                   <ul className="space-y-1 text-caption-1-regular text-text-primary">
                     {activeInterviewPack.forcedKeywordNotes.map((note, idx) => (
-                      <li key={idx}>• {note}</li>
+                      <li key={idx} className="flex items-start gap-1.5">
+                        <RiArrowRightSLine
+                          className="mt-0.5 size-3.5 shrink-0 text-status-orange-text"
+                          aria-hidden
+                        />
+                        <span className="min-w-0 flex-1">{note}</span>
+                      </li>
                     ))}
                   </ul>
                 </div>
@@ -1510,7 +1570,13 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                           </div>
                           <ul className="space-y-0.5 text-caption-1-regular text-text-secondary">
                             {q.followUps.map((f, fIdx) => (
-                              <li key={fIdx}>→ {f}</li>
+                              <li key={fIdx} className="flex items-start gap-1.5">
+                                <RiArrowRightLine
+                                  className="mt-0.5 size-3.5 shrink-0 text-foreground-icon-tertiary"
+                                  aria-hidden
+                                />
+                                <span className="min-w-0 flex-1">{f}</span>
+                              </li>
                             ))}
                           </ul>
                         </div>
