@@ -1,0 +1,47 @@
+name: "Feature Request / 功能建议"
+description: "Propose a template, role dictionary, or enhancement / 提议新模板、行业词库或能力改进"
+title: "[Feat]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交功能建议前，请先确认该需求符合 [ROADMAP.md](../../blob/main/docs/ROADMAP.md) 中的五条产品边界（Local-First、无重后端账号库、不做职位爬虫/自动海投、纯粹 BYOK、无水印矢量基础导出）。
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: "Proposal Type / 提案类别"
+      options:
+        - "A4 Resume Template / 新简历模板"
+        - "Role Dictionary & ATS Rules / 行业词库与体检规则"
+        - "BYOK Protocol or Provider / 模型协议与预设"
+        - "Export & Print (PDF / DOCX / JSON) / 导出与打印"
+        - "UX / Accessibility / i18n / 交互与双语"
+        - "Other / 其他"
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: "Problem & Use Case / 使用场景与痛点"
+      description: "What real job-search or engineering workflow problem does this solve? / 这项改进解决什么真实问题？"
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: "Proposed Solution / 建议方案"
+      description: "Describe the ideal UX, schema impact, or trade-offs. / 请描述预期交互、字段影响或权衡。"
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: guardrails
+    attributes:
+      label: "Boundary Check / 边界确认"
+      options:
+        - label: "I have checked that this fits TailorCV's Local-First & BYOK boundaries. / 已确认符合 Local-First 与 BYOK 边界。"
+          required: true

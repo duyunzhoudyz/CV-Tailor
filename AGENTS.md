@@ -8,11 +8,11 @@ alwaysApply: true
 
 # BoardUI design rules
 
-This project uses BoardUI (React + Tailwind CSS v4, source-owned components under `components/`). These rules always apply when writing UI code. MCP tools are on demand; these rules are not optional context.
+This project uses BoardUI (React + Tailwind CSS v4, source-owned components under `src/components/`). These rules always apply when writing UI code. MCP tools are on demand; these rules are not optional context.
 
 ## Components first
 
-- Before hand-building any UI element, check for an installed BoardUI component under `components/base/` and `components/application/`, and prefer it.
+- Before hand-building any UI element, check for an installed BoardUI component under `src/components/base/` and `src/components/application/`, and prefer it.
 - Missing a component? Install it (BoardUI MCP `install_components`, or `npx -y @collectui/bdui add <name>`) instead of writing a lookalike.
 - Import through the `@/` alias, e.g. `import { Button } from "@/components/base/buttons/button"`.
 
@@ -29,7 +29,7 @@ This project uses BoardUI (React + Tailwind CSS v4, source-owned components unde
 ## Typography: composite utilities only
 
 - Use BoardUI's composite type utilities: `text-title-1-medium`, `text-title-2-medium`, `text-title-3-semibold`, `text-headline-medium`, `text-body-medium`, `text-body-regular`, `text-body-2-*`, `text-caption-1-semibold`, and friends. Each sets size, weight, line-height, and letter-spacing together.
-- Never rebuild type by stacking `text-sm font-medium leading-5`; if a style seems missing, look in `styles/typography.css` before inventing one.
+- Never rebuild type by stacking `text-sm font-medium leading-5`; if a style seems missing, look in `src/styles/typography.css` before inventing one.
 
 ## Spacing and shape
 

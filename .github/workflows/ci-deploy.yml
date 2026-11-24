@@ -36,6 +36,9 @@ jobs:
       - name: Lint
         run: npm run lint
 
+      - name: Docs consistency check
+        run: npm run docs:check
+
       - name: Run unit & integration tests
         run: npm test
 

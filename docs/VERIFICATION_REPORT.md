@@ -1,59 +1,65 @@
-# 项目验收与全链路验证报告（Verification Report）
+[← 返回首页](../README.md) · [English](../README.en.md) · [贡献指南](../CONTRIBUTING.md) · [架构决策](./ARCHITECTURE_AND_DECISIONS.md) · [部署指南](./DEPLOYMENT.md)
 
-本文档记录 **简匠（JianJiang / resumemaker-pro）** 从 **P0 → P1-A → P1-B → P2** 四轮里程碑的全量验收轨迹、自动化门禁实测数据、独立严审放行记录与真实浏览器实机视觉验收结果。
+# 质量门禁与自动化测试矩阵手册（Quality Gates & Testing Guide）
 
----
-
-## 一、验证环境与工具链基线
-
-- **操作系统**：Windows (PowerShell 5.x)
-- **前端栈**：React `19.1` + TypeScript `5.8.3` + Vite `6.3.5` + Tailwind CSS `v4.1.7` + `react-aria-components` + `motion` + `zod`
-- **测试框架**：Vitest `3.1.4` + React Testing Library `16.3` + `jsdom`
-- **静态部署双目标**：Vercel（含 `api/byok-proxy.ts`、`api/license.ts`）与 GitHub Pages（纯静态相对路径打包）
+本文档面向开源贡献者与自托管运维人员，系统说明 **TailorCV（简匠）** 的 6 项 CI 自动化门禁、全部 Vitest 测试套件覆盖范围，以及 UI / A4 打印回归自检清单。实时构建与测试状态以仓库顶部的 [CI & Pages](https://github.com/duyunzhoudyz/tailorcv/actions/workflows/ci-deploy.yml) 流水线为准。
 
 ---
 
-## 二、四轮里程碑全量验收轨迹总览（P0 → P2）
+## 一、CI 全量质量门禁（6 道必过检查）
 
-| 里程碑 | 阶段主题与核心交付 | 自动化门禁与产物校验 | 独立严审放行记录 | 最终状态 |
-| --- | --- | --- | --- | --- |
-| **P0** | 安全红线（fail-closed 授权 + Ed25519 + SSRF 代理 + Prompt Nonce 围栏）、双槽防丢存储、A4 物理标尺防断页与隔离打印 | `npm run typecheck` 0 Error；`npm test` **6 套件 / 55 用例全过**；`npm run build` 通过；`dist/pdfjs` `169 + 16` 完整 | 首轮严审 68 分拦截（2 P0 + 4 P1）→ 全量修补 → **二次严审 98 / 100 放行**（0 P0 / 0 P1） | **已放行** |
-| **P1-A** | 视觉审美跃迁：21 套模板（含 5 套旗舰惊艳系列）、24 套出版色板、8 套离线字体 + 5 套大师配对、证件照裁剪 / 拖拽重排 / 画布双向联动 | `npm run typecheck`、`npm test`、`npm run build` 全量通过；`dist/pdfjs` `169 + 16` 完整 | 首轮拦截修补后 → **二次严审 97.5 / 100 放行**（0 P0 / 0 P1） | **已放行** |
-| **P1-B** | 一母多投核心工作流：老简历×JD 联合初诊、多文档库（免费 2 份 / Pro 无限）与跨版本 Diff、整份一键英译 + Block 级增量手修与独立英文版派生、3 问情景深挖 + Post-LLM Risk Guard + SSE 流式 + Pro 面试弹药库 | `npm run typecheck`、`npm test`、`npm run build` 全量通过；`dist/pdfjs` `169 + 16` 完整 | 首轮拦截修补后 → **二次严审 98.0 / 100 放行**（0 P0 / 0 P1） | **已放行** |
-| **P2** | 深度文档导出、解析加固与质量护城河：原生 OOXML 三骨架 DOCX 导出（含隐私脱敏隔离与头像等比嵌入）、PDF CJK 清洗与乱码 CMap 自动熔断、ATS 机器视角结构自检台、网申字段一键复制与终版文档同步 | `npm run typecheck`、`npm run build` 通过；`npm test` 全量 **14 套件 / 149 用例全部通过**；`dist/pdfjs` `cmaps=169` / `standard_fonts=16` 完整无缺失 | 首轮拦截修补后 → **二次严审 98 / 100 放行**（0 P0 / 0 P1）+ `ego-browser` 实机视觉巡检通过 | **已放行** |
+[`.github/workflows/ci-deploy.yml`](../.github/workflows/ci-deploy.yml) 与发版流水线 [`.github/workflows/release.yml`](../.github/workflows/release.yml) 强制串行执行以下 6 项命令，本地提交 PR 前应完整跑通：
 
----
-
-## 三、P2 终版全量验收门禁明细（2026-11-24）
-
-| 验收门禁项 | 标准执行命令 / 检查路径 | 实测结果 | 备注 / 实测数值 |
-| --- | --- | --- | --- |
-| **TypeScript 严格类型检查** | `npm run typecheck` | **通过** | `0 Error` |
-| **Vitest 全量自动化测试** | `npm test` | **通过** | **14 套件 / 149 条用例全部通过**（覆盖 P0 安全/存储/分页打印、P1-A 21 模板/24 色板/双字体/交互、P1-B 联合初诊/多文档 Diff/英译/3 问追问/Risk Guard/SSE/面试弹药库、P2 原生 OOXML 三骨架 DOCX/PDF CMap 熔断/独立 ATS 体检台/网申字段复制与 UI 集成） |
-| **生产静态构建** | `npm run build` | **通过** | `tsc -b && vite build` 零错误 |
-| **pdf.js 静态资源完整性** | 检查 `dist/pdfjs/cmaps` 与 `dist/pdfjs/standard_fonts` | **通过** | 实测 `cmaps=169`、`standard_fonts=16`，完整无缺失 |
-| **P2 独立终审门禁** | 独立复审打分（≥ 95 分且 0 P0 / 0 P1） | **放行（98 / 100）** | 首轮 74 分拦截 2 P0 + 4 P1（脱敏 Word 隔离、OOXML XSD 顺序、双栏跨页、PDF 清洗边界、网申复制双语）→ 全量修补 → 二次严审 **98 / 100（0 P0 / 0 P1）** 放行 |
-| **真实浏览器实机验收** | `npm run preview` (`http://localhost:4173/`) + `ego-browser` 实机巡检与截图核查 | **通过** | 核验工作台主视图、24 套出版色板 + 双字体/5 套大师配对、5 套旗舰模板（「编辑部典藏」实测试穿 + `297mm` 实测分页虚线 + 「一键压至一页」）、ATS 结构解析自检台与网申复制入口全部渲染正常；`externalFontRequests = []`（零外网 Google Fonts） |
-| **终版文档同步核对** | `README.md`、`docs/TEMPLATES_AND_METHODOLOGY.md`、`docs/ROADMAP.md`、`docs/VERIFICATION_REPORT.md` | **已完成核对** | 与 `templateCatalog.ts`（21 模板）、`designTokens.ts`（24 色板 / 8 字体 / 5 配对）、`editionManager.ts`（免费/Pro 权益矩阵）100% 对齐 |
+| 门禁步骤 | 执行命令 | 校验范围与阻断目标 |
+| --- | --- | --- |
+| **1. 严格类型检查** | `npm run typecheck` | 运行 `tsc --noEmit`，覆盖 `src/`、`api/` 与 `vite.config.ts`，要求 0 Error |
+| **2. 静态规范检查** | `npm run lint` | 运行 `scripts/lint-check.mjs`：校验 BoardUI 语义色预算（防止新增裸色阶）、阻断真实 API Key/密钥泄露、阻断违规第三方中转与 `console.log`/`debugger` 调试残留 |
+| **3. 文档防漂移检查** | `npm run docs:check` | 运行 `scripts/docs-check.mjs`：校验 `templateCatalog.ts` 与 `docs/TEMPLATES_AND_METHODOLOGY.md` 模板 ID 集合完全一致、5 协议与 12 预设全覆盖 `docs/BYOK_PROVIDERS.md`、代码消费的全部环境变量全覆盖 `.env.example`、必需治理文档齐全且无断链 |
+| **4. 自动化单测与集成测试** | `npm test` | 运行 `vitest run`（`jsdom` + Testing Library），覆盖全部 16 个测试文件 |
+| **5. 生产静态构建** | `npm run build` | 运行 `tsc -b && vite build`，校验路由代码分割、`pdfjs-dist` 资产拷贝与产物构建零错误 |
+| **6. PDF.js 资产完整性** | `npm run check:pdf-assets` | 运行 `scripts/lint-check.mjs --pdf-assets`，核验 `dist/pdfjs/cmaps`（`>= 160` 个 `.bcmap`）与 `dist/pdfjs/standard_fonts`（`>= 14` 个字体文件）完整就绪，防止中文 CID PDF 导入乱码 |
 
 ---
 
-## 四、P0 专项底座验证明细（归档）
+## 二、Vitest 自动化测试矩阵（共 16 个测试套件）
 
-本节保留 P0 底座改造的模块级验收映射，作为安全与防丢红线的基线档案：
+全部测试文件位于 `src/__tests__/`（公共初始化位于 `src/__tests__/setup.ts`），开发调试可使用 `npm run test:watch`：
 
-| P0 子模块 | 涉及核心实现文件 | 对应自动化测试套件 | 验证目标 | 状态 |
-| --- | --- | --- | --- | --- |
-| **P0-1 授权安全、SSRF 代理与 Prompt 隔离** | `api/license.ts`、`api/byok-proxy.ts`、`src/core/licenseService.ts`、`src/core/editionManager.ts`、`src/byok/promptSecurity.ts` | `src/__tests__/p0Security.test.ts` | 无硬编码密钥 fail-closed `500`；缺 Upstash Redis fail-closed `503`；Ed25519 / HS256 7 天离线票据签发与过期拦截（含 WebCrypto 验签与生产禁沙盒）；DNS 解析后 IP 校验 + IPv4/IPv6/SIIT/NAT64/6to4/3xx/4MB 上限 SSRF 拦截；随机 Nonce 围栏与空白闭合防注入 | **已通过（15/15）** |
-| **P0-2 双槽防丢持久化与多文档底座** | `src/core/storageRepository.ts`、`src/components/ErrorBoundary.tsx`、`src/App.tsx` | `src/__tests__/p0StorageRepository.test.ts` | `StorageEnvelope` 校验和验证、旧版纯 JSON 自动升级、损坏原始文本冷备（上限 3 份）与 `last_good` 自动回滚、StrictMode 幂等恢复、`QuotaExceededError` 循环淘汰重试、多文档 `master/tailored` 同步、崩溃重置防死循环 | **已通过（11/11）** |
-| **P0-3 A4 物理标尺、防断页与隔离打印** | `src/templates/renderer/A4PageCanvas.tsx`、`paginationEngine.ts`、`printChannel.ts`、`templateManifest.ts`、`src/index.css`、`index.html` | `src/__tests__/p0RendererAndPagination.test.ts` | 零 Google Fonts 系统稳态栈、单趟 O(N) 幂等防断页偏移算法（含 `swiss-grid` 整行与 `keepWithNext`/`allowSplit`）、隐患空白字符清洗、隐藏 `<iframe>` 保序样式表与 `<link>` 就绪打印、双栏跨页背景贯通 | **已通过（9/9）** |
-| **核心引擎、表单控件与工作台回归** | `src/methodology/*`、`src/core/*`、`src/components/*` | `coreAndMethodology.test.ts`、`formsAndControls.test.tsx`、`workspaceUi.test.tsx` | 六维确定性体检、BYOK 8 预设与统一 `openai-compatible`/`ollama` 协议、模板权限矩阵、`privacyMask`/`highlightMetrics` 开关、StrictMode 损坏恢复横幅与无障碍回归 | **已通过（20/20）** |
+| 领域分类 | 测试套件文件 | 核心覆盖内容 |
+| --- | --- | --- |
+| **安全红线与授权** | `src/__tests__/p0Security.test.ts` | `/api/license` Fail-Closed `500`/`503`、v2 48-bit HMAC 卡密防伪与历史卡密关闭、Ed25519 7 天票据同步验签与防篡改、Redis/本地限流；`/api/byok-proxy` DNS 固定 SSRF 拦截（IPv4/IPv6/非标准进制/SIIT/NAT64/6to4/3xx/4MB 上限/Origin 白名单）；`promptSecurity.ts` 隐形字符清洗与 Nonce 围栏 |
+| **5 协议 BYOK 引擎** | `src/__tests__/byokProtocols.test.ts` | OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Ollama Native (`/api/chat`) 与 Gemini Native 请求构造、流式 SSE/NDJSON 解析、推理模型参数豁免、旧协议别名迁移与视觉能力三级探测 |
+| **防丢存储底座** | `src/__tests__/p0StorageRepository.test.ts` | `StorageEnvelope` 校验和、旧版纯 JSON 升级、损坏原文冷备（最多 3 份）与 `last_good` 自动回滚、`QuotaExceededError` 自动淘汰重试、StrictMode 幂等恢复、多文档索引同步 |
+| **A4 分页与隔离打印** | `src/__tests__/p0RendererAndPagination.test.ts` | 单趟 O(N) 防断页推挤算法（`keepWithNext` / `allowSplit` / 瑞士网格整行）、隐患空白字符清洗、隐藏 `<iframe>` 样式表保序注入与侧栏跨页背景贯通 |
+| **核心体检与方法论** | `src/__tests__/coreAndMethodology.test.ts` | 6 维确定性评分可复现性、8 类求职阶段动态权重、8 大职类词库/同义词命中、BYOK 预设与权限边界 |
+| **视觉系统与 21 模板** | `src/__tests__/p1aVisualAndTemplates.test.ts` | 21 套模板与 Manifest 1:1 映射、24 套色板与自定义 Hex 推导、双字体回退栈与 4 段 `compactLevel` 可读底线压缩 |
+| **画布与表单交互** | `src/__tests__/p1aInteractions.test.tsx` | 拖拽与键盘无障碍重排、画布点击双向定位、证件照状态与排版切换联动 |
+| **联合初诊与一母多投** | `src/__tests__/p1bJdAndMaster.test.ts` | 老简历 × JD 联合初诊、「母版已有可补回 vs 真实缺口」分级、跨版本字段/词级 Diff 与单项回合并 |
+| **双语英译与 Block 手修** | `src/__tests__/p1bBilingualBlocks.test.ts` | 整份英译、单 Block 增量重译/手修保护已确认段落、独立英文版文档派生 |
+| **风控护栏与面试弹药** | `src/__tests__/p1bAiGuardAndInterview.test.ts` | 3 问情景深挖、Post-LLM Risk Guard 数值/实体溯源预警、SSE 流式中止、Pro 面试弹药库生成 |
+| **原生 OOXML `.docx`** | `src/__tests__/p2DocxExport.test.ts` | 三骨架 WordprocessingML 生成、OOXML 元素顺序合规、隐私脱敏隔离、等比头像嵌入与 ZIP 校验 |
+| **文档解析与 CMap 熔断** | `src/__tests__/p2ParserHardening.test.ts` | PDF CJK 文本清洗、缺失 CMap / PUA 乱码自动熔断、DOCX 与 JSON Resume v1 双向无损互转 |
+| **独立 ATS 与黄金样本** | `src/__tests__/p2AtsAndGoldenSamples.test.ts` | ATS 结构可读性检查、4 套内置场景示例与黄金简历样本回归稳定性 |
+| **P3 引擎全链路** | `src/__tests__/p3Engines.test.ts` | `batchJdQueue.ts` 批量分隔解析/可中止分析/匹配排序/定向版构建、`r2FontLoader.ts` 协议校验/2500ms 超时与离线回退、`appRouter.ts` 双兼容路由、`i18n.tsx` 中英双语完整性 |
+| **组件与工作台 UI 集成** | `src/__tests__/formsAndControls.test.tsx`<br/>`src/__tests__/workspaceUi.test.tsx` | BoardUI 基础表单控件、21 模板渲染、脱敏/高亮开关、损坏恢复横幅与端到端工作台交互回归 |
+
+> **关于外部模型调用测试边界**：仓库严格遵守 BYOK 安全红线，不包含任何真实计费 API Key。自动化测试使用可复现 Mock 覆盖 5 大协议报文、代理回退、SSE/NDJSON 分帧与错误映射；线上真实推理调用由用户填入自有 Key 后触发。
 
 ---
 
-## 五、历史基线验证档案（P0 改造前初版，仅供参考）
+## 三、手动视觉、A4 打印与路由验收清单
 
-> 注：以下为初版（8 套模板、旧 BYOK 协议栈时期）的历史验收快照，不代表当前 P2 终版验证统计。
+涉及页面交互、模板布局或打印样式的改动，建议在本地运行 `npm run build && npm run preview` 后逐项核查：
 
-- 初版完成过 `npm run typecheck`、`npm test`（当时为 2 Suites / 7 Tests）与 `npm run build`，并通过 `ego-browser` 在 `1520×980` 桌面视口、`390×844` 窄屏视口及 `@media print` 模式下验证了 `#resume-a4-sheet` `794px × 1123px`（`210mm × 297mm` @ 96DPI）、时间轴右对齐零偏差与打印态隐藏工作台壳层。
-- 在真实第三方计费 API 调用边界上，本项目坚持纯粹 **BYOK** 与密钥安全红线，仓库内绝不预置付费大模型私钥，自动化测试通过 Mock 校验协议报文、代理回退与错误状态码映射，线上真实调用由用户填入个人 API Key 后验证。
+1. **三入口路由与语言切换**：
+   - 分别访问 `#/`（官网）、`#/studio`（工作台）、`#/ats`（独立 ATS 体检页），验证浅色/深色模式与中英文切换无文字截断或溢出；
+2. **A4 物理尺寸与分页精度**：
+   - 检查 `#resume-a4-sheet` 宽度为 `210mm`（96DPI 下约 `794px`），分页虚线与真实页高（`297mm` ≈ `1123px`）吻合；
+   - 切换单栏、顶栏、双栏（如 `sidebar-ink-pro`、`deedy-modern-pro`、`editorial-monograph-pro`）模板并调整「一键压至一页」，确认无孤悬章节标题与条目腰斩；
+3. **默认零外网字体请求**：
+   - 在浏览器 DevTools `Network` 面板确认未配置 R2 基址时，零外部 `fonts.googleapis.com` / `fonts.gstatic.com` 请求；
+4. **`@media print` 矢量输出检查**：
+   - 触发打印并选择「另存为 PDF」（A4 / 边距无 / 勾选背景图形 / 取消页眉页脚），验证输出 PDF 文字可选中复制、无水印、双栏侧栏背景跨页连贯；
+5. **批量 JD 队列与 CMap 熔断验证**：
+   - 在批量 JD 队列粘贴 3 份由 `---` 分隔的 JD，验证进度更新、随时中止与一键派生定向版；
+   - 在 `#/ats` 上传样本或粘贴简历后点击「一键导入工作台」，确认完整落盘并跳转 `#/studio`。

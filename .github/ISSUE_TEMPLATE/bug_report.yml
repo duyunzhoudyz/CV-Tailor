@@ -1,0 +1,70 @@
+name: "Bug Report / 缺陷反馈"
+description: "Report a reproducible bug in TailorCV (简匠) / 反馈可复现的功能、排版或解析问题"
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请先查阅 [FAQ](../../blob/main/docs/FAQ.md) 与 [BYOK 接入指南](../../blob/main/docs/BYOK_PROVIDERS.md)。
+        如涉及安全漏洞（SSRF、XSS、密钥泄露、授权绕过等），请勿公开发布 Issue，请走 [Security Policy](../../blob/main/SECURITY.md) 私密通道。
+
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: "Deployment Environment / 运行环境"
+      options:
+        - "Vercel (Full / 完整版)"
+        - "GitHub Pages (Static / 纯静态镜像)"
+        - "Local dev (`npm run dev`)"
+        - "Self-hosted / 其他自托管"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: route
+    attributes:
+      label: "Page / 模块入口"
+      options:
+        - "Studio Workbench (`#/studio`)"
+        - "Standalone ATS Check (`#/ats`)"
+        - "Landing Page (`#/`)"
+        - "BYOK / AI Rewrite & Proxy (`/api/byok-proxy`)"
+        - "PDF / DOCX / JSON Import or Export"
+        - "License & Edition (`/api/license`)"
+        - "Other / 其他"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: "What happened? / 问题描述"
+      description: "Describe expected vs actual behavior clearly. / 请简述预期行为与实际结果。"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: "Steps to Reproduce / 复现步骤"
+      placeholder: |
+        1. Open `#/studio` and switch to template `...`
+        2. Click `...`
+        3. Observe `...`
+    validations:
+      required: true
+
+  - type: input
+    id: browser
+    attributes:
+      label: "Browser & OS / 浏览器与系统版本"
+      placeholder: "e.g., Chrome 131 on Windows 11 / macOS 15"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: "Console Logs or Screenshots / 报错日志或截图（请脱敏个人隐私与 API Key）"
+      description: "NEVER paste real API keys, phone numbers, or private resumes. / 严禁粘贴真实 API Key 或未脱敏的个人隐私。"

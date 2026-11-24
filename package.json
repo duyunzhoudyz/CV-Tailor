@@ -31,6 +31,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "lint": "node scripts/lint-check.mjs",
+    "docs:check": "node scripts/docs-check.mjs",
     "check:pdf-assets": "node scripts/lint-check.mjs --pdf-assets",
     "test": "vitest run",
     "test:watch": "vitest"

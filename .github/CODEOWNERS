@@ -1,0 +1,7 @@
+# Security-sensitive and release-critical paths require maintainer review.
+/api/ @duyunzhoudyz
+/src/byok/ @duyunzhoudyz
+/src/core/licenseService.ts @duyunzhoudyz
+/src/core/editionManager.ts @duyunzhoudyz
+/.github/workflows/ @duyunzhoudyz
+/vercel.json @duyunzhoudyz

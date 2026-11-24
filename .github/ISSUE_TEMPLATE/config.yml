@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: "Security Vulnerability / 安全漏洞私密披露"
+    url: "https://github.com/duyunzhoudyz/tailorcv/security/advisories/new"
+    about: "Report security issues privately via GitHub Security Advisories / 通过私密通道上报安全漏洞"
+  - name: "FAQ & Troubleshooting / 常见问题与排错"
+    url: "https://github.com/duyunzhoudyz/tailorcv/blob/main/docs/FAQ.md"
+    about: "Check print settings, Ollama CORS, PDF CMap warnings, and recovery guides / 先查打印、Ollama 跨域、CMap 熔断与冷备恢复"
+  - name: "BYOK Provider Setup / 模型接入指南"
+    url: "https://github.com/duyunzhoudyz/tailorcv/blob/main/docs/BYOK_PROVIDERS.md"
+    about: "5 protocols, 12 presets, and local Ollama configuration / 5 大协议与 12 预设配置速查"
