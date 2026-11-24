@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -123,15 +123,29 @@ if (
   if (protocolIds.length !== 5) {
     fail(`Expected 5 canonical BYOK protocols in src/byok/byokProtocols.ts, found ${protocolIds.length}: ${protocolIds.join(', ')}`);
   }
+  if (presetIds.length === 0) {
+    fail('Could not parse any BYOK preset IDs from src/byok/byokClient.ts');
+  }
   if (missingProtocols.length > 0) {
     fail(`BYOK protocol IDs missing in docs/BYOK_PROVIDERS.md: ${missingProtocols.join(', ')}`);
   }
   if (missingPresets.length > 0) {
     fail(`BYOK preset IDs missing in docs/BYOK_PROVIDERS.md: ${missingPresets.join(', ')}`);
   }
-  if (missingProtocols.length === 0 && missingPresets.length === 0) {
+  if (protocolIds.length === 5 && presetIds.length > 0 && missingProtocols.length === 0 && missingPresets.length === 0) {
     summary.push(`byok: ${protocolIds.length}/5 protocols & ${presetIds.length}/${presetIds.length} presets synced`);
   }
+}
+
+const readmeScreenshots = ['landing-hero', 'studio-workspace', 'ats-standalone', 'batch-jd-queue'];
+const missingScreenshots = readmeScreenshots.map((id) => `docs/assets/${id}.png`).filter((file) => {
+  const stats = statSync(file, { throwIfNoEntry: false });
+  return !stats?.isFile() || stats.size === 0;
+});
+if (missingScreenshots.length > 0) {
+  fail(`Missing or empty README screenshots: ${missingScreenshots.join(', ')}`);
+} else {
+  summary.push(`README screenshots: ${readmeScreenshots.length}/${readmeScreenshots.length} non-empty`);
 }
 
 // 4. Scan api/, src/ (non-test), vite.config.ts for configurable env vars and verify .env.example covers all
@@ -146,11 +160,13 @@ if (existsSync('.env.example')) {
   const envVars = new Set();
   for (const file of codeFiles) {
     const content = readUtf8(file);
-    for (const match of content.matchAll(/(?:process\.env|import\.meta\.env)\.([A-Z][A-Z0-9_]*)/g)) {
+    for (const match of content.matchAll(/\benv\.([A-Z][A-Z0-9_]*)/g)) {
       const key = match[1];
       if (!BUILTIN_ENV.has(key)) envVars.add(key);
     }
   }
+  const localApiEnvKeys = readUtf8('vite.config.ts').match(/const LOCAL_API_ENV_KEYS = \[([^\]]*)\]/)?.[1] ?? '';
+  for (const [, key] of localApiEnvKeys.matchAll(/'([A-Z][A-Z0-9_]*)'/g)) envVars.add(key);
 
   const envExample = readUtf8('.env.example');
   const definedInExample = new Set(
@@ -190,8 +206,6 @@ for (const file of uniqueScanFiles) {
       if (!rawTarget || /^(?:https?:|mailto:|#)/i.test(rawTarget)) continue;
       const targetPath = rawTarget.split('#')[0].split('?')[0];
       if (!targetPath) continue;
-      // Allow planned M6 screenshot slots under docs/assets/
-      if (/^(\.\/|\.\.\/)?docs\/assets\/[a-z0-9_-]+\.png$/i.test(targetPath)) continue;
       const resolved = path.resolve(path.dirname(path.join(root, file)), targetPath);
       if (!existsSync(resolved)) {
         fail(`Broken relative link in ${file}: (${rawTarget})`);

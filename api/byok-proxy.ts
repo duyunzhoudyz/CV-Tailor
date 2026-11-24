@@ -7,7 +7,6 @@
 
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { once } from 'node:events';
-import http from 'node:http';
 import https from 'node:https';
 import { isIP } from 'node:net';
 import { Readable } from 'node:stream';
@@ -39,6 +38,7 @@ export interface ProxyHandlerDeps {
   allowMissingOrigin?: boolean;
   development?: boolean;
   rateLimit?: RateLimitPolicy;
+  env?: NodeJS.ProcessEnv;
 }
 
 function parseIpv4Part(part: string): number | null {
@@ -314,10 +314,10 @@ export async function resolveAndVerifyProxyHost(
   return { ok: true, addresses };
 }
 
-export async function readBoundedResponseText(
+export async function readBoundedResponseBytes(
   upstreamRes: Response,
   maxBytes = MAX_PROXY_RESPONSE_BYTES
-): Promise<{ ok: true; text: string } | { ok: false; status: number; error: string }> {
+): Promise<{ ok: true; bytes: Buffer } | { ok: false; status: number; error: string }> {
   const limit = Math.max(1, Math.floor(maxBytes));
   const contentLengthHeader = upstreamRes.headers?.get?.('content-length');
   if (contentLengthHeader) {
@@ -349,20 +349,14 @@ export async function readBoundedResponseText(
       reader.releaseLock();
     }
 
-    const merged = new Uint8Array(totalBytes);
-    let offset = 0;
-    for (const chunk of chunks) {
-      merged.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    return { ok: true, text: new TextDecoder('utf-8').decode(merged) };
+    return { ok: true, bytes: Buffer.concat(chunks, totalBytes) };
   }
 
-  const text = await upstreamRes.text();
-  if (Buffer.byteLength(text, 'utf8') > limit) {
+  const bytes = Buffer.from(await upstreamRes.arrayBuffer());
+  if (bytes.length > limit) {
     return { ok: false, status: 502, error: '上游响应体积超过代理上限，已拒收' };
   }
-  return { ok: true, text };
+  return { ok: true, bytes };
 }
 
 export async function pipeBoundedSseResponse(
@@ -465,7 +459,7 @@ export function validateProxyTarget(
   rawBaseUrl: string,
   rawPath: string,
   options?: { allowLocalhost?: boolean }
-): { ok: true; url: URL } | { ok: false; status: number; error: string } {
+): { ok: true; url: URL } | { ok: false; status: number; error: string; code?: 'HTTPS_REQUIRED' } {
   const targetBaseUrl = String(rawBaseUrl || '').trim().replace(/\/+$/, '');
   const targetPath = String(rawPath || '').trim();
 
@@ -485,9 +479,6 @@ export function validateProxyTarget(
     return { ok: false, status: 400, error: 'Base URL 格式无效' };
   }
 
-  if (baseParsed.protocol !== 'https:' && baseParsed.protocol !== 'http:') {
-    return { ok: false, status: 400, error: '仅支持 HTTP/HTTPS 协议端点' };
-  }
   if (
     /[%?#]/.test(targetBaseUrl) ||
     baseParsed.username ||
@@ -506,6 +497,9 @@ export function validateProxyTarget(
     isBlockedProxyHost(baseParsed.hostname, options?.allowLocalhost)
   ) {
     return { ok: false, status: 403, error: '禁止代理访问内网或元数据地址' };
+  }
+  if (baseParsed.protocol !== 'https:') {
+    return { ok: false, status: 400, code: 'HTTPS_REQUIRED', error: '云中继仅允许 HTTPS 上游，请改用 HTTPS Base URL。' };
   }
 
   let parsedUrl: URL;
@@ -546,7 +540,7 @@ function allowedBrowserOrigin(req: ApiRequest, deps?: ProxyHandlerDeps): string 
     const sameOrigin = host && source.origin === `${scheme}//${host.toLowerCase()}`;
     const localDev = deps?.development !== false && process.env.NODE_ENV === 'development' && process.env.CI !== 'true' &&
       process.env.VERCEL !== '1' && ['localhost', '127.0.0.1', '[::1]'].includes(source.hostname);
-    const allowlist = (process.env.BYOK_PROXY_ALLOWED_ORIGINS ?? '').split(',').map((entry) => entry.trim());
+    const allowlist = ((deps?.env ?? process.env).BYOK_PROXY_ALLOWED_ORIGINS ?? '').split(',').map((entry) => entry.trim());
     return sameOrigin || localDev || allowlist.includes(source.origin) ? origin : null;
   } catch {
     return null;
@@ -560,9 +554,8 @@ function fetchPinned(
 ): Promise<Response> {
   const hostname = url.hostname.replace(/^\[|\]$/g, '');
   const approved = addresses.map((address) => ({ address, family: isIP(address) }));
-  const transport = url.protocol === 'https:' ? https : http;
   return new Promise((resolve, reject) => {
-    const req = transport.request(url, {
+    const req = https.request(url, {
       method: options.method,
       headers: {
         ...options.headers,
@@ -576,7 +569,7 @@ function fetchPinned(
         if (opts.all) callback(null, approved);
         else callback(null, approved[0].address, approved[0].family);
       },
-      ...(url.protocol === 'https:' && !isIP(hostname) ? { servername: hostname } : {}),
+      ...(!isIP(hostname) ? { servername: hostname } : {}),
     }, (incoming) => {
       const status = incoming.statusCode ?? 502;
       const headers = new Headers();
@@ -633,7 +626,7 @@ export default async function handler(req: ApiRequest, res: any, deps?: ProxyHan
   res.on?.('close', onClose);
 
   try {
-    const retryAfter = await checkProxyRate(clientIp(req), false, deps?.rateLimit);
+    const retryAfter = await checkProxyRate(clientIp(req), false, deps?.rateLimit, deps?.env);
     if (retryAfter) {
       res.setHeader('Retry-After', String(retryAfter));
       sendJson(res, 429, { error: '代理请求过于频繁，请稍后重试' });
@@ -654,7 +647,7 @@ export default async function handler(req: ApiRequest, res: any, deps?: ProxyHan
     }
     const validation = validateProxyTarget(body.baseUrl, body.path, { allowLocalhost: deps?.allowLocalhost });
     if (!validation.ok) {
-      sendJson(res, validation.status, { error: validation.error });
+      sendJson(res, validation.status, { error: validation.error, ...(validation.code ? { code: validation.code } : {}) });
       return;
     }
     const { url } = validation;
@@ -710,7 +703,7 @@ export default async function handler(req: ApiRequest, res: any, deps?: ProxyHan
       return;
     }
 
-    const result = await readBoundedResponseText(upstream, deps?.maxResponseBytes);
+    const result = await readBoundedResponseBytes(upstream, deps?.maxResponseBytes);
     if (!result.ok) {
       sendJson(res, result.status, { error: result.error });
       return;
@@ -718,10 +711,10 @@ export default async function handler(req: ApiRequest, res: any, deps?: ProxyHan
     const safeType = !upstreamType || /^application\/json(?:;|$)/i.test(upstreamType)
       ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8';
     res.setHeader('Content-Type', safeType);
-    if (typeof res.status === 'function') res.status(upstream.status).send(result.text);
+    if (typeof res.status === 'function') res.status(upstream.status).send(result.bytes);
     else {
       res.statusCode = upstream.status;
-      res.end(result.text);
+      res.end(result.bytes);
     }
   } catch {
     if (res.destroyed || res.writableEnded || req.aborted) return;

@@ -8,12 +8,20 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   verify:
     runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.verified-commit.outputs.sha }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -42,26 +50,43 @@ jobs:
       - name: Verify PDF.js assets
         run: npm run check:pdf-assets
 
+      - name: Record the verified commit
+        id: verified-commit
+        shell: bash
+        run: |
+          sha=$(git rev-parse --verify "$GITHUB_SHA^{commit}")
+          test "$sha" = "$(git rev-parse HEAD)"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
   publish-release:
     needs: verify
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ github.ref_name }}
+          VERIFIED_SHA: ${{ needs.verify.outputs.commit }}
         run: |
-          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+          object_query='.object | [.type, .sha] | @tsv'
+          target=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG_NAME" --jq "$object_query")
+          IFS=$'\t' read -r type sha <<< "$target"
+          while [[ "$type" == tag ]]; do
+            target=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq "$object_query")
+            IFS=$'\t' read -r type sha <<< "$target"
+          done
+          if [[ "$type" != commit || -z "$VERIFIED_SHA" || "$sha" != "$VERIFIED_SHA" ]]; then
+            echo "Release tag no longer points to tested commit $VERIFIED_SHA." >&2
+            exit 1
+          fi
+          if gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $TAG_NAME already exists."
             exit 0
           fi
           gh release create "$TAG_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
             --title "TailorCV $TAG_NAME" \
             --generate-notes

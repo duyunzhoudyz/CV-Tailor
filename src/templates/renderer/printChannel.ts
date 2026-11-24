@@ -1,4 +1,5 @@
-import { sanitizePrintableText } from './paginationEngine';
+import { R2_FONT_LINK_SELECTOR, R2_FONT_PACKS } from '../r2FontLoader';
+import { A4_HEIGHT_MM, DEFAULT_PX_PER_MM, applyDomPaginationPass, sanitizePrintableText } from './paginationEngine';
 
 export interface PrintChannelOptions {
   sheetSelector?: string;
@@ -17,15 +18,16 @@ const DEFAULT_FONT_TIMEOUT_MS = 2500;
 const DEFAULT_STYLESHEET_TIMEOUT_MS = 2000;
 const FALLBACK_CLEANUP_MS = 60_000;
 
-async function waitForDocumentFonts(timeoutMs: number): Promise<boolean> {
-  if (typeof document === 'undefined' || !('fonts' in document) || !document.fonts?.ready) {
+async function waitForDocumentFonts(doc: Document, timeoutMs: number): Promise<boolean> {
+  const ready = doc.fonts?.ready;
+  if (!ready) {
     return false;
   }
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const timedOut = await Promise.race<boolean>([
-      document.fonts.ready.then(() => false).catch(() => false),
+      ready.then(() => false, () => true),
       new Promise<boolean>((resolve) => {
         timer = setTimeout(() => resolve(true), Math.max(100, timeoutMs));
       }),
@@ -38,25 +40,27 @@ async function waitForDocumentFonts(timeoutMs: number): Promise<boolean> {
   }
 }
 
-function waitForStylesheetLink(link: HTMLLinkElement, timeoutMs: number): Promise<void> {
-  return new Promise<void>((resolve) => {
+function waitForStylesheetLink(link: HTMLLinkElement, timeoutMs: number): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
-    const done = () => {
+    const done = (loaded: boolean) => {
       if (settled) return;
       settled = true;
       if (timer !== undefined) {
         clearTimeout(timer);
       }
-      link.removeEventListener('load', done);
-      link.removeEventListener('error', done);
-      resolve();
+      link.removeEventListener('load', onLoad);
+      link.removeEventListener('error', onError);
+      resolve(loaded);
     };
 
-    link.addEventListener('load', done, { once: true });
-    link.addEventListener('error', done, { once: true });
-    timer = setTimeout(done, Math.max(50, timeoutMs));
+    const onLoad = () => done(true);
+    const onError = () => done(false);
+    link.addEventListener('load', onLoad, { once: true });
+    link.addEventListener('error', onError, { once: true });
+    timer = setTimeout(onError, Math.max(50, timeoutMs));
   });
 }
 
@@ -67,8 +71,8 @@ function waitForStylesheetLink(link: HTMLLinkElement, timeoutMs: number): Promis
 function cloneHeadStylesInDocumentOrder(
   iframeDoc: Document,
   stylesheetTimeoutMs: number
-): Promise<void>[] {
-  const linkWaiters: Promise<void>[] = [];
+): Promise<boolean>[] {
+  const linkWaiters: Promise<boolean>[] = [];
   if (typeof document === 'undefined' || !document.head) return linkWaiters;
 
   const nodes = document.head.querySelectorAll('style, link[rel~="stylesheet"]');
@@ -90,15 +94,32 @@ function cloneHeadStylesInDocumentOrder(
       if (!href) return;
       const link = iframeDoc.createElement('link');
       link.rel = 'stylesheet';
-      link.href = href;
       if (sourceLink.media) link.media = sourceLink.media;
       if (sourceLink.crossOrigin) link.crossOrigin = sourceLink.crossOrigin;
-      linkWaiters.push(waitForStylesheetLink(link, stylesheetTimeoutMs));
+      const packId = sourceLink.dataset.r2FontPack;
+      if (packId) link.dataset.r2FontPack = packId;
+      link.referrerPolicy = packId ? 'no-referrer' : sourceLink.referrerPolicy;
+      linkWaiters.push(waitForStylesheetLink(link, stylesheetTimeoutMs).then((loaded) => Boolean(packId) && !loaded));
+      link.href = href;
       iframeDoc.head.appendChild(link);
     }
   });
 
   return linkWaiters;
+}
+
+function removeRemoteFontOverrides(doc: Document, sheet: HTMLElement): void {
+  doc.head.querySelectorAll<HTMLLinkElement>(R2_FONT_LINK_SELECTOR).forEach((link) => link.remove());
+  for (const property of ['--rs-font-heading', '--rs-font-body', '--rs-font-family']) {
+    const stack = sheet.style.getPropertyValue(property).trim();
+    for (const pack of R2_FONT_PACKS) {
+      const family = `"${pack.cssFamily}"`;
+      if (stack === family || stack.startsWith(`${family},`)) {
+        sheet.style.setProperty(property, stack.slice(family.length + 1).trim() || pack.fallbackStack);
+        break;
+      }
+    }
+  }
 }
 
 function sanitizeClonedTextNodes(root: Node, ownerDoc: Document): void {
@@ -167,11 +188,10 @@ export async function printResumeInIsolatedIframe(
     stylesheetTimeoutMs = DEFAULT_STYLESHEET_TIMEOUT_MS,
   } = options;
 
-  const fontTimedOut = await waitForDocumentFonts(fontTimeoutMs);
-
   if (typeof window === 'undefined' || typeof document === 'undefined' || !document.body) {
-    return { usedIframe: false, fontTimedOut };
+    return { usedIframe: false, fontTimedOut: false };
   }
+  let fontTimedOut = await waitForDocumentFonts(document, fontTimeoutMs);
 
   const sheetEl =
     document.querySelector<HTMLElement>(sheetSelector) ||
@@ -235,9 +255,13 @@ export async function printResumeInIsolatedIframe(
   sanitizeClonedTextNodes(adoptedSheet, iframeDoc);
   iframeDoc.body.appendChild(adoptedSheet);
 
-  if (linkWaiters.length > 0) {
-    await Promise.all(linkWaiters);
-  }
+  const fontStylesMissing = (await Promise.all(linkWaiters)).some(Boolean);
+  // Force the inserted sheet to lay out before asking this frame about its font loads.
+  adoptedSheet.getBoundingClientRect();
+  const frameFontTimedOut = await waitForDocumentFonts(iframeDoc, fontTimeoutMs);
+  fontTimedOut ||= fontStylesMissing || frameFontTimedOut;
+  if (fontTimedOut) removeRemoteFontOverrides(iframeDoc, adoptedSheet);
+  applyDomPaginationPass(adoptedSheet, A4_HEIGHT_MM * DEFAULT_PX_PER_MM);
 
   let cleaned = false;
   let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
@@ -258,14 +282,6 @@ export async function printResumeInIsolatedIframe(
   iframeWin.addEventListener('afterprint', cleanup);
   window.addEventListener('afterprint', cleanup);
   fallbackTimer = setTimeout(cleanup, FALLBACK_CLEANUP_MS);
-
-  await new Promise<void>((resolve) => {
-    if (typeof iframeWin.requestAnimationFrame === 'function') {
-      iframeWin.requestAnimationFrame(() => resolve());
-    } else {
-      setTimeout(resolve, 16);
-    }
-  });
 
   try {
     iframeWin.focus();

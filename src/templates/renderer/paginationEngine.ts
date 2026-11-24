@@ -20,6 +20,7 @@ export interface PageBlockRect {
 }
 
 export interface PhysicalPageMetrics {
+  measured?: boolean;
   pageHeightPx: number;
   contentHeightPx: number;
   actualPageCount: number;
@@ -238,10 +239,7 @@ function measureFlowColumnAndApply(
     if (!el || delta <= 0) return;
 
     const inlineMt = el.style.marginTop;
-    const computedMt =
-      typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
-        ? parseFloat(window.getComputedStyle(el).marginTop) || 0
-        : 0;
+    const computedMt = parseFloat(el.ownerDocument.defaultView?.getComputedStyle(el).marginTop ?? '') || 0;
 
     el.setAttribute('data-pagination-orig-mt', inlineMt);
     el.setAttribute('data-pagination-shifted', 'true');
@@ -263,16 +261,21 @@ export function applyDomPaginationPass(
   pageHeightPx: number,
   scale = 1
 ): PhysicalPageMetrics {
+  const sheetRect = sheetEl.getBoundingClientRect();
+  const hasSize = (rect: DOMRect) => rect.width > 0 && rect.height > 0;
+  // An explicitly measured page height need not come from the embedded ruler.
+  const rulerRect = pageHeightPx === A4_HEIGHT_MM * DEFAULT_PX_PER_MM
+    ? sheetEl.querySelector<HTMLElement>('.a4-mm-ruler')?.getBoundingClientRect()
+    : undefined;
+  if (!hasSize(sheetRect) || (rulerRect && !hasSize(rulerRect)) || !Number.isFinite(pageHeightPx) || pageHeightPx <= 0) {
+    return { measured: false, pageHeightPx: 0, contentHeightPx: 0, actualPageCount: 0, actualFillPercent: 0, overflowMm: 0, pxPerMm: 0 };
+  }
   const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
-  const effectivePageHeightPx =
-    Number.isFinite(pageHeightPx) && pageHeightPx > 0
-      ? pageHeightPx
-      : A4_HEIGHT_MM * DEFAULT_PX_PER_MM;
+  const effectivePageHeightPx = pageHeightPx;
   const pxPerMm = effectivePageHeightPx / A4_HEIGHT_MM;
 
   resetPreviousPaginationOffsets(sheetEl);
 
-  const sheetRect = sheetEl.getBoundingClientRect();
   const marginBottomPx = Math.round(6 * pxPerMm);
   const marginTopPx = Math.round(10 * pxPerMm);
 
@@ -317,6 +320,7 @@ export function applyDomPaginationPass(
   const overflowMm = Math.round((overflowPx / pxPerMm) * 10) / 10;
 
   return {
+    measured: true,
     pageHeightPx: effectivePageHeightPx,
     contentHeightPx: Math.round(contentHeightPx * 10) / 10,
     actualPageCount,

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import proxyHandler, { validateProxyTarget } from '../../api/byok-proxy';
 import {
   BYOK_PROTOCOL_METADATA, fetchAvailableByokModels, invokeByokModel, invokeByokModelStream,
-  loadByokConfig, normalizeByokProtocol, probeVisionCapability, saveByokConfig,
+  isByokConfigUsable, isLocalOrPrivateUrl, loadByokConfig, normalizeByokProtocol, probeVisionCapability, saveByokConfig,
   type ByokConfig, type CanonicalByokProtocol, type StructuredLlmRequest,
 } from '../byok/byokClient';
 
@@ -33,7 +33,7 @@ const protocols: Array<{
       { role: 'system', content: 'system' },
       { role: 'user', content: [{ type: 'text', text: 'user' }, { type: 'image_url', image_url: { url: dataUrl } }] },
     ] },
-    output: { model: 'provider-model', choices: [{ message: { content: '你好世界' } }] },
+    output: { model: 'provider-model', choices: [{ message: { content: '你好世界' }, finish_reason: 'stop' }] },
     streamBody: sse({ model: 'provider-model', choices: [{ delta: { content: '你好', reasoning_content: '思考' } }] }) +
       sse({ choices: [{ delta: { content: '世界' } }] }) + 'data: [DONE]\n\n',
     modelList: { data: [{ id: 'fixture-model' }] }, modelEndpoint: `${relayRoot}/v1/models`,
@@ -44,7 +44,7 @@ const protocols: Array<{
     payload: { model: 'fixture-model', instructions: 'system', text: { format: { type: 'json_object' } }, store: false, input: [
       { role: 'user', content: [{ type: 'input_text', text: 'user' }, { type: 'input_image', image_url: dataUrl, detail: 'auto' }] },
     ] },
-    output: { model: 'provider-model', output: [{ content: [{ type: 'output_text', text: '你好' }, { type: 'output_text', text: '世界' }] }] },
+    output: { model: 'provider-model', status: 'completed', output: [{ content: [{ type: 'output_text', text: '你好' }, { type: 'output_text', text: '世界' }] }] },
     streamBody: sse({ type: 'response.output_text.delta', delta: '你好' }) +
       sse({ type: 'response.output_text.delta', delta: '世界' }) +
       sse({ type: 'response.completed', response: { model: 'provider-model', output_text: '你好世界' } }),
@@ -56,11 +56,12 @@ const protocols: Array<{
     payload: { model: 'fixture-model', system: 'system', max_tokens: 4096, messages: [
       { role: 'user', content: [{ type: 'text', text: 'user' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'YWJj' } }] },
     ] },
-    output: { model: 'provider-model', content: [{ type: 'text', text: '你好世界' }] },
+    output: { model: 'provider-model', stop_reason: 'end_turn', content: [{ type: 'text', text: '你好世界' }] },
     streamBody: sse({ type: 'message_start', message: { model: 'provider-model' } }) +
       'event: content_block_delta\n' + sse({ delta: { type: 'text_delta', text: '你好' } }) +
       sse({ type: 'content_block_delta', delta: { type: 'thinking_delta', text: 'not shown' } }) +
-      sse({ type: 'content_block_delta', delta: { type: 'text_delta', text: '世界' } }) + sse({ type: 'message_stop' }),
+      sse({ type: 'content_block_delta', delta: { type: 'text_delta', text: '世界' } }) +
+      sse({ type: 'message_delta', delta: { stop_reason: 'end_turn' } }) + sse({ type: 'message_stop' }),
     modelList: { data: [{ id: 'fixture-model' }] }, modelEndpoint: `${relayRoot}/v1/models`,
   },
   {
@@ -81,9 +82,9 @@ const protocols: Array<{
     payload: { systemInstruction: { parts: [{ text: 'system' }] }, contents: [{ role: 'user', parts: [
       { text: 'user' }, { inlineData: { mimeType: 'image/png', data: 'YWJj' } },
     ] }], generationConfig: { temperature: 0, topP: 1, responseMimeType: 'application/json' } },
-    output: { modelVersion: 'provider-model', candidates: [{ content: { parts: [{ text: '你好' }, { text: '世界' }] } }] },
+    output: { modelVersion: 'provider-model', candidates: [{ finishReason: 'STOP', content: { parts: [{ text: '你好' }, { text: '世界' }] } }] },
     streamBody: 'data: {"modelVersion":"provider-model",\ndata: "candidates":[{"content":{"parts":[{"text":"你好"}]}}]}\n\n' +
-      sse({ candidates: [{ content: { parts: [{ text: 'private thinking', thought: true }, { text: '世界' }] } }] }),
+      sse({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'private thinking', thought: true }, { text: '世界' }] } }] }),
     modelList: { models: [
       { name: 'models/fixture-model', supportedGenerationMethods: ['generateContent'] },
       { name: 'models/embedding', supportedGenerationMethods: ['embedContent'] },
@@ -151,6 +152,57 @@ describe.each(protocols)('$protocol', (entry) => {
 });
 
 describe('BYOK protocol compatibility edges', () => {
+  it.each([
+    ['openai-chat-completions', { choices: [{ delta: { content: 'partial' } }] }],
+    ['openai-responses', { type: 'response.output_text.delta', delta: 'partial' }],
+    ['anthropic-messages', { type: 'content_block_delta', delta: { type: 'text_delta', text: 'partial' } }],
+    ['gemini-generate-content', { candidates: [{ content: { parts: [{ text: 'partial' }] } }] }],
+    ['ollama-chat', { message: { content: 'partial' }, done: false }],
+  ] as const)('rejects an unterminated %s stream while preserving emitted deltas', async (protocol, fragment) => {
+    const ollama = protocol === 'ollama-chat';
+    const entry = protocols.find((item) => item.protocol === protocol)!;
+    const body = ollama ? JSON.stringify(fragment) : sse(fragment) + (protocol === 'anthropic-messages'
+      ? sse({ type: 'message_delta', delta: { stop_reason: 'end_turn' } }) : '');
+    const mock = vi.fn<typeof fetch>().mockResolvedValue(new Response(body, { headers: { 'content-type': ollama ? 'application/x-ndjson' : 'text/event-stream' } }));
+    const onToken = vi.fn();
+    await expect(invokeByokModelStream(configFor(entry), request, { onToken }, mock)).rejects.toMatchObject({
+      code: 'INCOMPLETE_RESPONSE', details: { incompleteReason: 'missing_terminal' },
+    });
+    expect(onToken).toHaveBeenCalledExactlyOnceWith('partial', 'partial');
+  });
+
+  it('accepts a normal Chat stop without [DONE]', async () => {
+    const mock = vi.fn<typeof fetch>().mockResolvedValue(new Response(sse({ choices: [{ delta: { content: 'finished' }, finish_reason: 'stop' }] }), {
+      headers: { 'content-type': 'text/event-stream' },
+    }));
+    await expect(invokeByokModelStream(configFor(protocols[0]), request, { onToken: vi.fn() }, mock)).resolves.toMatchObject({ rawText: 'finished' });
+  });
+
+  it.each([
+    ['openai-chat-completions', { choices: [{ message: { content: 'partial' }, finish_reason: 'content_filter' }] }, 'CONTENT_BLOCKED', 'content_filter'],
+    ['openai-responses', { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, output_text: 'partial' }, 'INCOMPLETE_RESPONSE', 'max_output_tokens'],
+    ['openai-responses', { status: 'failed', output_text: 'partial' }, 'INCOMPLETE_RESPONSE', 'failed'],
+    ['anthropic-messages', { stop_reason: 'max_tokens', content: [{ type: 'text', text: 'partial' }] }, 'INCOMPLETE_RESPONSE', 'max_tokens'],
+    ['gemini-generate-content', { promptFeedback: { blockReason: 'SAFETY' } }, 'CONTENT_BLOCKED', 'SAFETY'],
+    ['gemini-generate-content', { candidates: [{ finishReason: 'RECITATION' }] }, 'CONTENT_BLOCKED', 'RECITATION'],
+    ['ollama-chat', { done: false, message: { content: 'partial' } }, 'INCOMPLETE_RESPONSE', 'missing_done'],
+  ] as const)('maps %s terminal failures to %s', async (protocol, payload, code, reason) => {
+    const entry = protocols.find((item) => item.protocol === protocol)!;
+    const mock = vi.fn<typeof fetch>().mockResolvedValue(Response.json(payload));
+    await expect(invokeByokModel(configFor(entry), request, mock)).rejects.toMatchObject({
+      code, details: { [code === 'CONTENT_BLOCKED' ? 'blockedReason' : 'incompleteReason']: reason },
+    });
+  });
+
+  it.each(['SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST'])('rejects Gemini stream finish reason %s after partial text', async (finishReason) => {
+    const entry = protocols.find((item) => item.protocol === 'gemini-generate-content')!;
+    const mock = vi.fn<typeof fetch>().mockResolvedValue(new Response(sse({ candidates: [{ content: { parts: [{ text: 'partial' }] } }] }) +
+      sse({ candidates: [{ finishReason }] }), { headers: { 'content-type': 'text/event-stream' } }));
+    const onToken = vi.fn();
+    await expect(invokeByokModelStream(configFor(entry), request, { onToken }, mock)).rejects.toMatchObject({ code: 'CONTENT_BLOCKED', details: { blockedReason: finishReason } });
+    expect(onToken).toHaveBeenCalledExactlyOnceWith('partial', 'partial');
+  });
+
   it.each(['openai-compatible', 'ollama'] as const)('migrates storage alias %s without touching the secret', (legacy) => {
     const protocol = normalizeByokProtocol(legacy);
     const meta = { presetId: 'ollama', baseUrl: 'http://localhost:11434/v1', model: 'legacy-model', protocol: legacy };
@@ -221,6 +273,55 @@ describe('BYOK protocol compatibility edges', () => {
     const entry = protocols.find((x) => x.protocol === 'ollama-chat')!;
     const mock = vi.fn<typeof fetch>().mockRejectedValue(new TypeError('CORS'));
     await expect(fetchAvailableByokModels(configFor(entry), mock)).rejects.toMatchObject({ actionableFix: expect.stringContaining('OLLAMA_ORIGINS=*') });
+    expect(mock).toHaveBeenCalledTimes(1);
+  });
+
+  it('recognizes local and private DNS names, IPv4 ranges and IPv6 literals', () => {
+    for (const host of ['localhost', '127.0.0.1', '[::1]', '0.0.0.0', 'model.local.', '10.0.0.1', '172.16.0.1', '172.31.255.1',
+      '192.168.3.1', '169.254.0.1', '[fc00::1]', '[fd00::1]', '[fe80::1]', '[febf::1]']) {
+      expect(isLocalOrPrivateUrl(`http://${host}:11434`), host).toBe(true);
+    }
+    for (const host of ['localhost.example', '172.32.0.1', '[fec0::1]', 'models.example']) {
+      expect(isLocalOrPrivateUrl(`https://${host}`), host).toBe(false);
+    }
+  });
+
+  it.each(['ollama', 'ollama-chat'] as const)('allows keyless %s on IPv6 and never relays the protocol', async (protocol) => {
+    const config = { ...configFor(protocols[3]), protocol, baseUrl: 'http://[::1]:11434' };
+    expect(isByokConfigUsable(config)).toBe(true);
+    const opaque = { status: 0, type: 'opaque' } as Response;
+    const mock = vi.fn<typeof fetch>().mockResolvedValueOnce(opaque).mockRejectedValueOnce(new TypeError('CORS'));
+    await expect(fetchAvailableByokModels(config, mock)).rejects.toMatchObject({ actionableFix: expect.stringContaining('OLLAMA_ORIGINS=*') });
+    await expect(invokeByokModel({ ...config, baseUrl: 'https://remote.example' }, request, mock)).rejects.toMatchObject({ code: 'CORS_OR_NETWORK' });
+    expect(mock.mock.calls.map(([url]) => url)).toEqual(['http://[::1]:11434/api/tags', 'https://remote.example/api/chat']);
+  });
+
+  it('does not relay private endpoints on other protocols', async () => {
+    const mock = vi.fn<typeof fetch>().mockRejectedValue(new TypeError('CORS'));
+    await expect(invokeByokModel({ ...configFor(protocols[0]), baseUrl: 'https://192.168.1.10/v1' }, request, mock))
+      .rejects.toMatchObject({ code: 'CORS_OR_NETWORK', actionableFix: expect.stringContaining('CORS') });
+    expect(mock).toHaveBeenCalledTimes(1);
+  });
+
+  it('maps HTTPS_REQUIRED to a safety diagnostic without retrying the 400', async () => {
+    const mock = vi.fn<typeof fetch>().mockRejectedValueOnce(new TypeError('CORS'))
+      .mockResolvedValueOnce(Response.json({ code: 'HTTPS_REQUIRED' }, { status: 400 }));
+    await expect(invokeByokModel(configFor(protocols[0]), request, mock)).rejects.toMatchObject({ code: 'HTTPS_REQUIRED', actionableFix: expect.stringContaining('HTTPS') });
+    expect(mock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['deadline', 'caller'] as const)('aborts model listing on %s without falling back', async (source) => {
+    const deadline = new AbortController();
+    const caller = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+    const mock = vi.fn<typeof fetch>((_url, options) => new Promise((_resolve, reject) => {
+      options?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+    }));
+    const fetching = fetchAvailableByokModels(configFor(protocols[0]), mock, source === 'caller' ? caller.signal : undefined);
+    const rejected = expect(fetching).rejects.toMatchObject({ code: 'CORS_OR_NETWORK', message: expect.stringContaining('超时或已取消') });
+    (source === 'caller' ? caller : deadline).abort();
+    await rejected;
+    expect(timeout).toHaveBeenCalledExactlyOnceWith(15_000);
     expect(mock).toHaveBeenCalledTimes(1);
   });
 });

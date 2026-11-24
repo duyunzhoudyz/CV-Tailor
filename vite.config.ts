@@ -2,48 +2,60 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import licenseHandler, { isLocalLicenseDevelopment, type LicenseRecord } from './api/license';
 import proxyHandler from './api/byok-proxy';
+import { getUpstashConfig } from './api/_http';
 
-function clientLicensePublicKey() {
-  const pem = process.env.LICENSE_ED25519_PUBLIC_KEY?.trim();
-  if (!pem || process.env.VITE_LICENSE_ED25519_PUBLIC_KEY) return undefined;
+const LOCAL_API_ENV_KEYS = [
+  'LICENSE_SIGNING_SECRET', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN',
+  'LICENSE_ED25519_PRIVATE_KEY', 'LICENSE_ED25519_PUBLIC_KEY', 'LICENSE_ALLOW_HS256',
+  'ALLOW_DEMO_LICENSE', 'BYOK_PROXY_ALLOWED_ORIGINS',
+] as const;
+
+function clientLicensePublicKey(env: NodeJS.ProcessEnv) {
+  const pem = env.LICENSE_ED25519_PUBLIC_KEY?.trim();
+  if (!pem || env.VITE_LICENSE_ED25519_PUBLIC_KEY) return undefined;
   const key = crypto.createPublicKey(pem.replace(/\\n/g, '\n'));
   if (key.asymmetricKeyType !== 'ed25519') throw new Error('LICENSE_ED25519_PUBLIC_KEY must be an Ed25519 key');
   return { 'import.meta.env.VITE_LICENSE_ED25519_PUBLIC_KEY': JSON.stringify(key.export({ type: 'spki', format: 'pem' })) };
 }
 
-function localApiRelayPlugin(): Plugin {
+function localApiRelayPlugin(env: NodeJS.ProcessEnv): Plugin {
   const localLicenseFile = path.join(os.tmpdir(), 'jianjiang-license-store-v1.json');
   const readLocalStore = (): Record<string, LicenseRecord> => {
+    let text: string;
     try {
-      return JSON.parse(fs.readFileSync(localLicenseFile, 'utf8')) as Record<string, LicenseRecord>;
-    } catch {
-      return {};
+      text = fs.readFileSync(localLicenseFile, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+      throw error;
     }
+    const records: unknown = JSON.parse(text);
+    if (!records || typeof records !== 'object' || Array.isArray(records)) throw new Error('Invalid local license store');
+    return records as Record<string, LicenseRecord>;
   };
   const installMiddleware = (server: { middlewares: import('vite').Connect.Server }, preview: boolean) => {
-    const local = !preview && isLocalLicenseDevelopment() ? {
-      store: {
-        read: async (code: string) => readLocalStore()[code] ?? null,
-        write: async (record: LicenseRecord) => {
-          const store = readLocalStore();
-          store[record.code] = record;
-          fs.writeFileSync(localLicenseFile, JSON.stringify(store, null, 2), 'utf8');
-        },
-      },
-      options: {
-        localDevelopment: true,
-        secret: process.env.LICENSE_SIGNING_SECRET?.trim() || crypto.randomBytes(32).toString('hex'),
+    const localDevelopment = !preview && isLocalLicenseDevelopment();
+    const store = localDevelopment && !getUpstashConfig(env) ? {
+      read: async (code: string) => readLocalStore()[code] ?? null,
+      write: async (record: LicenseRecord) => {
+        const store = readLocalStore();
+        store[record.code] = record;
+        fs.writeFileSync(localLicenseFile, JSON.stringify(store, null, 2), 'utf8');
       },
     } : undefined;
+    const options = {
+      env,
+      localDevelopment,
+      secret: store ? env.LICENSE_SIGNING_SECRET?.trim() || crypto.randomBytes(32).toString('hex') : undefined,
+    };
     server.middlewares.use((req, res, next) => {
       switch (req.url?.split('?')[0]) {
-        case '/api/byok-proxy': return void proxyHandler(req, res, { development: !preview });
-        case '/api/license': return void licenseHandler(req, res, local ?? { options: { localDevelopment: false } });
+        case '/api/byok-proxy': return void proxyHandler(req, res, { development: !preview, env });
+        case '/api/license': return void licenseHandler(req, res, { store, options });
         default: next();
       }
     });
@@ -103,45 +115,50 @@ function pdfjsAssetsPlugin(): Plugin {
 
 // Why relative base by default: allows zero-config static deployment under both
 // Vercel root domain ('/') and GitHub Pages repository subpaths ('/<repo>/').
-export default defineConfig({
-  base: process.env.VERCEL ? '/' : './',
-  define: clientLicensePublicKey(),
-  plugins: [react(), tailwindcss(), pdfjsAssetsPlugin(), localApiRelayPlugin()],
-  resolve: {
-    alias: {
-      '@': path.resolve(__dirname, './src'),
+export default defineConfig(({ mode }) => {
+  const fileEnv = loadEnv(mode, process.cwd(), '');
+  const env = { ...process.env };
+  for (const name of LOCAL_API_ENV_KEYS) env[name] ??= fileEnv[name];
+  env.VITE_LICENSE_ED25519_PUBLIC_KEY ??= fileEnv.VITE_LICENSE_ED25519_PUBLIC_KEY;
+
+  return {
+    base: process.env.VERCEL ? '/' : './',
+    define: clientLicensePublicKey(env),
+    plugins: [react(), tailwindcss(), pdfjsAssetsPlugin(), localApiRelayPlugin(env)],
+    resolve: {
+      alias: {
+        '@': path.resolve(__dirname, './src'),
+      },
     },
-  },
-  worker: {
-    format: 'es',
-  },
-  build: {
-    // External lazy-loaded pdfjs-dist chunk is ~501 kB raw (only loaded when importing PDF);
-    // main app entry chunk is kept under 310 kB raw (~102 kB gzip).
-    chunkSizeWarningLimit: 550,
-    rollupOptions: {
-      output: {
-        manualChunks(id) {
-          if (id.includes('pdfjs-dist')) return 'parser-pdf';
-          if (id.includes('mammoth') || id.includes('jszip')) return 'parser-docx';
-          if (id.includes('react-aria-components') || id.includes('@internationalized')) {
-            return 'ui-aria';
-          }
-          if (id.includes('motion')) return 'ui-motion';
-          if (id.includes('@remixicon')) return 'ui-icons';
-          if (id.includes('node_modules/react/') || id.includes('node_modules/react-dom/')) {
-            return 'vendor-react';
-          }
-          if (id.includes('zod')) return 'vendor-zod';
-          return undefined;
+    worker: {
+      format: 'es',
+    },
+    build: {
+      chunkSizeWarningLimit: 550,
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (id.includes('pdfjs-dist')) return 'parser-pdf';
+            if (id.includes('mammoth') || id.includes('jszip')) return 'parser-docx';
+            if (id.includes('react-aria-components') || id.includes('@internationalized')) {
+              return 'ui-aria';
+            }
+            if (id.includes('motion')) return 'ui-motion';
+            if (id.includes('@remixicon')) return 'ui-icons';
+            if (id.includes('node_modules/react/') || id.includes('node_modules/react-dom/')) {
+              return 'vendor-react';
+            }
+            if (id.includes('zod')) return 'vendor-zod';
+            return undefined;
+          },
         },
       },
     },
-  },
-  test: {
-    globals: true,
-    environment: 'jsdom',
-    setupFiles: ['./src/__tests__/setup.ts'],
-    include: ['src/__tests__/**/*.test.{ts,tsx}'],
-  },
+    test: {
+      globals: true,
+      environment: 'jsdom',
+      setupFiles: ['./src/__tests__/setup.ts'],
+      include: ['src/__tests__/**/*.test.{ts,tsx}'],
+    },
+  };
 });

@@ -10,7 +10,7 @@ Local-First Web Résumé Studio · Deterministic 6-Dim ATS X-Ray · 5-Protocol B
 
 [![CI & Pages](https://github.com/duyunzhoudyz/tailorcv/actions/workflows/ci-deploy.yml/badge.svg)](https://github.com/duyunzhoudyz/tailorcv/actions/workflows/ci-deploy.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Node.js](https://img.shields.io/badge/Node-%3E%3D20-339933.svg?logo=node.js&logoColor=white)](./.nvmrc)
+[![Node.js](https://img.shields.io/badge/Node-%3E%3D22.13.0-339933.svg?logo=node.js&logoColor=white)](./.nvmrc)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6.svg?logo=typescript&logoColor=white)](./tsconfig.json)
 [![Live Demo](https://img.shields.io/badge/Live_Demo-Vercel_%7C_GitHub_Pages-111827.svg)](#deployment-options)
 
@@ -50,7 +50,7 @@ TailorCV is a local-first web studio built around the **Master-to-Tailored** ré
 
 ## Quick Start
 
-Requirements: Node.js `>= 20` (`.nvmrc` pins `22`) and npm `>= 10`.
+Requirements: Node.js `>=22.13.0` (`.nvmrc` selects 22.x) and npm `>= 10`.
 
 ```bash
 git clone https://github.com/duyunzhoudyz/tailorcv.git && cd tailorcv

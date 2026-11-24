@@ -6,7 +6,7 @@
   "description": "Methodology-driven, model-agnostic BYOK web resume optimizer with precision A4 print typography and open-core templates.",
   "type": "module",
   "engines": {
-    "node": ">=20.0.0",
+    "node": ">=22.13.0",
     "npm": ">=10.0.0"
   },
   "repository": {

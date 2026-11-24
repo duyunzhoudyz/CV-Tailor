@@ -1,6 +1,9 @@
+import { execFileSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
-import { createServer } from 'node:http';
+import { mkdtempSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import https from 'node:https';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import licenseHandler, {
   DEVICE_TOKEN_TTL_SEC,
@@ -10,14 +13,16 @@ import licenseHandler, {
   generateSignedShopKey,
   getSigningSecret,
   isDemoLicenseAllowed,
+  isValidKeyFormat,
   isValidSignedShopKey,
   processLicenseAction,
   verifyDeviceTokenSignature,
   type LicenseRecord,
 } from '../../api/license';
 import proxyHandler, {
+  MAX_PROXY_RESPONSE_BYTES,
   isBlockedProxyHost,
-  readBoundedResponseText,
+  readBoundedResponseBytes,
   resolveAndVerifyProxyHost,
   validateProxyTarget,
 } from '../../api/byok-proxy';
@@ -26,8 +31,10 @@ import {
   isProStateStructurallyValid,
   parseTicketExpiry,
   parseTicketPayload,
+  redeemSingleUseLicense,
   verifyCurrentDeviceToken,
   verifyBootLicenseState,
+  verifyLicenseKey,
 } from '../core/licenseService';
 import {
   getEffectiveCapabilities,
@@ -112,32 +119,132 @@ describe('P0-1 Security Redline Suite', () => {
   });
 
   describe('1. api/license.ts Fail-Closed, Upstash KV & Ed25519 7-day Tickets', () => {
-    it('rejects demo codes by default even when stored; permits only explicit opt-in or local dev', async () => {
+    it('loads allowlisted .env.local into Vite API middleware without exposing secrets to define', () => {
+      const root = mkdtempSync(path.join(os.tmpdir(), 'tailorcv-env-'));
+      const file = path.join(root, '.env.local');
+      const { privateKeyPem, publicKeyPem } = generateEd25519KeyPairPem();
+      writeFileSync(file, [
+        'LICENSE_SIGNING_SECRET=file-secret',
+        `LICENSE_ED25519_PRIVATE_KEY=${JSON.stringify(privateKeyPem)}`,
+        `LICENSE_ED25519_PUBLIC_KEY=${JSON.stringify(publicKeyPem)}`,
+        'UPSTASH_REDIS_REST_URL=https://redis.fixture.test',
+        'UPSTASH_REDIS_REST_TOKEN=file-redis-token',
+        'BYOK_PROXY_ALLOWED_ORIGINS=https://ui.fixture.test',
+        'ALLOW_DEMO_LICENSE=false',
+        'LICENSE_ALLOW_LEGACY_SHOP_KEYS=true',
+      ].join('\n'));
+      try {
+        execFileSync(process.execPath, ['--input-type=module', '--eval', String.raw`
+          import assert from 'node:assert/strict';
+          import path from 'node:path';
+          import { createHmac } from 'node:crypto';
+          import { loadConfigFromFile } from 'vite';
+          const configFile = path.resolve('vite.config.ts');
+          process.chdir(process.argv[1]);
+          const { config } = await loadConfigFromFile({ command: 'serve', mode: 'development' }, configFile);
+          const [clientKey] = Object.keys(config.define);
+          assert.deepEqual(Object.keys(config.define), ['import.meta.env.VITE_LICENSE_ED25519_PUBLIC_KEY']);
+          assert.match(config.define[clientKey], /BEGIN PUBLIC KEY/);
+          assert.equal(process.env.UPSTASH_REDIS_REST_TOKEN, undefined);
+          let middleware;
+          config.plugins.find((plugin) => plugin.name === 'jianjiang-local-api-relay')
+            .configureServer({ middlewares: { use(handler) { middleware = handler; } } });
+          globalThis.fetch = async (url, options) => {
+            assert.equal(options.headers.Authorization, 'Bearer file-redis-token');
+            if (url.startsWith('https://redis.fixture.test/get/')) return Response.json({ result: null });
+            assert.equal(url, 'https://redis.fixture.test');
+            const command = JSON.parse(options.body);
+            assert.equal(command[0], 'EVAL');
+            return Response.json({ result: command[3].startsWith('jj_limit:') ? [1, 60000] : 1 });
+          };
+          const post = (url, body, headers = {}) => new Promise((resolve) => {
+            const res = { setHeader() {}, end(text) { resolve({ status: this.statusCode, body: JSON.parse(text) }); } };
+            middleware({ method: 'POST', url, body, headers }, res);
+          });
+          const sign = (input) => createHmac('sha256', 'host-secret').update(input).digest('hex').toUpperCase();
+          const buyer = { action: 'redeem', deviceId: 'fixture-browser', ownerAccount: 'buyer@example.com' };
+          const signed = 'JJ-PRO-L-TEST2026-' + sign('shop-key-v2:JJ-PRO-L:TEST2026').slice(0, 12);
+          const paid = await post('/api/license', { ...buyer, licenseKey: signed });
+          assert.equal(paid.status, 200);
+          const claims = JSON.parse(Buffer.from(paid.body.deviceToken.split('.')[0], 'base64url'));
+          assert.equal(claims.alg, 'Ed25519');
+          const legacy = 'JJ-PRO-L-TEST-' + sign('shop-key:JJ-PRO-L:TEST').slice(0, 4);
+          assert.equal((await post('/api/license', { ...buyer, licenseKey: legacy })).body.code, 'UNISSUED_KEY');
+          assert.equal((await post('/api/license', { ...buyer, licenseKey: 'RMP-PRO-2026-OPEN' })).status, 403);
+          const relay = await post('/api/byok-proxy', { baseUrl: 'http://gateway.example', path: '/models', method: 'GET' }, { origin: 'https://ui.fixture.test' });
+          assert.equal(relay.body.code, 'HTTPS_REQUIRED');
+        `, root], { env: { ...process.env, NODE_ENV: 'development', VITE_LICENSE_ED25519_PUBLIC_KEY: '', LICENSE_SIGNING_SECRET: 'host-secret' },
+          timeout: 10_000, windowsHide: true });
+      } finally {
+        unlinkSync(file);
+        rmdirSync(root);
+      }
+    }, 12_000);
+
+    it('allows demo redemption only in local development, even with an explicit opt-in and stored record', async () => {
       vi.stubEnv('NODE_ENV', undefined);
       vi.stubEnv('CI', undefined);
+      vi.stubEnv('ALLOW_DEMO_LICENSE', 'true');
       expect(isDemoLicenseAllowed()).toBe(false);
       vi.stubEnv('NODE_ENV', 'development');
       expect(isDemoLicenseAllowed()).toBe(true);
       expect(isDemoLicenseAllowed(false)).toBe(false); // vite preview never inherits the local-dev exemption
+      vi.stubEnv('ALLOW_DEMO_LICENSE', 'false');
+      expect(isDemoLicenseAllowed()).toBe(false);
+      vi.stubEnv('ALLOW_DEMO_LICENSE', 'true');
       vi.stubEnv('CI', 'true');
       expect(isDemoLicenseAllowed()).toBe(false);
       vi.stubEnv('CI', undefined);
       vi.stubEnv('VERCEL', '1');
       expect(isDemoLicenseAllowed()).toBe(false);
-      vi.stubEnv('NODE_ENV', 'production');
+      vi.stubEnv('VERCEL', undefined);
       const { store } = createMemStore();
       const code = 'RMP-PRO-2026-OPEN';
       await store.write({ code, status: 'UNUSED', plan: 'lifetime', channel: 'direct', tokenVersion: 0, transferTimestamps: [] });
       const redeem = { action: 'redeem', licenseKey: code, ownerAccount: 'demo@example.com', deviceId: 'dev-demo' };
-      expect((await processLicenseAction(redeem, store, { secret: 'test-only' })).status).toBe(403);
-      process.env.ALLOW_DEMO_LICENSE = 'true';
-      expect(isDemoLicenseAllowed()).toBe(true);
       const license = await processLicenseAction(redeem, store, { secret: 'test-only' });
       expect(license.status).toBe(200);
-      process.env.ALLOW_DEMO_LICENSE = 'false';
+      vi.stubEnv('NODE_ENV', 'production');
       expect(isDemoLicenseAllowed()).toBe(false);
+      expect((await processLicenseAction(redeem, store, { secret: 'test-only', localDevelopment: true })).status).toBe(403);
       const verify = await processLicenseAction({ action: 'verify', deviceToken: license.payload.deviceToken }, store, { secret: 'test-only' });
+      expect(verify.status).toBe(403);
       expect(verify.payload.valid).toBe(false);
+    });
+
+    it('refuses sandbox and signed/offline demo tickets in a production build even with test mode enabled', async () => {
+      const { store } = createMemStore();
+      const { privateKeyPem, publicKeyPem } = generateEd25519KeyPairPem();
+      vi.stubEnv('NODE_ENV', 'development');
+      vi.stubEnv('CI', undefined);
+      const licenseKey = 'RMP-PRO-2026-OPEN';
+      const deviceId = getOrCreateDeviceId();
+      const { payload } = await processLicenseAction({ action: 'redeem', licenseKey, deviceId, ownerAccount: 'demo@example.com' },
+        store, { secret: 'test-only', ed25519PrivateKey: privateKeyPem });
+      expect(payload.deviceToken).toEqual(expect.any(String));
+      const fetchImpl = vi.fn<typeof fetch>();
+      vi.stubEnv('VITE_LICENSE_ED25519_PUBLIC_KEY', publicKeyPem);
+      vi.stubEnv('PROD', true);
+      vi.stubEnv('MODE', 'test');
+      expect(isSandboxPreviewAllowed({ DEV: true, MODE: 'test' })).toBe(false);
+      expect(getEffectiveEdition({ tier: 'community', licenseKey, sandboxPreviewEnabled: true }, { allowSandbox: true })).toBe('community');
+      for (const deviceToken of [String(payload.deviceToken), `local.${licenseKey}.${deviceId}`]) {
+        expect((await verifyCurrentDeviceToken(deviceToken, fetchImpl)).reason).toBe('LOCAL_TOKEN_REJECTED');
+      }
+      expect(await redeemSingleUseLicense({ licenseKey, ownerAccount: 'demo@example.com' }, fetchImpl)).toMatchObject({ ok: false });
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    it('generates 8-character seeds without truncating a caller-provided distinct suffix', () => {
+      const secret = 'test-shop-secret';
+      const generated = generateSignedShopKey('monthly', undefined, secret);
+      expect(generated).toMatch(/^JJ-PRO-M-[A-Z0-9]{8}-[A-F0-9]{12}$/);
+      expect(generateSignedShopKey('lifetime', 'ABCD1234', secret)).not.toBe(generateSignedShopKey('lifetime', 'ABCD1235', secret));
+      for (const key of [generated, generateSignedShopKey('lifetime', 'ABCD', secret)]) {
+        expect(isValidKeyFormat(key)).toBe(true);
+        expect(verifyLicenseKey(key)).toBe(true);
+        expect(isValidSignedShopKey(key, secret)).toBe(true);
+      }
     });
 
     it('signs new shop keys with 48-bit tags and only accepts old unregistered tags with explicit opt-in', async () => {
@@ -157,6 +264,47 @@ describe('P0-1 Security Redline Suite', () => {
       process.env.LICENSE_ALLOW_LEGACY_SHOP_KEYS = 'true';
       expect(isValidSignedShopKey(legacy, secret)).toBe(true);
       expect(isValidSignedShopKey(code.slice(0, -8), secret)).toBe(false);
+    });
+
+    it('commits only one local redemption and transfer per expected record version', async () => {
+      const { store, map } = createMemStore();
+      const options = { secret: 'cas-test-secret' };
+      const licenseKey = generateSignedShopKey('lifetime', undefined, options.secret);
+      const buyer = { licenseKey, ownerAccount: 'buyer@example.com' };
+      const redeem = { ...buyer, action: 'redeem', deviceId: 'fixture-device-one' };
+      const redemptions = await Promise.all([processLicenseAction(redeem, store, options), processLicenseAction(redeem, store, options)]);
+      expect(redemptions.map(({ status }) => status)).toEqual([200, 409]);
+      expect(redemptions[1].payload).toMatchObject({ code: 'ALREADY_REDEEMED' });
+      expect(redemptions[1].payload).not.toHaveProperty('deviceToken');
+
+      const transfers = await Promise.all(['fixture-device-two', 'fixture-device-three'].map((deviceId) => processLicenseAction({
+        ...buyer, action: 'transfer', deviceId, recoveryCode: redemptions[0].payload.recoveryCode,
+      }, store, options)));
+      expect(transfers.map(({ status }) => status)).toEqual([200, 409]);
+      expect(transfers[1].payload).toMatchObject({ code: 'TRANSFER_CONFLICT' });
+      expect(transfers[1].payload).not.toHaveProperty('deviceToken');
+      expect(map.get(licenseKey)).toMatchObject({ activeDeviceId: 'fixture-device-two', tokenVersion: 2, transferTimestamps: [expect.any(Number)] });
+    });
+
+    it.each(['redeem', 'transfer'] as const)('sends a conditional Redis write for %s and re-reads a conflicting record', async (action) => {
+      const { store, map } = createMemStore();
+      const options = { secret: 'cas-test-secret', env: { UPSTASH_REDIS_REST_URL: 'https://redis.example', UPSTASH_REDIS_REST_TOKEN: 'fixture' } };
+      const licenseKey = generateSignedShopKey('lifetime', undefined, options.secret);
+      const buyer = { licenseKey, ownerAccount: 'buyer@example.com' };
+      const { payload } = await processLicenseAction({ ...buyer, action: 'redeem', deviceId: 'fixture-device-one' }, store, options);
+      const record = map.get(licenseKey)!;
+      const http = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ result: action === 'redeem' ? null : JSON.stringify(record) }))
+        .mockResolvedValueOnce(Response.json({ result: 0 }))
+        .mockResolvedValueOnce(Response.json({ result: JSON.stringify({ ...record, status: 'REVOKED' }) }));
+      vi.stubGlobal('fetch', http);
+      const result = await processLicenseAction({ ...buyer, action, deviceId: 'fixture-device-two', recoveryCode: payload.recoveryCode }, undefined, options);
+      expect(http).toHaveBeenCalledTimes(3);
+      const [cmd, lua, keyCount, key, expected, write] = JSON.parse(String(http.mock.calls[1][1]?.body));
+      expect([cmd, keyCount, key, expected]).toEqual(['EVAL', 1, `jj_lic:${licenseKey}`, action === 'redeem' ? 'UNUSED' : '1']);
+      expect(lua).toContain("redis.call('GET', KEYS[1])");
+      expect(JSON.parse(write).tokenVersion).toBe(action === 'redeem' ? 1 : 2);
+      expect(result).toMatchObject({ status: 403, payload: { code: 'REVOKED' } });
+      expect(result.payload).not.toHaveProperty('deviceToken');
     });
 
     it('limits license actions before contacting KV records, fails closed on the shared counter outage', async () => {
@@ -318,7 +466,7 @@ describe('P0-1 Security Redline Suite', () => {
         })
       ).toBeNull();
 
-      // Expired beyond 7 days -> fail-closed
+      // The raw signature helper still rejects expiry unless verify requests online renewal.
       expect(
         verifyDeviceTokenSignature(token, {
           ed25519PublicKey: publicKeyPem,
@@ -331,12 +479,13 @@ describe('P0-1 Security Redline Suite', () => {
         store,
         {
           secret,
+          ed25519PrivateKey: privateKeyPem,
           ed25519PublicKey: publicKeyPem,
           nowSec: baseNow + DEVICE_TOKEN_TTL_SEC + 10,
         }
       );
-      expect(verifyExpiredAction.payload.valid).toBe(false);
-      expect(verifyExpiredAction.payload.reason).toBe('INVALID_TOKEN');
+      expect(verifyExpiredAction.payload.valid).toBe(true);
+      expect(parseTicketExpiry(String(verifyExpiredAction.payload.renewedDeviceToken))).toBe(baseNow + 2 * DEVICE_TOKEN_TTL_SEC + 10);
     });
 
     it('rejects forged shop keys signed with wrong HMAC secret', async () => {
@@ -424,7 +573,9 @@ describe('P0-1 Security Redline Suite', () => {
       expect(verifyRes.payload.valid).toBe(false);
       expect(verifyRes.payload.reason).toBe('EXPIRED');
 
-      process.env.ALLOW_DEMO_LICENSE = 'true';
+      vi.stubEnv('NODE_ENV', 'development');
+      vi.stubEnv('CI', undefined);
+      vi.stubEnv('ALLOW_DEMO_LICENSE', 'true');
       const demoA = await processLicenseAction(
         {
           action: 'redeem',
@@ -464,6 +615,55 @@ describe('P0-1 Security Redline Suite', () => {
   });
 
   describe('2. src/core/licenseService.ts & editionManager.ts Offline Hardening', () => {
+    it.each([3600, DEVICE_TOKEN_TTL_SEC + 1])('slides confirmed tickets forward by a full week (age %i seconds)', async (age) => {
+      const { store, map } = createMemStore();
+      const { privateKeyPem, publicKeyPem } = generateEd25519KeyPairPem();
+      const options = { secret: 'renewal-fixture', ed25519PrivateKey: privateKeyPem, ed25519PublicKey: publicKeyPem };
+      const issuedAt = 1_760_100_000;
+      const nowSec = issuedAt + age;
+      const licenseKey = generateSignedShopKey('monthly', undefined, options.secret);
+      const { payload } = await processLicenseAction({ action: 'redeem', licenseKey, deviceId: getOrCreateDeviceId(), ownerAccount: 'owner@example.com' },
+        store, { ...options, nowSec: issuedAt });
+      const deviceToken = String(payload.deviceToken);
+      const verifyOptions = { nowSec, ed25519PublicKeyPem: publicKeyPem };
+      const state = { tier: 'pro' as const, licenseKey, deviceToken, sandboxPreviewEnabled: false };
+      expect(verifyBootLicenseState(state, verifyOptions)).toBe(state);
+      expect(isProStateStructurallyValid(state, verifyOptions)).toBe(age < DEVICE_TOKEN_TTL_SEC);
+      const online = vi.fn<typeof fetch>(async (_url, req) => {
+        const result = await processLicenseAction(JSON.parse(String(req?.body)), store, { ...options, nowSec });
+        return Response.json(result.payload, { status: result.status });
+      });
+      const verified = await verifyCurrentDeviceToken(deviceToken, online, verifyOptions);
+      expect(verified.valid).toBe(true);
+      const renewed = verified.renewedDeviceToken!;
+      expect(parseTicketExpiry(renewed)).toBe(nowSec + DEVICE_TOKEN_TTL_SEC);
+      expect(verifyDeviceTokenSignature(renewed, { ...options, nowSec })).toMatchObject({ expiresAt: payload.expiresAt, tokenVersion: 1 });
+      map.set(licenseKey, { ...map.get(licenseKey)!, status: 'REVOKED' });
+      await expect(verifyCurrentDeviceToken(deviceToken, online, verifyOptions)).resolves.toMatchObject({ valid: false, reason: 'TRANSFERRED_OR_REVOKED' });
+      expect(online).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not send expired tickets with an invalid signature or already-ended purchase', async () => {
+      const { store } = createMemStore();
+      const { privateKeyPem, publicKeyPem } = generateEd25519KeyPairPem();
+      const secret = 'renewal-fixture';
+      const issuedAt = 1_760_100_000;
+      const licenseKey = generateSignedShopKey('monthly', undefined, secret);
+      const { payload } = await processLicenseAction({ action: 'redeem', licenseKey, deviceId: getOrCreateDeviceId(), ownerAccount: 'owner@example.com' },
+        store, { secret, nowSec: issuedAt, ed25519PrivateKey: privateKeyPem });
+      const deviceToken = String(payload.deviceToken);
+      const [claims] = deviceToken.split('.');
+      const opts = { nowSec: issuedAt + 31 * 86400, ed25519PublicKeyPem: publicKeyPem };
+      const online = vi.fn<typeof fetch>();
+      await expect(verifyCurrentDeviceToken(deviceToken, online, opts)).resolves.toMatchObject({ valid: false, reason: 'EXPIRED' });
+      await expect(verifyCurrentDeviceToken(`${claims}.AAAAAAAA`, online, { ...opts, nowSec: issuedAt + 8 * 86400 }))
+        .resolves.toMatchObject({ valid: false, reason: 'INVALID_OFFLINE_SIGNATURE' });
+      expect(online).not.toHaveBeenCalled();
+      online.mockResolvedValueOnce(Response.json({ valid: true }));
+      await expect(verifyCurrentDeviceToken(deviceToken, online, { ...opts, nowSec: issuedAt + 8 * 86400 }))
+        .resolves.toMatchObject({ valid: false, reason: 'TICKET_EXPIRED' });
+    });
+
     it('repairs missing-token Pro at startup and never enables fake, expired or mismatched tickets', async () => {
       const tampered = {
         tier: 'pro' as const, licenseKey: 'JJ-PRO-L-1234-ABCD', sandboxPreviewEnabled: false,
@@ -789,38 +989,48 @@ describe('P0-1 Security Redline Suite', () => {
       expect(fetchImpl).toHaveBeenCalledTimes(4);
     });
 
-    it('pins the real HTTP socket to the verified address and retains TLS SNI', async () => {
-      let seenHost = '';
-      const server = createServer((request, response) => {
-        seenHost = request.headers.host ?? '';
-        response.writeHead(200, { 'Content-Type': 'application/json' });
-        response.end('{"data":[{"id":"pinned-fixture"}]}');
-      });
-      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-      try {
-        const address = server.address();
-        if (!address || typeof address === 'string') throw new Error('test server has no TCP port');
-        const lookupImpl = vi.fn(async () => [{ address: '127.0.0.1', family: 4 }]);
-        const response = captureResponse();
-        const fixtureHost = `not-in-dns.invalid:${address.port}`;
-        await proxyHandler({
-          method: 'POST', headers: { 'sec-fetch-site': 'same-origin' }, body: { ...body, baseUrl: `http://${fixtureHost}/v1` },
-        }, response.res, { lookupImpl, allowLocalhost: true });
-        expect(response.status).toBe(200);
-        expect(response.body).toContain('pinned-fixture');
-        expect(lookupImpl).toHaveBeenCalledExactlyOnceWith('not-in-dns.invalid', { all: true });
-        expect(seenHost).toBe(fixtureHost);
-      } finally {
-        await new Promise<void>((resolve) => server.close(() => resolve()));
-      }
-
+    it('uses HTTPS with SNI and pins its lookup callback to the vetted address', async () => {
       const tls = vi.spyOn(https, 'request').mockImplementation(() => { throw new Error('test transport stop'); });
       const response = captureResponse();
+      const lookupImpl = vi.fn(async () => [{ address: '104.18.2.3', family: 4 }]);
       await proxyHandler({ method: 'POST', body, headers: { 'sec-fetch-site': 'same-origin' } }, response.res, {
-        lookupImpl: async () => [{ address: '104.18.2.3', family: 4 }],
+        lookupImpl,
       });
-      expect(tls.mock.calls[0]?.[1]).toMatchObject({ servername: 'gateway.example', agent: false });
+      const [url, options] = tls.mock.calls[0] as unknown as [URL, https.RequestOptions];
+      expect(url.hostname).toBe('gateway.example');
+      expect(options).toMatchObject({ servername: 'gateway.example', agent: false });
+      const onResolved = vi.fn();
+      options.lookup?.(url.hostname, { all: true }, onResolved);
+      expect(onResolved).toHaveBeenCalledExactlyOnceWith(null, [{ address: '104.18.2.3', family: 4 }]);
+      expect(lookupImpl).toHaveBeenCalledExactlyOnceWith('gateway.example', { all: true });
       expect(response.status).toBe(502);
+    });
+
+    it('rejects a public HTTP target before resolving it or forwarding any body', async () => {
+      const response = captureResponse();
+      const lookupImpl = vi.fn();
+      const fetchImpl = vi.fn<typeof fetch>();
+      await proxyHandler({ method: 'POST', headers: { 'sec-fetch-site': 'same-origin' }, body: { ...body, baseUrl: 'http://gateway.example/v1' } },
+        response.res, { lookupImpl, fetchImpl });
+      expect(response.status).toBe(400);
+      expect(response.body).toMatchObject({ code: 'HTTPS_REQUIRED' });
+      expect(lookupImpl).not.toHaveBeenCalled();
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    it.each([[0, true], [1, true], [0, false], [1, false]] as const)('enforces the 4 MiB byte budget (extra=%i, content-length=%s)', async (extra, declared) => {
+      const bytes = Buffer.alloc(MAX_PROXY_RESPONSE_BYTES + extra, 0xff);
+      const response = captureResponse();
+      const headers = declared ? { 'content-length': String(bytes.byteLength) } : undefined;
+      const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(new Response(bytes, { headers }));
+      await proxyHandler({ method: 'POST', headers: { 'sec-fetch-site': 'same-origin' }, body }, response.res,
+        { fetchImpl, lookupImpl: async () => [{ address: '104.18.2.3', family: 4 }] });
+      expect(response.status).toBe(extra ? 502 : 200);
+      if (!extra) {
+        expect(Buffer.isBuffer(response.body)).toBe(true);
+        expect((response.body as Buffer).byteLength).toBe(MAX_PROXY_RESPONSE_BYTES);
+        expect((response.body as Buffer).equals(bytes)).toBe(true);
+      }
     });
 
     it('blocks all private, loopback, metadata, obfuscated IPv4/IPv6, query, and credential URLs', () => {
@@ -969,7 +1179,7 @@ describe('P0-1 Security Redline Suite', () => {
       );
       expect(redirectMock.getStatus()).toBe(403);
 
-      const oversized = await readBoundedResponseText(
+      const oversized = await readBoundedResponseBytes(
         new Response('x'.repeat(2048), { headers: { 'content-type': 'application/json' } }),
         1024
       );

@@ -68,8 +68,8 @@ export function buildModelPayload(
   }
 }
 
-interface TextPart { type?: string; text?: string; thought?: boolean }
-interface TextMessage { content?: string; reasoning_content?: string; thinking?: string }
+interface TextPart { type?: string; text?: string; thought?: boolean; stop_reason?: string; thinking?: string }
+interface TextMessage { content?: string; reasoning_content?: string; thinking?: string; refusal?: string | null }
 
 export interface ProviderReply {
   type?: string;
@@ -77,14 +77,19 @@ export interface ProviderReply {
   modelVersion?: string;
   output_text?: string;
   output?: Array<{ content?: TextPart[] }>;
-  choices?: Array<{ delta?: TextMessage; message?: TextMessage }>;
+  choices?: Array<{ delta?: TextMessage; message?: TextMessage; finish_reason?: string | null }>;
   content?: TextPart[];
   message?: TextMessage & { model?: string };
   delta?: string | TextPart;
   response?: ProviderReply;
-  candidates?: Array<{ content?: { parts?: TextPart[] } }>;
+  candidates?: Array<{ content?: { parts?: TextPart[] }; finishReason?: string }>;
+  promptFeedback?: { blockReason?: string };
+  status?: string;
+  incomplete_details?: { reason?: string } | null;
+  stop_reason?: string | null;
   error?: unknown;
   done?: boolean;
+  done_reason?: string;
 }
 
 function partsText(parts?: TextPart[]): string {
@@ -94,41 +99,83 @@ function partsText(parts?: TextPart[]): string {
   ).join('') : '';
 }
 
-export function getModelReply(protocol: CanonicalByokProtocol, data: ProviderReply, event = '') {
+const GEMINI_BLOCKED = new Set([
+  'SAFETY', 'RECITATION', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII',
+  'IMAGE_SAFETY', 'IMAGE_PROHIBITED_CONTENT', 'IMAGE_RECITATION', 'MODEL_ARMOR',
+]);
+
+export function getModelReply(protocol: CanonicalByokProtocol, data: ProviderReply, event = '', streaming = false) {
   const type = data.type || event;
   const model = data.model || data.modelVersion || data.message?.model || data.response?.model;
-  const failed = Boolean(data.error) || ['error', 'response.failed', 'response.incomplete'].includes(type);
   let text = '';
   let reasoning: string | undefined;
   let done = false;
+  let incompleteReason: string | undefined;
+  let blockedReason: string | undefined;
   switch (protocol) {
     case 'openai-chat-completions': {
       const choice = data.choices?.[0];
       const message = choice?.delta ?? choice?.message;
       text = message?.content ?? '';
       reasoning = message?.reasoning_content;
+      const reason = choice?.finish_reason;
+      if (reason === 'content_filter' || message?.refusal) blockedReason = reason === 'content_filter' ? reason : 'refusal';
+      else if (reason && reason !== 'stop') incompleteReason = reason;
+      done = reason === 'stop';
       break;
     }
     case 'openai-responses': {
       done = type === 'response.completed';
-      const response = done ? data.response ?? data : data;
+      const response = data.response ?? data;
+      const status = response.status;
+      if (type === 'response.incomplete' || status === 'incomplete' || response.incomplete_details) {
+        const reason = response.incomplete_details?.reason ?? 'incomplete';
+        if (reason === 'content_filter') blockedReason = reason;
+        else incompleteReason = reason;
+      } else if (type === 'response.failed' || type === 'response.cancelled' ||
+          status === 'failed' || status === 'cancelled' || ((!streaming || done) && status && status !== 'completed')) {
+        incompleteReason = status && status !== 'completed' ? status : type;
+      }
+      const output = response.output ?? [];
+      if (type.startsWith('response.refusal.') || output.some((item) => item.content?.some((part) => part.type === 'refusal'))) {
+        blockedReason = 'refusal';
+      }
       if (type === 'response.output_text.delta') text = typeof data.delta === 'string' ? data.delta : '';
-      else text = response.output_text || response.output?.map((item) => partsText(item.content)).join('') || '';
+      else if (type === 'response.reasoning_summary_text.delta' && typeof data.delta === 'string') reasoning = data.delta;
+      else if (done || !streaming) text = response.output_text || output.map((item) => partsText(item.content)).join('');
       break;
     }
-    case 'anthropic-messages':
-      text = type === 'content_block_delta' && typeof data.delta === 'object' && data.delta?.type === 'text_delta'
-        ? data.delta.text ?? '' : partsText(data.content);
+    case 'anthropic-messages': {
+      const delta = typeof data.delta === 'object' ? data.delta : undefined;
+      const reason = type === 'message_delta' ? delta?.stop_reason : data.stop_reason;
+      if (reason === 'refusal') blockedReason = reason;
+      else if (reason && reason !== 'end_turn' && reason !== 'stop_sequence') incompleteReason = reason;
+      text = delta?.type === 'text_delta' ? delta.text ?? '' : partsText(data.content);
+      if (delta?.type === 'thinking_delta') reasoning = delta.thinking;
       done = type === 'message_stop';
       break;
+    }
     case 'ollama-chat':
       text = data.message?.content ?? '';
       reasoning = data.message?.thinking;
       done = data.done === true;
+      if (data.done_reason === 'length' || data.done_reason === 'load' || data.done_reason === 'unload') incompleteReason = data.done_reason;
+      if (!streaming && !done) incompleteReason ??= 'missing_done';
       break;
-    case 'gemini-generate-content':
-      text = partsText(data.candidates?.[0]?.content?.parts);
+    case 'gemini-generate-content': {
+      const candidate = data.candidates?.[0];
+      const parts = candidate?.content?.parts;
+      const block = data.promptFeedback?.blockReason;
+      const finish = candidate?.finishReason;
+      if (block && block !== 'BLOCK_REASON_UNSPECIFIED') blockedReason = block;
+      if (finish && GEMINI_BLOCKED.has(finish)) blockedReason ??= finish;
+      else if (finish && finish !== 'STOP' && finish !== 'FINISH_REASON_UNSPECIFIED') incompleteReason = finish;
+      text = partsText(parts);
+      if (Array.isArray(parts)) reasoning = parts.filter((part) => part?.thought).map((part) => part.text ?? '').join('') || undefined;
+      done = finish === 'STOP';
       break;
+    }
   }
-  return { text: typeof text === 'string' ? text : '', reasoning, model, done, failed };
+  const failed = Boolean(data.error || data.response?.error || type === 'error' || incompleteReason || blockedReason);
+  return { text: typeof text === 'string' ? text : '', reasoning, model, done: !failed && (done || !streaming), failed, incompleteReason, blockedReason };
 }

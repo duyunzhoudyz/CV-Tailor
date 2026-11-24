@@ -10,7 +10,7 @@
 
 [![CI & Pages](https://github.com/duyunzhoudyz/tailorcv/actions/workflows/ci-deploy.yml/badge.svg)](https://github.com/duyunzhoudyz/tailorcv/actions/workflows/ci-deploy.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Node.js](https://img.shields.io/badge/Node-%3E%3D20-339933.svg?logo=node.js&logoColor=white)](./.nvmrc)
+[![Node.js](https://img.shields.io/badge/Node-%3E%3D22.13.0-339933.svg?logo=node.js&logoColor=white)](./.nvmrc)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6.svg?logo=typescript&logoColor=white)](./tsconfig.json)
 [![Live Demo](https://img.shields.io/badge/Live_Demo-Vercel_%7C_GitHub_Pages-111827.svg)](#部署与在线体验)
 
@@ -48,7 +48,7 @@ TailorCV（简匠）是一个免注册、默认本地存储的纯 Web 简历工�
 
 ## 快速开始
 
-环境要求：Node.js `>= 20`（仓库 `.nvmrc` 锁定 `22`）、npm `>= 10`。
+环境要求：Node.js `>=22.13.0`（仓库 `.nvmrc` 指定 22 系列）、npm `>= 10`。
 
 ```bash
 git clone https://github.com/duyunzhoudyz/tailorcv.git && cd tailorcv

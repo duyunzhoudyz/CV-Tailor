@@ -4,6 +4,8 @@
 
 TailorCV（简匠）同时支持 **Vercel 全功能部署**、**GitHub Pages 纯静态镜像**与 **自有 Node/反向代理自托管**。本文覆盖全部部署路径、15 个环境变量、Ed25519 密钥对生成、卡密签发与安全核对清单。
 
+构建、本地联调和 Node 自托管均要求 Node.js `>=22.13.0`（`.nvmrc` 指定 22 系列）。
+
 ---
 
 ## 一、部署形态选型
@@ -34,6 +36,8 @@ TailorCV（简匠）同时支持 **Vercel 全功能部署**、**GitHub Pages 纯
 
 > **自动公钥注入提示**：`vite.config.ts` 会在构建期检测 `LICENSE_ED25519_PUBLIC_KEY`——如果构建环境已设置该变量且未显式设置 `VITE_LICENSE_ED25519_PUBLIC_KEY`，会自动校验并向客户端打包注入 `import.meta.env.VITE_LICENSE_ED25519_PUBLIC_KEY`。但在 Vercel 上仍建议两者都显式配置，确保预览/生产环境一致。
 
+本地联调可从 [`.env.example`](../.env.example) 创建 `.env.local`。Vite 只把授权密钥、Redis 配置、演示开关、HS256 开关与代理 Origin 白名单传给本地 API；宿主环境值优先，客户端只接收公开验签密钥。配置 Redis 时使用该存储，不要用正式生产库做联调。
+
 ---
 
 ## 三、方案 B：部署至 GitHub Pages（纯静态镜像）
@@ -63,7 +67,7 @@ TailorCV（简匠）同时支持 **Vercel 全功能部署**、**GitHub Pages 纯
 | `LICENSE_ED25519_PUBLIC_KEY` | **正式核销必需** | 无 | SPKI PEM 格式 Ed25519 公钥（`\n` 转义），与私钥必须严格成对 |
 | `LICENSE_ALLOW_HS256` | 可选 | `false` | 启用 Ed25519 后是否允许校验旧版 HS256 票据（仅灰度迁移期临时开启） |
 | `LICENSE_ALLOW_LEGACY_SHOP_KEYS` | 可选 | `false` | 是否允许旧版 4 位 Hex 签名的历史卡密（默认关闭，仅接受 v2 12 位 Hex 签名卡密） |
-| `ALLOW_DEMO_LICENSE` | 可选 | 非生产 dev 默认允许，生产默认 `false` | 是否允许公开演示码 `RMP-PRO-2026-OPEN`；**生产环境严禁设为 `true`** |
+| `ALLOW_DEMO_LICENSE` | 可选 | 本地 dev 默认允许 | 仅本地开发接受演示码 `RMP-PRO-2026-OPEN`。Vercel（含预览）、CI 和生产环境硬关闭，设 `true` 也无效 |
 
 ### 4.2 服务端 BYOK 代理变量（`api/byok-proxy.ts`）
 
@@ -71,6 +75,8 @@ TailorCV（简匠）同时支持 **Vercel 全功能部署**、**GitHub Pages 纯
 | --- | --- | --- | --- |
 | `BYOK_PROXY_ALLOWED_ORIGINS` | 可选 | 空（仅允许同源） | 逗号分隔的额外允许跨域来源白名单，例如 `https://a.example.com,https://b.example.com` |
 | `BYOK_PROXY_TRUST_FORWARDED_HOST` | 可选 | `false`（Vercel 自动为 `true`） | 非 Vercel 自托管位于可信反代（Nginx / Caddy / Cloudflare）后时设为 `true`，以识别 `X-Forwarded-Host` / `X-Forwarded-Proto` |
+
+云中继只接收 **HTTPS 上游**，公网 HTTP 返回 `400 HTTPS_REQUIRED`。Ollama 协议及本机、私有地址始终由浏览器直连，从不回退云中继。Origin 白名单只约束浏览器来源，**不是用户鉴权**；需要访问控制时，另配反向代理认证或网络访问策略。
 
 ### 4.3 客户端构建期变量（`VITE_*`，会打包进浏览器代码，绝不可放私钥）
 
@@ -108,16 +114,18 @@ console.log('VITE_LICENSE_ED25519_PUBLIC_KEY=' + JSON.stringify(publicKey));
 在 Vercel 面板粘贴时，**去掉最外层的双引号**，保留内部的 `\n`（例如 `-----BEGIN PUBLIC KEY-----\nMCowBQY...\n-----END PUBLIC KEY-----\n`）。
 
 ### 5.3 批量签发 v2 防伪卡密（48-bit HMAC）
-正式 v2 卡密格式为 `JJ-PRO-M-<4位种子>-<12位Hex签名>`（月卡）或 `JJ-PRO-L-<4位种子>-<12位Hex签名>`（买断），可使用以下命令离线批量生成（需与生产 `LICENSE_SIGNING_SECRET` 一致）：
+新 v2 卡密格式为 `JJ-PRO-M-<8位字母数字种子>-<12位Hex签名>`（月卡）或 `JJ-PRO-L-<8位字母数字种子>-<12位Hex签名>`（买断）；已签发的 4 位种子 v2 卡密仍有效。使用与生产一致的 `LICENSE_SIGNING_SECRET` 在可信环境签发：
 
 ```bash
-LICENSE_SIGNING_SECRET="<你的生产密钥>" node -e "
+node -e "
 const crypto = require('node:crypto');
 const secret = process.env.LICENSE_SIGNING_SECRET;
+if (!secret?.trim()) throw new Error('LICENSE_SIGNING_SECRET is required');
+const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
 function issue(plan) {
   const prefix = plan === 'monthly' ? 'JJ-PRO-M' : 'JJ-PRO-L';
-  const seed = crypto.randomBytes(2).toString('hex').toUpperCase();
-  const tag = crypto.createHmac('sha256', secret)
+  const seed = Array.from({ length: 8 }, () => alphabet[crypto.randomInt(alphabet.length)]).join('');
+  const tag = crypto.createHmac('sha256', secret.trim())
     .update('shop-key-v2:' + prefix + ':' + seed)
     .digest('hex').slice(0, 12).toUpperCase();
   return prefix + '-' + seed + '-' + tag;
@@ -126,6 +134,8 @@ console.log('Monthly :', issue('monthly'));
 console.log('Lifetime:', issue('lifetime'));
 "
 ```
+
+随机种子仍有小概率碰撞。发货前应对**完整卡密**做批内去重，并用跨批次共享台账的唯一约束原子登记；碰撞就重生成，登记成功后才导入店铺，不能只检查当前批次。
 
 ---
 

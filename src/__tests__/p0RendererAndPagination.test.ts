@@ -14,6 +14,8 @@ import {
   getTemplateManifest,
 } from '../templates/renderer/templateManifest';
 import {
+  A4_HEIGHT_MM,
+  DEFAULT_PX_PER_MM,
   applyDomPaginationPass,
   computePageBreakPushOffsets,
   sanitizePrintableText,
@@ -230,6 +232,23 @@ describe('P0-3 Four-Layer Renderer, Pagination Engine & Print Hardening', () => 
     sheet.remove();
   });
 
+  it('leaves existing offsets intact when the paper or its ruler has no layout', () => {
+    const sheet = document.createElement('div');
+    const ruler = document.createElement('div');
+    ruler.className = 'a4-mm-ruler';
+    const shifted = document.createElement('section');
+    shifted.setAttribute('data-pagination-shifted', 'true');
+    shifted.style.marginTop = '30px';
+    sheet.append(ruler, shifted);
+    const pageHeight = A4_HEIGHT_MM * DEFAULT_PX_PER_MM;
+    expect(applyDomPaginationPass(sheet, pageHeight)).toMatchObject({ measured: false, contentHeightPx: 0, actualFillPercent: 0 });
+    sheet.getBoundingClientRect = () => ({ width: 794, height: pageHeight, top: 0 }) as DOMRect;
+    expect(applyDomPaginationPass(sheet, pageHeight)).toMatchObject({ measured: false, pageHeightPx: 0 });
+    expect(shifted.style.marginTop).toBe('30px');
+    ruler.getBoundingClientRect = sheet.getBoundingClientRect;
+    expect(applyDomPaginationPass(sheet, pageHeight)).toMatchObject({ measured: true, actualPageCount: 1 });
+  });
+
   it('does not render sidebar print backdrop for metric-split (product-growth-pro) while rendering it for sidebar-ink', () => {
     const doc: ResumeDocument = structuredClone(DEFAULT_RESUME_DOCUMENT);
 
@@ -313,16 +332,23 @@ describe('P0-3 Four-Layer Renderer, Pagination Engine & Print Hardening', () => 
     cleanup();
   });
 
-  it('prints through isolated iframe preserving stylesheet order, waiting for external links, and falling back to window.print when sheet is missing', async () => {
-    const doc: ResumeDocument = structuredClone(DEFAULT_RESUME_DOCUMENT);
-    doc.basics.summary = '核心架构\u00A0性能提升\u200B42%';
-    render(React.createElement(ResumeSheetRenderer, { document: doc }));
+  it.each([false, true])('prints with ordered styles and a bounded iframe font wait (font timeout: %s)', async (slowFont) => {
+    const sourceSheet = document.createElement('article');
+    sourceSheet.dataset.resumeSheet = 'true';
+    sourceSheet.style.setProperty('--rs-font-body', '"Noto Serif SC", Georgia, serif');
+    const previousShift = document.createElement('p');
+    previousShift.textContent = '核心架构\u00A0性能提升\u200B42%';
+    previousShift.setAttribute('data-pagination-shifted', 'true');
+    sourceSheet.append(previousShift);
+    document.body.append(sourceSheet);
 
     const styleBefore = document.createElement('style');
     styleBefore.textContent = '.before-rule { color: red; }';
     const extLink = document.createElement('link');
     extLink.rel = 'stylesheet';
     extLink.href = 'https://example.test/resume-print.css';
+    extLink.dataset.r2FontPack = 'noto-serif-sc';
+    extLink.referrerPolicy = 'no-referrer';
     const styleAfter = document.createElement('style');
     styleAfter.textContent = '.after-rule { color: blue; }';
     document.head.append(styleBefore, extLink, styleAfter);
@@ -333,11 +359,25 @@ describe('P0-3 Four-Layer Renderer, Pagination Engine & Print Hardening', () => 
       doc: null,
       linkLoadedBeforePrint: false,
     };
+    const readFrameFonts = vi.fn();
 
     const createSpy = vi.spyOn(document, 'createElement').mockImplementation(((tagName: string) => {
       const el = origCreateElement(tagName);
       if (tagName.toLowerCase() === 'iframe') {
         const fakeDoc = document.implementation.createHTMLDocument('print');
+        Object.defineProperty(fakeDoc, 'fonts', { value: {
+          get ready() {
+            readFrameFonts(fakeDoc.body.querySelector('[data-resume-sheet]') !== null,
+              fakeDoc.head.querySelector<HTMLLinkElement>('link[data-r2-font-pack]')?.referrerPolicy);
+            return slowFont ? new Promise(() => {}) : Promise.resolve();
+          },
+        } });
+        const importNode = fakeDoc.importNode.bind(fakeDoc);
+        fakeDoc.importNode = ((node: Node, deep?: boolean) => {
+          const result = importNode(node, deep) as HTMLElement;
+          result.getBoundingClientRect = () => ({ width: 794, height: 1122, top: 0 }) as DOMRect;
+          return result;
+        }) as typeof fakeDoc.importNode;
         const origFakeCreate = fakeDoc.createElement.bind(fakeDoc);
         fakeDoc.createElement = ((childTag: string) => {
           const childEl = origFakeCreate(childTag);
@@ -385,11 +425,13 @@ describe('P0-3 Four-Layer Renderer, Pagination Engine & Print Hardening', () => 
 
     const res = await printResumeInIsolatedIframe({
       documentTitle: '测试简历',
-      fontTimeoutMs: 200,
+      fontTimeoutMs: 100,
       stylesheetTimeoutMs: 500,
     });
 
     expect(res.usedIframe).toBe(true);
+    expect(res.fontTimedOut).toBe(slowFont);
+    expect(readFrameFonts).toHaveBeenCalledExactlyOnceWith(true, 'no-referrer');
     expect(printSpy).toHaveBeenCalledTimes(1);
     expect(captured.doc?.title).toBe('测试简历');
     expect(captured.doc?.body.textContent || '').not.toContain('\u00A0');
@@ -405,14 +447,25 @@ describe('P0-3 Four-Layer Renderer, Pagination Engine & Print Hardening', () => 
     );
     const afterIdx = clonedNodes.findIndex((n) => n.textContent?.includes('.after-rule'));
     expect(beforeIdx).toBeGreaterThanOrEqual(0);
-    expect(linkIdx).toBeGreaterThan(beforeIdx);
-    expect(afterIdx).toBeGreaterThan(linkIdx);
+    if (slowFont) {
+      expect(linkIdx).toBe(-1);
+      expect(afterIdx).toBeGreaterThan(beforeIdx);
+      const printedSheet = captured.doc?.body.querySelector<HTMLElement>('[data-resume-sheet]');
+      expect(printedSheet?.style.getPropertyValue('--rs-font-body')).toBe('Georgia, serif');
+    } else {
+      expect(linkIdx).toBeGreaterThan(beforeIdx);
+      expect(afterIdx).toBeGreaterThan(linkIdx);
+    }
+    expect(captured.doc?.querySelector('[data-pagination-shifted]')).toBeNull();
+    expect(previousShift.getAttribute('data-pagination-shifted')).toBe('true');
+    expect(sourceSheet.style.getPropertyValue('--rs-font-body')).toContain('Noto Serif SC');
+    window.dispatchEvent(new Event('afterprint'));
 
     styleBefore.remove();
     extLink.remove();
     styleAfter.remove();
+    sourceSheet.remove();
     createSpy.mockRestore();
-    cleanup();
 
     // 缺失 [data-resume-sheet="true"] 时真实回退 window.print()
     const windowPrintSpy = vi.fn();

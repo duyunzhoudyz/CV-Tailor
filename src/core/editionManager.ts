@@ -90,6 +90,7 @@ export function isSandboxPreviewAllowed(envOverride?: {
   DEV?: boolean;
   MODE?: string;
 }): boolean {
+  if (import.meta.env.PROD) return false;
   const dev = envOverride ? Boolean(envOverride.DEV) : Boolean(import.meta.env.DEV);
   const mode = envOverride ? envOverride.MODE : import.meta.env.MODE;
   return dev || mode === 'test';
@@ -99,7 +100,7 @@ export function getEffectiveEdition(
   state: LicenseState,
   options?: { allowSandbox?: boolean }
 ): EditionTier {
-  const sandboxAllowed = options?.allowSandbox ?? isSandboxPreviewAllowed();
+  const sandboxAllowed = !import.meta.env.PROD && (options?.allowSandbox ?? isSandboxPreviewAllowed());
   return (sandboxAllowed && state.sandboxPreviewEnabled) || isProStateStructurallyValid(state)
     ? 'pro'
     : 'community';

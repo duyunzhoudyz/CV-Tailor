@@ -544,9 +544,11 @@ export function stripHeavyFieldsForAi(doc: ResumeDocument): StrippedResumeForAi 
 
 export class ByokClientError extends Error {
   constructor(
-    public readonly code: 'MISSING_KEY' | 'AUTH_FAILED' | 'CORS_OR_NETWORK' | 'RATE_LIMIT' | 'UPSTREAM_ERROR',
+    public readonly code: 'MISSING_KEY' | 'AUTH_FAILED' | 'CORS_OR_NETWORK' | 'RATE_LIMIT' | 'UPSTREAM_ERROR' |
+      'HTTPS_REQUIRED' | 'INCOMPLETE_RESPONSE' | 'CONTENT_BLOCKED',
     message: string,
     public readonly actionableFix: string,
+    public readonly details?: { incompleteReason?: string; blockedReason?: string },
   ) {
     super(message);
     this.name = 'ByokClientError';
@@ -556,8 +558,34 @@ export class ByokClientError extends Error {
 interface ByokTarget {
   protocol: CanonicalByokProtocol;
   baseUrl: string;
-  loopback: boolean;
+  directOnly: boolean;
   auth: Record<string, string>;
+}
+
+export function isLocalOrPrivateUrl(rawUrl: string): boolean {
+  try {
+    const url = new URL(rawUrl);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+    const host = url.hostname.replace(/\.$/, '');
+    if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return true;
+    if (/^\[(?:::1?\]|::ffff:|f[cd][\da-f]{2}:|fe[89ab][\da-f]:)/i.test(host)) return true;
+    if (!/^\d+\.\d+\.\d+\.\d+$/.test(host)) return false;
+    const [a, b] = host.split('.').map(Number);
+    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) ||
+      (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 100 && b >= 64 && b <= 127);
+  } catch {
+    return false;
+  }
+}
+
+export function isByokConfigUsable(config: ByokConfig): boolean {
+  if (!config.model.trim()) return false;
+  try {
+    prepareTarget(config);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function prepareTarget(config: Pick<ByokConfig, 'protocol' | 'baseUrl' | 'apiKey'>): ByokTarget {
@@ -572,9 +600,9 @@ function prepareTarget(config: Pick<ByokConfig, 'protocol' | 'baseUrl' | 'apiKey
   } catch {
     throw new ByokClientError('CORS_OR_NETWORK', 'API Base URL 无效', '请填写不带凭据、查询参数或锚点的 HTTP(S) 地址。');
   }
-  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  const directOnly = protocol === 'ollama-chat' || isLocalOrPrivateUrl(url.href);
   const key = config.apiKey.trim();
-  if (!key && !loopback && protocol !== 'ollama-chat') {
+  if (!key && !directOnly) {
     throw new ByokClientError('MISSING_KEY', '尚未填写模型 API Key', '请在模型配置中填入 API Key，或选择本地 Ollama。');
   }
   let baseUrl = url.href.replace(/\/+$/, '');
@@ -590,7 +618,7 @@ function prepareTarget(config: Pick<ByokConfig, 'protocol' | 'baseUrl' | 'apiKey
   } else if (key) {
     auth.authorization = `Bearer ${key}`;
   }
-  return { protocol, baseUrl, loopback, auth };
+  return { protocol, baseUrl, directOnly, auth };
 }
 
 async function fetchWithCorsProxyFallback(
@@ -611,11 +639,13 @@ async function fetchWithCorsProxyFallback(
       headers: { ...target.auth, ...contentType, ...accept, ...directBrowser },
       body: payload === undefined ? undefined : JSON.stringify(payload),
     });
-    if (target.loopback || (direct.type !== 'opaque' && direct.status !== 0)) return direct;
+    if (direct.type !== 'opaque' && direct.status !== 0) return direct;
+    if (target.directOnly) throw networkError(target);
   } catch (err) {
-    if (signal?.aborted || (err instanceof Error && err.name === 'AbortError') || target.loopback) throw err;
+    if (signal?.aborted || (err instanceof Error && err.name === 'AbortError') || target.directOnly) throw err;
   }
   signal?.throwIfAborted();
+  if (target.baseUrl.startsWith('http:')) throw httpsRequiredError();
   return fetchImpl('/api/byok-proxy', {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...accept }, signal,
     body: JSON.stringify({ baseUrl: target.baseUrl, path, method, headers: target.auth, payload, stream }),
@@ -627,18 +657,31 @@ function makeRequestSignal(timeout: AbortSignal, signal?: AbortSignal): AbortSig
 }
 
 function networkError(target: ByokTarget, cancelled = false): ByokClientError {
+  const localHint = target.protocol === 'ollama-chat'
+    ? '请确认 Ollama 地址和端口、服务已启动，并配置 OLLAMA_ORIGINS=*（建议仅允许本站来源）。'
+    : '请检查本地地址、端口和跨域（CORS）配置。';
   return new ByokClientError(
     'CORS_OR_NETWORK',
-    cancelled ? '模型请求超时或已取消' : '未能完成模型请求',
-    target.protocol === 'ollama-chat' && target.loopback
-      ? '请确认 Ollama 已启动并配置 OLLAMA_ORIGINS=*（也可仅允许本站来源）。'
-      : '请检查 Base URL、网络连通性及服务商的跨域设置。',
+    cancelled ? '模型请求超时或已取消' : target.directOnly ? `无法直连模型，不会回退云中继。${localHint}` : '未能完成模型请求',
+    target.directOnly ? localHint : '请检查 Base URL、网络连通性及服务商的跨域设置。',
   );
 }
 
+function httpsRequiredError(): ByokClientError {
+  return new ByokClientError('HTTPS_REQUIRED', '云中继仅允许 HTTPS 上游', '请填写可信的 HTTPS Base URL；本地 Ollama 请使用浏览器直连。');
+}
+
+async function rejectPlaintextRelay(response: Response): Promise<void> {
+  if (response.status === 400 && response.headers?.get?.('content-type')?.includes('application/json')) {
+    const error = await response.json().catch(() => null) as { code?: string } | null;
+    if (error?.code === 'HTTPS_REQUIRED') throw httpsRequiredError();
+  }
+}
+
 async function throwMappedHttpError(response: Response, target: ByokTarget): Promise<never> {
+  await rejectPlaintextRelay(response);
   await response.body?.cancel?.().catch(() => {});
-  if (response.status === 403 && target.loopback && target.protocol === 'ollama-chat') throw networkError(target);
+  if (response.status === 403 && target.directOnly) throw networkError(target);
   if (response.status === 401 || response.status === 403) {
     throw new ByokClientError('AUTH_FAILED', `模型鉴权失败 (HTTP ${response.status})`, '请检查 API Key、额度与协议。');
   }
@@ -651,13 +694,15 @@ async function throwMappedHttpError(response: Response, target: ByokTarget): Pro
 export async function fetchAvailableByokModels(
   config: Pick<ByokConfig, 'protocol' | 'baseUrl' | 'apiKey'>,
   fetchImpl: typeof fetch = fetch,
-  signal?: AbortSignal,
+  externalSignal?: AbortSignal,
 ): Promise<string[]> {
   const target = prepareTarget(config);
   const { protocol } = target;
+  const signal = makeRequestSignal(AbortSignal.timeout(15_000), externalSignal);
   const path = protocol === 'ollama-chat' ? '/api/tags' : protocol === 'gemini-generate-content' ? '/v1beta/models' : '/models';
   try {
     const response = await fetchWithCorsProxyFallback(target, path, fetchImpl, { signal });
+    signal.throwIfAborted();
     if (!response.ok) {
       if (protocol === 'anthropic-messages' && [404, 405, 501].includes(response.status)) {
         await response.body?.cancel?.().catch(() => {});
@@ -669,6 +714,7 @@ export async function fetchAvailableByokModels(
       data?: Array<{ id?: string }>;
       models?: Array<{ name?: string; model?: string; supportedGenerationMethods?: string[] }>;
     };
+    signal.throwIfAborted();
     const names = protocol === 'gemini-generate-content' || protocol === 'ollama-chat'
       ? (json.models ?? [])
           .filter((m) => protocol !== 'gemini-generate-content' || !m.supportedGenerationMethods || m.supportedGenerationMethods.includes('generateContent'))
@@ -683,7 +729,7 @@ export async function fetchAvailableByokModels(
     );
   } catch (err) {
     if (err instanceof ByokClientError) throw err;
-    throw networkError(target, signal?.aborted);
+    throw networkError(target, signal.aborted);
   }
 }
 
@@ -706,7 +752,8 @@ async function requestModel(
   const send = (body: Record<string, unknown>) => fetchWithCorsProxyFallback(target, path, fetchImpl, { signal, stream, payload: body });
   const response = await send(payload);
   if (retryBadRequest && response.status === 400 && retryFields.some((key) => Object.hasOwn(payload, key))) {
-    await response.body?.cancel?.().catch(() => {});
+    await rejectPlaintextRelay(response);
+    if (!response.bodyUsed) await response.body?.cancel?.().catch(() => {});
     const fallback = { ...payload };
     for (const key of retryFields) delete fallback[key];
     return send(fallback);
@@ -733,7 +780,16 @@ export interface StreamLlmCallbacks {
   onDelta?: (delta: StreamLlmDelta) => void;
 }
 
-function providerStreamError(): ByokClientError {
+function providerStreamError(incompleteReason?: string, blockedReason?: string): ByokClientError {
+  const safeReason = (reason: string, fallback: string) => /^[\w.-]{1,64}$/.test(reason) ? reason : fallback;
+  if (blockedReason) {
+    const reason = safeReason(blockedReason, 'blocked');
+    return new ByokClientError('CONTENT_BLOCKED', `模型服务拦截了生成（${reason}）`, '请核对输入与服务商的内容政策。', { blockedReason: reason });
+  }
+  if (incompleteReason) {
+    const reason = safeReason(incompleteReason, 'incomplete');
+    return new ByokClientError('INCOMPLETE_RESPONSE', `模型未正常完成生成（${reason}）`, '请重试；若达到输出上限，请减少输入或调整最大输出。', { incompleteReason: reason });
+  }
   return new ByokClientError('UPSTREAM_ERROR', '模型未完成生成', '请检查模型与账户状态后重试。');
 }
 
@@ -743,14 +799,18 @@ async function readModelReply(
 ): Promise<{ rawText: string; modelUsed: string }> {
   let rawText = '';
   let modelUsed = model;
-  const emit = (data: ProviderReply, event = '') => {
-    if (!data || typeof data !== 'object' || Array.isArray(data)) throw providerStreamError();
-    const reply = getModelReply(protocol, data, event);
-    if (reply.failed) throw providerStreamError();
+  let completed = false;
+  const emit = (data: ProviderReply, event = '', streaming = false) => {
+    if (event === 'error') throw providerStreamError();
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw providerStreamError('invalid_reply');
+    const reply = getModelReply(protocol, data, event, streaming);
+    if (reply.failed) throw providerStreamError(reply.incompleteReason, reply.blockedReason);
     if (reply.model) modelUsed = reply.model;
-    const content = protocol === 'openai-responses' && reply.done && rawText
-      ? (reply.text.startsWith(rawText) ? reply.text.slice(rawText.length) : '')
-      : reply.text;
+    let content = reply.text;
+    if (protocol === 'openai-responses' && reply.done && rawText && content) {
+      if (content.startsWith(rawText)) content = content.slice(rawText.length);
+      else rawText = ''; // The terminal response is authoritative if it differs from the deltas.
+    }
     if (content) {
       rawText += content;
       callbacks?.onToken(content, rawText);
@@ -758,13 +818,18 @@ async function readModelReply(
     if (content || reply.reasoning) {
       callbacks?.onDelta?.({ content: content || undefined, reasoningContent: reply.reasoning, raw: data });
     }
-    return reply.done;
+    completed ||= reply.done;
+    return completed;
   };
-
-  if (!callbacks) {
-    emit(await response.json() as ProviderReply);
+  const finish = () => {
+    if (!completed) throw providerStreamError('missing_terminal');
+    if (!rawText.trim()) throw providerStreamError('empty_output');
     return { rawText, modelUsed };
-  }
+  };
+  const parse = (text: string): ProviderReply => {
+    try { return JSON.parse(text) as ProviderReply; }
+    catch { throw providerStreamError('invalid_frame'); }
+  };
 
   let event = '';
   let data: string[] = [];
@@ -773,16 +838,20 @@ async function readModelReply(
     data = [];
     const name = event;
     event = '';
-    if (text === '[DONE]') return true;
+    if (name === 'error') throw providerStreamError();
+    if (text === '[DONE]') {
+      if (protocol !== 'openai-chat-completions') throw providerStreamError('missing_terminal');
+      completed = true;
+      return true;
+    }
     if (!text) {
-      if (name === 'error') throw providerStreamError();
       return false;
     }
-    return emit(JSON.parse(text) as ProviderReply, name);
+    return emit(parse(text), name, true);
   };
   const lineParser = (ndjson: boolean) => (line: string) => {
     const clean = line.trim();
-    if (ndjson) return clean ? emit(JSON.parse(clean) as ProviderReply) : false;
+    if (ndjson) return clean ? emit(parse(clean), '', true) : false;
     if (!clean) return frame();
     if (clean.startsWith('event:')) {
       if (data.length && frame()) return true;
@@ -792,6 +861,7 @@ async function readModelReply(
       if (data.length) {
         let complete = false;
         try { JSON.parse(data.join('\n')); complete = true; } catch { /* SSE multiline frame. */ }
+        complete ||= data.length === 1 && data[0] === '[DONE]';
         if (complete && frame()) return true;
       }
       data.push(clean.slice(5).trimStart());
@@ -801,7 +871,8 @@ async function readModelReply(
 
   const contentType = response.headers?.get?.('content-type') ?? '';
   const ndjson = protocol === 'ollama-chat' && /ndjson/i.test(contentType);
-  if ((ndjson || /text\/event-stream/i.test(contentType)) && response.body?.getReader) {
+  const sse = /text\/event-stream/i.test(contentType);
+  if ((ndjson || sse) && response.body?.getReader) {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     const onLine = lineParser(ndjson);
@@ -822,16 +893,19 @@ async function readModelReply(
         done = lines.some(onLine);
       }
       if (!done && !onLine(buffer + decoder.decode())) frame();
+    } catch (err) {
+      if (err instanceof ByokClientError || signal.aborted) throw err;
+      throw providerStreamError('stream_interrupted');
     } finally {
       signal.removeEventListener('abort', cancel);
       if (!eof && !signal.aborted) await reader.cancel().catch(() => {});
       reader.releaseLock();
     }
-  } else if (typeof response.text !== 'function') {
+  } else if (typeof response.text !== 'function' || (!callbacks && !sse && !ndjson)) {
     emit(await response.json() as ProviderReply);
   } else {
     const text = (await response.text()).trim();
-    if (/^(data:|:|event:)/.test(text) || ndjson) {
+    if (sse || /^(data:|:|event:)/.test(text) || ndjson) {
       if (!text.split(/\r?\n/).some(lineParser(ndjson))) frame();
     } else {
       let json: ProviderReply | undefined;
@@ -842,7 +916,7 @@ async function readModelReply(
       if (json !== undefined) emit(json);
     }
   }
-  return { rawText, modelUsed };
+  return finish();
 }
 
 async function runModel(

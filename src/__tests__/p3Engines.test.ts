@@ -1,3 +1,7 @@
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { createElement, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -73,7 +77,51 @@ const i18nWrapper = ({ children }: { children: ReactNode }) => createElement(I18
 const fontBase = 'https://fonts.example.com/assets';
 const fontSelector = 'link[data-r2-font-pack]';
 
+describe('release and documentation gates', () => {
+  it('requires the PDF.js-compatible Node minimum in package and deployment instructions', () => {
+    const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+    expect(pkg.engines.node).toBe('>=22.13.0');
+    for (const file of ['README.md', 'README.en.md', 'CONTRIBUTING.md', 'docs/DEPLOYMENT.md', 'docs/BYOK_PROVIDERS.md']) {
+      expect(readFileSync(file, 'utf8'), file).toContain('>=22.13.0');
+    }
+  });
+
+  it('rejects zero presets, a missing screenshot, and an empty screenshot', () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'tailorcv-docs-gate-'));
+    try {
+      for (const rel of ['scripts/docs-check.mjs', 'src/byok/byokProtocols.ts', 'docs/BYOK_PROVIDERS.md']) {
+        mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+        copyFileSync(rel, path.join(root, rel));
+      }
+      writeFileSync(path.join(root, 'src/byok/byokClient.ts'), 'export const PROVIDER_PRESETS = [];\nexport const DEFAULT_BYOK_CONFIG = {};');
+      mkdirSync(path.join(root, 'docs/assets'));
+      for (const [id, contents] of [['studio-workspace', 'fixture'], ['landing-hero', 'fixture'], ['ats-standalone', '']]) {
+        writeFileSync(path.join(root, `docs/assets/${id}.png`), contents);
+      }
+      const result = spawnSync(process.execPath, [path.join(root, 'scripts/docs-check.mjs')], { encoding: 'utf8', windowsHide: true });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('Could not parse any BYOK preset IDs');
+      expect(result.stderr).toContain('Missing or empty README screenshots: docs/assets/ats-standalone.png, docs/assets/batch-jd-queue.png');
+    } finally {
+      rmSync(root, { recursive: true });
+    }
+  });
+});
+
 describe('batch JD queue', () => {
+  it.each([
+    ['前端架构师', 'TypeScript、React、流式交互、AI 工作台', 'frontend', 'deedy-modern-pro'],
+    ['AI 工程师', 'RAG、PyTorch、推理部署，论文加分', 'ai-algorithm', 'ai-architect-pro'],
+    ['研发架构师', 'Kubernetes、分布式系统、高并发', 'backend', 'silicon-architect'],
+    ['博士后研究员', 'PhD，主导实验室课题及发表论文', 'frontend', 'academic-research-pro'],
+  ] as const)('classifies %s consistently for scoring, template choice and derivation', async (roleTitle, jdText, category, template) => {
+    const master: ResumeDocument = { ...masterResume, targetProfile: { ...masterResume.targetProfile, roleCategory: 'frontend' } };
+    const current: ResumeDocument = { ...master, targetProfile: { ...master.targetProfile, roleCategory: 'design' } };
+    const [item] = await runBatchJdAnalysis(master, parseBulkJdInput(`# 岗位：${roleTitle}\n${jdText}`), { currentResume: current });
+    expect(item.result?.recommendedTemplateId).toBe(template);
+    expect(buildTailoredDocumentFromJd(master, item).doc.targetProfile.roleCategory).toBe(category);
+  });
+
   it('parses three divider styles, CJK and English metadata, and leaves inline dashes intact', () => {
     const input = [
       ' --- ', '公司：星河科技 | 岗位：高级前端工程师', '开发跨端组件 --- 保持一致性',
@@ -192,7 +240,8 @@ describe('batch JD queue', () => {
     const { doc, meta, masterRecoverableKeywords } = buildTailoredDocumentFromJd(masterResume, { ...item, company: 'Northwind' });
     expect(doc.id).not.toBe(masterResume.id);
     expect(doc).toEqual({ ...masterResume, id: doc.id, title: 'Northwind · 后端工程师',
-      updatedAt: doc.updatedAt, targetJd: 'K8s Kafka', targetRole: '后端工程师' });
+      updatedAt: doc.updatedAt, targetJd: 'K8s Kafka', targetRole: '后端工程师',
+      targetProfile: { ...masterResume.targetProfile, roleCategory: 'backend', roleSubcategory: '' } });
     expect(meta).toMatchObject({ role: 'tailored', parentId: masterResume.id, targetJobTitle: '后端工程师' });
     expect(masterRecoverableKeywords).toEqual(['K8s']);
     doc.customSections[0].items.push('新内容');
@@ -215,6 +264,28 @@ describe('R2 font loader', () => {
   afterEach(() => {
     if (fontsDescriptor) Object.defineProperty(document, 'fonts', fontsDescriptor);
     else Reflect.deleteProperty(document, 'fonts');
+  });
+
+  it('removes all old remote styles when switching packs or Base URL', async () => {
+    const old = loadR2FontPack('inter-latin', fontBase);
+    const oldLink = document.querySelector<HTMLLinkElement>(fontSelector)!;
+    oldLink.dispatchEvent(new Event('load'));
+    const oldResult = await old;
+    expect(oldResult.status).toBe('loaded');
+    const orphan = document.createElement('link');
+    orphan.dataset.r2FontPack = 'orphan';
+    document.head.appendChild(orphan);
+    const next = loadR2FontPack('noto-serif-sc', fontBase);
+    const nextLink = document.querySelector<HTMLLinkElement>(fontSelector)!;
+    expect(nextLink.dataset.r2FontPack).toBe('noto-serif-sc');
+    expect(document.head.querySelectorAll(fontSelector)).toHaveLength(1);
+    expect(oldLink.isConnected).toBe(false);
+    expect(orphan.isConnected).toBe(false);
+    expect(resolveEffectiveFontFamily('system-ui', 'inter-latin', oldResult)).toBe('system-ui');
+    expect(setR2FontBaseUrl('https://replacement.example')).toBe(true);
+    expect(nextLink.isConnected).toBe(false);
+    await expect(next).resolves.toMatchObject({ status: 'fallback', reason: 'unloaded' });
+    expect(document.head.querySelectorAll(fontSelector)).toHaveLength(0);
   });
 
   it('makes no requests when unconfigured and falls back to the exact system stack', async () => {

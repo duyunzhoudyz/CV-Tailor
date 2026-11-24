@@ -20,7 +20,7 @@ TailorCV（简匠）采用纯粹的 **BYOK（Bring Your Own Key）** 架构：�
 | `ollama-chat` | Ollama Chat | `/api/chat` | `GET /api/tags` | 本地免鉴权（若填写 Base URL 末尾含 `/v1` 客户端会自动剥离） | NDJSON (`application/x-ndjson`) |
 | `gemini-generate-content` | Gemini GenerateContent | `/v1beta/models/{model}:generateContent`（流式走 `:streamGenerateContent?alt=sse`） | `GET /v1beta/models` | `x-goog-api-key: <key>`（若 Base URL 含 `/v1beta` 客户端会自动规整） | SSE (`text/event-stream`) |
 
-> **直连优先 + 自动无日志代理回退**：客户端始终先由浏览器直接请求上游端点（`credentials: 'omit'`, `redirect: 'error'`）；仅当非回环地址遇到浏览器 CORS 预检拦截或 opaque 响应时，才自动回退至同源 `/api/byok-proxy`（仅 Vercel 或带 Node API 服务的部署可用；详见 [`docs/DEPLOYMENT.md`](./DEPLOYMENT.md)）。
+> **直连优先 + 自动无日志代理回退**：浏览器先直连（`credentials: 'omit'`、`redirect: 'error'`）。仅公网 HTTPS 上游遇到 CORS、网络异常或 opaque 响应时，才可回退同源 `/api/byok-proxy`。Ollama 协议及本机/私有地址始终直连，失败不会把 Key、JD 或简历发送给中继。自建中继需要 Node.js `>=22.13.0`；Origin 校验不是用户鉴权。详见 [部署指南](./DEPLOYMENT.md)。
 
 ---
 
@@ -49,7 +49,7 @@ TailorCV（简匠）采用纯粹的 **BYOK（Bring Your Own Key）** 架构：�
 
 ## 三、Ollama 本机离线配置指南（跨平台 `OLLAMA_ORIGINS`）
 
-使用 Ollama 本地模型时，简历与 JD 数据完全不出本机，但浏览器发起跨域请求时 Ollama 默认会返回 HTTP `403`。请按操作系统放行来源后重启 Ollama：
+Base URL 指向本机时，Ollama 请求不离开本机；填写局域网地址时，请求由浏览器直达该地址，不经过云中继。若浏览器遇到 CORS 或 Ollama 返回 HTTP `403`，请按操作系统放行来源后重启 Ollama：
 
 ### 1. 拉取模型
 ```bash
@@ -58,7 +58,7 @@ ollama pull qwen3:14b
 
 ### 2. 配置跨域来源并重启服务
 
-> **安全建议**：日常体验可设为 `*`；如需最小化本机暴露面，可将 `*` 替换为具体站点来源，例如 `https://your-domain.vercel.app,http://localhost:5173`。
+> **安全建议**：优先填写准确的站点来源，例如 `https://your-domain.vercel.app,http://localhost:5173`；`*` 只用于临时本地排查，不建议长期开放。
 
 - **Windows（PowerShell 临时启动）**：
   ```powershell
@@ -123,6 +123,8 @@ ollama pull qwen3:14b
 | `MISSING_KEY` | 提示「尚未填写模型 API Key」 | 填入对应服务商 API Key；若使用本地模型请将协议设为 `ollama-chat` 且 Base URL 为回环地址 |
 | `AUTH_FAILED` | HTTP `401` / `403` | 检查 API Key 是否有多余空格、是否已过期或余额不足、协议是否与端点匹配（如 Anthropic Key 勿选 OpenAI 协议） |
 | `CORS_OR_NETWORK` | `Failed to fetch`、超时、或 Ollama 返回 `403` | ① Ollama 请确认服务已启动且配置 `OLLAMA_ORIGINS=*`；② 检查 Base URL 是否误带 `/chat/completions` 或查询参数；③ GitHub Pages 下换用支持浏览器 CORS 直连的服务商或改用 Vercel 部署 |
+| `HTTPS_REQUIRED` | 中继拒绝 HTTP 上游 | 改用可信的 HTTPS Base URL；本地 Ollama 继续用浏览器直连 |
+| `INCOMPLETE_RESPONSE` / `CONTENT_BLOCKED` | 模型未正常结束或服务商安全拦截 | 已显示的流片段不会作为有效改写写入；检查输出限制、输入内容和服务商政策后重试 |
 | `RATE_LIMIT` | HTTP `429` | 触发上游服务商 RPM/TPM 配额限制，或触发 `/api/byok-proxy` 单 IP 每分钟 60 次限流，稍等 `Retry-After` 秒后重试 |
 | `UPSTREAM_ERROR` | HTTP `400`/`404`/`5xx` 或流式中断 | 核对模型 ID 是否准确（先点击「拉取模型列表」确认可用名）；确认服务商是否支持当前协议路径 |
 

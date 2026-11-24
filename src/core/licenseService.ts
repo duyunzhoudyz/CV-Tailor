@@ -4,13 +4,14 @@ import type { LicensePlanType, LicenseState } from './editionManager';
 const DEVICE_ID_STORAGE_KEY = 'jj_device_fingerprint_v1';
 const LICENSE_STATE_STORAGE_KEY = 'rmp_license_state_v1';
 const DEMO_KEY = 'RMP-PRO-2026-OPEN';
-const PRO_KEY_PATTERN = /^(?:JJ-PRO-[ML]-[A-Z0-9]{4}-(?:[A-Z0-9]{4}|[0-9A-F]{12})|RMP-PRO-[A-Z0-9]{4}-[A-Z0-9]{4})$/i;
+const PRO_KEY_PATTERN = /^(?:JJ-PRO-[ML]-(?:[A-Z0-9]{8}-[0-9A-F]{12}|[A-Z0-9]{4}-(?:[A-Z0-9]{4}|[0-9A-F]{12}))|RMP-PRO-[A-Z0-9]{4}-[A-Z0-9]{4})$/i;
 
 export function verifyLicenseKey(rawKey: string): boolean {
   return PRO_KEY_PATTERN.test(rawKey.trim());
 }
 
 function allowLocalDemo(): boolean {
+  if (import.meta.env.PROD) return false;
   return import.meta.env.DEV || import.meta.env.MODE === 'test';
 }
 
@@ -62,6 +63,9 @@ export async function redeemSingleUseLicense(
 ): Promise<RedeemLicenseResponse> {
   const deviceId = getOrCreateDeviceId();
   const normalizedKey = params.licenseKey.trim().toUpperCase();
+  if (normalizedKey === DEMO_KEY && !allowLocalDemo()) {
+    return { ok: false, code: 'UNISSUED_KEY', message: '此环境不允许使用演示码。' };
+  }
 
   try {
     const res = await fetchImpl('/api/license', {
@@ -271,10 +275,11 @@ export function parseTicketExpiry(deviceToken: string): number | null {
   return parseTicketPayload(deviceToken)?.exp ?? null;
 }
 
-interface DeviceVerification {
+export interface DeviceVerification {
   valid: boolean;
   reason?: string;
   message?: string;
+  renewedDeviceToken?: string;
 }
 
 function verifyLocalDeviceToken(deviceToken: string, options?: VerifyDeviceTokenOptions): DeviceVerification {
@@ -291,11 +296,11 @@ function verifyLocalDeviceToken(deviceToken: string, options?: VerifyDeviceToken
       payload.exp - payload.iat > OFFLINE_TICKET_MAX_TTL_SEC) {
     return { valid: false, reason: 'INVALID_OFFLINE_TICKET', message: '离线授权凭证无效，请重新激活。' };
   }
+  if (payload.code.toUpperCase() === DEMO_KEY && !allowLocalDemo()) {
+    return { valid: false, reason: 'LOCAL_TOKEN_REJECTED', message: '此环境不允许使用演示凭证。' };
+  }
   if (payload.deviceId !== getOrCreateDeviceId()) {
     return { valid: false, reason: 'DEVICE_MISMATCH', message: '授权凭证不属于当前设备，请使用换机迁移。' };
-  }
-  if (nowSec >= payload.exp) {
-    return { valid: false, reason: 'TICKET_EXPIRED', message: '设备授权票据已过期，请联网重新激活。' };
   }
   if (!isUnexpired(payload.expiresAt, nowSec * 1000)) {
     return { valid: false, reason: 'EXPIRED', message: '该授权已到期，请续费后重新激活。' };
@@ -303,6 +308,9 @@ function verifyLocalDeviceToken(deviceToken: string, options?: VerifyDeviceToken
   const key = (options?.ed25519PublicKeyPem ?? import.meta.env.VITE_LICENSE_ED25519_PUBLIC_KEY ?? '').trim();
   if (!key || payload.alg !== 'Ed25519' || !verifyEd25519Ticket(deviceToken, key)) {
     return { valid: false, reason: 'INVALID_OFFLINE_SIGNATURE', message: '授权票据未通过 Ed25519 验签，请联网重新激活。' };
+  }
+  if (nowSec >= payload.exp) {
+    return { valid: false, reason: 'TICKET_EXPIRED', message: '设备授权票据已过期，请联网续签。' };
   }
   return { valid: true };
 }
@@ -312,16 +320,23 @@ function isUnexpired(expiresAt: string | null | undefined, nowMs: number): boole
 }
 
 /** A paid state is usable only with a verified, current ticket for this license and browser. */
-export function isProStateStructurallyValid(state: LicenseState, options?: VerifyDeviceTokenOptions): boolean {
+function verifyStoredLicense(state: LicenseState, options?: VerifyDeviceTokenOptions): DeviceVerification {
   const { deviceToken, licenseKey } = state;
   if (state.tier !== 'pro' || typeof deviceToken !== 'string' || typeof licenseKey !== 'string' ||
-      !isUnexpired(state.expiresAt, options?.nowSec === undefined ? Date.now() : options.nowSec * 1000)) return false;
+      !isUnexpired(state.expiresAt, options?.nowSec === undefined ? Date.now() : options.nowSec * 1000)) return { valid: false };
   const code = deviceToken.startsWith('local.') ? DEMO_KEY : parseTicketPayload(deviceToken)?.code;
-  return code === licenseKey.trim().toUpperCase() && verifyLocalDeviceToken(deviceToken, options).valid;
+  return code === licenseKey.trim().toUpperCase() ? verifyLocalDeviceToken(deviceToken, options) : { valid: false };
+}
+
+export function isProStateStructurallyValid(state: LicenseState, options?: VerifyDeviceTokenOptions): boolean {
+  return verifyStoredLicense(state, options).valid;
 }
 
 export function verifyBootLicenseState(state: LicenseState, options?: VerifyDeviceTokenOptions): LicenseState {
-  if (state.tier !== 'pro' || isProStateStructurallyValid(state, options)) return state;
+  if (state.tier !== 'pro') return state;
+  const ticket = verifyStoredLicense(state, options);
+  // Keep a signed expired ticket for online renewal; it grants no offline capabilities.
+  if (ticket.valid || ticket.reason === 'TICKET_EXPIRED') return state;
   return { ...state, tier: 'community', deviceToken: undefined };
 }
 
@@ -332,7 +347,7 @@ export async function verifyCurrentDeviceToken(
 ): Promise<DeviceVerification> {
   const opts = typeof nowSecOrOptions === 'number' ? { nowSec: nowSecOrOptions } : nowSecOrOptions;
   const local = verifyLocalDeviceToken(deviceToken, opts);
-  if (!local.valid || deviceToken.startsWith('local.')) return local;
+  if ((!local.valid && local.reason !== 'TICKET_EXPIRED') || deviceToken.startsWith('local.')) return local;
 
   try {
     const res = await fetchImpl('/api/license', {
@@ -352,7 +367,15 @@ export async function verifyCurrentDeviceToken(
     }
     if (res.ok && isJson) {
       const json = (await res.json()) as DeviceVerification;
-      return { valid: json.valid === true, reason: json.reason, message: json.message };
+      if (json.valid !== true) return { valid: false, reason: json.reason, message: json.message };
+      const replacement = json.renewedDeviceToken;
+      if (typeof replacement === 'string' && !replacement.startsWith('local.') &&
+          parseTicketPayload(replacement)?.code === parseTicketPayload(deviceToken)?.code &&
+          verifyLocalDeviceToken(replacement, opts).valid) {
+        return { valid: true, renewedDeviceToken: replacement };
+      }
+      // A legacy response without a usable replacement cannot extend an expired ticket.
+      return verifyLocalDeviceToken(deviceToken, opts);
     }
   } catch {
     // Network failure cannot grant privileges that the local Ed25519 verification did not prove.

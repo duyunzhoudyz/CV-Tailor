@@ -1,10 +1,30 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { DEFAULT_BYOK_CONFIG } from '../byok/byokClient';
+import { parseResumeRawText } from '../core/documentParser';
 import {
   cleanExtractedResumeLine,
   compactCjkSpaces,
   detectCmapGarbleRisk,
   splitInlineResumeLabels,
 } from '../core/documentParser/textCleaner';
+
+it.each(['ollama', 'ollama-chat'] as const)('refines pasted resumes with keyless %s over IPv6 loopback', async (protocol) => {
+  const rawText = '姓名：王五\n工作经历：2022 年至今，负责开发维护内部前端工作台。';
+  const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
+    done: true, message: { content: JSON.stringify({ basics: { fullName: '王五' } }) },
+  }));
+  vi.stubGlobal('fetch', fetchImpl);
+  try {
+    const preview = await parseResumeRawText({ rawText, useAiRefinement: true, byokConfig: {
+      ...DEFAULT_BYOK_CONFIG, model: 'fixture-model', protocol, baseUrl: 'http://[::1]:11434', apiKey: '',
+    } });
+    expect(preview.parserEngine).toBe('byok-text');
+    expect(preview.document.basics.fullName).toBe('王五');
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith('http://[::1]:11434/api/chat', expect.objectContaining({ method: 'POST' }));
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 describe('P2-2 PDF parser hardening: textCleaner', () => {
   describe('compactCjkSpaces', () => {

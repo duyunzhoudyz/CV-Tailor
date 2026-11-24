@@ -1,4 +1,4 @@
-import { ByokConfig, probeVisionCapability } from '../../byok/byokClient';
+import { isByokConfigUsable, probeVisionCapability, type ByokConfig } from '../../byok/byokClient';
 import { importFromJsonPayload } from '../importExport';
 import { ResumeDocument } from '../resumeSchema';
 import { auditResumeDocument, ResumeAuditReport } from '../../methodology/resumeAuditEngine';
@@ -130,7 +130,7 @@ export async function parseResumeFile(params: {
     pageImages = pdfRes.pageImages;
     isScanned = pdfRes.isLikelyScannedOrGarbled;
 
-    if (isScanned && params.useAiRefinement && params.byokConfig) {
+    if (isScanned && params.useAiRefinement && params.byokConfig && isByokConfigUsable(params.byokConfig)) {
       // Probe vision capability and render page images only when the PDF is actually scanned or garbled.
       const probe = await probeVisionCapability(params.byokConfig);
       visionSupported = probe.supported;
@@ -167,16 +167,7 @@ export async function parseResumeFile(params: {
     extractorWarnings: warnings,
   });
 
-  const canUseAi =
-    Boolean(params.useAiRefinement) &&
-    Boolean(
-      params.byokConfig &&
-        (params.byokConfig.apiKey.trim() ||
-          params.byokConfig.protocol === 'ollama' ||
-          /^https?:\/\/(localhost|127\.0\.0\.1)/i.test(params.byokConfig.baseUrl))
-    );
-
-  if (canUseAi && params.byokConfig) {
+  if (params.useAiRefinement && params.byokConfig && isByokConfigUsable(params.byokConfig)) {
     const visionImages = isScanned && visionSupported ? pageImages : undefined;
     // Skip text-only AI call when a scanned PDF has nearly empty/garbled text and no vision model is active
     if (isScanned && (!visionImages || visionImages.length === 0)) {
@@ -247,16 +238,7 @@ export async function parseResumeRawText(params: {
     sourceFormat: 'text',
   });
 
-  const canUseAi =
-    Boolean(params.useAiRefinement) &&
-    Boolean(
-      params.byokConfig &&
-        (params.byokConfig.apiKey.trim() ||
-          params.byokConfig.protocol === 'ollama' ||
-          /^https?:\/\/(localhost|127\.0\.0\.1)/i.test(params.byokConfig.baseUrl))
-    );
-
-  if (canUseAi && params.byokConfig) {
+  if (params.useAiRefinement && params.byokConfig && isByokConfigUsable(params.byokConfig)) {
     try {
       const aiDoc = await refineResumeWithByokParser({
         config: params.byokConfig,

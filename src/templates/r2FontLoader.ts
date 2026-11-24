@@ -64,7 +64,9 @@ export function setR2FontBaseUrl(baseUrl: string): boolean {
   const value = baseUrl.trim() ? normalizeR2FontBaseUrl(baseUrl) : '';
   if (value === null) return false;
   try {
+    const previous = getR2FontBaseUrl();
     localStorage.setItem(R2_FONT_CONFIG_KEY, JSON.stringify(value));
+    if (value !== previous) unloadAllR2FontPacks();
     return true;
   } catch {
     return false;
@@ -80,6 +82,7 @@ interface FontRequest {
 }
 
 const requests = new Map<R2FontPackId, FontRequest>();
+export const R2_FONT_LINK_SELECTOR = 'link[data-r2-font-pack]';
 
 function withRemoteFamily(cssFamily: string, baseStack: string): string {
   const family = `"${cssFamily}"`;
@@ -98,19 +101,21 @@ export function loadR2FontPack(
     status: 'fallback' | 'disabled' = 'fallback',
   ): R2FontLoadResult => ({ status, packId: pack?.id, effectiveFontFamily: pack?.fallbackStack ?? resolveFontStack(undefined, 'sans'), reason });
 
+  const base = normalizeR2FontBaseUrl(baseUrl);
+  const href = pack && base ? base + pack.cssPath : undefined;
+  const existing = pack && requests.get(pack.id);
+  const retained = existing && existing.href === href && existing.link.isConnected ? existing.link : undefined;
+  clearInactiveFontPacks(retained);
+  if (retained && existing) return existing.promise;
+
   if (!pack) return Promise.resolve(fallback('unknown-pack'));
   if (!baseUrl.trim()) return Promise.resolve(fallback('unconfigured', 'disabled'));
-  const base = normalizeR2FontBaseUrl(baseUrl);
-  if (!base) return Promise.resolve(fallback('invalid-base-url'));
+  if (!href) return Promise.resolve(fallback('invalid-base-url'));
   if (typeof document === 'undefined' || typeof document.fonts?.load !== 'function') {
     return Promise.resolve(fallback('unavailable'));
   }
 
-  const href = base + pack.cssPath;
-  const existing = requests.get(pack.id);
-  if (existing?.href === href && existing.link.isConnected) return existing.promise;
   if (navigator.onLine === false) return Promise.resolve(fallback('offline'));
-  existing?.cancel();
 
   const link = document.createElement('link');
   link.rel = 'stylesheet';
@@ -171,8 +176,20 @@ export function loadR2FontPack(
 }
 
 export function unloadAllR2FontPacks(): void {
-  for (const request of requests.values()) request.cancel();
-  requests.clear();
+  clearInactiveFontPacks();
+}
+
+function clearInactiveFontPacks(retained?: HTMLLinkElement): void {
+  for (const [id, request] of requests) {
+    if (request.link === retained) continue;
+    request.cancel();
+    requests.delete(id);
+  }
+  if (typeof document !== 'undefined') {
+    document.head.querySelectorAll(R2_FONT_LINK_SELECTOR).forEach((link) => {
+      if (link !== retained) link.remove();
+    });
+  }
 }
 
 export function resolveEffectiveFontFamily(

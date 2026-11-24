@@ -119,15 +119,17 @@ export function parseBulkJdInput(rawText: string): BatchJdItem[] {
 }
 
 const roleTitlePatterns: ReadonlyArray<readonly [RoleCategory, RegExp]> = [
-  ['management', /总监|副总裁|首席|高管|\b(?:director|vp|cto|ceo)\b/i],
-  ['ai-algorithm', /算法|机器学习|人工智能|大模型|\b(?:machine learning|data scientist|ai|ml)\b/i],
+  ['frontend', /前端|客户端|全栈|\b(?:front[ -]?end|full[ -]?stack|web (?:developer|engineer|architect))\b/i],
+  ['ai-algorithm', /算法|机器学习|人工智能|大模型|\b(?:machine learning|data scientist|ai|ml|llm)\b/i],
   ['product', /产品经理|产品负责人|\bproduct (?:manager|lead|owner)\b/i],
   ['design', /设计师|交互设计|视觉设计|\b(?:designer|ux researcher)\b/i],
   ['operations', /运营|增长营销|\b(?:marketing|operations)\b/i],
-  ['frontend', /前端|\b(?:front[ -]?end|web developer)\b/i],
-  ['backend', /后端|服务端|基础架构|\b(?:back[ -]?end|devops|sre)\b/i],
+  ['backend', /后端|服务端|基础架构|研发|软件工程|\b(?:back[ -]?end|devops|sre|r\s*&\s*d|software (?:engineer|developer|architect))\b/i],
+  ['management', /总监|副总裁|首席|高管|\b(?:director|vp|cto|ceo)\b/i],
   ['general-function', /财务|会计|人力资源|\b(?:accountant|recruiter|finance|human resources)\b/i],
 ];
+const academicSignal = /博士|论文|期刊|科研院所|教职|教授|实验室研究员|\b(?:ph\.?\s*d\.?|doctorate|post[ -]?doc(?:toral)?|professor|faculty|peer[ -]reviewed|(?:academic|research) (?:papers?|journals?|institute)|lab(?:oratory)? researcher)\b/i;
+const engineeringTitle = /工程师|架构师|研发|\b(?:engineer|architect|developer|r\s*&\s*d)\b/i;
 
 function resolveRoleCategory(item: BatchJdItem, fallback: RoleCategory): RoleCategory {
   const titleMatch = roleTitlePatterns.find(([, pattern]) => pattern.test(item.roleTitle));
@@ -147,17 +149,26 @@ function resolveRoleCategory(item: BatchJdItem, fallback: RoleCategory): RoleCat
   return best;
 }
 
+function recommendTemplate(role: RoleCategory, item: BatchJdItem): string {
+  if (academicSignal.test(item.roleTitle) || (!engineeringTitle.test(item.roleTitle) && academicSignal.test(item.jdText))) {
+    return 'academic-research-pro';
+  }
+  if (role === 'ai-algorithm') return 'ai-architect-pro';
+  if (role === 'frontend' && /架构|\barchitect(?:ure)?\b/i.test(item.roleTitle)) return 'deedy-modern-pro';
+  return getRoleCategoryProfile(role).recommendedTemplateId;
+}
+
 const severityRank = { high: 0, medium: 1, low: 2 };
 
 function analyzeItem(masterResume: ResumeDocument, currentResume: ResumeDocument, item: BatchJdItem): BatchJdAnalysisResult {
   if (!item.jdText.trim()) throw new Error('JD is empty.');
   const targetProfile = currentResume.targetProfile ?? DEFAULT_TARGET_PROFILE;
-  const roleCategory = resolveRoleCategory(item, targetProfile.roleCategory);
+  const roleCategory = resolveRoleCategory(item, (masterResume.targetProfile ?? DEFAULT_TARGET_PROFILE).roleCategory);
   const currentDoc: ResumeDocument = {
     ...currentResume,
     targetJd: item.jdText,
     targetRole: item.roleTitle,
-    targetProfile: { ...targetProfile, roleCategory },
+    targetProfile: { ...targetProfile, roleCategory, roleSubcategory: targetProfile.roleCategory === roleCategory ? targetProfile.roleSubcategory : '' },
   };
   const audit = auditResumeDocument(currentDoc);
   const gaps = analyzeJdGapWithMaster({ currentDoc, masterDoc: masterResume });
@@ -171,7 +182,7 @@ function analyzeItem(masterResume: ResumeDocument, currentResume: ResumeDocument
     priorityActions: [...audit.actionableChecklist]
       .sort((a, b) => severityRank[a.severity] - severityRank[b.severity])
       .slice(0, 3),
-    recommendedTemplateId: getRoleCategoryProfile(roleCategory).recommendedTemplateId,
+    recommendedTemplateId: recommendTemplate(roleCategory, item),
   };
 }
 
@@ -262,11 +273,14 @@ export function buildTailoredDocumentFromJd(masterResume: ResumeDocument, item: 
 } {
   const doc = structuredClone(masterResume);
   const title = [item.company, item.roleTitle].filter(Boolean).join(' · ') || masterResume.title;
+  const profile = doc.targetProfile ?? DEFAULT_TARGET_PROFILE;
+  const roleCategory = resolveRoleCategory(item, profile.roleCategory);
   Object.assign(doc, {
     id: createStableId('tailored'),
     title,
     targetRole: item.roleTitle,
     targetJd: item.jdText,
+    targetProfile: { ...profile, roleCategory, roleSubcategory: profile.roleCategory === roleCategory ? profile.roleSubcategory : '' },
     updatedAt: new Date().toISOString(),
   });
   return {

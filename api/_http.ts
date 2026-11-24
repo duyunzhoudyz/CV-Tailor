@@ -73,9 +73,9 @@ export function sendJson(res: any, status: number, body: Record<string, unknown>
   }
 }
 
-export function getUpstashConfig(): { kvUrl: string; kvToken: string } | null {
-  const kvUrl = process.env.UPSTASH_REDIS_REST_URL?.trim().replace(/\/+$/, '');
-  const kvToken = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
+export function getUpstashConfig(env = process.env): { kvUrl: string; kvToken: string } | null {
+  const kvUrl = env.UPSTASH_REDIS_REST_URL?.trim().replace(/\/+$/, '');
+  const kvToken = env.UPSTASH_REDIS_REST_TOKEN?.trim();
   return kvUrl && kvToken ? { kvUrl, kvToken } : null;
 }
 
@@ -93,9 +93,9 @@ export function createRateLimiter(namespace: string, defaults: RateLimitPolicy) 
   let nextSweep = 0;
 
   // Return seconds to retry, zero when permitted, null when a required shared store is unavailable.
-  return async (id: string, requireRedis: boolean, policy = defaults): Promise<number | null> => {
+  return async (id: string, requireRedis: boolean, policy = defaults, env = process.env): Promise<number | null> => {
     const { maxRequests, windowMs } = policy;
-    const kv = getUpstashConfig();
+    const kv = getUpstashConfig(env);
     if (kv) {
       const key = `jj_limit:${namespace}:${createHash('sha256').update(id).digest('hex')}`;
       try {
