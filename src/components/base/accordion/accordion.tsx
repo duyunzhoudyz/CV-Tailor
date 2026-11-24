@@ -99,6 +99,8 @@ export interface AccordionItemProps extends Omit<AriaDisclosureProps, "className
   description?: ReactNode;
   /** Remix Icon before the title. */
   icon?: IconComponent;
+  /** Optional interactive control (e.g. drag handle) placed beside the header trigger, vertically centered. */
+  leadingControl?: ReactNode;
   /** Heading level of the title. Default 3. */
   headingLevel?: 2 | 3 | 4 | 5 | 6;
   className?: string;
@@ -109,6 +111,7 @@ export function AccordionItem({
   title,
   description,
   icon: Icon,
+  leadingControl,
   headingLevel = 3,
   className,
   children,
@@ -122,34 +125,38 @@ export function AccordionItem({
       {...props}
       className={cx("group/item data-[disabled]:opacity-50", styles.item[variant], className)}
     >
-      <AriaHeading level={headingLevel} className="flex">
-        <AriaButton
-          slot="trigger"
-          className={({ isFocusVisible }) =>
-            cx(
-              "group/trigger flex w-full cursor-pointer items-center gap-3 text-start outline-none",
-              "disabled:cursor-not-allowed",
-              isFocusVisible && "ring-2 ring-border-focus-ring ring-inset",
-              styles.trigger[variant],
-            )
-          }
-        >
-          {Icon ? <Icon className="size-5 shrink-0 text-foreground-icon-secondary" aria-hidden /> : null}
-          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className="text-headline-medium text-text-primary">{title}</span>
-            {description ? <span className="text-body-regular text-text-secondary">{description}</span> : null}
-          </span>
-          <Indicator
-            aria-hidden
-            className={cx(
-              "size-5 shrink-0 text-foreground-icon-tertiary transition-[rotate,color] duration-300 motion-reduce:transition-none",
-              EASE,
-              "group-hover/trigger:text-foreground-icon-secondary group-data-[expanded]/item:text-foreground-icon-primary",
-              indicator === "plus" ? "group-data-[expanded]/item:rotate-45" : "group-data-[expanded]/item:rotate-180",
-            )}
-          />
-        </AriaButton>
-      </AriaHeading>
+      <div className="flex items-center">
+        {leadingControl ? <div className="shrink-0 ps-2.5">{leadingControl}</div> : null}
+        <AriaHeading level={headingLevel} className="flex min-w-0 flex-1">
+          <AriaButton
+            slot="trigger"
+            className={({ isFocusVisible }) =>
+              cx(
+                "group/trigger flex w-full cursor-pointer items-center gap-3 text-start outline-none",
+                "disabled:cursor-not-allowed",
+                isFocusVisible && "ring-2 ring-border-focus-ring ring-inset",
+                styles.trigger[variant],
+                leadingControl && "ps-2",
+              )
+            }
+          >
+            {Icon ? <Icon className="size-5 shrink-0 text-foreground-icon-secondary" aria-hidden /> : null}
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span className="text-headline-medium text-text-primary">{title}</span>
+              {description ? <span className="text-body-regular text-text-secondary">{description}</span> : null}
+            </span>
+            <Indicator
+              aria-hidden
+              className={cx(
+                "size-5 shrink-0 text-foreground-icon-tertiary transition-[rotate,color] duration-300 motion-reduce:transition-none",
+                EASE,
+                "group-hover/trigger:text-foreground-icon-secondary group-data-[expanded]/item:text-foreground-icon-primary",
+                indicator === "plus" ? "group-data-[expanded]/item:rotate-45" : "group-data-[expanded]/item:rotate-180",
+              )}
+            />
+          </AriaButton>
+        </AriaHeading>
+      </div>
       <AriaDisclosurePanel
         className={cx("h-(--disclosure-panel-height) overflow-clip transition-[height] duration-300 motion-reduce:transition-none", EASE)}
       >

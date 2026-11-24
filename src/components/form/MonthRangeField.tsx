@@ -85,26 +85,28 @@ export const MonthRangeField: React.FC<MonthRangeFieldProps> = ({
           <Select
             aria-label="开始年份"
             size="sm"
+            triggerClassName="h-8"
             placeholder="年份"
             selectedKey={start.year || null}
             onSelectionChange={(k) => updateStart(String(k), start.month || '01')}
           >
             {YEARS.map((y) => (
               <SelectItem key={y} id={y}>
-                {y}年
+                {y} 年
               </SelectItem>
             ))}
           </Select>
           <Select
             aria-label="开始月份"
             size="sm"
+            triggerClassName="h-8"
             placeholder="月份"
             selectedKey={start.month || null}
             onSelectionChange={(k) => updateStart(start.year || String(CURRENT_YEAR), String(k))}
           >
             {MONTHS.map((m) => (
               <SelectItem key={m} id={m}>
-                {m}月
+                {m} 月
               </SelectItem>
             ))}
           </Select>
@@ -121,26 +123,28 @@ export const MonthRangeField: React.FC<MonthRangeFieldProps> = ({
               <Select
                 aria-label="结束年份"
                 size="sm"
+                triggerClassName="h-8"
                 placeholder="年份"
                 selectedKey={end.year || null}
                 onSelectionChange={(k) => updateEnd(String(k), end.month || '06')}
               >
                 {YEARS.map((y) => (
                   <SelectItem key={y} id={y}>
-                    {y}年
+                    {y} 年
                   </SelectItem>
                 ))}
               </Select>
               <Select
                 aria-label="结束月份"
                 size="sm"
+                triggerClassName="h-8"
                 placeholder="月份"
                 selectedKey={end.month || null}
                 onSelectionChange={(k) => updateEnd(end.year || String(CURRENT_YEAR), String(k))}
               >
                 {MONTHS.map((m) => (
                   <SelectItem key={m} id={m}>
-                    {m}月
+                    {m} 月
                   </SelectItem>
                 ))}
               </Select>

@@ -356,7 +356,7 @@ export function NotificationViewport({
   ...props
 }: NotificationViewportProps) {
   const direction = useDirection();
-  const resolvedPosition = position ?? placement ?? "bottom-end";
+  const resolvedPosition = position ?? placement ?? "top-center";
   const mounted = useSyncExternalStore(
     subscribeToHydration,
     () => true,

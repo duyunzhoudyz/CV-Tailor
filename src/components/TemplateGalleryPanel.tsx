@@ -14,6 +14,19 @@ import {
   TemplateCategory,
   getTemplateById,
 } from '../templates/templateCatalog';
+import {
+  R2_FONT_PACKS,
+  R2_FONT_TIMEOUT_MS,
+  normalizeR2FontBaseUrl,
+  type R2FontLoadResult,
+  type R2FontPackId,
+} from '../templates/r2FontLoader';
+import {
+  selectR2FontPack,
+  setR2FontEnabled,
+  updateR2FontBaseUrl,
+  useR2FontRuntime,
+} from '../templates/ResumeSheetRenderer';
 import type { PhysicalPageMetrics } from '../templates/renderer/paginationEngine';
 import { useDragReorder } from '../utils/listReorder';
 import {
@@ -25,6 +38,7 @@ import {
   RiDraggable,
   RiEyeLine,
   RiFontSize2,
+  RiGlobalLine,
   RiLockLine,
   RiPaletteLine,
   RiRestartLine,
@@ -34,6 +48,7 @@ import {
 import { Button } from '@/components/base/buttons/button';
 import { IconButton } from '@/components/base/buttons/icon-button';
 import { Chip } from '@/components/base/badges/chip';
+import { Input } from '@/components/base/input/input';
 import {
   SegmentedControl,
   SegmentedControlItem,
@@ -466,6 +481,57 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
   const [tierFilter, setTierFilter] = useState<'all' | 'community' | 'pro'>('all');
   const [categoryFilter, setCategoryFilter] = useState<TemplateCategory>('all');
   const [orderOpen, setOrderOpen] = useState(false);
+  const [r2PanelOpen, setR2PanelOpen] = useState(false);
+  const r2Runtime = useR2FontRuntime();
+  const [r2UrlDraft, setR2UrlDraft] = useState(r2Runtime.baseUrl);
+  const [r2UrlError, setR2UrlError] = useState<string | null>(null);
+
+  const activeR2Pack = R2_FONT_PACKS.find((p) => p.id === r2Runtime.packId) ?? null;
+
+  const describeR2LoadStatus = (result: R2FontLoadResult | null): string => {
+    if (!r2Runtime.enabled) return '当前关闭：100% 离线系统稳态字体栈，零外网请求。';
+    if (r2Runtime.loading) return `正在按需加载切片字体（${R2_FONT_TIMEOUT_MS}ms 超时自动回退）…`;
+    if (!result) return '已开启切片字体包，选择上方字族即可按需加载。';
+    if (result.status === 'loaded') {
+      return `已加载「${activeR2Pack?.labelZh ?? result.packId}」切片字体并实时同步至 A4 画布。`;
+    }
+    switch (result.reason) {
+      case 'unconfigured':
+        return '尚未配置 R2 字体域名，当前自动保持 100% 离线系统稳态栈。';
+      case 'invalid-base-url':
+        return 'R2 域名格式无效（需为合法 HTTPS 域名前缀），已自动回退系统栈。';
+      case 'timeout':
+        return `切片字体加载超过 ${R2_FONT_TIMEOUT_MS}ms 已自动熔断，安全回退系统稳态栈。`;
+      case 'offline':
+        return '当前处于离线网络环境，已安全回退系统稳态字体栈。';
+      case 'stylesheet-error':
+      case 'font-unavailable':
+        return '远端切片字体暂不可用，已无缝回退系统稳态字体栈。';
+      default:
+        return '已安全回退至本地系统稳态字体栈。';
+    }
+  };
+
+  const handleSaveR2BaseUrl = async () => {
+    const trimmed = r2UrlDraft.trim();
+    if (trimmed && !normalizeR2FontBaseUrl(trimmed)) {
+      setR2UrlError('请输入合法 HTTPS 域名（如 https://fonts.example.com），不能含空格或查询参数。');
+      return;
+    }
+    setR2UrlError(null);
+    const res = await updateR2FontBaseUrl(trimmed);
+    if (!res.ok) {
+      setR2UrlError('R2 域名校验未通过，已保留原有系统字体配置。');
+      return;
+    }
+    setR2UrlDraft(res.normalized);
+  };
+
+  const handleClearR2BaseUrl = async () => {
+    setR2UrlError(null);
+    setR2UrlDraft('');
+    await updateR2FontBaseUrl('');
+  };
 
   const currentTpl = getTemplateById(previewTemplateId || doc.layout.templateId);
   const isTwoColumnTpl =
@@ -669,11 +735,18 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
             <span className="text-caption-2-regular text-text-tertiary">标题 / 正文独立切换</span>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <Select
               size="sm"
               label="标题字体"
+              triggerClassName="h-8"
               selectedKey={currentHeadingFont}
+              renderValue={() => (
+                <span className="truncate">
+                  {HEADING_FONT_OPTIONS.find((opt) => opt.id === currentHeadingFont)?.name ||
+                    '跟随模板原配'}
+                </span>
+              )}
               onSelectionChange={(key) => {
                 if (key !== null) {
                   onChangeLayout({ headingFont: String(key) });
@@ -696,7 +769,14 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
             <Select
               size="sm"
               label="正文字体"
+              triggerClassName="h-8"
               selectedKey={currentBodyFont}
+              renderValue={() => (
+                <span className="truncate">
+                  {BODY_FONT_OPTIONS.find((opt) => opt.id === currentBodyFont)?.name ||
+                    '跟随模板原配'}
+                </span>
+              )}
               onSelectionChange={(key) => {
                 if (key !== null) {
                   onChangeLayout({ bodyFont: String(key) });
@@ -748,6 +828,144 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
               })}
             </div>
           </div>
+
+          {/* Optional R2 cn-font-split Publication Font Pack Config (Default OFF -> 0 network requests) */}
+          <div className="rounded-xl border border-separator-border bg-background-secondary-default/70 p-2.5">
+            <Button
+              variant="ghost"
+              size="xs"
+              aria-expanded={r2PanelOpen}
+              contentClassName="min-w-0 flex-1 shrink justify-between gap-2"
+              className="h-auto w-full justify-between bg-transparent px-0 py-0.5 text-start text-text-primary hover:bg-transparent active:bg-transparent"
+              onClick={() => setR2PanelOpen((open) => !open)}
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                <RiGlobalLine
+                  className="size-3.5 shrink-0 text-foreground-icon-secondary"
+                  aria-hidden
+                />
+                <span className="truncate text-caption-1-semibold text-text-primary">
+                  出版级 R2 切片字体包
+                </span>
+                <Chip
+                  color={
+                    !r2Runtime.enabled
+                      ? 'neutral'
+                      : r2Runtime.loading
+                        ? 'blue'
+                        : r2Runtime.result?.status === 'loaded'
+                          ? 'lime'
+                          : 'orange'
+                  }
+                  variant="caption"
+                >
+                  {!r2Runtime.enabled
+                    ? '离线系统稳态'
+                    : r2Runtime.loading
+                      ? '加载中…'
+                      : r2Runtime.result?.status === 'loaded'
+                        ? `已加载 · ${activeR2Pack?.labelZh ?? ''}`
+                        : '已回退系统栈'}
+                </Chip>
+              </span>
+              <RiArrowDownSLine
+                className={cx(
+                  'size-4 shrink-0 text-text-secondary transition-transform duration-150',
+                  r2PanelOpen && 'rotate-180'
+                )}
+                aria-hidden
+              />
+            </Button>
+
+            {r2PanelOpen ? (
+              <div className="mt-2.5 space-y-2.5 border-t border-separator-border pt-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-caption-1-medium text-text-primary">
+                      按需启用 R2 切片出版字体
+                    </div>
+                    <p className="text-caption-2-regular text-text-tertiary">
+                      默认关闭（零外网请求）；开启后 {R2_FONT_TIMEOUT_MS}ms 超时自动熔断回退系统栈
+                    </p>
+                  </div>
+                  <Switch
+                    size="sm"
+                    aria-label="启用 R2 切片字体包"
+                    isSelected={r2Runtime.enabled}
+                    onChange={(checked) => {
+                      void setR2FontEnabled(checked);
+                    }}
+                  />
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {R2_FONT_PACKS.map((pack) => {
+                    const isActivePack = r2Runtime.enabled && r2Runtime.packId === pack.id;
+                    return (
+                      <Button
+                        key={pack.id}
+                        size="xs"
+                        variant={isActivePack ? 'primary' : 'secondary'}
+                        aria-pressed={isActivePack}
+                        disabled={!r2Runtime.enabled || r2Runtime.loading}
+                        onClick={() => {
+                          void selectR2FontPack(pack.id as R2FontPackId);
+                        }}
+                      >
+                        {pack.labelZh}
+                      </Button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-wrap items-end gap-1.5">
+                  <div className="min-w-[180px] flex-1">
+                    <Input
+                      label="自有 Cloudflare R2 域名（可选）"
+                      size="small"
+                      type="url"
+                      spellCheck={false}
+                      value={r2UrlDraft}
+                      onChange={(val) => {
+                        setR2UrlDraft(val);
+                        if (r2UrlError) setR2UrlError(null);
+                      }}
+                      isInvalid={Boolean(r2UrlError)}
+                      errorMessage={r2UrlError ?? undefined}
+                      placeholder="https://fonts.yourdomain.com"
+                      inputClassName="font-mono text-caption-1-regular"
+                    />
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="small"
+                    disabled={r2Runtime.loading}
+                    onClick={() => {
+                      void handleSaveR2BaseUrl();
+                    }}
+                  >
+                    保存域名
+                  </Button>
+                  {r2Runtime.baseUrl || r2UrlDraft ? (
+                    <Button
+                      variant="ghost"
+                      size="small"
+                      disabled={r2Runtime.loading}
+                      onClick={() => {
+                        void handleClearR2BaseUrl();
+                      }}
+                    >
+                      清空
+                    </Button>
+                  ) : null}
+                </div>
+
+                <p className="text-caption-2-regular text-text-secondary">
+                  {describeR2LoadStatus(r2Runtime.result)}
+                </p>
+              </div>
+            ) : null}
+          </div>
         </div>
 
         {/* 24 Curated Editorial Color Palettes (4 Groups × 6 Swatches) + Reset & Custom Picker */}
@@ -764,6 +982,10 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
                 leadingIcon={RiRestartLine}
                 disabled={isDefaultAccent}
                 title={`恢复当前模板原配主色（${currentTpl.defaultAccent}）`}
+                className={cx(
+                  isDefaultAccent &&
+                    'disabled:bg-transparent disabled:text-text-tertiary disabled:opacity-60'
+                )}
                 onClick={() => onChangeLayout({ accentColor: currentTpl.defaultAccent })}
               >
                 恢复原配
@@ -835,7 +1057,13 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
             ))}
           </div>
 
-          <div className="flex items-center justify-end pt-0.5">
+          <div className="flex items-center justify-between gap-3 border-t border-separator-border/60 pt-2.5">
+            <div className="min-w-0">
+              <div className="text-caption-1-medium text-text-primary">预览方法论徽章</div>
+              <p className="text-caption-2-regular text-text-tertiary">
+                仅在屏幕预览标注 XYZ / STAR / CAR 标签，导出打印自动隐藏
+              </p>
+            </div>
             <Switch
               size="sm"
               aria-label="预览显示方法论徽章"
@@ -843,9 +1071,7 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
               onChange={(checked) =>
                 onChangeLayout({ showMethodologyBadgesInPreview: checked })
               }
-            >
-              <span className="text-caption-1-medium text-text-secondary">方法论徽章</span>
-            </Switch>
+            />
           </div>
         </div>
       </section>
@@ -994,6 +1220,7 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
         <Button
           variant="ghost"
           onClick={() => setOrderOpen((o) => !o)}
+          contentClassName="min-w-0 flex-1 shrink justify-between gap-2"
           className="flex h-auto w-full justify-between gap-2 bg-transparent px-0 py-0 text-start text-text-primary hover:bg-transparent active:bg-transparent"
           aria-expanded={orderOpen}
         >

@@ -7,11 +7,13 @@ import { Popover, PopoverTrigger } from '@/components/base/popover/popover';
 import { Button } from '@/components/base/buttons/button';
 import { IconButton } from '@/components/base/buttons/icon-button';
 import { ChevronDownSmall } from '@/components/foundations/icons/chevrons';
+import { ScrollFade, useScrollFade } from '@/components/foundations/scroll-fade/scroll-fade';
 import { cx } from '@/utils/cx';
 import { CHINA_REGION_TREE, type RegionNode } from '@/core/chinaRegions';
 
 export interface RegionCascaderFieldProps {
   label?: React.ReactNode;
+  labelClassName?: string;
   placeholder?: string;
   value: string;
   onChange: (nextLocation: string) => void;
@@ -61,6 +63,7 @@ function findRegionMatch(rawValue: string): { province: string; city: string } |
 }
 export const RegionCascaderField: React.FC<RegionCascaderFieldProps> = ({
   label = '所在地区',
+  labelClassName,
   placeholder = '全国 / 省 / 市 / 区县',
   value,
   onChange,
@@ -73,6 +76,9 @@ export const RegionCascaderField: React.FC<RegionCascaderFieldProps> = ({
   const [activeCity, setActiveCity] = useState<string>(
     CHINA_REGION_TREE[0].children?.[0]?.value || ''
   );
+  const provFade = useScrollFade();
+  const cityFade = useScrollFade();
+  const distFade = useScrollFade();
 
   const provinceObj: RegionNode = useMemo(
     () => CHINA_REGION_TREE.find((p) => p.value === activeProvince) || CHINA_REGION_TREE[0],
@@ -90,6 +96,8 @@ export const RegionCascaderField: React.FC<RegionCascaderFieldProps> = ({
     setActiveProvince(prov.value);
     const firstCity = prov.children?.[0]?.value || '';
     setActiveCity(firstCity);
+    cityFade.reset();
+    distFade.reset();
   };
 
   const commitLocation = (loc: string) => {
@@ -99,7 +107,7 @@ export const RegionCascaderField: React.FC<RegionCascaderFieldProps> = ({
 
   return (
     <div className={cx('flex w-full flex-col gap-1', className)}>
-      {label ? <Label>{label}</Label> : null}
+      {label ? <Label className={labelClassName}>{label}</Label> : null}
       <div className="flex items-center gap-1">
         <div className="min-w-0 flex-1">
           <PopoverTrigger
@@ -113,6 +121,9 @@ export const RegionCascaderField: React.FC<RegionCascaderFieldProps> = ({
                   setActiveCity(matched.city);
                 }
               }
+              provFade.reset();
+              cityFade.reset();
+              distFade.reset();
               setIsOpen(open);
             }}
           >
@@ -182,97 +193,147 @@ export const RegionCascaderField: React.FC<RegionCascaderFieldProps> = ({
               {/* 3-Column Province -> City -> District Cascader */}
               <div className="grid grid-cols-3 divide-x divide-separator-border rounded-xl border border-separator-border bg-background-secondary-default/40">
                 {/* Col 1: Provinces */}
-                <div className="flex max-h-[240px] flex-col gap-0.5 overflow-y-auto p-1">
-                  <div className="px-2 py-1 text-caption-1-semibold text-text-tertiary">省 / 直辖市</div>
-                  {CHINA_REGION_TREE.map((prov) => {
-                    const active = prov.value === provinceObj.value;
-                    return (
-                      <Button
-                        key={prov.value}
-                        variant="ghost"
-                        size="xs"
-                        aria-pressed={active}
-                        className={cx(
-                          'h-7 w-full justify-between px-2',
-                          active
-                            ? 'bg-background-primary-default text-accent-600 shadow-2xs hover:bg-background-primary-default active:bg-background-primary-default'
-                            : 'bg-transparent text-text-primary hover:bg-background-primary-default/75 hover:text-text-primary active:bg-background-secondary-active'
-                        )}
-                        onClick={() => handleSelectProvince(prov)}
-                      >
-                        <span className="truncate">{prov.label}</span>
-                        <RiArrowRightSLine className="size-3.5 shrink-0 text-foreground-icon-tertiary" />
-                      </Button>
-                    );
-                  })}
+                <div className="flex min-w-0 flex-col">
+                  <div className="shrink-0 border-b border-separator-border/60 px-2.5 py-1.5 text-caption-1-semibold text-text-tertiary">
+                    省 / 直辖市
+                  </div>
+                  <div className="relative min-h-0 flex-1">
+                    <div
+                      onScroll={provFade.onScroll}
+                      className="flex max-h-[212px] flex-col gap-0.5 overflow-y-auto overscroll-contain p-1"
+                    >
+                      {CHINA_REGION_TREE.map((prov) => {
+                        const active = prov.value === provinceObj.value;
+                        return (
+                          <Button
+                            key={prov.value}
+                            variant="ghost"
+                            size="xs"
+                            aria-pressed={active}
+                            contentClassName="min-w-0 flex-1 shrink justify-between gap-1.5"
+                            className={cx(
+                              'h-7 w-full shrink-0 justify-between px-2',
+                              active
+                                ? 'bg-background-primary-default text-accent-600 shadow-2xs hover:bg-background-primary-default active:bg-background-primary-default'
+                                : 'bg-transparent text-text-primary hover:bg-background-primary-default/75 hover:text-text-primary active:bg-background-secondary-active'
+                            )}
+                            onClick={() => handleSelectProvince(prov)}
+                          >
+                            <span className="truncate">{prov.label}</span>
+                            <RiArrowRightSLine className="size-3.5 shrink-0 text-foreground-icon-tertiary" />
+                          </Button>
+                        );
+                      })}
+                    </div>
+                    <ScrollFade
+                      progress={provFade.progress}
+                      surfaceClassName="from-background-secondary-default"
+                    />
+                  </div>
                 </div>
 
                 {/* Col 2: Cities */}
-                <div className="flex max-h-[240px] flex-col gap-0.5 overflow-y-auto p-1">
-                  <div className="px-2 py-1 text-caption-1-semibold text-text-tertiary">市</div>
-                  {cities.map((city) => {
-                    const active = city.value === cityObj?.value;
-                    return (
-                      <Button
-                        key={city.value}
-                        variant="ghost"
-                        size="xs"
-                        aria-pressed={active}
-                        className={cx(
-                          'h-7 w-full justify-between px-2',
-                          active
-                            ? 'bg-background-primary-default text-accent-600 shadow-2xs hover:bg-background-primary-default active:bg-background-primary-default'
-                            : 'bg-transparent text-text-primary hover:bg-background-primary-default/75 hover:text-text-primary active:bg-background-secondary-active'
-                        )}
-                        onClick={() => setActiveCity(city.value)}
-                      >
-                        <span className="truncate">{city.label}</span>
-                        <RiArrowRightSLine className="size-3.5 shrink-0 text-foreground-icon-tertiary" />
-                      </Button>
-                    );
-                  })}
+                <div className="flex min-w-0 flex-col">
+                  <div className="shrink-0 border-b border-separator-border/60 px-2.5 py-1.5 text-caption-1-semibold text-text-tertiary">
+                    市
+                  </div>
+                  <div className="relative min-h-0 flex-1">
+                    <div
+                      onScroll={cityFade.onScroll}
+                      className="flex max-h-[212px] flex-col gap-0.5 overflow-y-auto overscroll-contain p-1"
+                    >
+                      {cities.map((city) => {
+                        const active = city.value === cityObj?.value;
+                        return (
+                          <Button
+                            key={city.value}
+                            variant="ghost"
+                            size="xs"
+                            aria-pressed={active}
+                            contentClassName="min-w-0 flex-1 shrink justify-between gap-1.5"
+                            className={cx(
+                              'h-7 w-full shrink-0 justify-between px-2',
+                              active
+                                ? 'bg-background-primary-default text-accent-600 shadow-2xs hover:bg-background-primary-default active:bg-background-primary-default'
+                                : 'bg-transparent text-text-primary hover:bg-background-primary-default/75 hover:text-text-primary active:bg-background-secondary-active'
+                            )}
+                            onClick={() => {
+                              setActiveCity(city.value);
+                              distFade.reset();
+                            }}
+                          >
+                            <span className="truncate">{city.label}</span>
+                            <RiArrowRightSLine className="size-3.5 shrink-0 text-foreground-icon-tertiary" />
+                          </Button>
+                        );
+                      })}
+                    </div>
+                    <ScrollFade
+                      progress={cityFade.progress}
+                      surfaceClassName="from-background-secondary-default"
+                    />
+                  </div>
                 </div>
 
                 {/* Col 3: Districts + "Entire City" shortcut */}
-                <div className="flex max-h-[240px] flex-col gap-0.5 overflow-y-auto p-1">
-                  <div className="px-2 py-1 text-caption-1-semibold text-text-tertiary">区 / 县</div>
-                  {cityObj ? (
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      className="h-7 w-full justify-between bg-transparent px-2 text-accent-600 hover:bg-background-primary-default/80 active:bg-background-secondary-active"
-                      onClick={() => commitLocation(formatLocationPath(provinceObj.value, cityObj.value))}
+                <div className="flex min-w-0 flex-col">
+                  <div className="shrink-0 border-b border-separator-border/60 px-2.5 py-1.5 text-caption-1-semibold text-text-tertiary">
+                    区 / 县
+                  </div>
+                  <div className="relative min-h-0 flex-1">
+                    <div
+                      onScroll={distFade.onScroll}
+                      className="flex max-h-[212px] flex-col gap-0.5 overflow-y-auto overscroll-contain p-1"
                     >
-                      <span className="truncate">仅选「{cityObj.label}」</span>
-                      <RiCheckLine className="size-3.5 shrink-0" />
-                    </Button>
-                  ) : null}
-                  {districts.map((dist) => {
-                    const formatted = formatLocationPath(
-                      provinceObj.value,
-                      cityObj?.value,
-                      dist.value
-                    );
-                    const isSelected = value === formatted;
-                    return (
-                      <Button
-                        key={dist.value}
-                        variant="ghost"
-                        size="xs"
-                        aria-pressed={isSelected}
-                        className={cx(
-                          'h-7 w-full justify-between px-2',
-                          isSelected
-                            ? 'bg-background-primary-default text-accent-600 shadow-2xs hover:bg-background-primary-default active:bg-background-primary-default'
-                            : 'bg-transparent text-text-primary hover:bg-background-primary-default/75 hover:text-text-primary active:bg-background-secondary-active'
-                        )}
-                        onClick={() => commitLocation(formatted)}
-                      >
-                        <span className="truncate">{dist.label}</span>
-                        {isSelected ? <RiCheckLine className="size-3.5 shrink-0 text-accent-600" /> : null}
-                      </Button>
-                    );
-                  })}
+                      {cityObj ? (
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          contentClassName="min-w-0 flex-1 shrink justify-between gap-1.5"
+                          className="h-7 w-full shrink-0 justify-between bg-transparent px-2 text-accent-600 hover:bg-background-primary-default/80 active:bg-background-secondary-active"
+                          onClick={() =>
+                            commitLocation(formatLocationPath(provinceObj.value, cityObj.value))
+                          }
+                        >
+                          <span className="truncate">仅选「{cityObj.label}」</span>
+                          <RiCheckLine className="size-3.5 shrink-0" />
+                        </Button>
+                      ) : null}
+                      {districts.map((dist) => {
+                        const formatted = formatLocationPath(
+                          provinceObj.value,
+                          cityObj?.value,
+                          dist.value
+                        );
+                        const isSelected = value === formatted;
+                        return (
+                          <Button
+                            key={dist.value}
+                            variant="ghost"
+                            size="xs"
+                            aria-pressed={isSelected}
+                            contentClassName="min-w-0 flex-1 shrink justify-between gap-1.5"
+                            className={cx(
+                              'h-7 w-full shrink-0 justify-between px-2',
+                              isSelected
+                                ? 'bg-background-primary-default text-accent-600 shadow-2xs hover:bg-background-primary-default active:bg-background-primary-default'
+                                : 'bg-transparent text-text-primary hover:bg-background-primary-default/75 hover:text-text-primary active:bg-background-secondary-active'
+                            )}
+                            onClick={() => commitLocation(formatted)}
+                          >
+                            <span className="truncate">{dist.label}</span>
+                            {isSelected ? (
+                              <RiCheckLine className="size-3.5 shrink-0 text-accent-600" />
+                            ) : null}
+                          </Button>
+                        );
+                      })}
+                    </div>
+                    <ScrollFade
+                      progress={distFade.progress}
+                      surfaceClassName="from-background-secondary-default"
+                    />
+                  </div>
                 </div>
               </div>
             </Popover>

@@ -433,14 +433,17 @@ export const AtsXrayInspector: React.FC<AtsXrayInspectorProps> = ({
           </div>
         </div>
         <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {structuralReport.checks.map((item) => (
+          {structuralReport.checks.map((item, idx) => (
             <div
               key={item.id}
               className={cx(
                 'flex items-start gap-2.5 rounded-xl border bg-background-primary-default p-3',
                 item.status === 'fail'
                   ? 'border-border-error-default'
-                  : 'border-separator-border'
+                  : 'border-separator-border',
+                idx === structuralReport.checks.length - 1 &&
+                  structuralReport.checks.length % 2 === 1 &&
+                  'sm:col-span-2'
               )}
             >
               <div className="mt-0.5">{renderStatusIcon(item.status)}</div>
@@ -480,6 +483,7 @@ export const AtsXrayInspector: React.FC<AtsXrayInspectorProps> = ({
               <div className="text-caption-1-medium text-text-tertiary">{field.label}</div>
               <div
                 dir={field.ltr ? 'ltr' : undefined}
+                title={field.value || '缺失（高风险）'}
                 className="mt-0.5 truncate text-body-2-medium text-text-primary"
               >
                 {field.value || <span className="text-text-error-primary">缺失（高风险）</span>}

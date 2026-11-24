@@ -1,5 +1,11 @@
 import React from 'react';
-import { RiDeleteBack2Line, RiSparkling2Line } from '@remixicon/react';
+import {
+  RiAlertLine,
+  RiCheckboxCircleLine,
+  RiDeleteBack2Line,
+  RiInformationLine,
+  RiSparkling2Line,
+} from '@remixicon/react';
 import {
   CareerStage,
   DEFAULT_TARGET_PROFILE,
@@ -144,6 +150,8 @@ export const TargetProfileSection: React.FC<TargetProfileSectionProps> = ({
 
         <Select
           label="目标职级"
+          size="sm"
+          triggerClassName="h-8"
           selectedKey={profile.roleLevel}
           onSelectionChange={(k) => patchProfile({ roleLevel: String(k) as RoleLevel })}
         >
@@ -242,7 +250,7 @@ export const TargetProfileSection: React.FC<TargetProfileSectionProps> = ({
             className="w-full"
           >
             <SegmentedControlItem id="auto" className="flex-1 px-1.5">
-              自动({stageProfile.maxRecommendedPageFill > 130 ? '2页' : '1页'})
+              自动（{stageProfile.maxRecommendedPageFill > 130 ? '2 页' : '1 页'}）
             </SegmentedControlItem>
             <SegmentedControlItem id="1-page" className="flex-1 px-1.5">
               1 页
@@ -327,12 +335,16 @@ export const TargetProfileSection: React.FC<TargetProfileSectionProps> = ({
                         : 'yellow'
                 }
                 variant="caption"
+                className="gap-1"
               >
-                {d.evidenceLevel === 'experience-proven'
-                  ? `✓ ${d.keyword}`
-                  : d.evidenceLevel === 'skills-only'
-                    ? `○ ${d.keyword}`
-                    : `! ${d.keyword}`}
+                {d.evidenceLevel === 'experience-proven' ? (
+                  <RiCheckboxCircleLine className="size-3 shrink-0" aria-hidden />
+                ) : d.evidenceLevel === 'skills-only' ? (
+                  <RiInformationLine className="size-3 shrink-0" aria-hidden />
+                ) : (
+                  <RiAlertLine className="size-3 shrink-0" aria-hidden />
+                )}
+                <span>{d.keyword}</span>
               </Chip>
             ))}
           </div>

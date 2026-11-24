@@ -7,6 +7,7 @@ import { Popover, PopoverTrigger } from '@/components/base/popover/popover';
 import { Button } from '@/components/base/buttons/button';
 import { IconButton } from '@/components/base/buttons/icon-button';
 import { ChevronDownSmall } from '@/components/foundations/icons/chevrons';
+import { ScrollFade, useScrollFade } from '@/components/foundations/scroll-fade/scroll-fade';
 import { cx } from '@/utils/cx';
 import type { CascaderOption } from '@/methodology/careerProfiles';
 
@@ -41,6 +42,8 @@ export const CascaderField: React.FC<CascaderFieldProps> = ({
   isRequired,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
+  const parentFade = useScrollFade();
+  const childFade = useScrollFade();
 
   const resolvedPair = useMemo<[string, string]>(() => {
     if (Array.isArray(value)) {
@@ -83,14 +86,16 @@ export const CascaderField: React.FC<CascaderFieldProps> = ({
               if (open && resolvedPair[0]) {
                 setActiveParent(resolvedPair[0]);
               }
+              parentFade.reset();
+              childFade.reset();
               setIsOpen(open);
             }}
           >
             <AriaButton
               aria-label={typeof label === 'string' ? label : placeholder}
               className={cx(
-                'flex h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-2lg px-2.5',
-                'border border-border-button-default bg-background-primary-default text-body-medium text-text-primary shadow-xs',
+                'flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-2lg px-2.5',
+                'border border-border-button-default bg-background-primary-default text-body-2-medium text-text-primary shadow-xs',
                 'transition-colors duration-150 hover:border-border-button-hover hover:bg-background-primary-hover',
                 'outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring focus-visible:ring-offset-2'
               )}
@@ -113,62 +118,85 @@ export const CascaderField: React.FC<CascaderFieldProps> = ({
               dialogClassName="p-1"
             >
               <div className="grid grid-cols-2 divide-x divide-separator-border">
-                <div className="flex max-h-[260px] flex-col gap-0.5 overflow-y-auto pe-1.5">
-                  {options.map((parent) => {
-                    const isActive = parent.value === currentParentObj?.value;
-                    return (
-                      <Button
-                        key={parent.value}
-                        variant="ghost"
-                        size="small"
-                        aria-pressed={isActive}
-                        className={cx(
-                          'w-full justify-between',
-                          isActive
-                            ? 'bg-background-secondary-hover text-accent-600 hover:bg-background-secondary-hover active:bg-background-secondary-active'
-                            : 'bg-transparent text-text-primary hover:bg-background-secondary-default hover:text-text-primary active:bg-background-secondary-active'
-                        )}
-                        onClick={() => setActiveParent(parent.value)}
-                      >
-                        <span className="truncate">{parent.label}</span>
-                        <RiArrowRightSLine className="size-4 shrink-0 text-foreground-icon-tertiary" />
-                      </Button>
-                    );
-                  })}
+                <div className="relative min-w-0">
+                  <div
+                    onScroll={parentFade.onScroll}
+                    className="flex max-h-[260px] flex-col gap-0.5 overflow-y-auto overscroll-contain pe-1.5"
+                  >
+                    {options.map((parent) => {
+                      const isActive = parent.value === currentParentObj?.value;
+                      return (
+                        <Button
+                          key={parent.value}
+                          variant="ghost"
+                          size="small"
+                          aria-pressed={isActive}
+                          contentClassName="min-w-0 flex-1 shrink justify-between gap-1.5"
+                          className={cx(
+                            'w-full shrink-0 justify-between',
+                            isActive
+                              ? 'bg-background-secondary-hover text-accent-600 hover:bg-background-secondary-hover active:bg-background-secondary-active'
+                              : 'bg-transparent text-text-primary hover:bg-background-secondary-default hover:text-text-primary active:bg-background-secondary-active'
+                          )}
+                          onClick={() => {
+                            setActiveParent(parent.value);
+                            childFade.reset();
+                          }}
+                        >
+                          <span className="truncate">{parent.label}</span>
+                          <RiArrowRightSLine className="size-4 shrink-0 text-foreground-icon-tertiary" />
+                        </Button>
+                      );
+                    })}
+                  </div>
+                  <ScrollFade
+                    progress={parentFade.progress}
+                    surfaceClassName="from-background-primary-default"
+                  />
                 </div>
 
-                <div className="flex max-h-[260px] flex-col gap-0.5 overflow-y-auto ps-1.5">
-                  {(currentParentObj?.children || []).map((child) => {
-                    const isSelected =
-                      resolvedPair[1] === child.value &&
-                      (!resolvedPair[0] || resolvedPair[0] === currentParentObj?.value);
-                    return (
-                      <Button
-                        key={child.value}
-                        variant="ghost"
-                        size="small"
-                        aria-pressed={isSelected}
-                        className={cx(
-                          'w-full justify-between',
-                          isSelected
-                            ? 'bg-background-secondary-hover text-accent-600 hover:bg-background-secondary-hover active:bg-background-secondary-active'
-                            : 'bg-transparent text-text-primary hover:bg-background-secondary-default hover:text-text-primary active:bg-background-secondary-active'
-                        )}
-                        onClick={() => {
-                          onChange(
-                            [currentParentObj.value, child.value],
-                            [currentParentObj.label, child.label]
-                          );
-                          setIsOpen(false);
-                        }}
-                      >
-                        <span className="truncate">{child.label}</span>
-                        {isSelected ? (
-                          <RiCheckLine className="size-4 shrink-0 text-accent-600" />
-                        ) : null}
-                      </Button>
-                    );
-                  })}
+                <div className="relative min-w-0">
+                  <div
+                    onScroll={childFade.onScroll}
+                    className="flex max-h-[260px] flex-col gap-0.5 overflow-y-auto overscroll-contain ps-1.5"
+                  >
+                    {(currentParentObj?.children || []).map((child) => {
+                      const isSelected =
+                        resolvedPair[1] === child.value &&
+                        (!resolvedPair[0] || resolvedPair[0] === currentParentObj?.value);
+                      return (
+                        <Button
+                          key={child.value}
+                          variant="ghost"
+                          size="small"
+                          aria-pressed={isSelected}
+                          contentClassName="min-w-0 flex-1 shrink justify-between gap-1.5"
+                          className={cx(
+                            'w-full shrink-0 justify-between',
+                            isSelected
+                              ? 'bg-background-secondary-hover text-accent-600 hover:bg-background-secondary-hover active:bg-background-secondary-active'
+                              : 'bg-transparent text-text-primary hover:bg-background-secondary-default hover:text-text-primary active:bg-background-secondary-active'
+                          )}
+                          onClick={() => {
+                            onChange(
+                              [currentParentObj.value, child.value],
+                              [currentParentObj.label, child.label]
+                            );
+                            setIsOpen(false);
+                          }}
+                        >
+                          <span className="truncate">{child.label}</span>
+                          {isSelected ? (
+                            <RiCheckLine className="size-4 shrink-0 text-accent-600" />
+                          ) : null}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                  <ScrollFade
+                    progress={childFade.progress}
+                    surfaceClassName="from-background-primary-default"
+                  />
                 </div>
               </div>
             </Popover>

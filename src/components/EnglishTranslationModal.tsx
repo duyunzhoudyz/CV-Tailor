@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   RiAddLine,
+  RiArrowRightLine,
   RiBookOpenLine,
   RiDeleteBinLine,
   RiEdit2Line,
@@ -352,7 +353,7 @@ export const EnglishTranslationModal: React.FC<EnglishTranslationModalProps> = (
               >
                 <span>{isTranslating ? '正在同步英文…' : primarySyncLabel}</span>
                 {!canUseAiTranslate ? (
-                  <span className="ml-1.5 rounded-full bg-white/20 px-1.5 py-0.5 text-[11px] font-semibold leading-none">
+                  <span className="ms-1.5 rounded-full bg-background-primary-default/20 px-1.5 py-0.5 text-caption-2-semibold text-text-white">
                     Pro
                   </span>
                 ) : null}
@@ -366,7 +367,7 @@ export const EnglishTranslationModal: React.FC<EnglishTranslationModalProps> = (
               >
                 <span>全篇重译</span>
                 {!canUseAiTranslate ? (
-                  <span className="ml-1.5 rounded-full bg-background-tertiary-default px-1.5 py-0.5 text-[11px] font-semibold leading-none text-text-secondary">
+                  <span className="ms-1.5 rounded-full bg-background-tertiary-default px-1.5 py-0.5 text-caption-2-semibold text-text-secondary">
                     Pro
                   </span>
                 ) : null}
@@ -1105,7 +1106,10 @@ export const EnglishTranslationModal: React.FC<EnglishTranslationModalProps> = (
                   >
                     <div className="flex min-w-0 flex-wrap items-center gap-2">
                       <span className="text-body-2-medium text-text-primary">{srcTerm}</span>
-                      <span className="text-caption-1-regular text-text-tertiary">→</span>
+                      <RiArrowRightLine
+                        className="size-3.5 shrink-0 text-foreground-icon-tertiary"
+                        aria-hidden
+                      />
                       <Chip color="blue" variant="caption">
                         {enTerm}
                       </Chip>

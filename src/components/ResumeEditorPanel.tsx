@@ -1,10 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import {
-  RiAwardLine,
   RiBriefcase4Line,
   RiCodeBoxLine,
   RiCrosshair2Line,
   RiFolder3Line,
+  RiGraduationCapLine,
   RiUser3Line,
 } from '@remixicon/react';
 import type { CareerStage, ResumeDocument, RoleCategory } from '@/core/resumeSchema';
@@ -77,7 +77,7 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
     { id: 'experience', label: '经历', icon: RiBriefcase4Line, count: doc.experience.length },
     { id: 'projects', label: '项目', icon: RiFolder3Line, count: doc.projects.length },
     { id: 'skills', label: '技能', icon: RiCodeBoxLine, count: doc.skills.length },
-    { id: 'education', label: '教育', icon: RiAwardLine, count: doc.education.length },
+    { id: 'education', label: '教育', icon: RiGraduationCapLine, count: doc.education.length },
   ];
 
   const flatContainer = activeSection === 'experience' || activeSection === 'projects';
@@ -99,7 +99,7 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
               className={cx(
                 'h-8 w-full justify-center rounded-xl px-1.5 transition-[background-color,color,box-shadow]',
                 active
-                  ? 'bg-background-primary-default text-text-primary shadow-xs ring-1 ring-black/5 hover:bg-background-primary-default active:bg-background-primary-default'
+                  ? 'bg-background-primary-default text-text-primary shadow-xs ring-1 ring-border-button-default hover:bg-background-primary-default active:bg-background-primary-default'
                   : 'bg-transparent text-text-secondary hover:bg-background-primary-default/60 hover:text-text-primary active:bg-background-primary-default/80'
               )}
             >

@@ -24,7 +24,6 @@ import {
 } from '@/methodology/resumeOptimizer';
 import { Textarea } from '@/components/base/textarea/textarea';
 import { Button } from '@/components/base/buttons/button';
-import { IconButton } from '@/components/base/buttons/icon-button';
 import { Chip } from '@/components/base/badges/chip';
 import {
   SegmentedControl,
@@ -181,11 +180,12 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
     return (
       <div
         id={`bullet-row-${bullet.id}`}
-        className={`space-y-2 rounded-2xl border p-3 transition-colors ${
+        className={cx(
+          'space-y-2 rounded-2xl border p-3 transition-colors',
           isHighlighted
             ? 'border-accent-500 bg-status-blue-background/25 ring-2 ring-accent-500/30'
             : 'border-separator-border bg-background-secondary-default/70'
-        }`}
+        )}
       >
         <div className="flex flex-wrap items-center justify-between gap-1.5">
           <div className="flex items-center gap-1.5">
@@ -208,13 +208,13 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                 if (first) setFramework(String(first) as 'XYZ' | 'STAR' | 'CAR');
               }}
             >
-              <SegmentedControlItem id="XYZ" className="px-1.5 py-0.5 text-[11px]">
+              <SegmentedControlItem id="XYZ" className="px-1.5 py-0.5 text-caption-2-medium">
                 XYZ
               </SegmentedControlItem>
-              <SegmentedControlItem id="STAR" className="px-1.5 py-0.5 text-[11px]">
+              <SegmentedControlItem id="STAR" className="px-1.5 py-0.5 text-caption-2-medium">
                 STAR
               </SegmentedControlItem>
-              <SegmentedControlItem id="CAR" className="px-1.5 py-0.5 text-[11px]">
+              <SegmentedControlItem id="CAR" className="px-1.5 py-0.5 text-caption-2-medium">
                 CAR
               </SegmentedControlItem>
             </SegmentedControl>
@@ -252,30 +252,36 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
             ) : null}
 
             {onMoveUp ? (
-              <IconButton
-                size="small"
-                icon={RiArrowUpLine}
+              <Button
+                iconOnly
+                variant="secondary"
+                size="xs"
+                leadingIcon={RiArrowUpLine}
                 aria-label="上移要点"
                 onClick={onMoveUp}
-                className="size-7 text-text-secondary hover:text-text-primary"
+                className="text-text-secondary hover:text-text-primary"
               />
             ) : null}
             {onMoveDown ? (
-              <IconButton
-                size="small"
-                icon={RiArrowDownLine}
+              <Button
+                iconOnly
+                variant="secondary"
+                size="xs"
+                leadingIcon={RiArrowDownLine}
                 aria-label="下移要点"
                 onClick={onMoveDown}
-                className="size-7 text-text-secondary hover:text-text-primary"
+                className="text-text-secondary hover:text-text-primary"
               />
             ) : null}
 
-            <IconButton
-              size="small"
-              icon={RiDeleteBinLine}
+            <Button
+              iconOnly
+              variant="secondary"
+              size="xs"
+              leadingIcon={RiDeleteBinLine}
               aria-label="删除此条要点"
               onClick={onDelete}
-              className="size-7 text-text-secondary hover:text-text-error-primary"
+              className="text-text-secondary hover:text-text-error-primary"
             />
           </div>
         </div>

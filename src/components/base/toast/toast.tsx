@@ -131,7 +131,7 @@ function subscribeOwners(listener: () => void) {
 }
 
 export interface ToasterProps {
-  /** Edge or corner the stack is anchored to. Default `bottom-end`. */
+  /** Edge or corner the stack is anchored to. Default `top-center`. */
   position?: NotificationPosition;
   /** How many toasts show at once; older ones leave as new ones arrive. Default 3. */
   limit?: number;
@@ -145,7 +145,7 @@ export interface ToasterProps {
 }
 
 export function Toaster({
-  position = "bottom-end",
+  position = "top-center",
   limit = 3,
   duration = 5000,
   "aria-label": ariaLabel = "Notifications",

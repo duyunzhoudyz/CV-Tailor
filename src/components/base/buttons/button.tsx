@@ -59,6 +59,8 @@ export interface ButtonProps
   iconOnly?: boolean;
   leadingIcon?: IconComponent;
   trailingIcon?: IconComponent;
+  /** Optional classes merged onto the inner label wrapper when customizing multi-child layouts. */
+  contentClassName?: string;
   children?: ReactNode;
   ref?: Ref<HTMLButtonElement>;
 }
@@ -70,8 +72,36 @@ export interface ButtonLinkProps
   iconOnly?: boolean;
   leadingIcon?: IconComponent;
   trailingIcon?: IconComponent;
+  /** Optional classes merged onto the inner label wrapper when customizing multi-child layouts. */
+  contentClassName?: string;
   children?: ReactNode;
   ref?: Ref<HTMLAnchorElement>;
+}
+
+/**
+ * Forward caller-specified inner layout overrides (`flex-col`, `justify-between`,
+ * `justify-start`, `gap-*`) to the inner label wrapper so multi-child buttons keep
+ * expected alignment without disturbing default single-label centering.
+ */
+function deriveLabelLayoutClass(className?: string): string | undefined {
+  if (!className) return undefined;
+  const tokens = className.trim().split(/\s+/);
+  const extras: string[] = [];
+  for (const token of tokens) {
+    if (token === "flex-col" || token === "flex-col-reverse") {
+      extras.push(token);
+    } else if (
+      token === "justify-between" ||
+      token === "justify-around" ||
+      token === "justify-evenly" ||
+      token === "justify-start"
+    ) {
+      extras.push("min-w-0 flex-1 shrink", token);
+    } else if (/^gap-(?:x-|y-)?[\w.[\]-]+$/.test(token)) {
+      extras.push(token);
+    }
+  }
+  return extras.length > 0 ? extras.join(" ") : undefined;
 }
 
 const styles = sortCx({
@@ -148,12 +178,14 @@ export function Button({
   iconOnly = false,
   leadingIcon: Leading,
   trailingIcon: Trailing,
+  contentClassName,
   children,
   className,
   type = "button",
   ref,
   ...props
 }: ButtonProps) {
+  const labelLayoutClass = deriveLabelLayoutClass(className);
   return (
     <button
       ref={ref}
@@ -169,7 +201,7 @@ export function Button({
     >
       {Leading ? <Leading className={cx(styles.icon[size], directionalIconClass(Leading))} aria-hidden /> : null}
       {!iconOnly && children !== undefined && children !== null && (
-        <span className={styles.label[size]}>{children}</span>
+        <span className={cx(styles.label[size], labelLayoutClass, contentClassName)}>{children}</span>
       )}
       {!iconOnly && Trailing ? (
         <Trailing className={cx(styles.icon[size], directionalIconClass(Trailing))} aria-hidden />
@@ -185,11 +217,13 @@ export function ButtonLink({
   iconOnly = false,
   leadingIcon: Leading,
   trailingIcon: Trailing,
+  contentClassName,
   children,
   className,
   ref,
   ...props
 }: ButtonLinkProps) {
+  const labelLayoutClass = deriveLabelLayoutClass(className);
   return (
     <a
       ref={ref}
@@ -204,7 +238,7 @@ export function ButtonLink({
     >
       {Leading ? <Leading className={cx(styles.icon[size], directionalIconClass(Leading))} aria-hidden /> : null}
       {!iconOnly && children !== undefined && children !== null && (
-        <span className={styles.label[size]}>{children}</span>
+        <span className={cx(styles.label[size], labelLayoutClass, contentClassName)}>{children}</span>
       )}
       {!iconOnly && Trailing ? (
         <Trailing className={cx(styles.icon[size], directionalIconClass(Trailing))} aria-hidden />

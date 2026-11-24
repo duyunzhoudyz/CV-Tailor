@@ -1,6 +1,10 @@
 import React, { useMemo, useState } from 'react';
-import { Button as AriaButton } from 'react-aria-components';
-import { RiAddLine, RiNodeTree } from '@remixicon/react';
+import {
+  RiAddLine,
+  RiCheckboxBlankLine,
+  RiCheckboxFill,
+  RiNodeTree,
+} from '@remixicon/react';
 import { Label } from '@/components/base/input/label';
 import { HintText } from '@/components/base/input/hint-text';
 import { Input } from '@/components/base/input/input';
@@ -8,7 +12,7 @@ import { Button } from '@/components/base/buttons/button';
 import { Tag, TagGroup } from '@/components/base/tag-group/tag-group';
 import { Popover, PopoverTrigger } from '@/components/base/popover/popover';
 import { TreeView, TreeViewItem } from '@/components/base/tree-view/tree-view';
-import { Checkbox } from '@/components/base/checkbox/checkbox';
+import { ScrollFade, useScrollFade } from '@/components/foundations/scroll-fade/scroll-fade';
 import { cx } from '@/utils/cx';
 import type { TreeOption } from '@/methodology/careerProfiles';
 
@@ -40,6 +44,7 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
 }) => {
   const [draft, setDraft] = useState('');
   const [treeOpen, setTreeOpen] = useState(false);
+  const treeFade = useScrollFade();
 
   const selectedSet = useMemo(
     () => new Set(values.map((v) => v.trim().toLowerCase())),
@@ -110,14 +115,22 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
         >
           添加
         </Button>
-        <PopoverTrigger isOpen={treeOpen} onOpenChange={setTreeOpen}>
-          <AriaButton
+        <PopoverTrigger
+          isOpen={treeOpen}
+          onOpenChange={(open) => {
+            setTreeOpen(open);
+            if (!open) treeFade.reset();
+          }}
+        >
+          <Button
+            variant="secondary"
+            size="small"
+            leadingIcon={RiNodeTree}
             aria-label="打开技能树选择器"
-            className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-border-button-default bg-background-primary-default px-2.5 text-body-medium text-text-primary shadow-xs transition-colors hover:border-border-button-hover hover:bg-background-primary-hover outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring focus-visible:ring-offset-2"
+            className="shrink-0"
           >
-            <RiNodeTree className="size-[18px] shrink-0" aria-hidden />
-            <span>技能树</span>
-          </AriaButton>
+            技能树
+          </Button>
           <Popover
             aria-label="技能分类树选择器"
             placement="bottom end"
@@ -128,39 +141,63 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
               <span className="text-body-2-medium text-text-primary">按领域分类勾选标准 ATS 技能</span>
               <span className="text-caption-1-medium text-text-tertiary">已选 {values.length} 项</span>
             </div>
-            <div className="max-h-[280px] overflow-y-auto">
-              <TreeView
-                aria-label="技能树"
-                size="sm"
-                selectionMode="none"
-                defaultExpandedKeys={[treeOptions[0]?.id || 'cat-frontend']}
-                className="rounded-xl border-0 p-1"
+            <div className="relative">
+              <div
+                onScroll={treeFade.onScroll}
+                className="max-h-[280px] overflow-y-auto overscroll-contain"
               >
-                {treeOptions.map((cat) => (
-                  <TreeViewItem key={cat.id} id={cat.id} label={cat.label}>
-                    {(cat.children || []).map((leaf) => {
-                      const checked = selectedSet.has(leaf.label.toLowerCase());
-                      return (
-                        <TreeViewItem
-                          key={leaf.id}
-                          id={leaf.id}
-                          label={leaf.label}
-                          icon={null}
-                          trailingContent={
-                            <Checkbox
-                              size="sm"
-                              isSelected={checked}
-                              onChange={() => toggleItem(leaf.label)}
-                              aria-label={`选择 ${leaf.label}`}
-                            />
-                          }
-                          onAction={() => toggleItem(leaf.label)}
-                        />
-                      );
-                    })}
-                  </TreeViewItem>
-                ))}
-              </TreeView>
+                <TreeView
+                  aria-label="技能树"
+                  size="sm"
+                  selectionMode="none"
+                  defaultExpandedKeys={[treeOptions[0]?.id || 'cat-frontend']}
+                  className="rounded-xl border-0 p-1"
+                >
+                  {treeOptions.map((cat) => (
+                    <TreeViewItem key={cat.id} id={cat.id} label={cat.label}>
+                      {(cat.children || []).map((leaf) => {
+                        const checked = selectedSet.has(leaf.label.toLowerCase());
+                        return (
+                          <TreeViewItem
+                            key={leaf.id}
+                            id={leaf.id}
+                            label={leaf.label}
+                            icon={null}
+                            className={
+                              checked
+                                ? 'bg-status-blue-background/35 text-accent-600'
+                                : undefined
+                            }
+                            trailingContent={
+                              <span className="inline-flex items-center">
+                                {checked ? (
+                                  <RiCheckboxFill
+                                    className="size-4 text-accent-600"
+                                    aria-hidden
+                                  />
+                                ) : (
+                                  <RiCheckboxBlankLine
+                                    className="size-4 text-foreground-icon-tertiary"
+                                    aria-hidden
+                                  />
+                                )}
+                                <span className="sr-only">
+                                  {checked ? '已选' : '未选'}
+                                </span>
+                              </span>
+                            }
+                            onAction={() => toggleItem(leaf.label)}
+                          />
+                        );
+                      })}
+                    </TreeViewItem>
+                  ))}
+                </TreeView>
+              </div>
+              <ScrollFade
+                progress={treeFade.progress}
+                surfaceClassName="from-background-primary-default"
+              />
             </div>
           </Popover>
         </PopoverTrigger>

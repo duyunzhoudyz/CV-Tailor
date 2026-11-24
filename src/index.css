@@ -131,11 +131,22 @@
   pointer-events: none;
 }
 
-/* 工作台右侧 A4 印前画布舞台：细腻点阵底纹提升纸张对比度与设计工具质感 */
+/* 工作台右侧 A4 印前画布舞台：遵循 BoardUI 语义 Token，自动适配明暗模式 */
 .studio-canvas-stage {
-  background-color: #eceff4;
-  background-image: radial-gradient(rgba(15, 23, 42, 0.08) 1px, transparent 1px);
+  background-color: var(--color-background-tertiary-default);
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--color-text-primary) 9%, transparent) 1px,
+    transparent 1px
+  );
   background-size: 16px 16px;
+}
+
+.dark .studio-canvas-stage {
+  background-color: var(--color-background-secondary-default);
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--color-text-primary) 10%, transparent) 1px,
+    transparent 1px
+  );
 }
 
 /* A4 屏幕预览缩放容器：屏幕按实际缩放宽高占位，彻底消除左侧裁切、大倍率截底与底部幽灵空白 */

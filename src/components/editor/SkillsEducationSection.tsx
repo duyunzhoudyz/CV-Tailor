@@ -243,6 +243,7 @@ export const SkillsEducationSection: React.FC<SkillsEducationSectionProps> = ({
               <Select
                 label="学历学位"
                 size="sm"
+                triggerClassName="h-8"
                 selectedKey={
                   DEGREE_OPTIONS.some((o) => o.value === edu.degree) ? edu.degree : null
                 }
@@ -293,6 +294,7 @@ export const SkillsEducationSection: React.FC<SkillsEducationSectionProps> = ({
             <Select
               aria-label="GPA 满分制"
               size="sm"
+              triggerClassName="h-8"
               selectedKey={scale}
               onSelectionChange={(k) => {
                 const nextScale = String(k);

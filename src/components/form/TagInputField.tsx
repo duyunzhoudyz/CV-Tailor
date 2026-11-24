@@ -90,7 +90,11 @@ export const TagInputField: React.FC<TagInputFieldProps> = ({
           }}
         >
           {(item) => (
-            <Tag id={item.id} color="gray">
+            <Tag
+              id={item.id}
+              color="gray"
+              className="border border-border-button-default bg-background-primary-default text-text-primary"
+            >
               {item.name}
             </Tag>
           )}

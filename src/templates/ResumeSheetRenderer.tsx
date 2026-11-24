@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useSyncExternalStore } from 'react';
 import {
   AvatarShape,
   EducationItem,
@@ -10,7 +10,21 @@ import {
   SkillGroup,
 } from '../core/resumeSchema';
 import { getTemplateById } from './templateCatalog';
-import { resolvePaletteByHex, type ResolvedPaletteTokens } from './designTokens';
+import {
+  resolveFontStack,
+  resolvePaletteByHex,
+  type ResolvedPaletteTokens,
+} from './designTokens';
+import {
+  R2_FONT_PACKS,
+  getR2FontBaseUrl,
+  loadR2FontPack,
+  resolveEffectiveFontFamily,
+  setR2FontBaseUrl,
+  unloadAllR2FontPacks,
+  type R2FontLoadResult,
+  type R2FontPackId,
+} from './r2FontLoader';
 import { A4PageCanvas } from './renderer/A4PageCanvas';
 import { sanitizePrintableText, type PhysicalPageMetrics } from './renderer/paginationEngine';
 import {
@@ -19,6 +33,128 @@ import {
   type AccentContrastPalette,
   type TemplateRenderManifest,
 } from './renderer/templateManifest';
+
+export interface R2FontRuntimeSnapshot {
+  enabled: boolean;
+  packId: R2FontPackId | null;
+  baseUrl: string;
+  loading: boolean;
+  result: R2FontLoadResult | null;
+}
+
+let r2RuntimeState: R2FontRuntimeSnapshot = {
+  enabled: false,
+  packId: null,
+  baseUrl: getR2FontBaseUrl(),
+  loading: false,
+  result: null,
+};
+let r2RequestSeq = 0;
+const r2Listeners = new Set<() => void>();
+
+function emitR2Runtime(): void {
+  for (const listener of r2Listeners) listener();
+}
+
+function subscribeR2Runtime(listener: () => void): () => void {
+  r2Listeners.add(listener);
+  return () => {
+    r2Listeners.delete(listener);
+  };
+}
+
+function getR2RuntimeSnapshot(): R2FontRuntimeSnapshot {
+  return r2RuntimeState;
+}
+
+export function useR2FontRuntime(): R2FontRuntimeSnapshot {
+  return useSyncExternalStore(
+    subscribeR2Runtime,
+    getR2RuntimeSnapshot,
+    getR2RuntimeSnapshot
+  );
+}
+
+export async function selectR2FontPack(packId: R2FontPackId): Promise<R2FontLoadResult> {
+  const baseUrl = getR2FontBaseUrl();
+  const seq = ++r2RequestSeq;
+  r2RuntimeState = {
+    ...r2RuntimeState,
+    enabled: true,
+    packId,
+    baseUrl,
+    loading: Boolean(baseUrl),
+    result: null,
+  };
+  emitR2Runtime();
+
+  const result = await loadR2FontPack(packId, baseUrl);
+  if (seq === r2RequestSeq && r2RuntimeState.enabled) {
+    r2RuntimeState = {
+      ...r2RuntimeState,
+      loading: false,
+      result,
+    };
+    emitR2Runtime();
+  }
+  return result;
+}
+
+export async function setR2FontEnabled(enabled: boolean): Promise<void> {
+  if (!enabled) {
+    r2RequestSeq += 1;
+    unloadAllR2FontPacks();
+    r2RuntimeState = {
+      ...r2RuntimeState,
+      enabled: false,
+      loading: false,
+      result: null,
+      baseUrl: getR2FontBaseUrl(),
+    };
+    emitR2Runtime();
+    return;
+  }
+
+  const targetPack: R2FontPackId = r2RuntimeState.packId ?? R2_FONT_PACKS[0].id;
+  await selectR2FontPack(targetPack);
+}
+
+export async function updateR2FontBaseUrl(
+  rawBaseUrl: string
+): Promise<{ ok: boolean; normalized: string }> {
+  const ok = setR2FontBaseUrl(rawBaseUrl);
+  const normalized = getR2FontBaseUrl();
+  if (!ok) {
+    return { ok: false, normalized };
+  }
+  if (!normalized) {
+    unloadAllR2FontPacks();
+  }
+  r2RuntimeState = {
+    ...r2RuntimeState,
+    baseUrl: normalized,
+    result: normalized ? r2RuntimeState.result : null,
+  };
+  emitR2Runtime();
+
+  if (r2RuntimeState.enabled && r2RuntimeState.packId) {
+    await selectR2FontPack(r2RuntimeState.packId);
+  }
+  return { ok: true, normalized };
+}
+
+export function resetR2FontRuntime(): void {
+  r2RequestSeq += 1;
+  unloadAllR2FontPacks();
+  r2RuntimeState = {
+    enabled: false,
+    packId: null,
+    baseUrl: getR2FontBaseUrl(),
+    loading: false,
+    result: null,
+  };
+  emitR2Runtime();
+}
 
 export type CanvasTargetSection = 'basics' | 'experience' | 'projects' | 'skills' | 'education';
 
@@ -35,6 +171,8 @@ export interface ResumeSheetRendererProps {
   previewTemplateId?: string | null;
   previewAccentColor?: string | null;
   avatarUrl?: string | null;
+  r2FontPackId?: R2FontPackId | null;
+  r2FontLoadState?: R2FontLoadResult | null;
   onSelectCanvasBlock?: (target: CanvasSelectTarget) => void;
   onPhysicalMetricsChange?: (metrics: PhysicalPageMetrics) => void;
 }
@@ -797,7 +935,7 @@ const ExperienceSectionBody: React.FC<{ items: ExperienceItem[]; ctx: RenderCont
             className={`${isSplittable ? '' : 'resume-print-block break-inside-avoid'} ${clickProps.className || ''}`.trim() || undefined}
           >
             <div className="grid grid-cols-[1fr_auto] items-baseline gap-3">
-              <div className="min-w-0">
+              <div className="min-w-0" style={{ textWrap: 'balance' }}>
                 <span
                   data-resume-heading="true"
                   className="font-bold text-slate-900"
@@ -806,12 +944,20 @@ const ExperienceSectionBody: React.FC<{ items: ExperienceItem[]; ctx: RenderCont
                   {comp}
                 </span>
                 <span className="mx-1.5 text-slate-400">·</span>
-                <span className="font-semibold" style={{ color: ctx.palette.accent, fontSize: bodyFs }}>
+                <span
+                  className="inline-block font-semibold"
+                  style={{ color: ctx.palette.accent, fontSize: bodyFs }}
+                >
                   {role}
                 </span>
                 {(dept || loc) && (
-                  <span className="ml-2 text-slate-500" style={{ fontSize: metaFs }}>
-                    {[dept, loc].filter(Boolean).join(' | ')}
+                  <span
+                    className="ms-2 inline-flex flex-wrap items-baseline gap-x-1 text-slate-500"
+                    style={{ fontSize: metaFs }}
+                  >
+                    {dept ? <span className="inline-block whitespace-nowrap">{dept}</span> : null}
+                    {dept && loc ? <span className="text-slate-300">·</span> : null}
+                    {loc ? <span className="inline-block whitespace-nowrap">{loc}</span> : null}
                   </span>
                 )}
               </div>
@@ -867,7 +1013,7 @@ const ProjectsSectionBody: React.FC<{ items: ProjectItem[]; ctx: RenderContext }
             className={`${isSplittable ? '' : 'resume-print-block break-inside-avoid'} ${clickProps.className || ''}`.trim() || undefined}
           >
             <div className="grid grid-cols-[1fr_auto] items-baseline gap-3">
-              <div className="min-w-0">
+              <div className="min-w-0" style={{ textWrap: 'balance' }}>
                 <span
                   data-resume-heading="true"
                   className="font-bold text-slate-900"
@@ -878,13 +1024,16 @@ const ProjectsSectionBody: React.FC<{ items: ProjectItem[]; ctx: RenderContext }
                 {pRole && (
                   <>
                     <span className="mx-1.5 text-slate-400">·</span>
-                    <span className="font-medium" style={{ color: ctx.palette.accent, fontSize: bodyFs }}>
+                    <span
+                      className="inline-block font-medium"
+                      style={{ color: ctx.palette.accent, fontSize: bodyFs }}
+                    >
                       {pRole}
                     </span>
                   </>
                 )}
                 {proj.link && !ctx.privacyMask && (
-                  <span className="ml-2 font-mono text-[10.5px] text-slate-500">
+                  <span className="ms-2 inline-block font-mono text-[10.5px] text-slate-500">
                     {cleanText(proj.link)}
                   </span>
                 )}
@@ -1438,9 +1587,12 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
   previewTemplateId,
   previewAccentColor,
   avatarUrl = null,
+  r2FontPackId,
+  r2FontLoadState,
   onSelectCanvasBlock,
   onPhysicalMetricsChange,
 }) => {
+  const r2Runtime = useR2FontRuntime();
   const effectiveTemplateId = previewTemplateId || doc.layout.templateId;
   const template = getTemplateById(effectiveTemplateId);
   const manifest = getTemplateManifest(template.id);
@@ -1456,6 +1608,40 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
   const avatarShape: AvatarShape = doc.layout.avatarShape || 'rounded';
   const en = doc.enTranslation;
 
+  const activeR2PackId =
+    r2FontPackId !== undefined ? r2FontPackId : r2Runtime.enabled ? r2Runtime.packId : null;
+  const activeR2LoadState =
+    r2FontLoadState !== undefined ? r2FontLoadState : r2Runtime.enabled ? r2Runtime.result : null;
+
+  const headingFontId =
+    doc.layout.headingFont && doc.layout.headingFont !== 'auto'
+      ? doc.layout.headingFont
+      : manifest.tokens.defaultHeadingFont || 'auto';
+  const bodyFontId =
+    doc.layout.bodyFont && doc.layout.bodyFont !== 'auto'
+      ? doc.layout.bodyFont
+      : manifest.tokens.defaultBodyFont || 'auto';
+  const baseHeadingStack = resolveFontStack(headingFontId, manifest.fontFamily);
+  const baseBodyStack = resolveFontStack(bodyFontId, manifest.fontFamily);
+  const effectiveHeadingFont = resolveEffectiveFontFamily(
+    baseHeadingStack,
+    activeR2PackId,
+    activeR2LoadState
+  );
+  const effectiveBodyFont = resolveEffectiveFontFamily(
+    baseBodyStack,
+    activeR2PackId,
+    activeR2LoadState
+  );
+  const r2FontStyleVars: React.CSSProperties =
+    effectiveHeadingFont !== baseHeadingStack || effectiveBodyFont !== baseBodyStack
+      ? ({
+          '--rs-font-heading': effectiveHeadingFont,
+          '--rs-font-body': effectiveBodyFont,
+          '--rs-font-family': effectiveBodyFont,
+        } as React.CSSProperties)
+      : {};
+
   // 稳定的文档内容与排版配置指纹，供 A4PageCanvas 触发防抖重测而非重建 ResizeObserver
   const contentKey = React.useMemo(
     () =>
@@ -1467,6 +1653,8 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
         fontScale: doc.layout.fontScale,
         headingFont: doc.layout.headingFont || 'auto',
         bodyFont: doc.layout.bodyFont || 'auto',
+        effectiveHeadingFont,
+        effectiveBodyFont,
         compactLevel,
         showAvatar: doc.layout.showAvatar ?? true,
         avatarShape,
@@ -1492,6 +1680,8 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
       doc.layout.fontScale,
       doc.layout.headingFont,
       doc.layout.bodyFont,
+      effectiveHeadingFont,
+      effectiveBodyFont,
       compactLevel,
       doc.layout.showAvatar,
       avatarShape,
@@ -1544,14 +1734,18 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
     effectiveLocale
   );
 
-  const contactItems = [
+  const primaryContactItems = [
     privacyMask ? maskPrivatePhone(doc.basics.phone) : cleanText(doc.basics.phone),
     privacyMask ? maskPrivateEmail(doc.basics.email) : cleanText(doc.basics.email),
     displayLocation,
     displayYoe,
-    privacyMask ? '' : cleanText(doc.basics.github || ''),
-    privacyMask ? '' : cleanText(doc.basics.website || ''),
   ].filter(Boolean);
+
+  const linkContactItems = privacyMask
+    ? []
+    : [cleanText(doc.basics.github || ''), cleanText(doc.basics.website || '')].filter(Boolean);
+
+  const contactItems = [...primaryContactItems, ...linkContactItems];
 
   const orderedActiveSections = doc.layout.sectionOrder.filter((key) => {
     if (key === 'summary') return Boolean(doc.basics.summary);
@@ -1577,7 +1771,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
         contentKey={contentKey}
         sheetRef={sheetRef}
         onPhysicalMetricsChange={onPhysicalMetricsChange}
-        style={{ padding: PAGE_PADDING_VAR, lineHeight: LINE_HEIGHT_VAR }}
+        style={{ padding: PAGE_PADDING_VAR, lineHeight: LINE_HEIGHT_VAR, ...r2FontStyleVars }}
       >
         <header
           {...headerClickProps}
@@ -1617,14 +1811,13 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
               )}
               {contactItems.length > 0 && (
                 <div
-                  className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-slate-600 tabular-nums"
+                  className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-slate-600 tabular-nums"
                   style={{ fontSize: 'var(--rs-fs-meta)' }}
                 >
                   {contactItems.map((item, idx) => (
-                    <React.Fragment key={idx}>
-                      {idx > 0 && <span style={{ color: `${accent}66` }}>·</span>}
-                      <span>{item}</span>
-                    </React.Fragment>
+                    <span key={idx} className="whitespace-nowrap">
+                      {item}
+                    </span>
                   ))}
                 </div>
               )}
@@ -1713,7 +1906,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
         contentKey={contentKey}
         sheetRef={sheetRef}
         onPhysicalMetricsChange={onPhysicalMetricsChange}
-        style={{ padding: PAGE_PADDING_VAR, lineHeight: LINE_HEIGHT_VAR }}
+        style={{ padding: PAGE_PADDING_VAR, lineHeight: LINE_HEIGHT_VAR, ...r2FontStyleVars }}
       >
         <header
           {...headerClickProps}
@@ -1747,14 +1940,13 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
               )}
               {contactItems.length > 0 && (
                 <div
-                  className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-slate-600 tabular-nums"
+                  className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-slate-600 tabular-nums"
                   style={{ fontSize: 'calc(var(--rs-fs-meta) - 0.6px)' }}
                 >
                   {contactItems.map((item, idx) => (
-                    <React.Fragment key={idx}>
-                      {idx > 0 && <span className="text-slate-300">/</span>}
-                      <span>{item}</span>
-                    </React.Fragment>
+                    <span key={idx} className="whitespace-nowrap">
+                      {item}
+                    </span>
                   ))}
                 </div>
               )}
@@ -1839,7 +2031,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
         contentKey={contentKey}
         sheetRef={sheetRef}
         onPhysicalMetricsChange={onPhysicalMetricsChange}
-        style={{ padding: PAGE_PADDING_VAR, lineHeight: LINE_HEIGHT_VAR }}
+        style={{ padding: PAGE_PADDING_VAR, lineHeight: LINE_HEIGHT_VAR, ...r2FontStyleVars }}
       >
         <header
           {...headerClickProps}
@@ -1969,7 +2161,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
         contentKey={contentKey}
         sheetRef={sheetRef}
         onPhysicalMetricsChange={onPhysicalMetricsChange}
-        style={{ padding: '0', lineHeight: LINE_HEIGHT_VAR }}
+        style={{ padding: '0', lineHeight: LINE_HEIGHT_VAR, ...r2FontStyleVars }}
       >
         <header
           {...headerClickProps}
@@ -2004,14 +2196,13 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
               )}
               {contactItems.length > 0 && (
                 <div
-                  className="mt-2 flex flex-wrap justify-center gap-x-2.5 gap-y-0.5 text-slate-600 tabular-nums"
+                  className="mt-2 flex flex-wrap justify-center gap-x-3 gap-y-0.5 text-slate-600 tabular-nums"
                   style={{ fontSize: 'var(--rs-fs-meta)' }}
                 >
                   {contactItems.map((item, idx) => (
-                    <React.Fragment key={idx}>
-                      {idx > 0 && <span style={{ color: `${accent}55` }}>◆</span>}
-                      <span>{item}</span>
-                    </React.Fragment>
+                    <span key={idx} className="whitespace-nowrap">
+                      {item}
+                    </span>
                   ))}
                 </div>
               )}
@@ -2111,7 +2302,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
         contentKey={contentKey}
         sheetRef={sheetRef}
         onPhysicalMetricsChange={onPhysicalMetricsChange}
-        style={{ padding: '0', lineHeight: LINE_HEIGHT_VAR }}
+        style={{ padding: '0', lineHeight: LINE_HEIGHT_VAR, ...r2FontStyleVars }}
       >
         <header
           {...headerClickProps}
@@ -2148,14 +2339,13 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
 
               {primaryContacts.length > 0 && (
                 <div
-                  className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-white/80 tabular-nums"
+                  className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-white/80 tabular-nums"
                   style={{ fontSize: 'var(--rs-fs-meta)' }}
                 >
                   {primaryContacts.map((item, idx) => (
-                    <React.Fragment key={idx}>
-                      {idx > 0 && <span className="text-white/30">|</span>}
-                      <span>{item}</span>
-                    </React.Fragment>
+                    <span key={idx} className="whitespace-nowrap">
+                      {item}
+                    </span>
                   ))}
                 </div>
               )}
@@ -2234,7 +2424,11 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
         sheetRef={sheetRef}
         onPhysicalMetricsChange={onPhysicalMetricsChange}
         className="grid"
-        style={{ gridTemplateColumns: `${sidebarWidth} 1fr`, lineHeight: LINE_HEIGHT_VAR }}
+        style={{
+          gridTemplateColumns: `${sidebarWidth} 1fr`,
+          lineHeight: LINE_HEIGHT_VAR,
+          ...r2FontStyleVars,
+        }}
       >
         <aside
           data-resume-flow-column="sidebar"
@@ -2406,6 +2600,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
       style={{
         padding: isBannerShell ? '0' : PAGE_PADDING_VAR,
         lineHeight: LINE_HEIGHT_VAR,
+        ...r2FontStyleVars,
       }}
     >
       {isCampusBar ? <div className="h-2 w-full" style={{ backgroundColor: accent }} /> : null}
@@ -2473,9 +2668,9 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
                 )}
               </div>
 
-              {!isCenteredHeader && (
+              {!isCenteredHeader && contactItems.length > 0 && (
                 <div
-                  className={`flex max-w-[62%] flex-wrap justify-end gap-x-2.5 gap-y-0.5 text-right tabular-nums ${
+                  className={`flex max-w-[64%] flex-col items-end gap-y-0.5 text-right tabular-nums ${
                     isRibbonHeader ? '' : 'text-slate-600'
                   }`}
                   style={{
@@ -2483,30 +2678,37 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
                     color: isRibbonHeader ? palette.subtleOnAccent : undefined,
                   }}
                 >
-                  {contactItems.map((item, idx) => (
-                    <React.Fragment key={idx}>
-                      {idx > 0 && (
-                        <span style={{ color: isRibbonHeader ? palette.dividerOnAccent : '#cbd5e1' }}>
-                          |
+                  {primaryContactItems.length > 0 ? (
+                    <div className="flex flex-wrap justify-end gap-x-3 gap-y-0.5">
+                      {primaryContactItems.map((item, idx) => (
+                        <span key={idx} className="whitespace-nowrap">
+                          {item}
                         </span>
-                      )}
-                      <span>{item}</span>
-                    </React.Fragment>
-                  ))}
+                      ))}
+                    </div>
+                  ) : null}
+                  {linkContactItems.length > 0 ? (
+                    <div className="flex flex-wrap justify-end gap-x-3 gap-y-0.5">
+                      {linkContactItems.map((item, idx) => (
+                        <span key={idx} className="whitespace-nowrap">
+                          {item}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
                 </div>
               )}
             </div>
 
             {isCenteredHeader && contactItems.length > 0 && (
               <div
-                className="mt-2 flex flex-wrap justify-center gap-x-2.5 gap-y-0.5 text-slate-600 tabular-nums"
+                className="mt-2 flex flex-wrap justify-center gap-x-3 gap-y-0.5 text-slate-600 tabular-nums"
                 style={{ fontSize: 'var(--rs-fs-meta)' }}
               >
                 {contactItems.map((item, idx) => (
-                  <React.Fragment key={idx}>
-                    {idx > 0 && <span className="text-slate-300">·</span>}
-                    <span>{item}</span>
-                  </React.Fragment>
+                  <span key={idx} className="whitespace-nowrap">
+                    {item}
+                  </span>
                 ))}
               </div>
             )}
