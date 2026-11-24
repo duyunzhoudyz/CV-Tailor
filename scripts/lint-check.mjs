@@ -34,7 +34,7 @@ if (process.argv.includes('--pdf-assets')) {
     'src/templates/ResumeSheetRenderer.tsx': 88,
     'src/templates/renderer/A4PageCanvas.tsx': 3,
   };
-  const palette = /\b(?:bg|text|border|ring|fill|stroke|divide|outline|from|to|via)-(?:white|black|(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d+)\b/g;
+  const palette = /(?<![-\w])(?:bg|text|border|ring|fill|stroke|divide|outline|from|to|via)-(?:white|black|(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d+)\b/g;
   const secret = /\b(?:sk-(?:proj-|ant-api\d+-)?[\w-]{24,}|AIza[\w-]{35}|(?:AKIA|ASIA)[A-Z0-9]{16})\b/g;
   const rules = [
     [/api\.1keyapi\.com/gi, 'forbidden hard-coded relay'],
