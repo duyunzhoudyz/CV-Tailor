@@ -1,0 +1,1076 @@
+import React, { useId, useState } from 'react';
+import { EditionFeatureMatrix } from '../core/editionManager';
+import { ResumeDocument, ResumeLocale, ResumeSectionKey } from '../core/resumeSchema';
+import {
+  CURATED_COLOR_PALETTES,
+  CURATED_FONT_PAIRINGS,
+  PALETTE_GROUPS,
+  RESUME_FONT_OPTIONS,
+} from '../templates/designTokens';
+import {
+  RESUME_TEMPLATES,
+  ResumeTemplateMeta,
+  TEMPLATE_CATEGORIES,
+  TemplateCategory,
+  getTemplateById,
+} from '../templates/templateCatalog';
+import type { PhysicalPageMetrics } from '../templates/renderer/paginationEngine';
+import { useDragReorder } from '../utils/listReorder';
+import {
+  RiArrowDownLine,
+  RiArrowDownSLine,
+  RiArrowUpLine,
+  RiCheckLine,
+  RiContractUpDownLine,
+  RiDraggable,
+  RiEyeLine,
+  RiFontSize2,
+  RiLockLine,
+  RiPaletteLine,
+  RiRestartLine,
+  RiRulerLine,
+  RiSparkling2Line,
+} from '@remixicon/react';
+import { Button } from '@/components/base/buttons/button';
+import { IconButton } from '@/components/base/buttons/icon-button';
+import { Chip } from '@/components/base/badges/chip';
+import {
+  SegmentedControl,
+  SegmentedControlItem,
+} from '@/components/base/segmented-control/segmented-control';
+import { Select, SelectItem } from '@/components/base/select/select';
+import { Switch } from '@/components/base/switch/switch';
+import { ColorWell } from '@/components/base/color-picker/color-picker';
+import { Label } from '@/components/base/input/label';
+import { cx } from '@/utils/cx';
+
+export interface TemplateGalleryPanelProps {
+  document: ResumeDocument;
+  capabilities: EditionFeatureMatrix;
+  previewTemplateId?: string | null;
+  previewAccentColor?: string | null;
+  physicalMetrics?: PhysicalPageMetrics | null;
+  onSelectTemplate: (template: ResumeTemplateMeta) => void;
+  onPreviewProTemplate?: (template: ResumeTemplateMeta) => void;
+  onChangeLayout: (patch: Partial<ResumeDocument['layout']>) => void;
+  onChangeLocale: (locale: ResumeLocale) => void;
+  onAutoFitOnePage?: () => void;
+  onResetCompactLevel?: () => void;
+  onOpenUpgradeModal: () => void;
+}
+
+const SECTION_NAME_MAP: Record<ResumeSectionKey, string> = {
+  summary: '个人优势',
+  experience: '工作经历',
+  projects: '核心项目',
+  skills: '专业技能',
+  education: '教育背景',
+  certifications: '证书荣誉',
+};
+
+const HEADING_FONT_OPTIONS = RESUME_FONT_OPTIONS.filter(
+  (opt) => opt.role === 'both' || opt.role === 'heading'
+);
+
+const BODY_FONT_OPTIONS = RESUME_FONT_OPTIONS.filter(
+  (opt) => opt.role === 'both' || opt.role === 'body'
+);
+
+const PALETTES_BY_GROUP = PALETTE_GROUPS.map((group) => ({
+  ...group,
+  palettes: CURATED_COLOR_PALETTES.filter((palette) => palette.group === group.id),
+}));
+
+const COLOR_WELL_SWATCHES = CURATED_COLOR_PALETTES.map((c) => c.accent);
+
+function TemplateMiniSvg({
+  variant,
+  accent,
+}: {
+  variant: ResumeTemplateMeta['layoutVariant'];
+  accent: string;
+}) {
+  const gradId = useId();
+
+  return (
+    <svg
+      viewBox="0 0 84 118"
+      className="aspect-[210/297] w-full rounded-lg border border-separator-border bg-white shadow-2xs"
+      aria-hidden
+    >
+      {variant === 'editorial-monograph' ? (
+        <>
+          {/* 出版级双横线编辑部大标 + 26% 轻墨章节导览 */}
+          <line x1="7" y1="8" x2="77" y2="8" stroke={accent} strokeWidth="1.8" />
+          <line x1="7" y1="10.8" x2="77" y2="10.8" stroke={accent} strokeWidth="0.6" />
+          <rect x="7" y="14.5" width="44" height="6" rx="0.8" fill="#0f172a" />
+          <rect x="7" y="23" width="56" height="2" rx="0.8" fill={accent} opacity="0.75" />
+          <line x1="7" y1="28.5" x2="77" y2="28.5" stroke="#cbd5e1" strokeWidth="0.8" />
+          {/* 左 26% 轻墨导览列 */}
+          <rect x="7" y="34" width="16" height="2.4" rx="0.8" fill={accent} />
+          <rect x="7" y="39" width="13" height="1.8" rx="0.6" fill="#94a3b8" />
+          <rect x="27" y="34" width="50" height="2.4" rx="0.8" fill="#1e293b" />
+          <rect x="27" y="39" width="46" height="1.8" rx="0.6" fill="#64748b" />
+          <rect x="27" y="43.5" width="48" height="1.8" rx="0.6" fill="#94a3b8" />
+          <line x1="7" y1="50" x2="77" y2="50" stroke="#e2e8f0" strokeWidth="0.6" />
+          <rect x="7" y="55" width="16" height="2.4" rx="0.8" fill={accent} />
+          <rect x="27" y="55" width="48" height="2.4" rx="0.8" fill="#1e293b" />
+          <rect x="27" y="60" width="50" height="1.8" rx="0.6" fill="#64748b" />
+          <rect x="27" y="64.5" width="44" height="1.8" rx="0.6" fill="#94a3b8" />
+          <line x1="7" y1="71.5" x2="77" y2="71.5" stroke="#e2e8f0" strokeWidth="0.6" />
+          <rect x="7" y="76.5" width="15" height="2.4" rx="0.8" fill={accent} />
+          <rect x="27" y="76.5" width="45" height="2.2" rx="0.8" fill="#475569" />
+          <rect x="27" y="81.5" width="40" height="1.8" rx="0.6" fill="#94a3b8" />
+        </>
+      ) : variant === 'deedy-modern' ? (
+        <>
+          {/* 姓轻名重居中印刷头 + 32%/68% 精密非对称双栏 */}
+          <rect x="20" y="8" width="18" height="5" rx="0.8" fill="#64748b" opacity="0.65" />
+          <rect x="40" y="8" width="24" height="5" rx="0.8" fill="#0f172a" />
+          <rect x="16" y="15.5" width="52" height="1.8" rx="0.6" fill={accent} opacity="0.8" />
+          <line x1="7" y1="20.5" x2="77" y2="20.5" stroke="#0f172a" strokeWidth="1" />
+          {/* 左侧 32% 栏 */}
+          <rect x="7" y="25" width="17" height="2.6" rx="0.6" fill={accent} />
+          <rect x="7" y="30" width="20" height="2" rx="0.6" fill="#334155" />
+          <rect x="7" y="34" width="18" height="1.8" rx="0.6" fill="#94a3b8" />
+          <rect x="7" y="42" width="15" height="2.6" rx="0.6" fill={accent} />
+          <rect x="7" y="47" width="9" height="3" rx="1" fill={accent} opacity="0.16" />
+          <rect x="18" y="47" width="9" height="3" rx="1" fill={accent} opacity="0.16" />
+          <rect x="7" y="52" width="12" height="3" rx="1" fill={accent} opacity="0.16" />
+          <rect x="7" y="61" width="16" height="2.6" rx="0.6" fill={accent} />
+          <rect x="7" y="66" width="19" height="1.8" rx="0.6" fill="#64748b" />
+          <rect x="7" y="70" width="17" height="1.8" rx="0.6" fill="#94a3b8" />
+          {/* 中间细分割线 */}
+          <line x1="29.5" y1="24" x2="29.5" y2="108" stroke="#e2e8f0" strokeWidth="0.7" />
+          {/* 右侧 68% 主叙事栏 */}
+          <rect x="33" y="25" width="22" height="2.6" rx="0.6" fill={accent} />
+          <rect x="33" y="30" width="44" height="2.2" rx="0.6" fill="#0f172a" />
+          <rect x="33" y="34.5" width="42" height="1.8" rx="0.6" fill="#64748b" />
+          <rect x="33" y="38.5" width="39" height="1.8" rx="0.6" fill="#94a3b8" />
+          <rect x="33" y="46" width="44" height="2.2" rx="0.6" fill="#0f172a" />
+          <rect x="33" y="50.5" width="41" height="1.8" rx="0.6" fill="#64748b" />
+          <rect x="33" y="54.5" width="38" height="1.8" rx="0.6" fill="#94a3b8" />
+          <rect x="33" y="63" width="20" height="2.6" rx="0.6" fill={accent} />
+          <rect x="33" y="68" width="43" height="2" rx="0.6" fill="#334155" />
+          <rect x="33" y="72" width="40" height="1.8" rx="0.6" fill="#94a3b8" />
+        </>
+      ) : variant === 'atelier-swiss' ? (
+        <>
+          {/* 70/30 非对称名片头 + 01/02/03 建筑网格 */}
+          <rect x="7" y="9" width="38" height="6" rx="0.6" fill="#0f172a" />
+          <rect x="7" y="17.5" width="32" height="2" rx="0.6" fill={accent} />
+          <rect x="55" y="9" width="22" height="2" rx="0.6" fill="#64748b" />
+          <rect x="55" y="13.5" width="20" height="2" rx="0.6" fill="#94a3b8" />
+          <rect x="55" y="18" width="18" height="2" rx="0.6" fill="#94a3b8" />
+          <line x1="7" y1="24.5" x2="77" y2="24.5" stroke="#0f172a" strokeWidth="1.2" />
+          {/* 01 网格行 */}
+          <text x="7" y="38" fontSize="10" fontWeight="700" fill={accent} opacity="0.28">
+            01
+          </text>
+          <rect x="25" y="30" width="22" height="2.4" rx="0.6" fill={accent} />
+          <rect x="25" y="35" width="52" height="2" rx="0.6" fill="#334155" />
+          <rect x="25" y="39.5" width="46" height="1.8" rx="0.6" fill="#94a3b8" />
+          <line x1="7" y1="47" x2="77" y2="47" stroke="#e2e8f0" strokeWidth="0.7" />
+          {/* 02 网格行 */}
+          <text x="7" y="60.5" fontSize="10" fontWeight="700" fill={accent} opacity="0.28">
+            02
+          </text>
+          <rect x="25" y="52.5" width="24" height="2.4" rx="0.6" fill={accent} />
+          <rect x="25" y="57.5" width="52" height="2" rx="0.6" fill="#334155" />
+          <rect x="25" y="62" width="48" height="1.8" rx="0.6" fill="#94a3b8" />
+          <line x1="7" y1="69.5" x2="77" y2="69.5" stroke="#e2e8f0" strokeWidth="0.7" />
+          {/* 03 网格行 */}
+          <text x="7" y="83" fontSize="10" fontWeight="700" fill={accent} opacity="0.28">
+            03
+          </text>
+          <rect x="25" y="75" width="20" height="2.4" rx="0.6" fill={accent} />
+          <rect x="25" y="80" width="49" height="2" rx="0.6" fill="#475569" />
+          <rect x="25" y="84.5" width="42" height="1.8" rx="0.6" fill="#94a3b8" />
+        </>
+      ) : variant === 'executive-ivory' ? (
+        <>
+          {/* 象牙顶栏 + 上下双细线 + 3 列 KPI 锚点条 */}
+          <rect x="0" y="0" width="84" height="26" fill="#faf7f2" />
+          <line x1="7" y1="5" x2="77" y2="5" stroke={accent} strokeWidth="1.2" />
+          <rect x="21" y="9.5" width="42" height="5" rx="0.8" fill={accent} />
+          <rect x="17" y="17" width="50" height="2" rx="0.6" fill="#64748b" />
+          <line x1="7" y1="24" x2="77" y2="24" stroke={accent} strokeWidth="0.6" />
+          <line x1="7" y1="26" x2="77" y2="26" stroke={accent} strokeWidth="1.2" />
+          {/* 3 列核心 KPI 条 */}
+          <rect x="7" y="30" width="21.5" height="12" rx="1.8" fill="#faf7f2" stroke={accent} strokeOpacity="0.25" strokeWidth="0.6" />
+          <rect x="11" y="33" width="11" height="3" rx="0.6" fill={accent} />
+          <rect x="10" y="37.8" width="15" height="1.6" rx="0.5" fill="#64748b" />
+          <rect x="31.25" y="30" width="21.5" height="12" rx="1.8" fill="#faf7f2" stroke={accent} strokeOpacity="0.25" strokeWidth="0.6" />
+          <rect x="35.5" y="33" width="11" height="3" rx="0.6" fill={accent} />
+          <rect x="34.5" y="37.8" width="15" height="1.6" rx="0.5" fill="#64748b" />
+          <rect x="55.5" y="30" width="21.5" height="12" rx="1.8" fill="#faf7f2" stroke={accent} strokeOpacity="0.25" strokeWidth="0.6" />
+          <rect x="59.5" y="33" width="11" height="3" rx="0.6" fill={accent} />
+          <rect x="58.5" y="37.8" width="15" height="1.6" rx="0.5" fill="#64748b" />
+          {/* 高管正文章节 */}
+          <rect x="7" y="48" width="24" height="2.8" rx="0.8" fill={accent} />
+          <line x1="34" y1="49.4" x2="77" y2="49.4" stroke="#e2e8f0" strokeWidth="0.8" />
+          <rect x="7" y="54" width="70" height="2" rx="0.6" fill="#334155" />
+          <rect x="7" y="58.5" width="64" height="1.8" rx="0.6" fill="#94a3b8" />
+          <rect x="7" y="66.5" width="26" height="2.8" rx="0.8" fill={accent} />
+          <line x1="36" y1="67.9" x2="77" y2="67.9" stroke="#e2e8f0" strokeWidth="0.8" />
+          <rect x="7" y="72.5" width="68" height="2" rx="0.6" fill="#334155" />
+          <rect x="7" y="77" width="60" height="1.8" rx="0.6" fill="#94a3b8" />
+        </>
+      ) : variant === 'kinetic-tech' ? (
+        <>
+          {/* 深空微光渐变顶带 + 竖向指标轴线 + 技能矩阵卡 */}
+          <defs>
+            <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stopColor="#0f172a" />
+              <stop offset="65%" stopColor="#1e293b" />
+              <stop offset="100%" stopColor={accent} />
+            </linearGradient>
+          </defs>
+          <rect x="0" y="0" width="84" height="25" fill={`url(#${gradId})`} />
+          <rect x="0" y="24" width="84" height="1.6" fill={accent} />
+          <rect x="8" y="6.5" width="32" height="4.8" rx="1" fill="#ffffff" />
+          <rect x="8" y="13.5" width="46" height="2" rx="0.8" fill="#ffffff" opacity="0.72" />
+          <rect x="58" y="6.5" width="18" height="5" rx="2.5" fill={accent} opacity="0.85" />
+          {/* 技能矩阵胶囊带 */}
+          <rect x="8" y="30" width="15" height="4.5" rx="2" fill={accent} opacity="0.14" />
+          <rect x="25" y="30" width="18" height="4.5" rx="2" fill={accent} opacity="0.14" />
+          <rect x="45" y="30" width="14" height="4.5" rx="2" fill={accent} opacity="0.14" />
+          <rect x="61" y="30" width="15" height="4.5" rx="2" fill={accent} opacity="0.14" />
+          {/* 竖向指标轴线 */}
+          <rect x="8" y="40" width="2.2" height="24" rx="1" fill={accent} />
+          <rect x="13" y="40" width="24" height="2.8" rx="0.8" fill={accent} />
+          <rect x="13" y="46" width="63" height="2" rx="0.6" fill="#334155" />
+          <rect x="13" y="50.5" width="58" height="1.8" rx="0.6" fill="#64748b" />
+          <rect x="13" y="55" width="60" height="1.8" rx="0.6" fill="#94a3b8" />
+          <rect x="8" y="70" width="2.2" height="22" rx="1" fill={accent} opacity="0.55" />
+          <rect x="13" y="70" width="22" height="2.8" rx="0.8" fill="#0f172a" />
+          <rect x="13" y="76" width="62" height="2" rx="0.6" fill="#475569" />
+          <rect x="13" y="80.5" width="54" height="1.8" rx="0.6" fill="#94a3b8" />
+        </>
+      ) : variant === 'sidebar-ink' ? (
+        <>
+          <rect x="0" y="0" width="26" height="118" fill={accent} />
+          <rect x="4" y="10" width="16" height="4" rx="1" fill="#ffffff" />
+          <rect x="4" y="17" width="18" height="2" rx="1" fill="#ffffff" opacity="0.65" />
+          <rect x="4" y="34" width="14" height="2.5" rx="1" fill="#ffffff" opacity="0.9" />
+          <rect x="4" y="40" width="18" height="2" rx="1" fill="#ffffff" opacity="0.55" />
+          <rect x="4" y="45" width="15" height="2" rx="1" fill="#ffffff" opacity="0.55" />
+          <rect x="32" y="12" width="24" height="3.5" rx="1" fill={accent} />
+          <rect x="32" y="19" width="46" height="2" rx="1" fill="#475569" />
+          <rect x="32" y="24" width="42" height="2" rx="1" fill="#94a3b8" />
+          <rect x="32" y="38" width="26" height="3.5" rx="1" fill={accent} />
+          <rect x="32" y="45" width="46" height="2" rx="1" fill="#475569" />
+          <rect x="32" y="50" width="44" height="2" rx="1" fill="#94a3b8" />
+          <rect x="32" y="64" width="22" height="3.5" rx="1" fill={accent} />
+          <rect x="32" y="71" width="42" height="2" rx="1" fill="#94a3b8" />
+        </>
+      ) : variant === 'biz-card' ? (
+        <>
+          <rect x="0" y="0" width="25" height="118" fill="#f1f5f9" />
+          <line x1="25" y1="0" x2="25" y2="118" stroke="#cbd5e1" strokeWidth="0.8" />
+          <rect x="4" y="9" width="16" height="4" rx="1" fill="#0f172a" />
+          <rect x="4" y="16" width="14" height="2" rx="1" fill={accent} />
+          <line x1="4" y1="22" x2="21" y2="22" stroke={accent} strokeWidth="1.2" />
+          <rect x="4" y="28" width="15" height="2" rx="1" fill="#64748b" />
+          <rect x="4" y="34" width="13" height="2" rx="1" fill="#94a3b8" />
+          <rect x="30" y="9" width="48" height="16" rx="3" fill={accent} opacity="0.1" />
+          <rect x="34" y="13" width="18" height="2.5" rx="1" fill={accent} />
+          <rect x="34" y="18" width="38" height="2" rx="1" fill="#475569" />
+          <rect x="30" y="32" width="24" height="3" rx="1" fill={accent} />
+          <rect x="30" y="39" width="48" height="2" rx="1" fill="#475569" />
+          <rect x="30" y="44" width="42" height="2" rx="1" fill="#94a3b8" />
+          <rect x="30" y="56" width="22" height="3" rx="1" fill={accent} />
+          <rect x="30" y="63" width="46" height="2" rx="1" fill="#475569" />
+        </>
+      ) : variant === 'geek-ribbon' ? (
+        <>
+          <rect x="0" y="0" width="84" height="24" fill={accent} />
+          <rect x="8" y="7" width="32" height="4.5" rx="1" fill="#ffffff" />
+          <rect x="8" y="14" width="48" height="2.2" rx="1" fill="#ffffff" opacity="0.75" />
+          <rect x="8" y="31" width="20" height="4" rx="1.5" fill={accent} />
+          <rect x="8" y="39" width="68" height="2" rx="1" fill="#475569" />
+          <rect x="8" y="44" width="60" height="2" rx="1" fill="#94a3b8" />
+          <rect x="8" y="55" width="22" height="4" rx="1.5" fill={accent} />
+          <rect x="8" y="63" width="66" height="2" rx="1" fill="#475569" />
+          <rect x="8" y="68" width="58" height="2" rx="1" fill="#94a3b8" />
+        </>
+      ) : variant === 'ai-matrix' ? (
+        <>
+          <rect x="8" y="9" width="3" height="14" rx="1" fill={accent} />
+          <rect x="14" y="9" width="34" height="4.5" rx="1" fill="#0f172a" />
+          <rect x="14" y="17" width="44" height="2.2" rx="1" fill={accent} opacity="0.8" />
+          <rect x="8" y="28" width="68" height="11" rx="2.5" fill={accent} opacity="0.09" />
+          <rect x="11" y="31.5" width="12" height="4" rx="1.5" fill="#ffffff" />
+          <rect x="26" y="31.5" width="14" height="4" rx="1.5" fill="#ffffff" />
+          <rect x="43" y="31.5" width="12" height="4" rx="1.5" fill="#ffffff" />
+          <rect x="58" y="31.5" width="14" height="4" rx="1.5" fill="#ffffff" />
+          <rect x="8" y="46" width="22" height="3" rx="1" fill={accent} />
+          <rect x="8" y="53" width="68" height="2" rx="1" fill="#475569" />
+          <rect x="8" y="58" width="62" height="2" rx="1" fill="#94a3b8" />
+          <rect x="8" y="69" width="24" height="3" rx="1" fill={accent} />
+          <rect x="8" y="76" width="64" height="2" rx="1" fill="#475569" />
+        </>
+      ) : variant === 'campus-accent' ? (
+        <>
+          <rect x="0" y="0" width="84" height="4.5" fill={accent} />
+          <rect x="8" y="10" width="34" height="4.5" rx="1" fill="#0f172a" />
+          <rect x="8" y="17" width="48" height="2" rx="1" fill="#64748b" />
+          <rect x="8" y="24" width="68" height="10" rx="2.5" fill={accent} opacity="0.12" />
+          <rect x="12" y="27.5" width="36" height="3" rx="1" fill="#0f172a" />
+          <rect x="56" y="27" width="16" height="4" rx="2" fill={accent} />
+          <rect x="8" y="41" width="22" height="3" rx="1" fill={accent} />
+          <rect x="8" y="48" width="68" height="2" rx="1" fill="#475569" />
+          <rect x="8" y="53" width="60" height="2" rx="1" fill="#94a3b8" />
+          <rect x="8" y="64" width="24" height="3" rx="1" fill={accent} />
+          <rect x="8" y="71" width="64" height="2" rx="1" fill="#475569" />
+        </>
+      ) : variant === 'mbb-classic' ? (
+        <>
+          <rect x="22" y="9" width="40" height="4.5" rx="1" fill="#0f172a" />
+          <rect x="16" y="16" width="52" height="2" rx="1" fill="#64748b" />
+          <line x1="8" y1="22" x2="76" y2="22" stroke="#0f172a" strokeWidth="1.6" />
+          <rect x="8" y="27" width="20" height="2.5" rx="0.5" fill="#0f172a" />
+          <line x1="8" y1="31.5" x2="76" y2="31.5" stroke="#0f172a" strokeWidth="0.7" />
+          <rect x="8" y="35" width="68" height="2" rx="0.5" fill="#334155" />
+          <rect x="8" y="39.5" width="64" height="2" rx="0.5" fill="#64748b" />
+          <rect x="8" y="47" width="24" height="2.5" rx="0.5" fill="#0f172a" />
+          <line x1="8" y1="51.5" x2="76" y2="51.5" stroke="#0f172a" strokeWidth="0.7" />
+          <rect x="8" y="55" width="68" height="2" rx="0.5" fill="#334155" />
+          <rect x="8" y="59.5" width="62" height="2" rx="0.5" fill="#64748b" />
+          <rect x="8" y="64" width="66" height="2" rx="0.5" fill="#64748b" />
+        </>
+      ) : variant === 'timeline-dot' ? (
+        <>
+          <rect x="8" y="9" width="36" height="5" rx="1" fill="#0f172a" />
+          <rect x="8" y="17" width="52" height="2.2" rx="1" fill={accent} opacity="0.75" />
+          <line x1="11" y1="28" x2="11" y2="96" stroke={accent} strokeWidth="1.2" opacity="0.4" />
+          <circle cx="11" cy="32" r="2.2" fill={accent} />
+          <rect x="17" y="30" width="26" height="3.2" rx="1" fill={accent} />
+          <rect x="17" y="37" width="58" height="2" rx="1" fill="#475569" />
+          <rect x="17" y="42" width="52" height="2" rx="1" fill="#94a3b8" />
+          <circle cx="11" cy="56" r="2.2" fill={accent} />
+          <rect x="17" y="54" width="28" height="3.2" rx="1" fill={accent} />
+          <rect x="17" y="61" width="56" height="2" rx="1" fill="#475569" />
+          <rect x="17" y="66" width="50" height="2" rx="1" fill="#94a3b8" />
+        </>
+      ) : variant === 'executive-serif' || variant === 'academic-cv' ? (
+        <>
+          <rect x="20" y="9" width="44" height="5" rx="1" fill={accent} />
+          <rect x="26" y="17" width="32" height="2.5" rx="1" fill="#94a3b8" />
+          <line x1="8" y1="24" x2="76" y2="24" stroke={accent} strokeWidth="1.5" />
+          <line x1="8" y1="26.5" x2="76" y2="26.5" stroke={accent} strokeWidth="0.6" />
+          <rect x="8" y="33" width="24" height="3.5" rx="1" fill={accent} />
+          <rect x="8" y="40" width="68" height="2" rx="1" fill="#475569" />
+          <rect x="8" y="45" width="62" height="2" rx="1" fill="#94a3b8" />
+          <rect x="8" y="56" width="28" height="3.5" rx="1" fill={accent} />
+          <rect x="8" y="63" width="66" height="2" rx="1" fill="#475569" />
+        </>
+      ) : variant === 'swiss-grid' ? (
+        <>
+          <rect x="8" y="9" width="38" height="5" rx="1" fill="#0f172a" />
+          <line x1="8" y1="22" x2="76" y2="22" stroke="#e2e8f0" strokeWidth="1" />
+          <rect x="8" y="29" width="16" height="3" rx="1" fill={accent} />
+          <rect x="28" y="29" width="48" height="3" rx="1" fill="#334155" />
+          <rect x="28" y="35" width="44" height="2" rx="1" fill="#94a3b8" />
+          <rect x="8" y="50" width="16" height="3" rx="1" fill={accent} />
+          <rect x="28" y="50" width="46" height="3" rx="1" fill="#334155" />
+          <rect x="28" y="56" width="42" height="2" rx="1" fill="#94a3b8" />
+          <rect x="8" y="70" width="16" height="3" rx="1" fill={accent} />
+          <rect x="28" y="70" width="45" height="2" rx="1" fill="#94a3b8" />
+        </>
+      ) : variant === 'metric-split' ? (
+        <>
+          <rect x="8" y="9" width="38" height="5" rx="1" fill="#0f172a" />
+          <line x1="8" y1="22" x2="76" y2="22" stroke="#e2e8f0" strokeWidth="1" />
+          <rect x="8" y="29" width="44" height="3.5" rx="1" fill={accent} />
+          <rect x="8" y="36" width="42" height="2" rx="1" fill="#64748b" />
+          <rect x="8" y="41" width="40" height="2" rx="1" fill="#64748b" />
+          <rect x="8" y="51" width="44" height="3.5" rx="1" fill={accent} />
+          <rect x="8" y="58" width="42" height="2" rx="1" fill="#64748b" />
+          <rect x="56" y="29" width="20" height="72" rx="3" fill="#f1f5f9" />
+          <rect x="59" y="34" width="14" height="2.5" rx="1" fill={accent} />
+          <rect x="59" y="40" width="12" height="2" rx="1" fill="#94a3b8" />
+        </>
+      ) : variant === 'global-hybrid' ? (
+        <>
+          <rect x="0" y="0" width="84" height="3.5" fill={accent} />
+          <rect x="0" y="3.5" width="84" height="19" fill="#f8fafc" />
+          <rect x="8" y="8" width="34" height="4.5" rx="1" fill="#0f172a" />
+          <rect x="8" y="15" width="46" height="2" rx="1" fill={accent} />
+          <line x1="0" y1="22.5" x2="84" y2="22.5" stroke="#e2e8f0" strokeWidth="1" />
+          <rect x="8" y="30" width="26" height="3" rx="1" fill={accent} />
+          <rect x="8" y="37" width="68" height="2" rx="1" fill="#475569" />
+          <rect x="8" y="42" width="60" height="2" rx="1" fill="#94a3b8" />
+          <rect x="8" y="54" width="28" height="3" rx="1" fill={accent} />
+          <rect x="8" y="61" width="64" height="2" rx="1" fill="#475569" />
+        </>
+      ) : variant === 'scholar-ruled' ? (
+        <>
+          <rect x="8" y="9" width="36" height="5" rx="1" fill="#0f172a" />
+          <line x1="8" y1="21" x2="76" y2="21" stroke={accent} strokeWidth="1.5" />
+          <rect x="8" y="27" width="68" height="6" rx="1" fill={accent} opacity="0.12" />
+          <rect x="8" y="27" width="2.5" height="6" fill={accent} />
+          <rect x="8" y="37" width="66" height="2" rx="1" fill="#475569" />
+          <rect x="8" y="42" width="58" height="2" rx="1" fill="#94a3b8" />
+          <rect x="8" y="51" width="68" height="6" rx="1" fill={accent} opacity="0.12" />
+          <rect x="8" y="51" width="2.5" height="6" fill={accent} />
+          <rect x="8" y="61" width="64" height="2" rx="1" fill="#475569" />
+        </>
+      ) : variant === 'tech-modular' ? (
+        <>
+          <rect x="8" y="9" width="38" height="5" rx="1" fill="#0f172a" />
+          <line x1="8" y1="21" x2="76" y2="21" stroke="#0f172a" strokeWidth="1.2" />
+          <rect x="8" y="28" width="4" height="4" rx="0.8" fill={accent} />
+          <rect x="15" y="28.5" width="20" height="3" rx="1" fill="#0f172a" />
+          <line x1="38" y1="30" x2="76" y2="30" stroke="#e2e8f0" strokeWidth="1" />
+          <rect x="8" y="37" width="68" height="2" rx="1" fill="#475569" />
+          <rect x="8" y="42" width="56" height="2" rx="1" fill="#94a3b8" />
+          <rect x="8" y="52" width="4" height="4" rx="0.8" fill={accent} />
+          <rect x="15" y="52.5" width="22" height="3" rx="1" fill="#0f172a" />
+          <line x1="40" y1="54" x2="76" y2="54" stroke="#e2e8f0" strokeWidth="1" />
+          <rect x="8" y="61" width="64" height="2" rx="1" fill="#475569" />
+        </>
+      ) : (
+        <>
+          <rect x="8" y="9" width="38" height="5" rx="1" fill="#0f172a" />
+          <rect x="8" y="17" width="54" height="2.5" rx="1" fill={accent} opacity="0.7" />
+          <line x1="8" y1="24" x2="76" y2="24" stroke="#e2e8f0" strokeWidth="1" />
+          <rect x="8" y="30" width="24" height="3.5" rx="1" fill={accent} />
+          <rect x="8" y="37" width="68" height="2.2" rx="1" fill="#475569" />
+          <rect x="8" y="42" width="60" height="2.2" rx="1" fill="#94a3b8" />
+          <rect x="8" y="52" width="28" height="3.5" rx="1" fill={accent} />
+          <rect x="8" y="59" width="66" height="2.2" rx="1" fill="#475569" />
+          <rect x="8" y="64" width="62" height="2.2" rx="1" fill="#94a3b8" />
+          <rect x="8" y="74" width="22" height="3.5" rx="1" fill={accent} />
+          <rect x="8" y="81" width="58" height="2.2" rx="1" fill="#94a3b8" />
+        </>
+      )}
+    </svg>
+  );
+}
+
+export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
+  document: doc,
+  capabilities,
+  previewTemplateId,
+  previewAccentColor,
+  physicalMetrics,
+  onSelectTemplate,
+  onPreviewProTemplate,
+  onChangeLayout,
+  onChangeLocale,
+  onAutoFitOnePage,
+  onResetCompactLevel,
+  onOpenUpgradeModal,
+}) => {
+  const [tierFilter, setTierFilter] = useState<'all' | 'community' | 'pro'>('all');
+  const [categoryFilter, setCategoryFilter] = useState<TemplateCategory>('all');
+  const [orderOpen, setOrderOpen] = useState(false);
+
+  const currentTpl = getTemplateById(previewTemplateId || doc.layout.templateId);
+  const isTwoColumnTpl =
+    currentTpl.layoutVariant === 'sidebar-ink' ||
+    currentTpl.layoutVariant === 'metric-split' ||
+    currentTpl.layoutVariant === 'biz-card' ||
+    currentTpl.layoutVariant === 'deedy-modern';
+
+  const freeCount = RESUME_TEMPLATES.filter((t) => t.tier === 'community').length;
+  const proCount = RESUME_TEMPLATES.filter((t) => t.tier === 'pro').length;
+
+  const displayedAccent = (
+    previewTemplateId
+      ? previewAccentColor || currentTpl.defaultAccent
+      : doc.layout.accentColor
+  ).toUpperCase();
+  const isDefaultAccent = displayedAccent === currentTpl.defaultAccent.toUpperCase();
+
+  const currentHeadingFont = doc.layout.headingFont || 'auto';
+  const currentBodyFont = doc.layout.bodyFont || 'auto';
+  const compactLevel = Math.max(0, Math.min(100, Math.round(doc.layout.compactLevel ?? 0)));
+
+  const { dragIndex, overIndex, getItemDragProps } = useDragReorder(
+    doc.layout.sectionOrder,
+    (next) => onChangeLayout({ sectionOrder: next })
+  );
+
+  const moveSection = (index: number, direction: -1 | 1) => {
+    const nextOrder = [...doc.layout.sectionOrder];
+    const targetIdx = index + direction;
+    if (targetIdx < 0 || targetIdx >= nextOrder.length) return;
+    const temp = nextOrder[index];
+    nextOrder[index] = nextOrder[targetIdx];
+    nextOrder[targetIdx] = temp;
+    onChangeLayout({ sectionOrder: nextOrder });
+  };
+
+  const visibleTemplates = RESUME_TEMPLATES.filter((t) => {
+    if (tierFilter !== 'all' && t.tier !== tierFilter) return false;
+    if (categoryFilter !== 'all' && t.category !== categoryFilter) return false;
+    return true;
+  });
+
+  const handleResetCompact = () => {
+    if (onResetCompactLevel) {
+      onResetCompactLevel();
+    } else {
+      onChangeLayout({ compactLevel: 0 });
+    }
+  };
+
+  const isOverflowingOnePage =
+    Boolean(physicalMetrics) &&
+    ((physicalMetrics?.actualPageCount ?? 1) > 1 || (physicalMetrics?.overflowMm ?? 0) > 0.5);
+
+  return (
+    <div className="space-y-4">
+      {/* 1. Compact Typography, Language & Color Controls */}
+      <section className="space-y-3 rounded-2xl border border-border-button-default bg-background-primary-default p-4 shadow-2xs">
+        <div className="flex items-center gap-2">
+          <RiRulerLine className="size-4 text-accent-600" />
+          <h3 className="text-body-medium text-text-primary">排版、语言与配色</h3>
+        </div>
+
+        <div className="space-y-3">
+          <div className="space-y-1">
+            <Label>简历语言</Label>
+            <SegmentedControl
+              aria-label="简历版面语言"
+              selectedKeys={[doc.locale]}
+              onSelectionChange={(keys) => {
+                const first = Array.from(keys)[0];
+                if (first) onChangeLocale(String(first) as ResumeLocale);
+              }}
+              className="w-full"
+            >
+              <SegmentedControlItem id="zh-CN" className="flex-1 px-1.5">
+                中文
+              </SegmentedControlItem>
+              <SegmentedControlItem id="en-US" className="flex-1 px-1.5">
+                EN
+              </SegmentedControlItem>
+              <SegmentedControlItem id="bilingual" className="flex-1 px-1.5">
+                双语
+              </SegmentedControlItem>
+            </SegmentedControl>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <Label>行距密度</Label>
+              <SegmentedControl
+                aria-label="版面行距密度"
+                selectedKeys={[doc.layout.density]}
+                onSelectionChange={(keys) => {
+                  const first = Array.from(keys)[0];
+                  if (first) {
+                    onChangeLayout({
+                      density: String(first) as ResumeDocument['layout']['density'],
+                    });
+                  }
+                }}
+                className="w-full"
+              >
+                <SegmentedControlItem id="compact" className="flex-1 px-1">
+                  紧凑
+                </SegmentedControlItem>
+                <SegmentedControlItem id="standard" className="flex-1 px-1">
+                  标准
+                </SegmentedControlItem>
+                <SegmentedControlItem id="comfortable" className="flex-1 px-1">
+                  舒展
+                </SegmentedControlItem>
+              </SegmentedControl>
+            </div>
+
+            <div className="space-y-1">
+              <Label>正文字号</Label>
+              <SegmentedControl
+                aria-label="正文字号阶梯"
+                selectedKeys={[doc.layout.fontScale]}
+                onSelectionChange={(keys) => {
+                  const first = Array.from(keys)[0];
+                  if (first) {
+                    onChangeLayout({
+                      fontScale: String(first) as ResumeDocument['layout']['fontScale'],
+                    });
+                  }
+                }}
+                className="w-full"
+              >
+                <SegmentedControlItem id="sm" className="flex-1 px-1">
+                  小
+                </SegmentedControlItem>
+                <SegmentedControlItem id="md" className="flex-1 px-1">
+                  中
+                </SegmentedControlItem>
+                <SegmentedControlItem id="lg" className="flex-1 px-1">
+                  大
+                </SegmentedControlItem>
+              </SegmentedControl>
+            </div>
+          </div>
+        </div>
+
+        {/* One-Click Smart Compress to 1-Page Control Strip */}
+        <div className="space-y-2 rounded-xl border border-separator-border bg-background-secondary-default p-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-caption-1-semibold text-text-primary">一页纸智能排版</span>
+              {physicalMetrics ? (
+                <Chip
+                  color={isOverflowingOnePage ? 'orange' : 'lime'}
+                  variant="caption"
+                >
+                  {isOverflowingOnePage
+                    ? `${physicalMetrics.actualPageCount} 页 · 填充 ${physicalMetrics.actualFillPercent}%（溢出 ${physicalMetrics.overflowMm}mm）`
+                    : `${physicalMetrics.actualPageCount} 页 · 填充 ${physicalMetrics.actualFillPercent}%`}
+                </Chip>
+              ) : (
+                <Chip color="neutral" variant="caption">
+                  自动测算页高
+                </Chip>
+              )}
+              {compactLevel > 0 ? (
+                <Chip color="blue" variant="caption">
+                  已压缩 {compactLevel}%
+                </Chip>
+              ) : null}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              {compactLevel > 0 ? (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  leadingIcon={RiRestartLine}
+                  onClick={handleResetCompact}
+                >
+                  重置
+                </Button>
+              ) : null}
+              <Button
+                size="xs"
+                variant={isOverflowingOnePage ? 'primary' : 'secondary'}
+                leadingIcon={RiContractUpDownLine}
+                disabled={!onAutoFitOnePage}
+                onClick={() => onAutoFitOnePage?.()}
+              >
+                一键压缩至一页
+              </Button>
+            </div>
+          </div>
+        </div>
+
+        {/* Independent Heading / Body Font Pickers + 5 Master Pairings */}
+        <div className="space-y-2.5 border-t border-separator-border pt-3">
+          <div className="flex items-center gap-1.5">
+            <RiFontSize2 className="size-4 text-foreground-icon-secondary" aria-hidden />
+            <span className="text-body-2-medium text-text-primary">字体搭配</span>
+            <span className="text-caption-2-regular text-text-tertiary">标题 / 正文独立切换</span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <Select
+              size="sm"
+              label="标题字体"
+              selectedKey={currentHeadingFont}
+              onSelectionChange={(key) => {
+                if (key !== null) {
+                  onChangeLayout({ headingFont: String(key) });
+                }
+              }}
+              className="w-full"
+            >
+              {HEADING_FONT_OPTIONS.map((opt) => (
+                <SelectItem key={opt.id} id={opt.id} textValue={opt.name}>
+                  <span className="flex w-full items-center justify-between gap-2">
+                    <span className="truncate">{opt.name}</span>
+                    <span className="shrink-0 text-caption-2-regular text-text-tertiary">
+                      {opt.styleTag}
+                    </span>
+                  </span>
+                </SelectItem>
+              ))}
+            </Select>
+
+            <Select
+              size="sm"
+              label="正文字体"
+              selectedKey={currentBodyFont}
+              onSelectionChange={(key) => {
+                if (key !== null) {
+                  onChangeLayout({ bodyFont: String(key) });
+                }
+              }}
+              className="w-full"
+            >
+              {BODY_FONT_OPTIONS.map((opt) => (
+                <SelectItem key={opt.id} id={opt.id} textValue={opt.name}>
+                  <span className="flex w-full items-center justify-between gap-2">
+                    <span className="truncate">{opt.name}</span>
+                    <span className="shrink-0 text-caption-2-regular text-text-tertiary">
+                      {opt.styleTag}
+                    </span>
+                  </span>
+                </SelectItem>
+              ))}
+            </Select>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-1 text-caption-2-medium text-text-tertiary">
+              <RiSparkling2Line className="size-3.5 text-accent-600" aria-hidden />
+              <span>大师推荐字体配对</span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {CURATED_FONT_PAIRINGS.map((pairing) => {
+                const isActivePairing =
+                  currentHeadingFont === pairing.headingFont &&
+                  currentBodyFont === pairing.bodyFont;
+                return (
+                  <Button
+                    key={pairing.id}
+                    size="xs"
+                    variant={isActivePairing ? 'primary' : 'secondary'}
+                    aria-pressed={isActivePairing}
+                    title={pairing.description}
+                    className="rounded-full"
+                    onClick={() =>
+                      onChangeLayout({
+                        headingFont: pairing.headingFont,
+                        bodyFont: pairing.bodyFont,
+                      })
+                    }
+                  >
+                    {pairing.name}
+                  </Button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* 24 Curated Editorial Color Palettes (4 Groups × 6 Swatches) + Reset & Custom Picker */}
+        <div className="space-y-2.5 border-t border-separator-border pt-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <RiPaletteLine className="size-4 text-foreground-icon-secondary" aria-hidden />
+              <span className="text-body-2-medium text-text-primary">出版级色板（24）</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Button
+                size="xs"
+                variant="ghost"
+                leadingIcon={RiRestartLine}
+                disabled={isDefaultAccent}
+                title={`恢复当前模板原配主色（${currentTpl.defaultAccent}）`}
+                onClick={() => onChangeLayout({ accentColor: currentTpl.defaultAccent })}
+              >
+                恢复原配
+              </Button>
+              {capabilities.allowCustomBrandAccent ? (
+                <ColorWell
+                  aria-label="自定义主题色"
+                  value={doc.layout.accentColor}
+                  swatches={COLOR_WELL_SWATCHES}
+                  onChange={(color) => onChangeLayout({ accentColor: color.toString('hex') })}
+                />
+              ) : null}
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            {PALETTES_BY_GROUP.map((group) => (
+              <div
+                key={group.id}
+                className="flex items-center justify-between gap-2"
+              >
+                <span
+                  className="w-16 shrink-0 text-caption-2-medium text-text-secondary"
+                  title={group.subtitle}
+                >
+                  {group.label}
+                </span>
+                <div className="flex flex-1 flex-wrap items-center gap-1.5">
+                  {group.palettes.map((c) => {
+                    const hexUpper = c.accent.toUpperCase();
+                    const active = displayedAccent === hexUpper;
+                    const isProLockedColor =
+                      c.tier === 'pro' &&
+                      !capabilities.allowCustomBrandAccent &&
+                      !previewTemplateId;
+
+                    return (
+                      <Button
+                        key={c.id}
+                        iconOnly
+                        size="xs"
+                        variant="ghost"
+                        leadingIcon={
+                          active ? RiCheckLine : isProLockedColor ? RiLockLine : undefined
+                        }
+                        title={`${c.name} · ${c.description}${isProLockedColor ? '（Pro 专属）' : ''}`}
+                        aria-label={`选择主题色：${c.name}`}
+                        aria-pressed={active}
+                        onClick={() => {
+                          if (isProLockedColor) {
+                            onOpenUpgradeModal();
+                            return;
+                          }
+                          onChangeLayout({ accentColor: c.accent });
+                        }}
+                        className={cx(
+                          'rounded-full border p-0 text-text-white transition-transform hover:scale-110 active:opacity-90',
+                          active
+                            ? 'border-text-primary ring-2 ring-accent-500/40 ring-offset-1'
+                            : 'border-border-button-default',
+                          isProLockedColor && 'opacity-80'
+                        )}
+                        style={{ backgroundColor: c.accent }}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="flex items-center justify-end pt-0.5">
+            <Switch
+              size="sm"
+              aria-label="预览显示方法论徽章"
+              isSelected={doc.layout.showMethodologyBadgesInPreview}
+              onChange={(checked) =>
+                onChangeLayout({ showMethodologyBadgesInPreview: checked })
+              }
+            >
+              <span className="text-caption-1-medium text-text-secondary">方法论徽章</span>
+            </Switch>
+          </div>
+        </div>
+      </section>
+
+      {/* 2. 21-Template 2-Column Visual Gallery with Pro Live Try-On */}
+      <section className="space-y-3 rounded-2xl border border-border-button-default bg-background-primary-default p-4 shadow-2xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-body-medium text-text-primary">
+            精排模板（{RESUME_TEMPLATES.length}）
+          </h3>
+          <SegmentedControl
+            aria-label="筛选模板版本"
+            selectedKeys={[tierFilter]}
+            onSelectionChange={(keys) => {
+              const first = Array.from(keys)[0];
+              if (first) setTierFilter(String(first) as 'all' | 'community' | 'pro');
+            }}
+          >
+            <SegmentedControlItem id="all">全部 {RESUME_TEMPLATES.length}</SegmentedControlItem>
+            <SegmentedControlItem id="community">免费 {freeCount}</SegmentedControlItem>
+            <SegmentedControlItem id="pro">Pro {proCount}</SegmentedControlItem>
+          </SegmentedControl>
+        </div>
+
+        {/* Category Filter Pills */}
+        <div className="flex flex-wrap gap-1">
+          {TEMPLATE_CATEGORIES.map((cat) => (
+            <Button
+              key={cat.id}
+              variant={categoryFilter === cat.id ? 'primary' : 'ghost'}
+              size="xs"
+              aria-pressed={categoryFilter === cat.id}
+              className={
+                categoryFilter === cat.id
+                  ? undefined
+                  : 'bg-transparent text-text-secondary hover:bg-background-secondary-hover hover:text-text-primary active:bg-background-secondary-active'
+              }
+              onClick={() => setCategoryFilter(cat.id)}
+            >
+              {cat.label}
+            </Button>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-2 gap-2.5">
+          {visibleTemplates.map((tpl) => {
+            const isSelected = !previewTemplateId && doc.layout.templateId === tpl.id;
+            const isPreviewing = previewTemplateId === tpl.id;
+            const isLocked = tpl.tier === 'pro' && !capabilities.allowProTemplates;
+
+            return (
+              <div
+                key={tpl.id}
+                className={cx(
+                  'group flex flex-col gap-2 rounded-2xl border p-2.5 transition-[background-color,border-color,box-shadow]',
+                  isSelected || isPreviewing
+                    ? 'border-accent-500 bg-status-blue-background/25 ring-1 ring-accent-500/40'
+                    : 'border-separator-border bg-background-primary-default hover:border-border-button-hover hover:bg-background-primary-hover'
+                )}
+              >
+                <button
+                  type="button"
+                  aria-label={
+                    isLocked ? `试穿预览 Pro 模板「${tpl.name}」` : `选用模板「${tpl.name}」`
+                  }
+                  aria-pressed={isSelected || isPreviewing}
+                  onClick={() => {
+                    if (isLocked && onPreviewProTemplate) {
+                      onPreviewProTemplate(tpl);
+                    } else if (!isLocked) {
+                      onSelectTemplate(tpl);
+                    }
+                  }}
+                  className="relative block w-full cursor-pointer text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring rounded-lg"
+                  title={isLocked ? `试穿预览「${tpl.name}」` : `应用「${tpl.name}」`}
+                >
+                  <TemplateMiniSvg variant={tpl.layoutVariant} accent={tpl.defaultAccent} />
+                  <div className="absolute top-1.5 end-1.5 flex items-center gap-1">
+                    {tpl.category === 'signature' ? (
+                      <Chip color="purple" variant="caption">
+                        旗舰
+                      </Chip>
+                    ) : null}
+                    <Chip color={tpl.tier === 'pro' ? 'orange' : 'lime'} variant="caption">
+                      {tpl.tier === 'pro' ? 'Pro' : '免费'}
+                    </Chip>
+                  </div>
+                </button>
+
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <h4 className="truncate text-body-2-medium text-text-primary">{tpl.name}</h4>
+                  <div className="truncate text-caption-2-regular text-text-tertiary">
+                    {tpl.targetPersonas}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1">
+                  {isLocked ? (
+                    <>
+                      {onPreviewProTemplate ? (
+                        <Button
+                          variant={isPreviewing ? 'primary' : 'ghost'}
+                          size="xs"
+                          aria-pressed={isPreviewing}
+                          leadingIcon={RiEyeLine}
+                          className={cx(
+                            'flex-1 px-1.5',
+                            !isPreviewing &&
+                              'border border-separator-border bg-transparent text-text-secondary hover:bg-background-secondary-hover hover:text-text-primary active:bg-background-secondary-active'
+                          )}
+                          onClick={() => onPreviewProTemplate(tpl)}
+                        >
+                          {isPreviewing ? '试穿中' : '试穿'}
+                        </Button>
+                      ) : null}
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        leadingIcon={RiLockLine}
+                        className="flex-1 px-1.5"
+                        onClick={onOpenUpgradeModal}
+                      >
+                        解锁 Pro
+                      </Button>
+                    </>
+                  ) : (
+                    <Button
+                      variant={isSelected ? 'primary' : 'secondary'}
+                      size="xs"
+                      className="w-full"
+                      leadingIcon={isSelected ? RiCheckLine : undefined}
+                      onClick={() => onSelectTemplate(tpl)}
+                    >
+                      {isSelected ? '已选用' : '选用'}
+                    </Button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* 3. Collapsible Section Order Sorter */}
+      <section className="rounded-2xl border border-border-button-default bg-background-primary-default p-3.5 shadow-2xs">
+        <Button
+          variant="ghost"
+          onClick={() => setOrderOpen((o) => !o)}
+          className="flex h-auto w-full justify-between gap-2 bg-transparent px-0 py-0 text-start text-text-primary hover:bg-transparent active:bg-transparent"
+          aria-expanded={orderOpen}
+        >
+          <div className="flex items-center gap-2">
+            <span className="text-body-2-medium text-text-primary">分区顺序</span>
+            {isTwoColumnTpl ? (
+              <span className="text-caption-1-regular text-text-tertiary">栏内生效</span>
+            ) : null}
+          </div>
+          <RiArrowDownSLine
+            className={cx(
+              'size-4 text-text-secondary transition-transform duration-150',
+              orderOpen && 'rotate-180'
+            )}
+          />
+        </Button>
+
+        {orderOpen ? (
+          <div className="mt-2.5 space-y-1.5">
+            <p className="text-caption-2-regular text-text-tertiary">
+              支持拖拽手柄或聚焦后按 Alt+↑ / ↓ 调整模块顺序
+            </p>
+            <div className="divide-y divide-separator-border rounded-xl border border-separator-border bg-background-secondary-default">
+              {doc.layout.sectionOrder.map((secKey, idx) => {
+                const isAsideSec =
+                  secKey === 'skills' || secKey === 'education' || secKey === 'certifications';
+                const isDragging = dragIndex === idx;
+                const isDragOver = overIndex === idx && dragIndex !== null && dragIndex !== idx;
+                return (
+                  <div
+                    key={secKey}
+                    {...getItemDragProps(idx)}
+                    tabIndex={0}
+                    aria-label={`${SECTION_NAME_MAP[secKey]}，第 ${idx + 1} 项，可拖拽或按 Alt 加方向键重排`}
+                    className={cx(
+                      'flex items-center justify-between px-2.5 py-1.5 text-body-2-medium text-text-primary transition-colors outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
+                      isDragging && 'opacity-50',
+                      isDragOver && 'bg-status-blue-background/30 ring-1 ring-accent-500/40'
+                    )}
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <RiDraggable
+                        className="size-3.5 shrink-0 cursor-grab text-foreground-icon-tertiary active:cursor-grabbing"
+                        aria-hidden
+                      />
+                      <span>
+                        {idx + 1}. {SECTION_NAME_MAP[secKey]}
+                      </span>
+                      {isTwoColumnTpl ? (
+                        <Chip color={isAsideSec ? 'neutral' : 'blue'} variant="caption">
+                          {isAsideSec ? '侧栏' : '主栏'}
+                        </Chip>
+                      ) : null}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <IconButton
+                        size="small"
+                        icon={RiArrowUpLine}
+                        disabled={idx === 0}
+                        aria-label={`上移${SECTION_NAME_MAP[secKey]}`}
+                        onClick={() => moveSection(idx, -1)}
+                      />
+                      <IconButton
+                        size="small"
+                        icon={RiArrowDownLine}
+                        disabled={idx === doc.layout.sectionOrder.length - 1}
+                        aria-label={`下移${SECTION_NAME_MAP[secKey]}`}
+                        onClick={() => moveSection(idx, 1)}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
+      </section>
+    </div>
+  );
+};

@@ -1,0 +1,1909 @@
+import JSZip from 'jszip';
+import {
+  DEFAULT_TARGET_PROFILE,
+  ResumeDocument,
+  ResumeDocumentSchema,
+  ResumeLocale,
+  createStableId,
+  migrateResumeDocument,
+  normalizeResumeDocument,
+} from './resumeSchema';
+import { inferTargetProfileFromContent } from '../methodology/careerProfiles';
+import {
+  getTemplateManifest,
+  resolveAccentPalette,
+  type TemplateRenderManifest,
+} from '../templates/renderer/templateManifest';
+import { resolvePaletteByHex } from '../templates/designTokens';
+
+function resolveLocalizedStr(zh: string, en: string | undefined, locale: ResumeLocale): string {
+  const cZh = (zh || '').trim();
+  const cEn = (en || '').trim();
+  if (locale === 'en-US') return cEn || cZh;
+  if (locale === 'bilingual' && cEn && cEn.toLowerCase() !== cZh.toLowerCase()) {
+    return `${cZh} / ${cEn}`;
+  }
+  return cZh;
+}
+
+function resolveLocalizedStack(
+  zh: string[],
+  en: string[] | undefined,
+  locale: ResumeLocale
+): string[] {
+  const zhItems = zh.map((s) => s.trim()).filter(Boolean);
+  const enItems = (en || []).map((s) => s.trim()).filter(Boolean);
+  if (locale === 'en-US') return enItems.length ? enItems : zhItems;
+  if (locale !== 'bilingual' || enItems.length === 0) return zhItems;
+  const seen = new Set(zhItems.map((s) => s.toLowerCase()));
+  const merged = [...zhItems];
+  for (const item of enItems) {
+    if (!seen.has(item.toLowerCase())) {
+      seen.add(item.toLowerCase());
+      merged.push(item);
+    }
+  }
+  return merged;
+}
+
+function resolveLocalizedDate(raw: string, locale: ResumeLocale): string {
+  if (raw === '至今') {
+    if (locale === 'en-US') return 'Present';
+    if (locale === 'bilingual') return '至今 / Present';
+  }
+  return raw;
+}
+
+/**
+ * Interoperability with the open JSON Resume standard (https://jsonresume.org/schema/)
+ * borrowed from Reactive Resume & JSON Resume best practices so users are never locked in.
+ */
+export interface JsonResumeStandard {
+  $schema?: string;
+  basics: {
+    name: string;
+    label: string;
+    email: string;
+    phone: string;
+    url?: string;
+    summary: string;
+    location?: {
+      city?: string;
+      region?: string;
+    };
+    profiles?: Array<{
+      network: string;
+      username?: string;
+      url?: string;
+    }>;
+  };
+  work?: Array<{
+    name: string;
+    position: string;
+    location?: string;
+    startDate: string;
+    endDate?: string;
+    summary?: string;
+    highlights?: string[];
+  }>;
+  projects?: Array<{
+    name: string;
+    roles?: string[];
+    url?: string;
+    startDate?: string;
+    endDate?: string;
+    description?: string;
+    highlights?: string[];
+    keywords?: string[];
+  }>;
+  education?: Array<{
+    institution: string;
+    area: string;
+    studyType: string;
+    startDate: string;
+    endDate?: string;
+    score?: string;
+  }>;
+  skills?: Array<{
+    name: string;
+    keywords: string[];
+  }>;
+  certificates?: Array<{
+    name: string;
+  }>;
+  publications?: Array<{
+    name: string;
+    summary?: string;
+  }>;
+}
+
+export function exportToJsonResume(doc: ResumeDocument): JsonResumeStandard {
+  const normalized = normalizeResumeDocument(doc);
+  const locale = normalized.locale || 'zh-CN';
+  const en = normalized.enTranslation;
+  return {
+    $schema: 'https://raw.githubusercontent.com/jsonresume/resume-schema/v1.0.0/schema.json',
+    basics: {
+      name: resolveLocalizedStr(normalized.basics.fullName, en?.basics?.fullName, locale),
+      label: resolveLocalizedStr(normalized.basics.headline, en?.basics?.headline, locale),
+      email: normalized.basics.email,
+      phone: normalized.basics.phone,
+      url: normalized.basics.website || undefined,
+      summary: resolveLocalizedStr(normalized.basics.summary, en?.basics?.summary, locale),
+      location: {
+        city: resolveLocalizedStr(normalized.basics.location, en?.basics?.location, locale),
+      },
+      profiles: normalized.basics.github
+        ? [
+            {
+              network: 'GitHub',
+              url: normalized.basics.github.startsWith('http')
+                ? normalized.basics.github
+                : `https://${normalized.basics.github}`,
+            },
+          ]
+        : [],
+    },
+    work: normalized.experience.map((exp) => {
+      const enExp = en?.experience?.[exp.id];
+      return {
+        name: resolveLocalizedStr(exp.company, enExp?.company, locale),
+        position: resolveLocalizedStr(exp.role, enExp?.role, locale),
+        location: resolveLocalizedStr(exp.location || '', enExp?.location, locale) || undefined,
+        startDate: resolveLocalizedDate(exp.startDate, locale),
+        endDate: resolveLocalizedDate(exp.endDate, locale),
+        highlights: exp.bullets.map((b) =>
+          resolveLocalizedStr(b.text, enExp?.bullets?.[b.id], locale)
+        ),
+      };
+    }),
+    projects: normalized.projects.map((proj) => {
+      const enProj = en?.projects?.[proj.id];
+      return {
+        name: resolveLocalizedStr(proj.name, enProj?.name, locale),
+        roles: proj.role ? [resolveLocalizedStr(proj.role, enProj?.role, locale)] : [],
+        url: proj.link || undefined,
+        startDate: resolveLocalizedDate(proj.startDate, locale),
+        endDate: resolveLocalizedDate(proj.endDate, locale),
+        description: resolveLocalizedStr(proj.summary || '', enProj?.summary, locale) || undefined,
+        highlights: proj.bullets.map((b) =>
+          resolveLocalizedStr(b.text, enProj?.bullets?.[b.id], locale)
+        ),
+        keywords:
+          locale === 'en-US' && enProj?.techStack?.length ? enProj.techStack : proj.techStack,
+      };
+    }),
+    education: normalized.education.map((edu) => {
+      const enEdu = en?.education?.[edu.id];
+      return {
+        institution: resolveLocalizedStr(edu.school, enEdu?.school, locale),
+        area: resolveLocalizedStr(edu.major, enEdu?.major, locale),
+        studyType: resolveLocalizedStr(edu.degree, enEdu?.degree, locale),
+        startDate: resolveLocalizedDate(edu.startDate, locale),
+        endDate: resolveLocalizedDate(edu.endDate, locale),
+        score: resolveLocalizedStr(edu.gpa || '', enEdu?.gpa, locale) || undefined,
+      };
+    }),
+    skills: normalized.skills.map((group) => {
+      const enSk = en?.skills?.[group.id];
+      return {
+        name: resolveLocalizedStr(group.category, enSk?.category, locale),
+        keywords: locale === 'en-US' && enSk?.items?.length ? enSk.items : group.items,
+      };
+    }),
+    certificates: normalized.certifications.map((c, idx) => ({
+      name: resolveLocalizedStr(c, en?.certifications?.[idx], locale),
+    })),
+    publications: (normalized.customSections || []).flatMap((cs) => {
+      const enCs = en?.customSections?.[cs.id];
+      const csTitle = resolveLocalizedStr(cs.title, enCs?.title, locale);
+      return cs.items.map((item, idx) => ({
+        name: `[${csTitle}] ${resolveLocalizedStr(item, enCs?.items?.[idx], locale)}`,
+      }));
+    }),
+  };
+}
+
+export function exportToMarkdown(doc: ResumeDocument): string {
+  const normalized = normalizeResumeDocument(doc);
+  const locale = normalized.locale || 'zh-CN';
+  const en = normalized.enTranslation;
+  const lines: string[] = [];
+
+  const headingMap =
+    locale === 'en-US'
+      ? {
+          summary: 'Executive Summary',
+          experience: 'Professional Experience',
+          projects: 'Selected Projects',
+          skills: 'Technical & Core Skills',
+          education: 'Education',
+          certifications: 'Certifications & Honors',
+          techLabel: 'Tech Stack: ',
+        }
+      : locale === 'bilingual'
+        ? {
+            summary: '个人优势 · Executive Summary',
+            experience: '工作与实习经历 · Experience',
+            projects: '核心项目 · Projects',
+            skills: '专业技能 · Skills',
+            education: '教育背景 · Education',
+            certifications: '证书与荣誉 · Certifications & Honors',
+            techLabel: '技术关键词 / Tech: ',
+          }
+        : {
+            summary: '个人优势与总结',
+            experience: '工作与实习经历',
+            projects: '核心项目经历',
+            skills: '专业技能矩阵',
+            education: '教育背景',
+            certifications: '证书与荣誉',
+            techLabel: '技术关键词：',
+          };
+
+  lines.push(`# ${resolveLocalizedStr(normalized.basics.fullName, en?.basics?.fullName, locale)}`);
+  lines.push(`**${resolveLocalizedStr(normalized.basics.headline, en?.basics?.headline, locale)}**`);
+
+  const contacts = [
+    normalized.basics.phone,
+    normalized.basics.email,
+    resolveLocalizedStr(normalized.basics.location, en?.basics?.location, locale),
+    resolveLocalizedStr(normalized.basics.yearsOfExperience || '', en?.basics?.yearsOfExperience, locale),
+    normalized.basics.github,
+    normalized.basics.website,
+  ].filter(Boolean);
+  if (contacts.length > 0) {
+    lines.push(contacts.join(' | '));
+  }
+  lines.push('');
+
+  const renderSection = (section: ResumeDocument['layout']['sectionOrder'][number]) => {
+    switch (section) {
+      case 'summary':
+        if (!normalized.basics.summary) return;
+        lines.push(`## ${headingMap.summary}`);
+        if (locale === 'bilingual' && en?.basics?.summary) {
+          lines.push(normalized.basics.summary);
+          lines.push(en.basics.summary);
+        } else {
+          lines.push(resolveLocalizedStr(normalized.basics.summary, en?.basics?.summary, locale));
+        }
+        lines.push('');
+        break;
+      case 'experience':
+        if (normalized.experience.length === 0) return;
+        lines.push(`## ${headingMap.experience}`);
+        for (const exp of normalized.experience) {
+          const enExp = en?.experience?.[exp.id];
+          const comp = resolveLocalizedStr(exp.company, enExp?.company, locale);
+          const role = resolveLocalizedStr(exp.role, enExp?.role, locale);
+          const meta = [
+            resolveLocalizedStr(exp.department || '', enExp?.department, locale),
+            resolveLocalizedStr(exp.location || '', enExp?.location, locale),
+          ]
+            .filter(Boolean)
+            .join(' · ');
+          lines.push(
+            `### ${comp} — ${role} (${resolveLocalizedDate(exp.startDate, locale)} - ${resolveLocalizedDate(exp.endDate, locale)})${meta ? ` · ${meta}` : ''}`
+          );
+          const stack = resolveLocalizedStack(exp.techStack, enExp?.techStack, locale);
+          if (stack.length > 0) {
+            lines.push(`*${headingMap.techLabel}${stack.join(' / ')}*`);
+          }
+          for (const bullet of exp.bullets) {
+            const bEn = enExp?.bullets?.[bullet.id];
+            if (locale === 'bilingual' && bEn) {
+              lines.push(`- ${bullet.text}\n  ${bEn}`);
+            } else {
+              lines.push(`- ${resolveLocalizedStr(bullet.text, bEn, locale)}`);
+            }
+          }
+          lines.push('');
+        }
+        break;
+      case 'projects':
+        if (normalized.projects.length === 0) return;
+        lines.push(`## ${headingMap.projects}`);
+        for (const proj of normalized.projects) {
+          const enProj = en?.projects?.[proj.id];
+          lines.push(
+            `### ${resolveLocalizedStr(proj.name, enProj?.name, locale)} — ${resolveLocalizedStr(proj.role, enProj?.role, locale)} (${resolveLocalizedDate(proj.startDate, locale)} - ${resolveLocalizedDate(proj.endDate, locale)})`
+          );
+          if (proj.summary) {
+            lines.push(resolveLocalizedStr(proj.summary, enProj?.summary, locale));
+          }
+          const projStack = resolveLocalizedStack(proj.techStack, enProj?.techStack, locale);
+          if (projStack.length > 0) {
+            lines.push(`*${headingMap.techLabel}${projStack.join(' / ')}*`);
+          }
+          for (const bullet of proj.bullets) {
+            const bEn = enProj?.bullets?.[bullet.id];
+            if (locale === 'bilingual' && bEn) {
+              lines.push(`- ${bullet.text}\n  ${bEn}`);
+            } else {
+              lines.push(`- ${resolveLocalizedStr(bullet.text, bEn, locale)}`);
+            }
+          }
+          lines.push('');
+        }
+        break;
+      case 'skills':
+        if (normalized.skills.length === 0) return;
+        lines.push(`## ${headingMap.skills}`);
+        for (const group of normalized.skills) {
+          const enSk = en?.skills?.[group.id];
+          const cat = resolveLocalizedStr(group.category, enSk?.category, locale);
+          const sep = locale === 'en-US' ? ', ' : '、';
+          const itemsStr =
+            locale === 'en-US' && enSk?.items?.length
+              ? enSk.items.join(sep)
+              : locale === 'bilingual' && enSk?.items?.length
+                ? `${group.items.join('、')} / ${enSk.items.join(', ')}`
+                : group.items.join(sep);
+          lines.push(`- **${cat}**${locale === 'en-US' ? ': ' : '：'}${itemsStr}`);
+        }
+        lines.push('');
+        break;
+      case 'education':
+        if (normalized.education.length === 0) return;
+        lines.push(`## ${headingMap.education}`);
+        for (const edu of normalized.education) {
+          const enEdu = en?.education?.[edu.id];
+          const gpa = resolveLocalizedStr(edu.gpa || '', enEdu?.gpa, locale);
+          const honors = resolveLocalizedStr(edu.honors || '', enEdu?.honors, locale);
+          const extras = [gpa ? `GPA: ${gpa}` : '', honors].filter(Boolean).join(' | ');
+          lines.push(
+            `- **${resolveLocalizedStr(edu.school, enEdu?.school, locale)}** · ${resolveLocalizedStr(edu.degree, enEdu?.degree, locale)} · ${resolveLocalizedStr(edu.major, enEdu?.major, locale)} (${resolveLocalizedDate(edu.startDate, locale)} - ${resolveLocalizedDate(edu.endDate, locale)})${extras ? ` — ${extras}` : ''}`
+          );
+        }
+        lines.push('');
+        break;
+      case 'certifications':
+        if (normalized.certifications.length === 0) return;
+        lines.push(`## ${headingMap.certifications}`);
+        for (let i = 0; i < normalized.certifications.length; i++) {
+          lines.push(`- ${resolveLocalizedStr(normalized.certifications[i], en?.certifications?.[i], locale)}`);
+        }
+        lines.push('');
+        break;
+    }
+  };
+
+  for (const key of normalized.layout.sectionOrder) {
+    renderSection(key);
+  }
+
+  for (const cs of normalized.customSections || []) {
+    if (cs.items.length === 0) continue;
+    const enCs = en?.customSections?.[cs.id];
+    lines.push(`## ${resolveLocalizedStr(cs.title || '扩展模块', enCs?.title, locale)}`);
+    for (let i = 0; i < cs.items.length; i++) {
+      lines.push(`- ${resolveLocalizedStr(cs.items[i], enCs?.items?.[i], locale)}`);
+    }
+    lines.push('');
+  }
+
+  return lines.join('\n').trim() + '\n';
+}
+
+/** 剔除 XML 1.0 非法控制字符，避免 Word / WPS 打开时报错 */
+function sanitizeXmlText(str: string): string {
+  // eslint-disable-next-line no-control-regex
+  return (str || '').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g, '');
+}
+
+function escapeXml(str: string): string {
+  return sanitizeXmlText(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+export interface ParsedImageDimensions {
+  mimeType: 'image/png' | 'image/jpeg';
+  ext: 'png' | 'jpg';
+  width: number;
+  height: number;
+  bytes: Uint8Array;
+}
+
+export interface DocxExportOptions {
+  avatarDataUrl?: string | null;
+  privacyMask?: boolean;
+}
+
+function maskPrivateName(name: string, locale: ResumeLocale): string {
+  const clean = (name || '').trim();
+  if (!clean) return locale === 'en-US' ? 'Candidate A' : '某同学';
+  if (/^[\u4e00-\u9fa5]/.test(clean)) return `${clean[0]}**`;
+  const firstChar = clean[0] || 'C';
+  return `${firstChar}***`;
+}
+
+function maskPrivatePhone(phone: string): string {
+  const clean = (phone || '').trim();
+  if (!clean) return '';
+  if (/(\d{3})\D?(\d{4})\D?(\d{4})/.test(clean)) {
+    return clean.replace(/(\d{3})\D?(\d{4})\D?(\d{4})/, '$1-****-$3');
+  }
+  return clean.replace(/(\d{3})\d+(\d{4})/, '$1-****-$2');
+}
+
+function maskPrivateEmail(email: string): string {
+  const clean = (email || '').trim();
+  if (!clean) return '';
+  if (!clean.includes('@')) return '***';
+  const [user, ...domainParts] = clean.split('@');
+  const domain = domainParts.join('@');
+  const prefix = user.length > 2 ? user.slice(0, 2) : '';
+  return `${prefix}***@${domain}`;
+}
+
+function maskCompanyName(company: string, idx: number, locale: ResumeLocale): string {
+  if (!(company || '').trim()) return company;
+  const suffix = idx < 26 ? String.fromCharCode(65 + idx) : `${idx + 1}`;
+  return locale === 'en-US' ? `Company ${suffix}` : `某知名互联网企业 ${suffix}`;
+}
+
+/**
+ * 与预览画布「已脱敏」口径一致的文档脱敏投影：
+ * 姓名、手机、邮箱、个人链接、公司名与头像统一隔离，避免导出泄露敏感隐私。
+ */
+export function maskDocumentForPrivacy(doc: ResumeDocument): ResumeDocument {
+  const normalized = normalizeResumeDocument(doc);
+  const locale = normalized.locale || 'zh-CN';
+  const maskedExpIdToIndex = new Map<string, number>();
+  const maskedExperience = normalized.experience.map((exp, idx) => {
+    maskedExpIdToIndex.set(exp.id, idx);
+    return {
+      ...exp,
+      company: maskCompanyName(exp.company, idx, locale),
+    };
+  });
+
+  const maskedProjects = normalized.projects.map((proj) => ({
+    ...proj,
+    link: '',
+  }));
+
+  const en = normalized.enTranslation;
+  const maskedEnTranslation = en
+    ? {
+        ...en,
+        basics: en.basics
+          ? {
+              ...en.basics,
+              fullName: en.basics.fullName
+                ? maskPrivateName(en.basics.fullName, 'en-US')
+                : en.basics.fullName,
+            }
+          : undefined,
+        experience: en.experience
+          ? Object.fromEntries(
+              Object.entries(en.experience).map(([expId, expEn]) => {
+                const idx = maskedExpIdToIndex.get(expId) ?? 0;
+                return [
+                  expId,
+                  {
+                    ...expEn,
+                    company: expEn.company
+                      ? maskCompanyName(expEn.company, idx, 'en-US')
+                      : expEn.company,
+                  },
+                ];
+              })
+            )
+          : undefined,
+      }
+    : undefined;
+
+  return {
+    ...normalized,
+    basics: {
+      ...normalized.basics,
+      fullName: maskPrivateName(normalized.basics.fullName, locale),
+      phone: maskPrivatePhone(normalized.basics.phone),
+      email: maskPrivateEmail(normalized.basics.email),
+      github: '',
+      website: '',
+      hasAvatar: false,
+    },
+    experience: maskedExperience,
+    projects: maskedProjects,
+    enTranslation: maskedEnTranslation,
+    layout: {
+      ...normalized.layout,
+      showAvatar: false,
+    },
+  };
+}
+
+function decodeBase64ToBytes(base64: string): Uint8Array | null {
+  const cleaned = base64.replace(/\s+/g, '');
+  if (!cleaned) return null;
+  try {
+    if (typeof Buffer !== 'undefined' && typeof Buffer.from === 'function') {
+      const buf = Buffer.from(cleaned, 'base64');
+      return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    }
+    if (typeof atob === 'function') {
+      const binary = atob(cleaned);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      return bytes;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function readUint16BE(bytes: Uint8Array, offset: number): number {
+  return ((bytes[offset] << 8) | bytes[offset + 1]) >>> 0;
+}
+
+function readUint32BE(bytes: Uint8Array, offset: number): number {
+  return (
+    ((bytes[offset] << 24) |
+      (bytes[offset + 1] << 16) |
+      (bytes[offset + 2] << 8) |
+      bytes[offset + 3]) >>>
+    0
+  );
+}
+
+/**
+ * 纯 JS 解析 PNG IHDR / JPEG SOF0-SOF2 二进制头提取真实像素宽高，用于 Word DrawingML 等比缩放。
+ */
+export function parseImageDimensionsFromDataUrl(dataUrl: string): ParsedImageDimensions | null {
+  if (typeof dataUrl !== 'string') return null;
+  const match = dataUrl.trim().match(/^data:image\/(png|jpeg|jpg);base64,([A-Za-z0-9+/=\s]+)$/i);
+  if (!match) return null;
+
+  const rawSubtype = match[1].toLowerCase();
+  const bytes = decodeBase64ToBytes(match[2]);
+  if (!bytes || bytes.length < 12) return null;
+
+  // PNG: 8-byte signature + IHDR chunk (length 4 + "IHDR" 4 + width 4 + height 4)
+  if (rawSubtype === 'png') {
+    const isPngSig =
+      bytes.length >= 24 &&
+      bytes[0] === 0x89 &&
+      bytes[1] === 0x50 &&
+      bytes[2] === 0x4e &&
+      bytes[3] === 0x47 &&
+      bytes[4] === 0x0d &&
+      bytes[5] === 0x0a &&
+      bytes[6] === 0x1a &&
+      bytes[7] === 0x0a;
+    const isIhdr =
+      isPngSig &&
+      bytes[12] === 0x49 &&
+      bytes[13] === 0x48 &&
+      bytes[14] === 0x44 &&
+      bytes[15] === 0x52;
+    if (!isIhdr) return null;
+    const width = readUint32BE(bytes, 16);
+    const height = readUint32BE(bytes, 20);
+    if (width <= 0 || height <= 0 || width > 20000 || height > 20000) return null;
+    return { mimeType: 'image/png', ext: 'png', width, height, bytes };
+  }
+
+  // JPEG: SOI (FF D8) followed by marker segments until SOF0/SOF1/SOF2 (FF C0/C1/C2)
+  if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+  let offset = 2;
+  while (offset + 3 < bytes.length) {
+    while (offset < bytes.length && bytes[offset] !== 0xff) {
+      offset++;
+    }
+    while (offset < bytes.length && bytes[offset] === 0xff) {
+      offset++;
+    }
+    if (offset >= bytes.length) break;
+
+    const marker = bytes[offset++];
+    if (marker === 0x00) continue; // byte stuffing
+    if (marker === 0xd9 || marker === 0xda) break; // EOI / SOS
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue;
+
+    if (offset + 1 >= bytes.length) break;
+    const segmentLength = readUint16BE(bytes, offset);
+    if (segmentLength < 2 || offset + segmentLength > bytes.length) break;
+
+    if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+      if (segmentLength < 7 || offset + 6 >= bytes.length) return null;
+      const height = readUint16BE(bytes, offset + 3);
+      const width = readUint16BE(bytes, offset + 5);
+      if (width <= 0 || height <= 0 || width > 20000 || height > 20000) return null;
+      return { mimeType: 'image/jpeg', ext: 'jpg', width, height, bytes };
+    }
+    offset += segmentLength;
+  }
+
+  return null;
+}
+
+interface DocxFontPair {
+  ascii: string;
+  eastAsia: string;
+}
+
+function resolveDocxFontPair(fontId: string | undefined, fallbackKind: 'sans' | 'serif'): DocxFontPair {
+  const effective = !fontId || fontId === 'auto' ? fallbackKind : fontId;
+  switch (effective) {
+    case 'serif':
+    case 'classic-serif':
+    case 'editorial-display':
+      return { ascii: 'Georgia', eastAsia: 'SimSun' };
+    case 'kaiti-scholar':
+      return { ascii: 'Georgia', eastAsia: 'KaiTi' };
+    case 'mono-tech':
+      return { ascii: 'Consolas', eastAsia: 'Microsoft YaHei' };
+    case 'modern-sans':
+    case 'humanist-sans':
+    case 'neo-grotesk':
+    case 'sans':
+    default:
+      return { ascii: 'Calibri', eastAsia: 'Microsoft YaHei' };
+  }
+}
+
+function toOoxmlHex(hex: string | undefined, fallback: string): string {
+  const clean = (hex || '').trim().replace(/^#/, '');
+  if (/^[0-9a-fA-F]{6}$/.test(clean)) return clean.toUpperCase();
+  return fallback;
+}
+
+interface DocxRunSpec {
+  text?: string;
+  tab?: boolean;
+  bold?: boolean;
+  italic?: boolean;
+  sizeHalfPt?: number;
+  color?: string;
+  font?: DocxFontPair;
+}
+
+interface DocxParagraphOptions {
+  align?: 'left' | 'center' | 'right';
+  spaceBefore?: number;
+  spaceAfter?: number;
+  lineSpacing?: number;
+  borderBottomColor?: string;
+  borderBottomSize?: number;
+  indentLeft?: number;
+  hanging?: number;
+  tabRightPos?: number;
+  keepNext?: boolean;
+}
+
+interface DocxHeadingLabels {
+  summary: string;
+  experience: string;
+  projects: string;
+  skills: string;
+  education: string;
+  certifications: string;
+  techLabel: string;
+  contactTitle: string;
+}
+
+function getDocxHeadingLabels(locale: ResumeLocale): DocxHeadingLabels {
+  if (locale === 'en-US') {
+    return {
+      summary: 'EXECUTIVE SUMMARY',
+      experience: 'PROFESSIONAL EXPERIENCE',
+      projects: 'SELECTED PROJECTS',
+      skills: 'TECHNICAL SKILLS',
+      education: 'EDUCATION',
+      certifications: 'CERTIFICATIONS & HONORS',
+      techLabel: 'Tech Stack: ',
+      contactTitle: 'CONTACT',
+    };
+  }
+  if (locale === 'bilingual') {
+    return {
+      summary: '个人优势 · Executive Summary',
+      experience: '工作与实习经历 · Experience',
+      projects: '核心项目 · Projects',
+      skills: '专业技能 · Skills',
+      education: '教育背景 · Education',
+      certifications: '证书与荣誉 · Certifications',
+      techLabel: '技术栈 / Tech: ',
+      contactTitle: '联系方式 · Contact',
+    };
+  }
+  return {
+    summary: '个人优势与总结',
+    experience: '工作与实习经历',
+    projects: '核心项目经历',
+    skills: '专业技能矩阵',
+    education: '教育背景',
+    certifications: '证书与荣誉',
+    techLabel: '技术栈：',
+    contactTitle: '联系方式',
+  };
+}
+
+function buildAvatarDrawingRun(
+  img: ParsedImageDimensions,
+  relId: string,
+  maxCx: number,
+  maxCy: number,
+  shape: ResumeDocument['layout']['avatarShape']
+): string {
+  const scale = Math.min(maxCx / img.width, maxCy / img.height);
+  const cx = Math.max(1, Math.round(img.width * scale));
+  const cy = Math.max(1, Math.round(img.height * scale));
+  const prst = shape === 'circle' ? 'ellipse' : shape === 'square' ? 'rect' : 'roundRect';
+
+  return `<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:docPr id="1" name="Avatar" descr="Resume Avatar"/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="0" name="avatar.${img.ext}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${relId}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="${prst}"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
+}
+
+function resolveDocxSkeleton(manifest: TemplateRenderManifest): 'single' | 'banner' | 'two-column' {
+  if (
+    manifest.shell === 'sidebar' ||
+    manifest.shell === 'split' ||
+    manifest.layoutVariant === 'deedy-modern'
+  ) {
+    return 'two-column';
+  }
+  if (manifest.shell === 'banner') {
+    return 'banner';
+  }
+  return 'single';
+}
+
+const DOCX_NO_BORDERS_XML =
+  '<w:tblBorders><w:top w:val="none" w:sz="0" w:space="0" w:color="auto"/><w:left w:val="none" w:sz="0" w:space="0" w:color="auto"/><w:bottom w:val="none" w:sz="0" w:space="0" w:color="auto"/><w:right w:val="none" w:sz="0" w:space="0" w:color="auto"/><w:insideH w:val="none" w:sz="0" w:space="0" w:color="auto"/><w:insideV w:val="none" w:sz="0" w:space="0" w:color="auto"/></w:tblBorders>';
+
+/**
+ * 原生 OOXML 三骨架 Word (.docx) 生成器（零新增依赖，复用已装 JSZip）。
+ * 直接基于 normalizeResumeDocument(doc) 渲染经典单栏 / 顶部主题色块 / 无边框双栏 Table 骨架，
+ * 支持主题色三联同步、ASCII+东亚显式双字体、原生右对齐 TabStop、纯 JS 等比头像嵌入与 XML 消毒。
+ */
+export async function exportToDocxBlob(
+  doc: ResumeDocument,
+  options?: DocxExportOptions
+): Promise<Blob> {
+  const baseNormalized = normalizeResumeDocument(doc);
+  const normalized = options?.privacyMask
+    ? maskDocumentForPrivacy(baseNormalized)
+    : baseNormalized;
+  const locale = normalized.locale || 'zh-CN';
+  const en = normalized.enTranslation;
+  const manifest = getTemplateManifest(normalized.layout.templateId);
+  const skeleton = resolveDocxSkeleton(manifest);
+  const labels = getDocxHeadingLabels(locale);
+
+  // 主题色三联同步（主色 accent / 柔和底纹 softBg / 深墨色 ink）
+  const palette = resolvePaletteByHex(normalized.layout.accentColor || manifest.tokens.defaultAccent);
+  const accentHex = toOoxmlHex(palette.accent, '1E40AF');
+  const softBgHex = toOoxmlHex(palette.softBg, 'EFF6FF');
+  const inkHex = toOoxmlHex(palette.ink, '0F172A');
+  const accentContrast = resolveAccentPalette(palette.accent);
+  const textOnAccentHex = accentContrast.isLight ? inkHex : 'FFFFFF';
+  const subtleOnAccentHex = accentContrast.isLight ? '334155' : 'E2E8F0';
+  const bodyHex = '1E293B';
+  const mutedHex = '475569';
+
+  // 显式双字体声明（ASCII + 东亚字体）
+  const headingFontId =
+    normalized.layout.headingFont && normalized.layout.headingFont !== 'auto'
+      ? normalized.layout.headingFont
+      : manifest.tokens.defaultHeadingFont || 'auto';
+  const bodyFontId =
+    normalized.layout.bodyFont && normalized.layout.bodyFont !== 'auto'
+      ? normalized.layout.bodyFont
+      : manifest.tokens.defaultBodyFont || 'auto';
+  const headingFont = resolveDocxFontPair(headingFontId, manifest.fontFamily);
+  const bodyFont = resolveDocxFontPair(bodyFontId, manifest.fontFamily);
+
+  // 字号与行距随 fontScale / density 微调
+  const baseSizeHalfPt =
+    normalized.layout.fontScale === 'sm' ? 18 : normalized.layout.fontScale === 'lg' ? 21 : 20;
+  const metaSizeHalfPt = Math.max(16, baseSizeHalfPt - 2);
+  const sectionSizeHalfPt = baseSizeHalfPt + 3;
+  const nameSizeHalfPt = baseSizeHalfPt + 16;
+  const defaultLineSpacing =
+    normalized.layout.density === 'compact'
+      ? 255
+      : normalized.layout.density === 'comfortable'
+        ? 305
+        : 276;
+
+  // 等比头像解析（仅在未脱敏、未隐藏头像且传入有效 PNG/JPEG DataURL 时嵌入）
+  const avatarImage =
+    !options?.privacyMask && normalized.layout.showAvatar !== false && options?.avatarDataUrl
+      ? parseImageDimensionsFromDataUrl(options.avatarDataUrl)
+      : null;
+  const avatarRelId = 'rIdAvatar';
+
+  const makeRun = (spec: DocxRunSpec): string => {
+    const font = spec.font || bodyFont;
+    const size = spec.sizeHalfPt ?? baseSizeHalfPt;
+    // ECMA-376 CT_RPr strict sequence: rFonts -> b -> bCs -> i -> iCs -> color -> sz -> szCs
+    const rPrParts: string[] = [
+      `<w:rFonts w:ascii="${escapeXml(font.ascii)}" w:hAnsi="${escapeXml(font.ascii)}" w:eastAsia="${escapeXml(font.eastAsia)}" w:cs="${escapeXml(font.ascii)}"/>`,
+    ];
+    if (spec.bold) rPrParts.push('<w:b/><w:bCs/>');
+    if (spec.italic) rPrParts.push('<w:i/><w:iCs/>');
+    if (spec.color) rPrParts.push(`<w:color w:val="${spec.color}"/>`);
+    rPrParts.push(`<w:sz w:val="${size}"/>`, `<w:szCs w:val="${size}"/>`);
+    if (spec.tab) {
+      return `<w:r><w:rPr>${rPrParts.join('')}</w:rPr><w:tab/></w:r>`;
+    }
+    return `<w:r><w:rPr>${rPrParts.join('')}</w:rPr><w:t xml:space="preserve">${escapeXml(spec.text || '')}</w:t></w:r>`;
+  };
+
+  const makeParagraph = (runs: DocxRunSpec[], opts?: DocxParagraphOptions): string => {
+    // ECMA-376 CT_PPr strict sequence: keepNext -> pBdr -> tabs -> spacing -> ind -> jc
+    const pPrParts: string[] = [];
+    if (opts?.keepNext) pPrParts.push('<w:keepNext/>');
+    if (opts?.borderBottomColor) {
+      pPrParts.push(
+        `<w:pBdr><w:bottom w:val="single" w:sz="${opts.borderBottomSize ?? 8}" w:space="3" w:color="${opts.borderBottomColor}"/></w:pBdr>`
+      );
+    }
+    if (opts?.tabRightPos) {
+      pPrParts.push(`<w:tabs><w:tab w:val="right" w:pos="${opts.tabRightPos}"/></w:tabs>`);
+    }
+    pPrParts.push(
+      `<w:spacing w:before="${opts?.spaceBefore ?? 30}" w:after="${opts?.spaceAfter ?? 50}" w:line="${opts?.lineSpacing ?? defaultLineSpacing}" w:lineRule="auto"/>`
+    );
+    if (opts?.indentLeft || opts?.hanging) {
+      const attrs = [
+        opts.indentLeft ? `w:left="${opts.indentLeft}"` : '',
+        opts.hanging ? `w:hanging="${opts.hanging}"` : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      pPrParts.push(`<w:ind ${attrs}/>`);
+    }
+    if (opts?.align) pPrParts.push(`<w:jc w:val="${opts.align}"/>`);
+    return `<w:p><w:pPr>${pPrParts.join('')}</w:pPr>${runs.map(makeRun).join('')}</w:p>`;
+  };
+
+  const makeSectionHeading = (title: string, colorHex = accentHex, borderHex = accentHex): string =>
+    makeParagraph(
+      [{ text: title, bold: true, sizeHalfPt: sectionSizeHalfPt, color: colorHex, font: headingFont }],
+      {
+        spaceBefore: 160,
+        spaceAfter: 70,
+        borderBottomColor: borderHex,
+        borderBottomSize: 8,
+        keepNext: true,
+      }
+    );
+
+  const makeBulletParagraphs = (
+    zhText: string,
+    enText: string | undefined,
+    bulletColor: string,
+    textColor: string,
+    subColor: string
+  ): string[] => {
+    const out: string[] = [];
+    if (locale === 'bilingual' && enText && enText.trim() && enText.trim().toLowerCase() !== zhText.trim().toLowerCase()) {
+      out.push(
+        makeParagraph(
+          [
+            { text: '•  ', bold: true, color: bulletColor, sizeHalfPt: baseSizeHalfPt },
+            { text: zhText, color: textColor, sizeHalfPt: baseSizeHalfPt },
+          ],
+          { indentLeft: 280, hanging: 180, spaceBefore: 20, spaceAfter: 16 }
+        )
+      );
+      out.push(
+        makeParagraph([{ text: enText.trim(), color: subColor, sizeHalfPt: metaSizeHalfPt }], {
+          indentLeft: 280,
+          spaceBefore: 0,
+          spaceAfter: 44,
+        })
+      );
+      return out;
+    }
+    const text = resolveLocalizedStr(zhText, enText, locale);
+    out.push(
+      makeParagraph(
+        [
+          { text: '•  ', bold: true, color: bulletColor, sizeHalfPt: baseSizeHalfPt },
+          { text, color: textColor, sizeHalfPt: baseSizeHalfPt },
+        ],
+        { indentLeft: 280, hanging: 180, spaceBefore: 20, spaceAfter: 40 }
+      )
+    );
+    return out;
+  };
+
+  const fullName = resolveLocalizedStr(normalized.basics.fullName, en?.basics?.fullName, locale);
+  const headline = resolveLocalizedStr(normalized.basics.headline, en?.basics?.headline, locale);
+  const contactItems = [
+    normalized.basics.phone,
+    normalized.basics.email,
+    resolveLocalizedStr(normalized.basics.location, en?.basics?.location, locale),
+    resolveLocalizedStr(normalized.basics.yearsOfExperience || '', en?.basics?.yearsOfExperience, locale),
+    normalized.basics.github,
+    normalized.basics.website,
+  ].filter(Boolean);
+
+  const renderSectionBlocks = (
+    section: ResumeDocument['layout']['sectionOrder'][number],
+    ctx: {
+      tabRightPos: number;
+      compactSidebar?: boolean;
+      headingColor?: string;
+      borderColor?: string;
+      primaryColor?: string;
+      secondaryColor?: string;
+      bulletColor?: string;
+    }
+  ): string[] => {
+    const headingColor = ctx.headingColor ?? accentHex;
+    const borderColor = ctx.borderColor ?? accentHex;
+    const primaryColor = ctx.primaryColor ?? bodyHex;
+    const secondaryColor = ctx.secondaryColor ?? mutedHex;
+    const bulletColor = ctx.bulletColor ?? accentHex;
+    const out: string[] = [];
+
+    switch (section) {
+      case 'summary': {
+        if (!normalized.basics.summary) break;
+        out.push(makeSectionHeading(labels.summary, headingColor, borderColor));
+        if (locale === 'bilingual' && en?.basics?.summary && en.basics.summary.trim()) {
+          out.push(
+            makeParagraph([{ text: normalized.basics.summary, color: primaryColor }], {
+              spaceBefore: 20,
+              spaceAfter: 30,
+            })
+          );
+          out.push(
+            makeParagraph([{ text: en.basics.summary.trim(), color: secondaryColor, sizeHalfPt: metaSizeHalfPt }], {
+              spaceBefore: 0,
+              spaceAfter: 50,
+            })
+          );
+        } else {
+          out.push(
+            makeParagraph(
+              [{ text: resolveLocalizedStr(normalized.basics.summary, en?.basics?.summary, locale), color: primaryColor }],
+              { spaceBefore: 20, spaceAfter: 50 }
+            )
+          );
+        }
+        break;
+      }
+
+      case 'experience': {
+        if (normalized.experience.length === 0) break;
+        out.push(makeSectionHeading(labels.experience, headingColor, borderColor));
+        for (const exp of normalized.experience) {
+          const enExp = en?.experience?.[exp.id];
+          const comp = resolveLocalizedStr(exp.company, enExp?.company, locale);
+          const role = resolveLocalizedStr(exp.role, enExp?.role, locale);
+          const dateRange = [
+            resolveLocalizedDate(exp.startDate, locale),
+            resolveLocalizedDate(exp.endDate, locale),
+          ]
+            .filter(Boolean)
+            .join(' - ');
+          const meta = [
+            resolveLocalizedStr(exp.department || '', enExp?.department, locale),
+            resolveLocalizedStr(exp.location || '', enExp?.location, locale),
+          ]
+            .filter(Boolean)
+            .join(' · ');
+
+          const headerRuns: DocxRunSpec[] = [
+            { text: comp, bold: true, color: inkHex, sizeHalfPt: baseSizeHalfPt + 1, font: headingFont },
+          ];
+          if (role) {
+            headerRuns.push({ text: `  |  ${role}`, bold: true, color: accentHex, sizeHalfPt: baseSizeHalfPt });
+          }
+          if (dateRange) {
+            headerRuns.push({ tab: true, sizeHalfPt: metaSizeHalfPt, color: secondaryColor });
+            headerRuns.push({ text: dateRange, color: secondaryColor, sizeHalfPt: metaSizeHalfPt });
+          }
+          out.push(
+            makeParagraph(headerRuns, {
+              tabRightPos: ctx.tabRightPos,
+              spaceBefore: 90,
+              spaceAfter: meta ? 18 : 34,
+              keepNext: true,
+            })
+          );
+
+          if (meta) {
+            out.push(
+              makeParagraph([{ text: meta, color: secondaryColor, sizeHalfPt: metaSizeHalfPt }], {
+                spaceBefore: 0,
+                spaceAfter: 30,
+              })
+            );
+          }
+
+          const stack = resolveLocalizedStack(exp.techStack, enExp?.techStack, locale);
+          if (stack.length > 0) {
+            out.push(
+              makeParagraph(
+                [
+                  { text: labels.techLabel, bold: true, color: secondaryColor, sizeHalfPt: metaSizeHalfPt },
+                  { text: stack.join(' / '), italic: true, color: secondaryColor, sizeHalfPt: metaSizeHalfPt },
+                ],
+                { spaceBefore: 0, spaceAfter: 36 }
+              )
+            );
+          }
+
+          for (const bullet of exp.bullets) {
+            out.push(
+              ...makeBulletParagraphs(
+                bullet.text,
+                enExp?.bullets?.[bullet.id],
+                bulletColor,
+                primaryColor,
+                secondaryColor
+              )
+            );
+          }
+        }
+        break;
+      }
+
+      case 'projects': {
+        if (normalized.projects.length === 0) break;
+        out.push(makeSectionHeading(labels.projects, headingColor, borderColor));
+        for (const proj of normalized.projects) {
+          const enProj = en?.projects?.[proj.id];
+          const name = resolveLocalizedStr(proj.name, enProj?.name, locale);
+          const role = resolveLocalizedStr(proj.role, enProj?.role, locale);
+          const dateRange = [
+            resolveLocalizedDate(proj.startDate, locale),
+            resolveLocalizedDate(proj.endDate, locale),
+          ]
+            .filter(Boolean)
+            .join(' - ');
+
+          const headerRuns: DocxRunSpec[] = [
+            { text: name, bold: true, color: inkHex, sizeHalfPt: baseSizeHalfPt + 1, font: headingFont },
+          ];
+          if (role) {
+            headerRuns.push({ text: `  ·  ${role}`, bold: true, color: accentHex, sizeHalfPt: baseSizeHalfPt });
+          }
+          if (dateRange) {
+            headerRuns.push({ tab: true, sizeHalfPt: metaSizeHalfPt, color: secondaryColor });
+            headerRuns.push({ text: dateRange, color: secondaryColor, sizeHalfPt: metaSizeHalfPt });
+          }
+          out.push(
+            makeParagraph(headerRuns, {
+              tabRightPos: ctx.tabRightPos,
+              spaceBefore: 90,
+              spaceAfter: 30,
+              keepNext: true,
+            })
+          );
+
+          if (proj.summary) {
+            out.push(
+              makeParagraph(
+                [{ text: resolveLocalizedStr(proj.summary, enProj?.summary, locale), color: primaryColor }],
+                { spaceBefore: 0, spaceAfter: 30 }
+              )
+            );
+          }
+
+          const stack = resolveLocalizedStack(proj.techStack, enProj?.techStack, locale);
+          if (stack.length > 0) {
+            out.push(
+              makeParagraph(
+                [
+                  { text: labels.techLabel, bold: true, color: secondaryColor, sizeHalfPt: metaSizeHalfPt },
+                  { text: stack.join(' / '), italic: true, color: secondaryColor, sizeHalfPt: metaSizeHalfPt },
+                ],
+                { spaceBefore: 0, spaceAfter: 34 }
+              )
+            );
+          }
+
+          for (const bullet of proj.bullets) {
+            out.push(
+              ...makeBulletParagraphs(
+                bullet.text,
+                enProj?.bullets?.[bullet.id],
+                bulletColor,
+                primaryColor,
+                secondaryColor
+              )
+            );
+          }
+        }
+        break;
+      }
+
+      case 'skills': {
+        if (normalized.skills.length === 0) break;
+        out.push(makeSectionHeading(labels.skills, headingColor, borderColor));
+        for (const group of normalized.skills) {
+          const enSk = en?.skills?.[group.id];
+          const cat = resolveLocalizedStr(group.category, enSk?.category, locale);
+          const sep = locale === 'en-US' ? ', ' : '、';
+          const itemsStr =
+            locale === 'en-US' && enSk?.items?.length
+              ? enSk.items.join(sep)
+              : locale === 'bilingual' && enSk?.items?.length
+                ? `${group.items.join('、')} / ${enSk.items.join(', ')}`
+                : group.items.join(sep);
+
+          if (ctx.compactSidebar) {
+            out.push(
+              makeParagraph([{ text: cat, bold: true, color: primaryColor, sizeHalfPt: metaSizeHalfPt + 1 }], {
+                spaceBefore: 48,
+                spaceAfter: 14,
+              })
+            );
+            out.push(
+              makeParagraph([{ text: itemsStr, color: secondaryColor, sizeHalfPt: metaSizeHalfPt }], {
+                spaceBefore: 0,
+                spaceAfter: 36,
+              })
+            );
+          } else {
+            out.push(
+              makeParagraph(
+                [
+                  { text: '•  ', bold: true, color: bulletColor, sizeHalfPt: baseSizeHalfPt },
+                  { text: `${cat}${locale === 'en-US' ? ': ' : '：'}`, bold: true, color: primaryColor },
+                  { text: itemsStr, color: primaryColor },
+                ],
+                { indentLeft: 280, hanging: 180, spaceBefore: 22, spaceAfter: 38 }
+              )
+            );
+          }
+        }
+        break;
+      }
+
+      case 'education': {
+        if (normalized.education.length === 0) break;
+        out.push(makeSectionHeading(labels.education, headingColor, borderColor));
+        for (const edu of normalized.education) {
+          const enEdu = en?.education?.[edu.id];
+          const school = resolveLocalizedStr(edu.school, enEdu?.school, locale);
+          const degree = resolveLocalizedStr(edu.degree, enEdu?.degree, locale);
+          const major = resolveLocalizedStr(edu.major, enEdu?.major, locale);
+          const dateRange = [
+            resolveLocalizedDate(edu.startDate, locale),
+            resolveLocalizedDate(edu.endDate, locale),
+          ]
+            .filter(Boolean)
+            .join(' - ');
+          const gpa = resolveLocalizedStr(edu.gpa || '', enEdu?.gpa, locale);
+          const honors = resolveLocalizedStr(edu.honors || '', enEdu?.honors, locale);
+          const extras = [gpa ? `GPA: ${gpa}` : '', honors].filter(Boolean).join(' · ');
+
+          if (ctx.compactSidebar) {
+            out.push(
+              makeParagraph([{ text: school, bold: true, color: primaryColor, sizeHalfPt: metaSizeHalfPt + 1 }], {
+                spaceBefore: 56,
+                spaceAfter: 16,
+              })
+            );
+            const subLine = [degree, major].filter(Boolean).join(' · ');
+            if (subLine) {
+              out.push(
+                makeParagraph([{ text: subLine, color: secondaryColor, sizeHalfPt: metaSizeHalfPt }], {
+                  spaceBefore: 0,
+                  spaceAfter: 14,
+                })
+              );
+            }
+            if (dateRange) {
+              out.push(
+                makeParagraph([{ text: dateRange, color: secondaryColor, sizeHalfPt: metaSizeHalfPt }], {
+                  spaceBefore: 0,
+                  spaceAfter: extras ? 14 : 36,
+                })
+              );
+            }
+            if (extras) {
+              out.push(
+                makeParagraph([{ text: extras, color: secondaryColor, sizeHalfPt: metaSizeHalfPt }], {
+                  spaceBefore: 0,
+                  spaceAfter: 36,
+                })
+              );
+            }
+          } else {
+            const runs: DocxRunSpec[] = [
+              { text: school, bold: true, color: inkHex, sizeHalfPt: baseSizeHalfPt + 1, font: headingFont },
+            ];
+            const sub = [degree, major].filter(Boolean).join(' · ');
+            if (sub) {
+              runs.push({ text: `  ·  ${sub}`, color: primaryColor, sizeHalfPt: baseSizeHalfPt });
+            }
+            if (dateRange) {
+              runs.push({ tab: true, sizeHalfPt: metaSizeHalfPt, color: secondaryColor });
+              runs.push({ text: dateRange, color: secondaryColor, sizeHalfPt: metaSizeHalfPt });
+            }
+            out.push(
+              makeParagraph(runs, {
+                tabRightPos: ctx.tabRightPos,
+                spaceBefore: 70,
+                spaceAfter: extras ? 18 : 42,
+              })
+            );
+            if (extras) {
+              out.push(
+                makeParagraph([{ text: extras, color: secondaryColor, sizeHalfPt: metaSizeHalfPt }], {
+                  spaceBefore: 0,
+                  spaceAfter: 42,
+                })
+              );
+            }
+          }
+        }
+        break;
+      }
+
+      case 'certifications': {
+        if (normalized.certifications.length === 0) break;
+        out.push(makeSectionHeading(labels.certifications, headingColor, borderColor));
+        for (let i = 0; i < normalized.certifications.length; i++) {
+          const text = resolveLocalizedStr(normalized.certifications[i], en?.certifications?.[i], locale);
+          if (ctx.compactSidebar) {
+            out.push(
+              makeParagraph([{ text: `• ${text}`, color: secondaryColor, sizeHalfPt: metaSizeHalfPt }], {
+                spaceBefore: 16,
+                spaceAfter: 28,
+              })
+            );
+          } else {
+            out.push(
+              makeParagraph(
+                [
+                  { text: '•  ', bold: true, color: bulletColor, sizeHalfPt: baseSizeHalfPt },
+                  { text, color: primaryColor, sizeHalfPt: baseSizeHalfPt },
+                ],
+                { indentLeft: 280, hanging: 180, spaceBefore: 18, spaceAfter: 34 }
+              )
+            );
+          }
+        }
+        break;
+      }
+    }
+
+    return out;
+  };
+
+  const renderCustomSections = (
+    headingColor = accentHex,
+    borderColor = accentHex,
+    primaryColor = bodyHex,
+    bulletColor = accentHex
+  ): string[] => {
+    const out: string[] = [];
+    for (const cs of normalized.customSections || []) {
+      if (cs.items.length === 0) continue;
+      const enCs = en?.customSections?.[cs.id];
+      const title = resolveLocalizedStr(cs.title || '扩展模块', enCs?.title, locale);
+      out.push(makeSectionHeading(title, headingColor, borderColor));
+      for (let i = 0; i < cs.items.length; i++) {
+        out.push(
+          makeParagraph(
+            [
+              { text: '•  ', bold: true, color: bulletColor, sizeHalfPt: baseSizeHalfPt },
+              { text: resolveLocalizedStr(cs.items[i], enCs?.items?.[i], locale), color: primaryColor },
+            ],
+            { indentLeft: 280, hanging: 180, spaceBefore: 18, spaceAfter: 34 }
+          )
+        );
+      }
+    }
+    return out;
+  };
+
+  // A4 宽 11906 DXA，左右边距各 900 DXA，正文全宽 10106 DXA
+  const FULL_CONTENT_WIDTH_DXA = 10106;
+  const bodyBlocks: string[] = [];
+
+  if (skeleton === 'two-column') {
+    // 无边框双栏 Table 骨架（sidebar / split / deedy-modern）
+    const LEFT_COL_DXA = 3250;
+    const RIGHT_COL_DXA = 6856;
+    const isAccentSidebar = manifest.sidebarBgMode === 'accent';
+    const leftBgHex = isAccentSidebar ? accentHex : softBgHex;
+    const leftTitleColor = isAccentSidebar ? textOnAccentHex : inkHex;
+    const leftPrimaryColor = isAccentSidebar ? textOnAccentHex : inkHex;
+    const leftSecondaryColor = isAccentSidebar ? subtleOnAccentHex : mutedHex;
+    const leftHeadingColor = isAccentSidebar ? textOnAccentHex : accentHex;
+    const leftBorderColor = isAccentSidebar ? subtleOnAccentHex : accentHex;
+
+    const leftBlocks: string[] = [];
+    if (avatarImage) {
+      leftBlocks.push(
+        `<w:p><w:pPr><w:spacing w:before="40" w:after="100"/><w:jc w:val="center"/></w:pPr>${buildAvatarDrawingRun(
+          avatarImage,
+          avatarRelId,
+          820000,
+          960000,
+          normalized.layout.avatarShape
+        )}</w:p>`
+      );
+    }
+    leftBlocks.push(
+      makeParagraph(
+        [{ text: fullName || '未命名候选人', bold: true, sizeHalfPt: nameSizeHalfPt - 4, color: leftTitleColor, font: headingFont }],
+        { spaceBefore: 20, spaceAfter: 40 }
+      )
+    );
+    if (headline) {
+      leftBlocks.push(
+        makeParagraph([{ text: headline, bold: true, sizeHalfPt: baseSizeHalfPt, color: leftSecondaryColor }], {
+          spaceBefore: 0,
+          spaceAfter: 80,
+        })
+      );
+    }
+    if (contactItems.length > 0) {
+      leftBlocks.push(makeSectionHeading(labels.contactTitle, leftHeadingColor, leftBorderColor));
+      for (const item of contactItems) {
+        leftBlocks.push(
+          makeParagraph([{ text: item, color: leftSecondaryColor, sizeHalfPt: metaSizeHalfPt }], {
+            spaceBefore: 16,
+            spaceAfter: 24,
+          })
+        );
+      }
+    }
+
+    const sidebarSectionSet = new Set<ResumeDocument['layout']['sectionOrder'][number]>([
+      'skills',
+      'education',
+      'certifications',
+    ]);
+    const rightBlocks: string[] = [];
+    // 右栏单元格左右内边距 220 + 140 = 360 DXA，右对齐 TabStop 对齐右栏内容右缘
+    const rightTabPos = RIGHT_COL_DXA - 360;
+
+    for (const sec of normalized.layout.sectionOrder) {
+      if (sidebarSectionSet.has(sec)) {
+        leftBlocks.push(
+          ...renderSectionBlocks(sec, {
+            tabRightPos: LEFT_COL_DXA - 360,
+            compactSidebar: true,
+            headingColor: leftHeadingColor,
+            borderColor: leftBorderColor,
+            primaryColor: leftPrimaryColor,
+            secondaryColor: leftSecondaryColor,
+            bulletColor: leftHeadingColor,
+          })
+        );
+      } else {
+        rightBlocks.push(...renderSectionBlocks(sec, { tabRightPos: rightTabPos }));
+      }
+    }
+    rightBlocks.push(...renderCustomSections());
+
+    if (leftBlocks.length === 0) leftBlocks.push('<w:p/>');
+    if (rightBlocks.length === 0) rightBlocks.push('<w:p/>');
+
+    const twoColTable = `<w:tbl>
+      <w:tblPr>
+        <w:tblW w:w="${FULL_CONTENT_WIDTH_DXA}" w:type="dxa"/>
+        ${DOCX_NO_BORDERS_XML}
+        <w:tblLayout w:type="fixed"/>
+      </w:tblPr>
+      <w:tblGrid>
+        <w:gridCol w:w="${LEFT_COL_DXA}"/>
+        <w:gridCol w:w="${RIGHT_COL_DXA}"/>
+      </w:tblGrid>
+      <w:tr>
+        <w:tc>
+          <w:tcPr>
+            <w:tcW w:w="${LEFT_COL_DXA}" w:type="dxa"/>
+            <w:shd w:val="clear" w:color="auto" w:fill="${leftBgHex}"/>
+            <w:tcMar><w:top w:w="180" w:type="dxa"/><w:left w:w="180" w:type="dxa"/><w:bottom w:w="180" w:type="dxa"/><w:right w:w="180" w:type="dxa"/></w:tcMar>
+            <w:vAlign w:val="top"/>
+          </w:tcPr>
+          ${leftBlocks.join('\n          ')}
+        </w:tc>
+        <w:tc>
+          <w:tcPr>
+            <w:tcW w:w="${RIGHT_COL_DXA}" w:type="dxa"/>
+            <w:tcMar><w:top w:w="140" w:type="dxa"/><w:left w:w="220" w:type="dxa"/><w:bottom w:w="140" w:type="dxa"/><w:right w:w="140" w:type="dxa"/></w:tcMar>
+            <w:vAlign w:val="top"/>
+          </w:tcPr>
+          ${rightBlocks.join('\n          ')}
+        </w:tc>
+      </w:tr>
+    </w:tbl>`;
+
+    bodyBlocks.push(twoColTable);
+    bodyBlocks.push(
+      '<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr></w:p>'
+    );
+  } else if (skeleton === 'banner') {
+    // 顶部主题色块骨架（banner: geek-ribbon / executive-ivory / kinetic-tech / global-hybrid / campus-accent）
+    const useSoftBanner = manifest.layoutVariant === 'executive-ivory';
+    const bannerBgHex = useSoftBanner ? softBgHex : accentHex;
+    const bannerNameColor = useSoftBanner ? inkHex : textOnAccentHex;
+    const bannerSubColor = useSoftBanner ? accentHex : subtleOnAccentHex;
+    const bannerMetaColor = useSoftBanner ? mutedHex : subtleOnAccentHex;
+
+    const bannerLeftParas: string[] = [
+      makeParagraph(
+        [{ text: fullName || '未命名候选人', bold: true, sizeHalfPt: nameSizeHalfPt, color: bannerNameColor, font: headingFont }],
+        { spaceBefore: 0, spaceAfter: 44 }
+      ),
+    ];
+    if (headline) {
+      bannerLeftParas.push(
+        makeParagraph([{ text: headline, bold: true, sizeHalfPt: baseSizeHalfPt + 2, color: bannerSubColor }], {
+          spaceBefore: 0,
+          spaceAfter: 46,
+        })
+      );
+    }
+    if (contactItems.length > 0) {
+      bannerLeftParas.push(
+        makeParagraph([{ text: contactItems.join('  |  '), sizeHalfPt: metaSizeHalfPt, color: bannerMetaColor }], {
+          spaceBefore: 0,
+          spaceAfter: 0,
+        })
+      );
+    }
+
+    const bannerTable = avatarImage
+      ? `<w:tbl>
+      <w:tblPr>
+        <w:tblW w:w="${FULL_CONTENT_WIDTH_DXA}" w:type="dxa"/>
+        ${DOCX_NO_BORDERS_XML}
+        <w:tblLayout w:type="fixed"/>
+      </w:tblPr>
+      <w:tblGrid>
+        <w:gridCol w:w="8406"/>
+        <w:gridCol w:w="1700"/>
+      </w:tblGrid>
+      <w:tr>
+        <w:trPr><w:cantSplit/></w:trPr>
+        <w:tc>
+          <w:tcPr>
+            <w:tcW w:w="8406" w:type="dxa"/>
+            <w:shd w:val="clear" w:color="auto" w:fill="${bannerBgHex}"/>
+            <w:tcMar><w:top w:w="220" w:type="dxa"/><w:left w:w="260" w:type="dxa"/><w:bottom w:w="220" w:type="dxa"/><w:right w:w="140" w:type="dxa"/></w:tcMar>
+            <w:vAlign w:val="center"/>
+          </w:tcPr>
+          ${bannerLeftParas.join('\n          ')}
+        </w:tc>
+        <w:tc>
+          <w:tcPr>
+            <w:tcW w:w="1700" w:type="dxa"/>
+            <w:shd w:val="clear" w:color="auto" w:fill="${bannerBgHex}"/>
+            <w:tcMar><w:top w:w="160" w:type="dxa"/><w:left w:w="80" w:type="dxa"/><w:bottom w:w="160" w:type="dxa"/><w:right w:w="220" w:type="dxa"/></w:tcMar>
+            <w:vAlign w:val="center"/>
+          </w:tcPr>
+          <w:p><w:pPr><w:spacing w:before="0" w:after="0"/><w:jc w:val="right"/></w:pPr>${buildAvatarDrawingRun(
+            avatarImage,
+            avatarRelId,
+            760000,
+            920000,
+            normalized.layout.avatarShape
+          )}</w:p>
+        </w:tc>
+      </w:tr>
+    </w:tbl>`
+      : `<w:tbl>
+      <w:tblPr>
+        <w:tblW w:w="${FULL_CONTENT_WIDTH_DXA}" w:type="dxa"/>
+        ${DOCX_NO_BORDERS_XML}
+        <w:tblLayout w:type="fixed"/>
+      </w:tblPr>
+      <w:tblGrid>
+        <w:gridCol w:w="${FULL_CONTENT_WIDTH_DXA}"/>
+      </w:tblGrid>
+      <w:tr>
+        <w:trPr><w:cantSplit/></w:trPr>
+        <w:tc>
+          <w:tcPr>
+            <w:tcW w:w="${FULL_CONTENT_WIDTH_DXA}" w:type="dxa"/>
+            <w:shd w:val="clear" w:color="auto" w:fill="${bannerBgHex}"/>
+            <w:tcMar><w:top w:w="220" w:type="dxa"/><w:left w:w="260" w:type="dxa"/><w:bottom w:w="220" w:type="dxa"/><w:right w:w="260" w:type="dxa"/></w:tcMar>
+            <w:vAlign w:val="center"/>
+          </w:tcPr>
+          ${bannerLeftParas.join('\n          ')}
+        </w:tc>
+      </w:tr>
+    </w:tbl>`;
+
+    bodyBlocks.push(bannerTable);
+    for (const sec of normalized.layout.sectionOrder) {
+      bodyBlocks.push(...renderSectionBlocks(sec, { tabRightPos: FULL_CONTENT_WIDTH_DXA }));
+    }
+    bodyBlocks.push(...renderCustomSections());
+  } else {
+    // 经典单栏骨架（single）
+    const isCenteredHeader =
+      !avatarImage && (manifest.headerStyle === 'centered' || manifest.headerStyle === 'mbb-centered');
+    const headerAlign: 'left' | 'center' = isCenteredHeader ? 'center' : 'left';
+
+    const headerParas: string[] = [
+      makeParagraph(
+        [{ text: fullName || '未命名候选人', bold: true, sizeHalfPt: nameSizeHalfPt, color: inkHex, font: headingFont }],
+        { align: headerAlign, spaceBefore: 0, spaceAfter: 44 }
+      ),
+    ];
+    if (headline) {
+      headerParas.push(
+        makeParagraph([{ text: headline, bold: true, sizeHalfPt: baseSizeHalfPt + 2, color: accentHex }], {
+          align: headerAlign,
+          spaceBefore: 0,
+          spaceAfter: 44,
+        })
+      );
+    }
+    if (contactItems.length > 0) {
+      headerParas.push(
+        makeParagraph([{ text: contactItems.join('  |  '), sizeHalfPt: metaSizeHalfPt, color: mutedHex }], {
+          align: headerAlign,
+          spaceBefore: 0,
+          spaceAfter: 70,
+        })
+      );
+    }
+
+    if (avatarImage) {
+      bodyBlocks.push(`<w:tbl>
+      <w:tblPr>
+        <w:tblW w:w="${FULL_CONTENT_WIDTH_DXA}" w:type="dxa"/>
+        ${DOCX_NO_BORDERS_XML}
+        <w:tblLayout w:type="fixed"/>
+      </w:tblPr>
+      <w:tblGrid>
+        <w:gridCol w:w="8406"/>
+        <w:gridCol w:w="1700"/>
+      </w:tblGrid>
+      <w:tr>
+        <w:trPr><w:cantSplit/></w:trPr>
+        <w:tc>
+          <w:tcPr>
+            <w:tcW w:w="8406" w:type="dxa"/>
+            <w:tcMar><w:top w:w="0" w:type="dxa"/><w:left w:w="0" w:type="dxa"/><w:bottom w:w="40" w:type="dxa"/><w:right w:w="120" w:type="dxa"/></w:tcMar>
+            <w:vAlign w:val="center"/>
+          </w:tcPr>
+          ${headerParas.join('\n          ')}
+        </w:tc>
+        <w:tc>
+          <w:tcPr>
+            <w:tcW w:w="1700" w:type="dxa"/>
+            <w:tcMar><w:top w:w="0" w:type="dxa"/><w:left w:w="80" w:type="dxa"/><w:bottom w:w="40" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tcMar>
+            <w:vAlign w:val="center"/>
+          </w:tcPr>
+          <w:p><w:pPr><w:spacing w:before="0" w:after="0"/><w:jc w:val="right"/></w:pPr>${buildAvatarDrawingRun(
+            avatarImage,
+            avatarRelId,
+            760000,
+            920000,
+            normalized.layout.avatarShape
+          )}</w:p>
+        </w:tc>
+      </w:tr>
+    </w:tbl>`);
+    } else {
+      bodyBlocks.push(...headerParas);
+    }
+
+    for (const sec of normalized.layout.sectionOrder) {
+      bodyBlocks.push(...renderSectionBlocks(sec, { tabRightPos: FULL_CONTENT_WIDTH_DXA }));
+    }
+    bodyBlocks.push(...renderCustomSections());
+  }
+
+  // ECMA-376 要求 <w:body> 内 </w:tbl> 后必须有至少一个 <w:p> 再接 <w:sectPr>
+  if (bodyBlocks.length === 0 || bodyBlocks[bodyBlocks.length - 1].trim().endsWith('</w:tbl>')) {
+    bodyBlocks.push('<w:p/>');
+  }
+
+  const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
+  <w:body>
+    ${bodyBlocks.join('\n    ')}
+    <w:sectPr>
+      <w:pgSz w:w="11906" w:h="16838"/>
+      <w:pgMar w:top="850" w:right="900" w:bottom="850" w:left="900" w:header="450" w:footer="450" w:gutter="0"/>
+    </w:sectPr>
+  </w:body>
+</w:document>`;
+
+  const imageContentTypeEntry = avatarImage
+    ? `\n  <Default Extension="${avatarImage.ext}" ContentType="${avatarImage.mimeType}"/>`
+    : '';
+  const documentRelsXml = avatarImage
+    ? `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="${avatarRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/avatar.${avatarImage.ext}"/>
+</Relationships>`
+    : `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>`;
+
+  const zip = new JSZip();
+  zip.file(
+    '[Content_Types].xml',
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>${imageContentTypeEntry}
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>`
+  );
+  zip.file(
+    '_rels/.rels',
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>`
+  );
+  zip.file('word/_rels/document.xml.rels', documentRelsXml);
+  zip.file('word/document.xml', documentXml);
+  if (avatarImage) {
+    zip.file(`word/media/avatar.${avatarImage.ext}`, avatarImage.bytes);
+  }
+
+  return zip.generateAsync({
+    type: 'blob',
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  });
+}
+
+export function exportAuditReportToMarkdown(
+  doc: ResumeDocument,
+  audit: import('../methodology/resumeAuditEngine').ResumeAuditReport
+): string {
+  const lines: string[] = [
+    `# 简历诊断与岗位精准匹配审计单`,
+    ``,
+    `- **候选人**：${doc.basics.fullName || '未命名'}`,
+    `- **目标岗位**：${doc.targetRole || '未指定'}`,
+    `- **差异化策略画像**：${audit.appliedStrategySummary}`,
+    `- **综合评分**：${audit.overallScore} / 100（评级 ${audit.grade}）`,
+    `- **预计篇幅填充率**：${audit.estimatedPageFillPercent}%`,
+    ``,
+    `## 一、六维健康度明细`,
+    ...audit.dimensions.map(
+      (d) => `- **${d.label}**（权重 ${Math.round(d.weight * 100)}%）：${d.score}/100 — ${d.summary}`
+    ),
+    ``,
+    `## 二、目标 JD 三层关键词召回`,
+    audit.jdMatch.hasTargetJd
+      ? [
+          `- 总体覆盖率：${audit.jdMatch.coverageRate}%（命中 ${audit.jdMatch.matchedKeywords.length}/${audit.jdMatch.extractedKeywords.length}）`,
+          `- 正文实证命中：${
+            audit.jdMatch.evidenceDetails
+              .filter((e) => e.evidenceLevel === 'experience-proven')
+              .map((e) => e.keyword)
+              .join('、') || '无'
+          }`,
+          `- 仅技能栏提及：${
+            audit.jdMatch.evidenceDetails
+              .filter((e) => e.evidenceLevel === 'skills-only')
+              .map((e) => e.keyword)
+              .join('、') || '无'
+          }`,
+          `- 必备缺失词：${
+            audit.jdMatch.evidenceDetails
+              .filter((e) => e.tier === 'must-have' && e.evidenceLevel === 'missing')
+              .map((e) => e.keyword)
+              .join('、') || '无'
+          }`,
+        ].join('\n')
+      : '- 未配置目标岗位 JD',
+    ``,
+    `## 三、优先级整改清单`,
+    ...(audit.actionableChecklist.length > 0
+      ? audit.actionableChecklist.map(
+          (item, i) =>
+            `${i + 1}. [${item.severity.toUpperCase()}][${item.module}] ${item.message}\n   - 指导方案：${item.fixHint}`
+        )
+      : ['- 无高优先级硬伤，建议结合目标 JD 微调重点经历。']),
+    ``,
+    `## 四、逐条履历诊断`,
+    ...audit.bulletDiagnostics.map(
+      (b, i) =>
+        `${i + 1}. (${b.score}分) **${b.parentTitle}**：${b.text}${
+          b.issues.length > 0 ? `\n   - 问题：${b.issues.join('；')}` : ''
+        }`
+    ),
+  ];
+  return lines.join('\n') + '\n';
+}
+
+/**
+ * Parses either a native resumemaker-pro JSON file or an open JSON Resume v1 file.
+ * Avoids polluting imported resumes with stale targetRole / targetJd / headline from fallbackBase.
+ */
+export function importFromJsonPayload(rawJsonText: string, fallbackBase: ResumeDocument): ResumeDocument {
+  const cleanedRaw = rawJsonText.replace(/^\uFEFF/, '').trim();
+  let parsedUnknown: unknown;
+  try {
+    parsedUnknown = JSON.parse(cleanedRaw);
+  } catch (err) {
+    throw new Error(
+      `JSON 文件格式无效，无法解析：${err instanceof Error ? err.message : '语法错误'}`
+    );
+  }
+
+  const directTry = ResumeDocumentSchema.safeParse(parsedUnknown);
+  if (directTry.success) {
+    return migrateResumeDocument({
+      ...directTry.data,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  // Fallback: detect open JSON Resume v1 structure
+  if (
+    typeof parsedUnknown === 'object' &&
+    parsedUnknown !== null &&
+    'basics' in parsedUnknown &&
+    typeof (parsedUnknown as Record<string, unknown>).basics === 'object'
+  ) {
+    const jr = parsedUnknown as Partial<JsonResumeStandard>;
+    const basicsObj = jr.basics;
+    if (!basicsObj || typeof basicsObj.name !== 'string') {
+      throw new Error('JSON 文件缺少 basics.name 或 basics.fullName 字段，无法识别为合法简历数据。');
+    }
+
+    const profiles = Array.isArray(basicsObj.profiles) ? basicsObj.profiles : [];
+    const githubProfile = profiles.find((p) => /github/i.test(p?.network || ''));
+
+    const workList = Array.isArray(jr.work) ? jr.work : [];
+    const projectList = Array.isArray(jr.projects) ? jr.projects : [];
+    const skillList = Array.isArray(jr.skills) ? jr.skills : [];
+    const eduList = Array.isArray(jr.education) ? jr.education : [];
+    const certList = Array.isArray(jr.certificates) ? jr.certificates : [];
+    const pubList = Array.isArray(jr.publications) ? jr.publications : [];
+
+    // Restore exported publications back into customSections for lossless round-trip
+    const customSectionMap = new Map<string, string[]>();
+    for (const pub of pubList) {
+      const rawName = (pub?.name || '').trim();
+      if (!rawName) continue;
+      const tagged = rawName.match(/^\[([^\]]+)\]\s*(.+)$/);
+      const title = tagged ? tagged[1].trim() : '发表论文与扩展成果';
+      const itemText = tagged ? tagged[2].trim() : rawName;
+      const list = customSectionMap.get(title) || [];
+      list.push(itemText);
+      customSectionMap.set(title, list);
+    }
+    const customSections = Array.from(customSectionMap.entries()).map(([title, items]) => ({
+      id: createStableId('imp-cs'),
+      title,
+      items,
+    }));
+
+    const experience = workList.map((w) => {
+      const expId = createStableId('imp-exp');
+      const rawHighlights = Array.isArray(w?.highlights) ? w.highlights.filter((x) => typeof x === 'string') : [];
+      const bulletTexts =
+        w?.summary && !rawHighlights.includes(w.summary)
+          ? [w.summary, ...rawHighlights]
+          : rawHighlights;
+      return {
+        id: expId,
+        company: w?.name || '未命名公司',
+        role: w?.position || '职位',
+        department: '',
+        location: w?.location || '',
+        employmentType: /(实习|intern)/i.test(w?.position || '')
+          ? ('internship' as const)
+          : ('full-time' as const),
+        startDate: w?.startDate || '',
+        endDate: w?.endDate || '至今',
+        techStack: [],
+        bullets: bulletTexts.map((text) => ({
+          id: createStableId('imp-b'),
+          text,
+          methodologyTag: 'RAW' as const,
+        })),
+      };
+    });
+
+    const education = eduList.map((e) => ({
+      id: createStableId('imp-edu'),
+      school: e?.institution || '',
+      degree: e?.studyType || '',
+      major: e?.area || '',
+      location: '',
+      startDate: e?.startDate || '',
+      endDate: e?.endDate || '',
+      gpa: e?.score || '',
+      honors: '',
+    }));
+
+    const inferred = inferTargetProfileFromContent({
+      headline: basicsObj.label || '',
+      summary: basicsObj.summary || '',
+      experienceDates: experience.map((e) => ({
+        startDate: e.startDate,
+        endDate: e.endDate,
+        role: e.role,
+      })),
+    });
+
+    const converted: ResumeDocument = {
+      schemaVersion: '1.1',
+      id: createStableId('imported'),
+      title: `${basicsObj.name} 的导入简历`,
+      locale: fallbackBase.locale,
+      targetRole: basicsObj.label || '',
+      targetJd: '',
+      targetProfile: {
+        ...DEFAULT_TARGET_PROFILE,
+        careerStage: inferred.careerStage,
+        roleCategory: inferred.roleCategory,
+        roleSubcategory: inferred.roleSubcategory,
+      },
+      importMeta: {
+        sourceFileName: 'json-resume.json',
+        sourceFormat: 'json',
+        importedAt: new Date().toISOString(),
+        parserEngine: 'json',
+        rawText: cleanedRaw.slice(0, 12000),
+        rawCharCount: cleanedRaw.length,
+        mappedCoverageRate: 100,
+        warnings: [],
+      },
+      customSections,
+      unmappedNotes: '',
+      updatedAt: new Date().toISOString(),
+      basics: {
+        fullName: basicsObj.name || '',
+        headline: basicsObj.label || '',
+        email: basicsObj.email || '',
+        phone: basicsObj.phone || '',
+        location: basicsObj.location?.city || basicsObj.location?.region || '',
+        website: basicsObj.url || '',
+        github: githubProfile?.url || githubProfile?.username || '',
+        yearsOfExperience: '',
+        summary: basicsObj.summary || '',
+      },
+      experience,
+      projects: projectList.map((p) => ({
+        id: createStableId('imp-proj'),
+        name: p?.name || '未命名项目',
+        role: Array.isArray(p?.roles) && p.roles[0] ? p.roles[0] : '核心成员',
+        projectType: 'work' as const,
+        link: p?.url || '',
+        startDate: p?.startDate || '',
+        endDate: p?.endDate || '',
+        summary: p?.description || '',
+        techStack: Array.isArray(p?.keywords) ? p.keywords.filter((k) => typeof k === 'string') : [],
+        bullets: (Array.isArray(p?.highlights) ? p.highlights : [])
+          .filter((t) => typeof t === 'string')
+          .map((text) => ({
+            id: createStableId('imp-pb'),
+            text,
+            methodologyTag: 'RAW' as const,
+          })),
+      })),
+      skills: skillList.map((s) => ({
+        id: createStableId('imp-sk'),
+        category: s?.name || '技能分组',
+        items: Array.isArray(s?.keywords) ? s.keywords.filter((k) => typeof k === 'string') : [],
+      })),
+      education,
+      certifications: certList.map((c) => c?.name || '').filter(Boolean),
+      layout: {
+        ...fallbackBase.layout,
+      },
+    };
+
+    return normalizeResumeDocument(converted);
+  }
+
+  throw new Error('不支持的 JSON 结构：请上传 resumemaker-pro 导出文件或标准 JSON Resume 文件。');
+}

@@ -1,0 +1,343 @@
+@import "./styles/globals.css";
+
+/*
+ * ResumeMaker Pro — Prepress Canvas & Print Isolation
+ * 工作台 UI 全面遵循 BoardUI Semantic Tokens；
+ * A4 印前画布 (#resume-a4-sheet) 锁定独立亮色 sRGB 变量域，避免任何主题或组件库样式污染打印输出。
+ */
+:root {
+  --font-resume-sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-resume-serif: "Songti SC", "STSong", "SimSun", "Noto Serif CJK SC", "Source Han Serif SC", Georgia, "Times New Roman", serif;
+  --font-resume-mono: "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+  }
+
+  html,
+  body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-resume-sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  button,
+  select,
+  input[type="checkbox"],
+  input[type="radio"] {
+    touch-action: manipulation;
+  }
+}
+
+.font-resume-sans {
+  font-family: var(--font-resume-sans);
+}
+
+.font-resume-serif {
+  font-family: var(--font-resume-serif);
+}
+
+.font-mono {
+  font-family: var(--font-resume-mono);
+}
+
+/* A4 印前纸张独立样式作用域，始终保持高对比白底黑字 */
+#resume-a4-sheet,
+[data-resume-sheet="true"] {
+  --sheet-bg: #ffffff;
+  --sheet-ink: #0f172a;
+  --sheet-muted: #475569;
+  --sheet-border: #cbd5e1;
+  position: relative;
+  background-color: var(--sheet-bg);
+  color: var(--sheet-ink);
+  color-scheme: light;
+  box-sizing: border-box;
+  font-family: var(--rs-font-body, var(--font-resume-sans));
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+
+/* 全模板双字体分层：姓名、章节大标与关键实体标题绑定 --rs-font-heading */
+[data-resume-sheet="true"] h1,
+[data-resume-sheet="true"] h2,
+[data-resume-sheet="true"] h3,
+[data-resume-sheet="true"] [data-resume-heading="true"] {
+  font-family: var(--rs-font-heading, var(--rs-font-body, var(--font-resume-sans)));
+}
+
+/* 画布点选联动：仅在屏幕预览态展示克制的虚线悬停反馈，绝不干扰打印输出 */
+@media screen {
+  [data-resume-sheet="true"] .canvas-interactive-block {
+    cursor: pointer;
+    border-radius: 4px;
+    transition: outline-color 140ms ease, background-color 140ms ease;
+    outline: 1px dashed transparent;
+    outline-offset: 2px;
+  }
+
+  [data-resume-sheet="true"] .canvas-interactive-block:hover {
+    outline-color: var(--rs-accent, #1e40af);
+    background-color: color-mix(in srgb, var(--rs-accent, #1e40af) 4%, transparent);
+  }
+}
+
+/* 不可见物理 210mm x 297mm 标尺，用于实测当前设备真实 pxPerMm 与页高 */
+.a4-mm-ruler {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 210mm;
+  height: 297mm;
+  visibility: hidden;
+  pointer-events: none;
+  z-index: -1;
+}
+
+/* 真实物理页缝标尺（仅预览态可见，按实测 pageHeightPx 整数倍绘制） */
+.a4-physical-page-divider {
+  position: absolute;
+  left: -10px;
+  right: -10px;
+  border-top: 1.5px dashed rgba(217, 119, 6, 0.78);
+  pointer-events: none;
+  z-index: 30;
+}
+
+.a4-physical-page-divider-badge {
+  position: absolute;
+  right: 10px;
+  top: -19px;
+  font-family: var(--font-resume-sans);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #fffbeb;
+  color: #b45309;
+  border: 1px solid #fde68a;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+  white-space: nowrap;
+}
+
+/* 双栏/分栏模板打印态跨页背景贯通层（屏幕态由自身容器渲染，打印态 fixed 贯通每一页） */
+.a4-sidebar-print-backdrop {
+  display: none;
+  pointer-events: none;
+}
+
+/* 工作台右侧 A4 印前画布舞台：细腻点阵底纹提升纸张对比度与设计工具质感 */
+.studio-canvas-stage {
+  background-color: #eceff4;
+  background-image: radial-gradient(rgba(15, 23, 42, 0.08) 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+
+/* A4 屏幕预览缩放容器：屏幕按实际缩放宽高占位，彻底消除左侧裁切、大倍率截底与底部幽灵空白 */
+.a4-preview-scale-outer {
+  width: calc(210mm * var(--a4-scale, 1));
+  min-height: calc(var(--a4-content-h, 297mm) * var(--a4-scale, 1));
+  margin-inline: auto;
+  flex-shrink: 0;
+  position: relative;
+}
+
+.a4-preview-scale-host {
+  width: 210mm;
+  transform: scale(var(--a4-scale, 1));
+  transform-origin: top left;
+}
+
+/* 297mm ISO A4 第一页分页警戒线（仅当内容实际超出一页时显示，打印时隐藏） */
+.a4-page-break-guide {
+  position: absolute;
+  left: -8px;
+  right: -8px;
+  top: 297mm;
+  border-top: 1.5px dashed rgba(217, 119, 6, 0.72);
+  pointer-events: none;
+  z-index: 20;
+}
+
+.a4-page-break-guide::after {
+  content: attr(data-label);
+  position: absolute;
+  right: 8px;
+  top: -19px;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: #fffbeb;
+  color: #b45309;
+  border: 1px solid #fde68a;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+
+/* Respect reduced motion preferences */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/*
+ * High-Precision ISO 216 A4 Vector Print Engine
+ * Ensures exported PDFs are 100% selectable vector text (zero rasterization),
+ * exact 210mm x 297mm physical sizing, zero browser chrome, zero UI Portals, and clean page breaks.
+ */
+@page {
+  size: 210mm 297mm;
+  margin: 0;
+}
+
+@media print {
+  html,
+  body {
+    width: 210mm !important;
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  /* 彻底隐藏挂在 body 下的 React Aria / BoardUI Portal（Modal / Popover / Toast / Tooltip） */
+  body > :not(#root):not([data-resume-sheet="true"]) {
+    display: none !important;
+  }
+
+  .no-print,
+  .a4-page-break-guide,
+  .a4-physical-page-divider,
+  .a4-mm-ruler {
+    display: none !important;
+  }
+
+  [data-resume-sheet="true"] .canvas-interactive-block,
+  [data-resume-sheet="true"] .canvas-interactive-block:hover {
+    outline: none !important;
+    cursor: default !important;
+  }
+
+  .app-studio-shell,
+  main,
+  #print-stage-wrapper,
+  .print-sheet-scroll-container {
+    display: block !important;
+    position: static !important;
+    max-width: none !important;
+    max-height: none !important;
+    height: auto !important;
+    width: 210mm !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+
+  .a4-preview-scale-outer,
+  .a4-preview-scale-host,
+  #resume-a4-sheet,
+  [data-resume-sheet="true"] {
+    width: 210mm !important;
+    height: auto !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+    transform: none !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  #resume-a4-sheet,
+  [data-resume-sheet="true"] {
+    min-height: 297mm !important;
+  }
+
+  /* 双栏/分栏模板打印态每一页贯通侧栏背景，彻底根治跨页背景断层 */
+  .a4-sidebar-print-backdrop {
+    display: block !important;
+    position: fixed !important;
+    top: 0 !important;
+    bottom: 0 !important;
+    width: var(--rs-sidebar-w, 58mm) !important;
+    background-color: var(--rs-sidebar-bg, transparent) !important;
+    border-color: var(--rs-sidebar-border, transparent) !important;
+    z-index: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .a4-sidebar-print-backdrop[data-sidebar-side="left"] {
+    left: 0 !important;
+    right: auto !important;
+    border-right-width: var(--rs-sidebar-border-w, 0px) !important;
+    border-right-style: solid !important;
+  }
+
+  .a4-sidebar-print-backdrop[data-sidebar-side="right"] {
+    right: 0 !important;
+    left: auto !important;
+    border-left-width: var(--rs-sidebar-border-w, 0px) !important;
+    border-left-style: solid !important;
+  }
+
+  /* 打印态双栏侧栏内容保持透明背景，由 fixed 贯通层提供底色，内容置于上层 */
+  [data-resume-sheet="true"] [data-resume-flow-column] {
+    position: relative !important;
+    z-index: 1 !important;
+  }
+
+  [data-resume-sheet="true"][data-layout-shell="sidebar"] aside[data-resume-flow-column="sidebar"] {
+    background-color: transparent !important;
+  }
+
+  /* 防孤行/寡行 */
+  [data-resume-sheet="true"] p,
+  [data-resume-sheet="true"] li {
+    orphans: 2;
+    widows: 2;
+  }
+
+  /* 原子条目防腰斩；4+ bullet 长条目允许合理拆段 */
+  .resume-print-block,
+  [data-resume-item="avoid"] {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  [data-resume-item="split"] {
+    break-inside: auto;
+    page-break-inside: auto;
+  }
+
+  /* 标题禁止孤悬页底 */
+  [data-resume-section-title="true"],
+  [data-resume-sheet="true"] h1,
+  [data-resume-sheet="true"] h2,
+  [data-resume-sheet="true"] h3 {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  /* 规避 Chromium 末子元素 break-after: avoid 向上冒泡引发整段空白页的已知缺陷 */
+  [data-resume-section] > :last-child,
+  [data-resume-flow-column] > :last-child,
+  [data-resume-sheet="true"] > :last-child {
+    break-after: auto !important;
+    page-break-after: auto !important;
+  }
+}

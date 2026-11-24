@@ -1,0 +1,630 @@
+import { z } from 'zod';
+
+// Why strict normalized schema: guarantees identical structural rendering and deterministic
+// serialization across templates, imports, and BYOK optimization rounds.
+
+export const CareerStageSchema = z.enum([
+  'campus-intern',
+  'campus-grad',
+  'employed-passive',
+  'employed-active',
+  'unemployed-immediate',
+  'career-gap',
+  'career-switch',
+  'management-upgrade',
+]);
+
+export const RoleCategorySchema = z.enum([
+  'backend',
+  'frontend',
+  'ai-algorithm',
+  'product',
+  'design',
+  'operations',
+  'management',
+  'general-function',
+]);
+
+export const RoleLevelSchema = z.enum([
+  'intern',
+  'junior',
+  'mid',
+  'senior',
+  'staff-lead',
+  'director-exec',
+]);
+
+export const StrategyFocusSchema = z.enum([
+  'quantify-impact',
+  'architecture-depth',
+  'transferable-skills',
+  'leadership-scope',
+  'campus-potential',
+  'gap-mitigation',
+  'confidential-mask',
+]);
+
+export const TargetProfileSchema = z.object({
+  careerStage: CareerStageSchema.default('employed-active'),
+  roleCategory: RoleCategorySchema.default('frontend'),
+  roleSubcategory: z.string().optional().default(''),
+  roleLevel: RoleLevelSchema.default('senior'),
+  targetIndustry: z.string().optional().default(''),
+  availabilityStatus: z.string().optional().default(''),
+  strategyFocus: z.array(StrategyFocusSchema).default([]),
+  preferredMethodology: z.enum(['auto', 'XYZ', 'STAR', 'CAR']).default('auto'),
+  preferredPageLimit: z.enum(['auto', '1-page', '2-page']).default('auto'),
+});
+
+export const ImportMetaSchema = z.object({
+  sourceFileName: z.string().default(''),
+  sourceFormat: z.enum(['pdf', 'docx', 'text', 'json']).default('json'),
+  importedAt: z.string().default(''),
+  parserEngine: z.enum(['rule', 'byok-text', 'byok-vision', 'ocr', 'json']).default('json'),
+  rawText: z.string().default(''),
+  rawCharCount: z.number().default(0),
+  mappedCoverageRate: z.number().default(100),
+  warnings: z.array(z.string()).default([]),
+});
+
+export const CustomSectionSchema = z.object({
+  id: z.string().min(1),
+  title: z.string(),
+  items: z.array(z.string()).default([]),
+});
+
+export const BulletItemSchema = z.object({
+  id: z.string().min(1),
+  text: z.string(),
+  methodologyTag: z.enum(['XYZ', 'STAR', 'CAR', 'RAW']).optional(),
+});
+
+export const ExperienceItemSchema = z.object({
+  id: z.string().min(1),
+  company: z.string(),
+  role: z.string(),
+  department: z.string().optional().default(''),
+  location: z.string().optional().default(''),
+  employmentType: z.enum(['full-time', 'internship', 'part-time', 'freelance']).optional().default('full-time'),
+  startDate: z.string(),
+  endDate: z.string(),
+  techStack: z.array(z.string()).default([]),
+  bullets: z.array(BulletItemSchema).default([]),
+});
+
+export const ProjectItemSchema = z.object({
+  id: z.string().min(1),
+  name: z.string(),
+  role: z.string(),
+  projectType: z.enum(['work', 'open-source', 'academic', 'personal']).optional().default('work'),
+  link: z.string().optional().default(''),
+  startDate: z.string(),
+  endDate: z.string(),
+  summary: z.string().optional().default(''),
+  techStack: z.array(z.string()).default([]),
+  bullets: z.array(BulletItemSchema).default([]),
+});
+
+export const EducationItemSchema = z.object({
+  id: z.string().min(1),
+  school: z.string(),
+  degree: z.string(),
+  major: z.string(),
+  location: z.string().optional().default(''),
+  startDate: z.string(),
+  endDate: z.string(),
+  gpa: z.string().optional().default(''),
+  honors: z.string().optional().default(''),
+});
+
+export const SkillGroupSchema = z.object({
+  id: z.string().min(1),
+  category: z.string(),
+  items: z.array(z.string()).default([]),
+});
+
+export const BasicsSchema = z.object({
+  fullName: z.string(),
+  headline: z.string(),
+  email: z.string(),
+  phone: z.string(),
+  location: z.string(),
+  website: z.string().optional().default(''),
+  github: z.string().optional().default(''),
+  yearsOfExperience: z.string().optional().default(''),
+  summary: z.string(),
+  // 真实头像二进制/DataURL 存 IndexedDB，Schema 仅记录布尔存在标记，不污染 localStorage 与 LLM Prompt
+  hasAvatar: z.boolean().optional().default(false),
+});
+
+export const AvatarShapeSchema = z.enum(['rounded', 'circle', 'square']);
+export type AvatarShape = z.infer<typeof AvatarShapeSchema>;
+
+export const LayoutPreferencesSchema = z.object({
+  templateId: z.string().default('ats-standard'),
+  density: z.enum(['compact', 'standard', 'comfortable']).default('standard'),
+  accentColor: z.string().default('#1E40AF'),
+  fontScale: z.enum(['sm', 'md', 'lg']).default('md'),
+  sectionOrder: z
+    .array(z.enum(['summary', 'experience', 'projects', 'skills', 'education', 'certifications']))
+    .default(['summary', 'experience', 'projects', 'skills', 'education', 'certifications']),
+  showMethodologyBadgesInPreview: z.boolean().default(false),
+  headingFont: z.string().default('auto'),
+  bodyFont: z.string().default('auto'),
+  compactLevel: z.number().min(0).max(100).default(0),
+  showAvatar: z.boolean().default(true),
+  avatarShape: AvatarShapeSchema.default('rounded'),
+});
+
+export const DEFAULT_TARGET_PROFILE = {
+  careerStage: 'employed-active' as const,
+  roleCategory: 'frontend' as const,
+  roleSubcategory: '',
+  roleLevel: 'senior' as const,
+  targetIndustry: '',
+  availabilityStatus: '',
+  strategyFocus: [] as Array<z.infer<typeof StrategyFocusSchema>>,
+  preferredMethodology: 'auto' as const,
+  preferredPageLimit: 'auto' as const,
+};
+
+export const ResumeLocaleSchema = z.enum(['zh-CN', 'en-US', 'bilingual']);
+export type ResumeLocale = z.infer<typeof ResumeLocaleSchema>;
+
+export const EnglishTranslationBlockMetaSchema = z.object({
+  sourceHash: z.string(),
+  editedByUser: z.boolean().optional(),
+  updatedAt: z.string().optional(),
+});
+
+export type EnglishTranslationBlockMeta = z.infer<typeof EnglishTranslationBlockMetaSchema>;
+
+export const VerifiedFactSchema = z.object({
+  id: z.string().min(1),
+  question: z.string(),
+  answer: z.string(),
+  targetRef: z.string().optional(),
+  createdAt: z.string(),
+});
+
+export type VerifiedFact = z.infer<typeof VerifiedFactSchema>;
+
+export const InterviewPrepQuestionSchema = z.object({
+  id: z.string().min(1),
+  category: z.string(),
+  question: z.string(),
+  intent: z.string(),
+  starAnswer: z.string(),
+  followUps: z.array(z.string()).default([]),
+  relatedKeyword: z.string().optional(),
+});
+
+export type InterviewPrepQuestion = z.infer<typeof InterviewPrepQuestionSchema>;
+
+export const InterviewPrepPackSchema = z.object({
+  generatedAt: z.string(),
+  targetRole: z.string(),
+  intro1Min: z.string(),
+  intro3Min: z.string(),
+  questions: z.array(InterviewPrepQuestionSchema).default([]),
+  forcedKeywordNotes: z.array(z.string()).default([]),
+});
+
+export type InterviewPrepPack = z.infer<typeof InterviewPrepPackSchema>;
+
+export const EnglishTranslationOverlaySchema = z.object({
+  basics: z
+    .object({
+      fullName: z.string().optional(),
+      headline: z.string().optional(),
+      location: z.string().optional(),
+      yearsOfExperience: z.string().optional(),
+      summary: z.string().optional(),
+    })
+    .optional(),
+    experience: z
+    .record(
+      z.string(),
+      z.object({
+        company: z.string().optional(),
+        role: z.string().optional(),
+        department: z.string().optional(),
+        location: z.string().optional(),
+        techStack: z.array(z.string()).optional(),
+        bullets: z.record(z.string(), z.string()).optional(),
+      })
+    )
+    .optional(),
+  projects: z
+    .record(
+      z.string(),
+      z.object({
+        name: z.string().optional(),
+        role: z.string().optional(),
+        summary: z.string().optional(),
+        techStack: z.array(z.string()).optional(),
+        bullets: z.record(z.string(), z.string()).optional(),
+      })
+    )
+    .optional(),
+  skills: z
+    .record(
+      z.string(),
+      z.object({
+        category: z.string().optional(),
+        items: z.array(z.string()).optional(),
+      })
+    )
+    .optional(),
+  education: z
+    .record(
+      z.string(),
+      z.object({
+        school: z.string().optional(),
+        degree: z.string().optional(),
+        major: z.string().optional(),
+        location: z.string().optional(),
+        gpa: z.string().optional(),
+        honors: z.string().optional(),
+      })
+    )
+    .optional(),
+  certifications: z.array(z.string()).optional(),
+  customSections: z
+    .record(
+      z.string(),
+      z.object({
+        title: z.string().optional(),
+        items: z.array(z.string()).optional(),
+      })
+    )
+    .optional(),
+  translatedAt: z.string().optional(),
+  sourceFingerprint: z.string().optional(),
+  blockMeta: z.record(z.string(), EnglishTranslationBlockMetaSchema).optional(),
+  glossary: z.record(z.string(), z.string()).optional(),
+});
+
+export type EnglishTranslationOverlay = z.infer<typeof EnglishTranslationOverlaySchema>;
+
+export const ResumeDocumentSchema = z.object({
+  schemaVersion: z.enum(['1.0', '1.1']).default('1.1'),
+  id: z.string().min(1),
+  title: z.string(),
+  locale: ResumeLocaleSchema.default('zh-CN'),
+  targetRole: z.string().default(''),
+  targetJd: z.string().default(''),
+  targetProfile: TargetProfileSchema.optional().default(DEFAULT_TARGET_PROFILE),
+  importMeta: ImportMetaSchema.optional(),
+  customSections: z.array(CustomSectionSchema).optional().default([]),
+  unmappedNotes: z.string().optional().default(''),
+  enTranslation: EnglishTranslationOverlaySchema.optional(),
+  verifiedFacts: z.array(VerifiedFactSchema).optional().default([]),
+  interviewPrep: InterviewPrepPackSchema.optional(),
+  updatedAt: z.string(),
+  basics: BasicsSchema,
+  experience: z.array(ExperienceItemSchema).default([]),
+  projects: z.array(ProjectItemSchema).default([]),
+  skills: z.array(SkillGroupSchema).default([]),
+  education: z.array(EducationItemSchema).default([]),
+  certifications: z.array(z.string()).default([]),
+  layout: LayoutPreferencesSchema,
+});
+
+export type CareerStage = z.infer<typeof CareerStageSchema>;
+export type RoleCategory = z.infer<typeof RoleCategorySchema>;
+export type RoleLevel = z.infer<typeof RoleLevelSchema>;
+export type StrategyFocus = z.infer<typeof StrategyFocusSchema>;
+export type TargetProfile = z.infer<typeof TargetProfileSchema>;
+export type ImportMeta = z.infer<typeof ImportMetaSchema>;
+export type CustomSection = z.infer<typeof CustomSectionSchema>;
+export type BulletItem = z.infer<typeof BulletItemSchema>;
+export type ExperienceItem = z.infer<typeof ExperienceItemSchema>;
+export type ProjectItem = z.infer<typeof ProjectItemSchema>;
+export type EducationItem = z.infer<typeof EducationItemSchema>;
+export type SkillGroup = z.infer<typeof SkillGroupSchema>;
+// 新增视觉字段在静态类型上保持可选以 100% 兼容既有样本与映射器，运行时由 Schema 默认值强制填补
+export type Basics = Omit<z.infer<typeof BasicsSchema>, 'hasAvatar'> & {
+  hasAvatar?: boolean;
+};
+export type LayoutPreferences = Omit<
+  z.infer<typeof LayoutPreferencesSchema>,
+  'headingFont' | 'bodyFont' | 'compactLevel' | 'showAvatar' | 'avatarShape'
+> & {
+  headingFont?: string;
+  bodyFont?: string;
+  compactLevel?: number;
+  showAvatar?: boolean;
+  avatarShape?: AvatarShape;
+};
+export type ResumeSectionKey = LayoutPreferences['sectionOrder'][number];
+export type ResumeDocument = Omit<
+  z.infer<typeof ResumeDocumentSchema>,
+  'basics' | 'layout' | 'verifiedFacts'
+> & {
+  basics: Basics;
+  layout: LayoutPreferences;
+  verifiedFacts?: VerifiedFact[];
+};
+
+let localIdSeq = 0;
+
+/**
+ * Generates collision-free local IDs even when batch-importing many items in the same millisecond.
+ */
+export function createStableId(prefix: string): string {
+  localIdSeq += 1;
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
+  }
+  return `${prefix}-${Date.now().toString(36)}-${localIdSeq}`;
+}
+
+const EN_MONTH_MAP: Record<string, string> = {
+  jan: '01',
+  january: '01',
+  feb: '02',
+  february: '02',
+  mar: '03',
+  march: '03',
+  apr: '04',
+  april: '04',
+  may: '05',
+  jun: '06',
+  june: '06',
+  jul: '07',
+  july: '07',
+  aug: '08',
+  august: '08',
+  sep: '09',
+  sept: '09',
+  september: '09',
+  oct: '10',
+  october: '10',
+  nov: '11',
+  november: '11',
+  dec: '12',
+  december: '12',
+};
+
+/**
+ * Normalizes dates, whitespace, and punctuation so identical semantic content always
+ * yields a reproducible layout and identical content hash.
+ */
+export function normalizeDateToken(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/^(至今|现在|目前|在职|present|current|now|ongoing|to\s*date)$/i.test(trimmed)) {
+    return '至今';
+  }
+  // YYYY.MM.DD / YYYY-MM-DD / YYYY/MM/DD / YYYY年MM月DD日
+  const ymdMatch = trimmed.match(/^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?$/);
+  if (ymdMatch) {
+    return `${ymdMatch[1]}.${ymdMatch[2].padStart(2, '0')}`;
+  }
+  // YYYY.MM / YYYY-MM / YYYY年M月
+  const ymMatch = trimmed.match(/^(\d{4})[-/.年](\d{1,2})(?:月)?$/);
+  if (ymMatch) {
+    const year = ymMatch[1];
+    const month = ymMatch[2].padStart(2, '0');
+    return `${year}.${month}`;
+  }
+  // Two-digit year e.g. 23.04 / 23/04
+  const shortYmMatch = trimmed.match(/^(\d{2})[-/.](\d{1,2})$/);
+  if (shortYmMatch) {
+    const yy = Number(shortYmMatch[1]);
+    const fullYear = yy >= 50 ? 1900 + yy : 2000 + yy;
+    return `${fullYear}.${shortYmMatch[2].padStart(2, '0')}`;
+  }
+  // English month e.g. Jan 2023, Sept. 2022, May, 2021
+  const enMatch = trimmed.match(/^([A-Za-z]+)\.?,?\s+(\d{4})$/);
+  if (enMatch) {
+    const month = EN_MONTH_MAP[enMatch[1].toLowerCase()];
+    if (month) {
+      return `${enMatch[2]}.${month}`;
+    }
+  }
+  const yMatch = trimmed.match(/^(\d{4})年?$/);
+  if (yMatch) {
+    return yMatch[1];
+  }
+  return trimmed.replace(/\s+/g, ' ');
+}
+
+/**
+ * Converts a normalized date string to total month index (year * 12 + month) for timeline auditing.
+ * Returns null if unparseable.
+ */
+export function parseDateToMonthIndex(raw: string): number | null {
+  const norm = normalizeDateToken(raw);
+  if (!norm) return null;
+  if (norm === '至今') {
+    const now = new Date();
+    return now.getFullYear() * 12 + (now.getMonth() + 1);
+  }
+  const ym = norm.match(/^(\d{4})\.(\d{2})$/);
+  if (ym) {
+    return Number(ym[1]) * 12 + Math.min(12, Math.max(1, Number(ym[2])));
+  }
+  const y = norm.match(/^(\d{4})$/);
+  if (y) {
+    return Number(y[1]) * 12 + 6;
+  }
+  return null;
+}
+
+export function normalizeBulletText(raw: string): string {
+  return raw
+    .replace(/^[\s•·\-*●▪■◆▸➢➤▶–—]+/, '')
+    .replace(/^(?:\d{1,2}[.)、]|\(\d{1,2}\)|[①②③④⑤⑥⑦⑧⑨⑩])\s*/, '')
+    .replace(/\s+/g, ' ')
+    .replace(/([0-9]+)\s*%/g, '$1%')
+    .trim();
+}
+
+/**
+ * Forward-migrates legacy v1.0 saved documents without dropping user data.
+ */
+export function migrateResumeDocument(raw: unknown): ResumeDocument {
+  const obj = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {};
+  const rawBasics =
+    typeof obj.basics === 'object' && obj.basics !== null
+      ? (obj.basics as Record<string, unknown>)
+      : {};
+  const rawLayout =
+    typeof obj.layout === 'object' && obj.layout !== null
+      ? (obj.layout as Record<string, unknown>)
+      : {};
+  const rawCompact = Number(rawLayout.compactLevel);
+  const clampedCompact = Number.isFinite(rawCompact)
+    ? Math.max(0, Math.min(100, Math.round(rawCompact)))
+    : 0;
+
+  const withDefaults = {
+    ...obj,
+    schemaVersion: obj.schemaVersion === '1.0' ? '1.1' : obj.schemaVersion || '1.1',
+    targetProfile: {
+      ...DEFAULT_TARGET_PROFILE,
+      ...(typeof obj.targetProfile === 'object' && obj.targetProfile !== null
+        ? (obj.targetProfile as Record<string, unknown>)
+        : {}),
+    },
+    basics: {
+      hasAvatar: false,
+      ...rawBasics,
+    },
+    layout: {
+      headingFont: 'auto',
+      bodyFont: 'auto',
+      showAvatar: true,
+      avatarShape: 'rounded',
+      ...rawLayout,
+      compactLevel: clampedCompact,
+    },
+  };
+  return normalizeResumeDocument(ResumeDocumentSchema.parse(withDefaults));
+}
+
+export function normalizeResumeDocument(doc: ResumeDocument): ResumeDocument {
+  const parsed = ResumeDocumentSchema.parse(doc);
+  return {
+    ...parsed,
+    title: parsed.title.trim() || '未命名简历',
+    targetRole: parsed.targetRole.trim(),
+    targetProfile: {
+      ...DEFAULT_TARGET_PROFILE,
+      ...parsed.targetProfile,
+      roleSubcategory: (parsed.targetProfile?.roleSubcategory || '').trim(),
+      targetIndustry: (parsed.targetProfile?.targetIndustry || '').trim(),
+      availabilityStatus: (parsed.targetProfile?.availabilityStatus || '').trim(),
+    },
+    customSections: (parsed.customSections || []).map((cs) => ({
+      ...cs,
+      title: cs.title.trim(),
+      items: cs.items.map((item) => item.trim()).filter(Boolean),
+    })),
+    unmappedNotes: (parsed.unmappedNotes || '').trim(),
+    basics: {
+      ...parsed.basics,
+      fullName: parsed.basics.fullName.trim(),
+      headline: parsed.basics.headline.trim(),
+      email: parsed.basics.email.trim(),
+      phone: parsed.basics.phone.trim(),
+      location: parsed.basics.location.trim(),
+      website: parsed.basics.website.trim(),
+      github: parsed.basics.github.trim(),
+      yearsOfExperience: parsed.basics.yearsOfExperience.trim(),
+      summary: parsed.basics.summary.replace(/\s+/g, ' ').trim(),
+      hasAvatar: Boolean(parsed.basics.hasAvatar),
+    },
+    layout: {
+      ...parsed.layout,
+      headingFont: parsed.layout.headingFont || 'auto',
+      bodyFont: parsed.layout.bodyFont || 'auto',
+      compactLevel: Math.max(0, Math.min(100, Math.round(parsed.layout.compactLevel ?? 0))),
+      showAvatar: parsed.layout.showAvatar ?? true,
+      avatarShape: parsed.layout.avatarShape || 'rounded',
+    },
+    experience: parsed.experience.map((exp) => ({
+      ...exp,
+      company: exp.company.trim(),
+      role: exp.role.trim(),
+      department: exp.department.trim(),
+      location: exp.location.trim(),
+      employmentType: exp.employmentType || 'full-time',
+      startDate: normalizeDateToken(exp.startDate),
+      endDate: normalizeDateToken(exp.endDate),
+      techStack: Array.from(new Set(exp.techStack.map((t) => t.trim()).filter(Boolean))),
+      bullets: exp.bullets
+        .map((b) => ({
+          ...b,
+          text: normalizeBulletText(b.text),
+        }))
+        .filter((b) => b.text.length > 0),
+    })),
+    projects: parsed.projects.map((proj) => ({
+      ...proj,
+      name: proj.name.trim(),
+      role: proj.role.trim(),
+      projectType: proj.projectType || 'work',
+      link: proj.link.trim(),
+      startDate: normalizeDateToken(proj.startDate),
+      endDate: normalizeDateToken(proj.endDate),
+      summary: proj.summary.replace(/\s+/g, ' ').trim(),
+      techStack: Array.from(new Set(proj.techStack.map((t) => t.trim()).filter(Boolean))),
+      bullets: proj.bullets
+        .map((b) => ({
+          ...b,
+          text: normalizeBulletText(b.text),
+        }))
+        .filter((b) => b.text.length > 0),
+    })),
+    skills: parsed.skills.map((group) => ({
+      ...group,
+      category: group.category.trim(),
+      items: Array.from(new Set(group.items.map((item) => item.trim()).filter(Boolean))),
+    })),
+    education: parsed.education.map((edu) => ({
+      ...edu,
+      school: edu.school.trim(),
+      degree: edu.degree.trim(),
+      major: edu.major.trim(),
+      location: edu.location.trim(),
+      startDate: normalizeDateToken(edu.startDate),
+      endDate: normalizeDateToken(edu.endDate),
+      gpa: edu.gpa.trim(),
+      honors: edu.honors.trim(),
+    })),
+    certifications: Array.from(new Set(parsed.certifications.map((c) => c.trim()).filter(Boolean))),
+  };
+}
+
+/**
+ * Deterministic 32-bit FNV-1a hash for snapshot fingerprinting and reproducible LLM seeds.
+ */
+export function computeDeterministicHash(input: string): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+}
+
+export function getResumeContentFingerprint(doc: ResumeDocument): string {
+  const normalized = normalizeResumeDocument(doc);
+  const canonicalPayload = JSON.stringify({
+    locale: normalized.locale,
+    targetRole: normalized.targetRole,
+    targetJd: normalized.targetJd.trim(),
+    targetProfile: normalized.targetProfile,
+    basics: normalized.basics,
+    experience: normalized.experience,
+    projects: normalized.projects,
+    skills: normalized.skills,
+    education: normalized.education,
+    certifications: normalized.certifications,
+    customSections: normalized.customSections,
+  });
+  return `rmp-${computeDeterministicHash(canonicalPayload).toString(16).padStart(8, '0')}`;
+}

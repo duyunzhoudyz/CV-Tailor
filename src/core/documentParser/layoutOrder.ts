@@ -1,0 +1,232 @@
+export interface PositionedTextSpan {
+  str: string;
+  x: number;
+  y: number; // normalized top-down Y (0 = top of page)
+  width: number;
+  height: number;
+  fontSize: number;
+  rotated?: boolean;
+}
+
+export interface ReconstructedLine {
+  y: number;
+  xStart: number;
+  xEnd: number;
+  fontSize: number;
+  text: string;
+}
+
+const CJK_CHAR_RE = /[\u4e00-\u9fa5\u3000-\u303f\uff00-\uffef]/;
+
+function joinSpansOnLine(spans: PositionedTextSpan[]): string {
+  const sorted = [...spans].sort((a, b) => a.x - b.x);
+  let out = '';
+  for (let i = 0; i < sorted.length; i++) {
+    const cur = sorted[i];
+    const str = cur.str;
+    if (!str) continue;
+    if (i === 0) {
+      out += str;
+      continue;
+    }
+    const prev = sorted[i - 1];
+    const gap = cur.x - (prev.x + prev.width);
+    const fs = Math.max(8, cur.fontSize || prev.fontSize || 11);
+
+    if (gap > fs * 2.6) {
+      out += '\t' + str;
+    } else if (gap > fs * 0.25) {
+      const prevChar = out[out.length - 1] || '';
+      const nextChar = str[0] || '';
+      if (CJK_CHAR_RE.test(prevChar) && CJK_CHAR_RE.test(nextChar) && gap < fs * 0.75) {
+        out += str;
+      } else {
+        out += ' ' + str;
+      }
+    } else {
+      out += str;
+    }
+  }
+  return out.replace(/[ \t]+$/g, '').trim();
+}
+
+function clusterSpansIntoLines(spans: PositionedTextSpan[]): ReconstructedLine[] {
+  if (spans.length === 0) return [];
+  const valid = spans.filter((s) => s.str.trim().length > 0 && !s.rotated);
+  if (valid.length === 0) return [];
+
+  const sizes = valid.map((s) => s.fontSize).filter((f) => f > 0).sort((a, b) => a - b);
+  const medianFont = sizes[Math.floor(sizes.length / 2)] || 10.5;
+  const yTolerance = Math.max(2.5, medianFont * 0.48);
+
+  const sortedByY = [...valid].sort((a, b) => a.y - b.y || a.x - b.x);
+  const clusters: PositionedTextSpan[][] = [];
+
+  for (const span of sortedByY) {
+    const lastCluster = clusters[clusters.length - 1];
+    if (lastCluster) {
+      const avgY = lastCluster.reduce((sum, s) => sum + s.y, 0) / lastCluster.length;
+      if (Math.abs(span.y - avgY) <= yTolerance) {
+        lastCluster.push(span);
+        continue;
+      }
+    }
+    clusters.push([span]);
+  }
+
+  return clusters
+    .map((cluster) => {
+      const text = joinSpansOnLine(cluster);
+      const xStart = Math.min(...cluster.map((c) => c.x));
+      const xEnd = Math.max(...cluster.map((c) => c.x + c.width));
+      const avgY = cluster.reduce((sum, c) => sum + c.y, 0) / cluster.length;
+      const maxFs = Math.max(...cluster.map((c) => c.fontSize || medianFont));
+      return { y: avgY, xStart, xEnd, fontSize: maxFs, text };
+    })
+    .filter((line) => line.text.length > 0);
+}
+
+/**
+ * Detects a two-column resume layout using horizontal projection valleys in the 24%–72% width band,
+ * separating full-width top headers from left/right columns so reading order stays intact.
+ */
+export function reconstructPageReadingOrder(
+  spans: PositionedTextSpan[],
+  pageWidth: number,
+  pageHeight: number
+): { lines: string[]; isTwoColumn: boolean } {
+  const valid = spans.filter((s) => s.str.trim().length > 0 && !s.rotated);
+  if (valid.length === 0 || pageWidth <= 0) {
+    return { lines: [], isTwoColumn: false };
+  }
+
+  // Separate top full-width header region (top 14% of page without a wide multi-column tab gutter)
+  const topLinesAll = clusterSpansIntoLines(valid);
+  const headerLines = topLinesAll.filter(
+    (l) =>
+      l.y < pageHeight * 0.14 &&
+      l.xEnd - l.xStart > pageWidth * 0.42 &&
+      !l.text.includes('\t')
+  );
+  const headerBottomY =
+    headerLines.length > 0 ? Math.max(...headerLines.map((l) => l.y)) + 4 : 0;
+
+  const bodySpans = valid.filter((s) => s.y > headerBottomY);
+  const headerSpans = valid.filter((s) => s.y <= headerBottomY);
+
+  // Horizontal projection histogram (100 buckets across pageWidth)
+  const bins = 100;
+  const occupancy = new Array<number>(bins).fill(0);
+  for (const s of bodySpans) {
+    const bStart = Math.max(0, Math.min(bins - 1, Math.floor((s.x / pageWidth) * bins)));
+    const bEnd = Math.max(
+      bStart,
+      Math.min(bins - 1, Math.floor(((s.x + Math.max(s.width, 4)) / pageWidth) * bins))
+    );
+    for (let b = bStart; b <= bEnd; b++) {
+      occupancy[b] += 1;
+    }
+  }
+
+  // Search for widest empty vertical gutter between 26% and 72% of page width.
+  // Require >= 4% width AND vertical line overlap across multiple rows on both sides
+  // so single-column resumes with right-aligned dates are never misclassified as two-column.
+  let bestGutterStart = -1;
+  let bestGutterWidth = 0;
+  let curStart = -1;
+  for (let b = 26; b <= 72; b++) {
+    if (occupancy[b] === 0) {
+      if (curStart === -1) curStart = b;
+      const w = b - curStart + 1;
+      if (w > bestGutterWidth) {
+        bestGutterWidth = w;
+        bestGutterStart = curStart;
+      }
+    } else {
+      curStart = -1;
+    }
+  }
+
+  if (bestGutterWidth >= 4 && bestGutterStart > 0) {
+    const splitX = ((bestGutterStart + bestGutterWidth / 2) / bins) * pageWidth;
+    const leftSpans = bodySpans.filter((s) => s.x + s.width / 2 < splitX);
+    const rightSpans = bodySpans.filter((s) => s.x + s.width / 2 >= splitX);
+
+    const leftLines = clusterSpansIntoLines(leftSpans);
+    const rightLines = clusterSpansIntoLines(rightSpans);
+
+    // Filter out single-column right-aligned date columns (short numeric tokens only)
+    const rightNonDateLines = rightLines.filter(
+      (l) => !/^(?:19|20)\d{2}[\s./年-].{0,20}$/.test(l.text.trim()) && l.text.trim().length >= 4
+    );
+    const hasVerticalOverlap =
+      leftLines.length >= 4 &&
+      rightNonDateLines.length >= 4 &&
+      Math.min(leftLines[leftLines.length - 1].y, rightLines[rightLines.length - 1].y) -
+        Math.max(leftLines[0].y, rightLines[0].y) >
+        pageHeight * 0.12;
+
+    if (leftSpans.length >= 6 && rightSpans.length >= 6 && hasVerticalOverlap) {
+      const headerOrdered = clusterSpansIntoLines(headerSpans).map((l) => l.text);
+      const leftOrdered = leftLines.map((l) => l.text);
+      const rightOrdered = rightLines.map((l) => l.text);
+
+      // When left is a narrow sidebar (<38% width), place the wider main narrative column first
+      // so contact/summary/experience reading flow is preserved before sidebar metadata.
+      const leftIsNarrowSidebar = splitX / pageWidth < 0.38;
+      const bodyLines = leftIsNarrowSidebar
+        ? [...rightOrdered, '', ...leftOrdered]
+        : [...leftOrdered, '', ...rightOrdered];
+
+      return {
+        lines: [...headerOrdered, ...bodyLines].filter((l, idx, arr) => l !== '' || arr[idx - 1] !== ''),
+        isTwoColumn: true,
+      };
+    }
+  }
+
+  return {
+    lines: topLinesAll.map((l) => l.text),
+    isTwoColumn: false,
+  };
+}
+
+/**
+ * Strips repeated headers, footers, and bare page numbers ("1 / 2", "Page 2") across multi-page resumes.
+ */
+export function stripRepeatedPageChrome(pagesLines: string[][]): string[] {
+  if (pagesLines.length <= 1) {
+    return (pagesLines[0] || []).filter((l) => !/^(?:page\s*)?\d+\s*[/of]+\s*\d+$/i.test(l.trim()));
+  }
+
+  const edgeCounts = new Map<string, number>();
+  for (const lines of pagesLines) {
+    const edgeSamples = new Set<string>([
+      ...lines.slice(0, 2).map((l) => l.trim()),
+      ...lines.slice(-2).map((l) => l.trim()),
+    ]);
+    for (const s of edgeSamples) {
+      if (s && s.length <= 60) {
+        edgeCounts.set(s, (edgeCounts.get(s) || 0) + 1);
+      }
+    }
+  }
+
+  const repeated = new Set(
+    Array.from(edgeCounts.entries())
+      .filter(([, count]) => count >= Math.max(2, Math.ceil(pagesLines.length * 0.6)))
+      .map(([text]) => text)
+  );
+
+  const merged: string[] = [];
+  for (const lines of pagesLines) {
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (repeated.has(trimmed)) continue;
+      if (/^(?:page\s*)?\d+\s*(?:[/]|of)\s*\d+$/i.test(trimmed)) continue;
+      if (/^第\s*\d+\s*页(?:\s*共\s*\d+\s*页)?$/.test(trimmed)) continue;
+      merged.push(line);
+    }
+  }
+  return merged;
+}

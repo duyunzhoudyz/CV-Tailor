@@ -1,0 +1,1145 @@
+import {
+  ResumeDocument,
+  computeDeterministicHash,
+  createStableId,
+  getResumeContentFingerprint,
+  migrateResumeDocument,
+} from './resumeSchema';
+
+export const ACTIVE_RESUME_KEY = 'rmp_active_resume_v1';
+export const ACTIVE_RESUME_LAST_GOOD_KEY = 'rmp_active_resume_last_good_v1';
+export const CORRUPT_BACKUP_PREFIX = 'rmp_corrupt_backup_';
+export const CORRUPT_BACKUPS_INDEX_KEY = 'rmp_corrupt_backups_index_v1';
+export const MAX_CORRUPT_BACKUPS = 3;
+
+export const DOC_INDEX_KEY = 'rmp_doc_index_v1';
+export const DOC_ITEM_PREFIX = 'rmp_doc_item_';
+export const SNAPSHOTS_KEY = 'rmp_snapshots_v1';
+
+export const AVATAR_DB_NAME = 'jianjiang_assets_v1';
+export const AVATAR_STORE_NAME = 'avatars';
+const AVATAR_DB_VERSION = 1;
+
+export const STORAGE_ENVELOPE_VERSION = 1;
+const CORRUPT_PREVIEW_MAX_LEN = 160;
+
+export interface StorageEnvelope<T> {
+  schemaVersion: number;
+  updatedAt: string;
+  checksum: string;
+  data: T;
+}
+
+export interface CorruptBackupMeta {
+  key: string;
+  sourceKey: string;
+  savedAt: string;
+  reason: string;
+  preview: string;
+  byteLength: number;
+}
+
+export interface CorruptBackupRecord {
+  key: string;
+  savedAt: string;
+  preview: string;
+  rawText: string;
+}
+
+export type StorageWriteErrorCode =
+  | 'QUOTA_EXCEEDED'
+  | 'STORAGE_UNAVAILABLE'
+  | 'VALIDATION_FAILED'
+  | 'WRITE_FAILED';
+
+export type StorageWriteWarningCode = 'LAST_GOOD_SKIPPED';
+
+export type StorageWriteResult =
+  | { ok: true; warning?: StorageWriteWarningCode }
+  | { ok: false; error: StorageWriteErrorCode; message?: string };
+
+export interface LoadActiveResumeOptions {
+  /** When false, performs pure read/validation without writing cold backups or healing storage during render. */
+  heal?: boolean;
+}
+
+export interface LoadActiveResumeResult {
+  doc: ResumeDocument;
+  recoveredFromCorruption: boolean;
+  recoveredFromLastGood: boolean;
+  upgradedFromLegacy: boolean;
+  corruptBackup?: CorruptBackupRecord;
+}
+
+interface PendingActiveRecoveryPlan {
+  corrupt?: {
+    sourceKey: string;
+    rawText: string;
+    reason: string;
+  };
+  shouldHealPrimary: boolean;
+  committed: boolean;
+  committedBackup?: CorruptBackupRecord;
+}
+
+interface PendingSnapshotsRecoveryPlan {
+  corrupt?: {
+    sourceKey: string;
+    rawText: string;
+    reason: string;
+  };
+  committed: boolean;
+  committedBackup?: CorruptBackupRecord;
+}
+
+export interface CommitRecoveryResult {
+  committed: boolean;
+  corruptBackup?: CorruptBackupRecord;
+  writeResult?: StorageWriteResult;
+}
+
+const pendingActiveRecoveryPlans = new WeakMap<LoadActiveResumeResult, PendingActiveRecoveryPlan>();
+const pendingSnapshotsRecoveryPlans = new WeakMap<
+  LoadSnapshotsResult,
+  PendingSnapshotsRecoveryPlan
+>();
+
+export type ResumeDocRole = 'master' | 'tailored';
+
+export interface ResumeDocMeta {
+  id: string;
+  title: string;
+  role: ResumeDocRole;
+  parentId?: string;
+  targetJobTitle?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ResumeDocMetaPatch = Partial<
+  Pick<ResumeDocMeta, 'title' | 'role' | 'parentId' | 'targetJobTitle' | 'createdAt' | 'updatedAt'>
+>;
+
+export interface StoredResumeSnapshot {
+  id: string;
+  label: string;
+  savedAt: string;
+  fingerprint: string;
+  overallScore: number;
+  isBaseline?: boolean;
+  document: ResumeDocument;
+}
+
+export interface LoadSnapshotsResult {
+  snapshots: StoredResumeSnapshot[];
+  recoveredFromCorruption: boolean;
+  droppedCorruptItems: number;
+  corruptBackup?: CorruptBackupRecord;
+}
+
+let corruptBackupSeq = 0;
+
+function getLocalStorage(): Storage | null {
+  try {
+    if (typeof globalThis === 'undefined' || !('localStorage' in globalThis)) {
+      return null;
+    }
+    return globalThis.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function isQuotaExceededError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; code?: number; message?: string };
+  if (e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED') {
+    return true;
+  }
+  if (e.code === 22 || e.code === 1014) {
+    return true;
+  }
+  return typeof e.message === 'string' && /quota/i.test(e.message);
+}
+
+export function computeEnvelopeChecksum(data: unknown): string {
+  const serialized = JSON.stringify(data) ?? 'null';
+  return computeDeterministicHash(serialized).toString(16).padStart(8, '0');
+}
+
+export function createStorageEnvelope<T>(
+  data: T,
+  schemaVersion = STORAGE_ENVELOPE_VERSION
+): StorageEnvelope<T> {
+  return {
+    schemaVersion,
+    updatedAt: new Date().toISOString(),
+    checksum: computeEnvelopeChecksum(data),
+    data,
+  };
+}
+
+export function isStorageEnvelope(raw: unknown): raw is StorageEnvelope<unknown> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const obj = raw as Record<string, unknown>;
+  return (
+    typeof obj.schemaVersion === 'number' &&
+    typeof obj.updatedAt === 'string' &&
+    typeof obj.checksum === 'string' &&
+    'data' in obj
+  );
+}
+
+function unwrapEnvelopeOrLegacy<T>(
+  rawText: string
+): { ok: true; data: T; fromEnvelope: boolean } | { ok: false; reason: string } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch (err) {
+    return {
+      ok: false,
+      reason: `JSON_PARSE_ERROR: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  if (isStorageEnvelope(parsed)) {
+    const actualChecksum = computeEnvelopeChecksum(parsed.data);
+    if (actualChecksum !== parsed.checksum) {
+      return {
+        ok: false,
+        reason: `CHECKSUM_MISMATCH: expected=${parsed.checksum}, actual=${actualChecksum}`,
+      };
+    }
+    return { ok: true, data: parsed.data as T, fromEnvelope: true };
+  }
+
+  return { ok: true, data: parsed as T, fromEnvelope: false };
+}
+
+function readCorruptBackupIndexRaw(storage: Storage): CorruptBackupMeta[] {
+  try {
+    const raw = storage.getItem(CORRUPT_BACKUPS_INDEX_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is CorruptBackupMeta =>
+        Boolean(item) &&
+        typeof item === 'object' &&
+        typeof (item as CorruptBackupMeta).key === 'string' &&
+        typeof (item as CorruptBackupMeta).savedAt === 'string'
+    );
+  } catch {
+    return [];
+  }
+}
+
+function writeCorruptBackupIndexRaw(storage: Storage, entries: CorruptBackupMeta[]): void {
+  try {
+    storage.setItem(CORRUPT_BACKUPS_INDEX_KEY, JSON.stringify(entries));
+  } catch {
+    // Ignore secondary index write failures so primary recovery never crashes
+  }
+}
+
+function safeSetItem(key: string, value: string): StorageWriteResult {
+  const storage = getLocalStorage();
+  if (!storage) {
+    return { ok: false, error: 'STORAGE_UNAVAILABLE', message: 'localStorage is unavailable' };
+  }
+
+  try {
+    storage.setItem(key, value);
+    return { ok: true };
+  } catch (err) {
+    if (!isQuotaExceededError(err)) {
+      return {
+        ok: false,
+        error: 'WRITE_FAILED',
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
+
+    // Evict cold backups oldest-first in a bounded loop until the write succeeds or backups are exhausted.
+    const index = readCorruptBackupIndexRaw(storage);
+    while (index.length > 0) {
+      const oldest = index.shift();
+      if (oldest) {
+        try {
+          storage.removeItem(oldest.key);
+        } catch {
+          // ignore
+        }
+      }
+      if (index.length === 0) {
+        try {
+          storage.removeItem(CORRUPT_BACKUPS_INDEX_KEY);
+        } catch {
+          // ignore
+        }
+      } else {
+        writeCorruptBackupIndexRaw(storage, index);
+      }
+
+      try {
+        storage.setItem(key, value);
+        return { ok: true };
+      } catch (retryErr) {
+        if (!isQuotaExceededError(retryErr)) {
+          return {
+            ok: false,
+            error: 'WRITE_FAILED',
+            message: retryErr instanceof Error ? retryErr.message : String(retryErr),
+          };
+        }
+      }
+    }
+
+    return {
+      ok: false,
+      error: 'QUOTA_EXCEEDED',
+      message: 'Local storage quota exceeded',
+    };
+  }
+}
+
+function safeGetItem(key: string): string | null {
+  const storage = getLocalStorage();
+  if (!storage) return null;
+  try {
+    return storage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeRemoveItem(key: string): void {
+  const storage = getLocalStorage();
+  if (!storage) return;
+  try {
+    storage.removeItem(key);
+  } catch {
+    // ignore
+  }
+}
+
+function buildPreview(rawText: string): string {
+  const compact = rawText.replace(/\s+/g, ' ').trim();
+  if (compact.length <= CORRUPT_PREVIEW_MAX_LEN) return compact;
+  return `${compact.slice(0, CORRUPT_PREVIEW_MAX_LEN)}…`;
+}
+
+/**
+ * Archives corrupted raw text verbatim into a ring buffer capped at MAX_CORRUPT_BACKUPS (3).
+ */
+export function archiveCorruptPayload(
+  sourceKey: string,
+  rawText: string,
+  reason: string
+): CorruptBackupRecord {
+  corruptBackupSeq += 1;
+  const savedAt = new Date().toISOString();
+  const key = `${CORRUPT_BACKUP_PREFIX}${Date.now()}_${corruptBackupSeq}`;
+  const preview = buildPreview(rawText);
+  const record: CorruptBackupRecord = { key, savedAt, preview, rawText };
+
+  const storage = getLocalStorage();
+  if (!storage) return record;
+
+  const index = readCorruptBackupIndexRaw(storage);
+
+  // Trim ring buffer ahead of writing so we never exceed MAX_CORRUPT_BACKUPS keys
+  while (index.length >= MAX_CORRUPT_BACKUPS) {
+    const oldest = index.shift();
+    if (oldest) {
+      safeRemoveItem(oldest.key);
+    }
+  }
+
+  let stored = false;
+  try {
+    storage.setItem(key, rawText);
+    stored = true;
+  } catch (err) {
+    if (isQuotaExceededError(err)) {
+      while (index.length > 0 && !stored) {
+        const oldest = index.shift();
+        if (oldest) safeRemoveItem(oldest.key);
+        try {
+          storage.setItem(key, rawText);
+          stored = true;
+        } catch {
+          // continue evicting older backups
+        }
+      }
+    }
+  }
+
+  if (stored) {
+    index.push({
+      key,
+      sourceKey,
+      savedAt,
+      reason,
+      preview,
+      byteLength: rawText.length,
+    });
+    writeCorruptBackupIndexRaw(storage, index);
+  }
+
+  return record;
+}
+
+export function listCorruptBackups(): CorruptBackupMeta[] {
+  const storage = getLocalStorage();
+  if (!storage) return [];
+  return readCorruptBackupIndexRaw(storage);
+}
+
+export function readCorruptBackupRaw(key: string): string | null {
+  if (!key.startsWith(CORRUPT_BACKUP_PREFIX)) return null;
+  return safeGetItem(key);
+}
+
+export function clearCorruptBackups(): void {
+  const storage = getLocalStorage();
+  if (!storage) return;
+  const index = readCorruptBackupIndexRaw(storage);
+  for (const item of index) {
+    safeRemoveItem(item.key);
+  }
+  safeRemoveItem(CORRUPT_BACKUPS_INDEX_KEY);
+}
+
+function parseResumeFromRawText(
+  rawText: string
+): { ok: true; doc: ResumeDocument; fromEnvelope: boolean } | { ok: false; reason: string } {
+  const unwrapped = unwrapEnvelopeOrLegacy<unknown>(rawText);
+  if (!unwrapped.ok) return unwrapped;
+
+  if (!unwrapped.data || typeof unwrapped.data !== 'object' || Array.isArray(unwrapped.data)) {
+    return { ok: false, reason: 'INVALID_RESUME_ROOT' };
+  }
+
+  try {
+    const migrated = migrateResumeDocument(unwrapped.data);
+    return { ok: true, doc: migrated, fromEnvelope: unwrapped.fromEnvelope };
+  } catch (err) {
+    return {
+      ok: false,
+      reason: `SCHEMA_MIGRATION_ERROR: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+function syncIndexedDocumentQuietly(
+  doc: ResumeDocument,
+  serializedEnvelope: string,
+  updatedAt: string
+): void {
+  const rawIndex = safeGetItem(DOC_INDEX_KEY);
+  if (rawIndex === null) return;
+
+  const unwrapped = unwrapEnvelopeOrLegacy<unknown>(rawIndex);
+  if (!unwrapped.ok || !Array.isArray(unwrapped.data)) return;
+
+  const list: ResumeDocMeta[] = [];
+  const seen = new Set<string>();
+  for (const item of unwrapped.data) {
+    const meta = sanitizeDocMeta(item);
+    if (meta && !seen.has(meta.id)) {
+      seen.add(meta.id);
+      list.push(meta);
+    }
+  }
+
+  const existingIdx = list.findIndex((item) => item.id === doc.id);
+  if (existingIdx < 0) return;
+
+  const itemRes = safeSetItem(getDocItemKey(doc.id), serializedEnvelope);
+  if (!itemRes.ok) return;
+
+  const existing = list[existingIdx];
+  const nextTargetJobTitle = doc.targetRole?.trim() || undefined;
+  const nextMeta: ResumeDocMeta = {
+    ...existing,
+    title: doc.title?.trim() || existing.title || '未命名简历',
+    updatedAt,
+  };
+  if (nextTargetJobTitle) {
+    nextMeta.targetJobTitle = nextTargetJobTitle;
+  } else {
+    delete nextMeta.targetJobTitle;
+  }
+  list[existingIdx] = nextMeta;
+  writeDocIndex(list);
+}
+
+/**
+ * Dual-slot rolling save for the active resume.
+ * Keeps multi-doc index item synchronized when `doc.id` is registered, and treats a `last_good` write failure as a soft warning.
+ */
+export function saveActiveResume(doc: ResumeDocument): StorageWriteResult {
+  let validated: ResumeDocument;
+  try {
+    validated = migrateResumeDocument(doc);
+  } catch (err) {
+    return {
+      ok: false,
+      error: 'VALIDATION_FAILED',
+      message: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  const envelope = createStorageEnvelope(validated);
+  const serialized = JSON.stringify(envelope);
+
+  const primaryRes = safeSetItem(ACTIVE_RESUME_KEY, serialized);
+  if (!primaryRes.ok) {
+    return primaryRes;
+  }
+
+  const backupRes = safeSetItem(ACTIVE_RESUME_LAST_GOOD_KEY, serialized);
+  syncIndexedDocumentQuietly(validated, serialized, envelope.updatedAt);
+
+  if (!backupRes.ok) {
+    return { ok: true, warning: 'LAST_GOOD_SKIPPED' };
+  }
+
+  return { ok: true };
+}
+
+function findExistingCorruptBackupMatch(
+  sourceKey: string,
+  rawText: string
+): CorruptBackupRecord | null {
+  const backups = listCorruptBackups();
+  for (let i = backups.length - 1; i >= 0; i -= 1) {
+    const meta = backups[i];
+    if (meta.sourceKey !== sourceKey) continue;
+    const storedRaw = readCorruptBackupRaw(meta.key);
+    if (storedRaw === rawText) {
+      return {
+        key: meta.key,
+        savedAt: meta.savedAt,
+        preview: meta.preview,
+        rawText: storedRaw,
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Idempotently persists deferred corrupt cold-backup and primary-slot healing from a read-only `loadActiveResume(..., { heal: false })`.
+ */
+export function commitActiveResumeRecovery(result: LoadActiveResumeResult): CommitRecoveryResult {
+  const plan = pendingActiveRecoveryPlans.get(result);
+  if (!plan) {
+    return { committed: false, corruptBackup: result.corruptBackup };
+  }
+  if (plan.committed) {
+    return { committed: false, corruptBackup: plan.committedBackup ?? result.corruptBackup };
+  }
+  plan.committed = true;
+
+  let persistedBackup = result.corruptBackup;
+  if (plan.corrupt) {
+    const existingMatch = findExistingCorruptBackupMatch(
+      plan.corrupt.sourceKey,
+      plan.corrupt.rawText
+    );
+
+    if (existingMatch) {
+      persistedBackup = existingMatch;
+    } else {
+      persistedBackup = archiveCorruptPayload(
+        plan.corrupt.sourceKey,
+        plan.corrupt.rawText,
+        plan.corrupt.reason
+      );
+    }
+    plan.committedBackup = persistedBackup;
+    result.corruptBackup = persistedBackup;
+  }
+
+  let writeResult: StorageWriteResult | undefined;
+  if (plan.shouldHealPrimary) {
+    // Only heal when the slot has not already been replaced by a newer save.
+    const currentPrimary = safeGetItem(ACTIVE_RESUME_KEY);
+    const shouldWrite = !plan.corrupt || currentPrimary === plan.corrupt.rawText;
+    if (shouldWrite) {
+      writeResult = saveActiveResume(result.doc);
+    }
+  }
+
+  return {
+    committed: Boolean(plan.corrupt || writeResult),
+    corruptBackup: persistedBackup,
+    writeResult,
+  };
+}
+
+/**
+ * Loads the active resume with backward-compatible legacy JSON upgrade,
+ * automatic corrupt payload cold-backup, and `last_good` rollback.
+ * Pass `{ heal: false }` during React render to defer storage mutations to `commitActiveResumeRecovery`.
+ */
+export function loadActiveResume(
+  fallbackDoc: ResumeDocument,
+  options?: LoadActiveResumeOptions
+): LoadActiveResumeResult {
+  const shouldHeal = options?.heal ?? true;
+  const safeFallback = migrateResumeDocument(fallbackDoc);
+  const primaryRaw = safeGetItem(ACTIVE_RESUME_KEY);
+
+  if (primaryRaw === null) {
+    const lastGoodRaw = safeGetItem(ACTIVE_RESUME_LAST_GOOD_KEY);
+    if (lastGoodRaw !== null) {
+      const lastGoodParsed = parseResumeFromRawText(lastGoodRaw);
+      if (lastGoodParsed.ok) {
+        const result: LoadActiveResumeResult = {
+          doc: lastGoodParsed.doc,
+          recoveredFromCorruption: false,
+          recoveredFromLastGood: true,
+          upgradedFromLegacy: !lastGoodParsed.fromEnvelope,
+        };
+        pendingActiveRecoveryPlans.set(result, {
+          shouldHealPrimary: true,
+          committed: false,
+        });
+        if (shouldHeal) {
+          commitActiveResumeRecovery(result);
+        }
+        return result;
+      }
+    }
+    return {
+      doc: safeFallback,
+      recoveredFromCorruption: false,
+      recoveredFromLastGood: false,
+      upgradedFromLegacy: false,
+    };
+  }
+
+  const primaryParsed = parseResumeFromRawText(primaryRaw);
+  if (primaryParsed.ok) {
+    const upgradedFromLegacy = !primaryParsed.fromEnvelope;
+    const hasLastGood = safeGetItem(ACTIVE_RESUME_LAST_GOOD_KEY) !== null;
+    const result: LoadActiveResumeResult = {
+      doc: primaryParsed.doc,
+      recoveredFromCorruption: false,
+      recoveredFromLastGood: false,
+      upgradedFromLegacy,
+    };
+    if (upgradedFromLegacy || !hasLastGood) {
+      pendingActiveRecoveryPlans.set(result, {
+        shouldHealPrimary: true,
+        committed: false,
+      });
+      if (shouldHeal) {
+        commitActiveResumeRecovery(result);
+      }
+    }
+    return result;
+  }
+
+  // Primary slot is corrupted: determine fallback target first, then archive/heal immediately or defer to commitActiveResumeRecovery.
+  const previewBackup: CorruptBackupRecord = {
+    key: '',
+    savedAt: new Date().toISOString(),
+    preview: buildPreview(primaryRaw),
+    rawText: primaryRaw,
+  };
+
+  const lastGoodRaw = safeGetItem(ACTIVE_RESUME_LAST_GOOD_KEY);
+  let recoveredFromLastGood = false;
+  let resolvedDoc = safeFallback;
+  if (lastGoodRaw !== null) {
+    const lastGoodParsed = parseResumeFromRawText(lastGoodRaw);
+    if (lastGoodParsed.ok) {
+      recoveredFromLastGood = true;
+      resolvedDoc = lastGoodParsed.doc;
+    }
+  }
+
+  const result: LoadActiveResumeResult = {
+    doc: resolvedDoc,
+    recoveredFromCorruption: true,
+    recoveredFromLastGood,
+    upgradedFromLegacy: false,
+    corruptBackup: previewBackup,
+  };
+
+  pendingActiveRecoveryPlans.set(result, {
+    corrupt: {
+      sourceKey: ACTIVE_RESUME_KEY,
+      rawText: primaryRaw,
+      reason: primaryParsed.reason,
+    },
+    shouldHealPrimary: recoveredFromLastGood,
+    committed: false,
+  });
+
+  if (shouldHeal) {
+    commitActiveResumeRecovery(result);
+  }
+
+  return result;
+}
+
+function getDocItemKey(id: string): string {
+  return `${DOC_ITEM_PREFIX}${id}`;
+}
+
+function sanitizeDocMeta(raw: unknown): ResumeDocMeta | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.id !== 'string' || !obj.id.trim()) return null;
+  const now = new Date().toISOString();
+  const role: ResumeDocRole = obj.role === 'master' ? 'master' : 'tailored';
+  const meta: ResumeDocMeta = {
+    id: obj.id.trim(),
+    title: typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim() : '未命名简历',
+    role,
+    createdAt: typeof obj.createdAt === 'string' && obj.createdAt ? obj.createdAt : now,
+    updatedAt: typeof obj.updatedAt === 'string' && obj.updatedAt ? obj.updatedAt : now,
+  };
+  if (typeof obj.parentId === 'string' && obj.parentId.trim()) {
+    meta.parentId = obj.parentId.trim();
+  }
+  if (typeof obj.targetJobTitle === 'string' && obj.targetJobTitle.trim()) {
+    meta.targetJobTitle = obj.targetJobTitle.trim();
+  }
+  return meta;
+}
+
+function writeDocIndex(entries: ResumeDocMeta[]): StorageWriteResult {
+  const envelope = createStorageEnvelope(entries);
+  return safeSetItem(DOC_INDEX_KEY, JSON.stringify(envelope));
+}
+
+export function listResumeDocuments(): ResumeDocMeta[] {
+  const raw = safeGetItem(DOC_INDEX_KEY);
+  if (raw === null) return [];
+
+  const unwrapped = unwrapEnvelopeOrLegacy<unknown>(raw);
+  if (!unwrapped.ok || !Array.isArray(unwrapped.data)) {
+    archiveCorruptPayload(
+      DOC_INDEX_KEY,
+      raw,
+      unwrapped.ok ? 'DOC_INDEX_NOT_ARRAY' : unwrapped.reason
+    );
+    return [];
+  }
+
+  const valid: ResumeDocMeta[] = [];
+  const seen = new Set<string>();
+  for (const item of unwrapped.data) {
+    const meta = sanitizeDocMeta(item);
+    if (meta && !seen.has(meta.id)) {
+      seen.add(meta.id);
+      valid.push(meta);
+    }
+  }
+  return valid;
+}
+
+export function loadResumeDocumentById(id: string): ResumeDocument | null {
+  const trimmedId = id.trim();
+  if (!trimmedId) return null;
+  const key = getDocItemKey(trimmedId);
+  const raw = safeGetItem(key);
+  if (raw === null) return null;
+
+  const parsed = parseResumeFromRawText(raw);
+  if (!parsed.ok) {
+    archiveCorruptPayload(key, raw, parsed.reason);
+    return null;
+  }
+  return parsed.doc;
+}
+
+export function saveResumeDocumentById(
+  id: string,
+  doc: ResumeDocument,
+  metaPatch?: ResumeDocMetaPatch
+): StorageWriteResult {
+  const trimmedId = id.trim();
+  if (!trimmedId) {
+    return { ok: false, error: 'VALIDATION_FAILED', message: 'Document id is required' };
+  }
+
+  let validated: ResumeDocument;
+  try {
+    validated = migrateResumeDocument({ ...doc, id: trimmedId });
+  } catch (err) {
+    return {
+      ok: false,
+      error: 'VALIDATION_FAILED',
+      message: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  const itemEnvelope = createStorageEnvelope(validated);
+  const itemRes = safeSetItem(getDocItemKey(trimmedId), JSON.stringify(itemEnvelope));
+  if (!itemRes.ok) {
+    return itemRes;
+  }
+
+  const now = new Date().toISOString();
+  const list = listResumeDocuments();
+  const existingIdx = list.findIndex((item) => item.id === trimmedId);
+  const existing = existingIdx >= 0 ? list[existingIdx] : undefined;
+
+  const nextRole: ResumeDocRole =
+    metaPatch?.role ?? existing?.role ?? (list.length === 0 ? 'master' : 'tailored');
+  const nextTitle =
+    (metaPatch?.title !== undefined ? metaPatch.title.trim() : '') ||
+    validated.title ||
+    existing?.title ||
+    '未命名简历';
+  const nextParentId =
+    metaPatch && 'parentId' in metaPatch ? metaPatch.parentId?.trim() || undefined : existing?.parentId;
+  const nextTargetJobTitle =
+    metaPatch && 'targetJobTitle' in metaPatch
+      ? metaPatch.targetJobTitle?.trim() || undefined
+      : existing?.targetJobTitle || validated.targetRole || undefined;
+
+  const nextMeta: ResumeDocMeta = {
+    id: trimmedId,
+    title: nextTitle,
+    role: nextRole,
+    createdAt: metaPatch?.createdAt || existing?.createdAt || now,
+    updatedAt: metaPatch?.updatedAt || now,
+    ...(nextParentId ? { parentId: nextParentId } : {}),
+    ...(nextTargetJobTitle ? { targetJobTitle: nextTargetJobTitle } : {}),
+  };
+
+  if (existingIdx >= 0) {
+    list[existingIdx] = nextMeta;
+  } else {
+    list.push(nextMeta);
+  }
+
+  const indexRes = writeDocIndex(list);
+  if (!indexRes.ok) {
+    return indexRes;
+  }
+
+  return { ok: true };
+}
+
+export function deleteResumeDocumentById(id: string): boolean {
+  const trimmedId = id.trim();
+  if (!trimmedId) return false;
+  const list = listResumeDocuments();
+  const filtered = list.filter((item) => item.id !== trimmedId);
+  const existedInIndex = filtered.length !== list.length;
+  const itemKey = getDocItemKey(trimmedId);
+  const existedInStorage = safeGetItem(itemKey) !== null;
+
+  if (existedInStorage) {
+    safeRemoveItem(itemKey);
+  }
+  if (existedInIndex) {
+    const cleanedList: ResumeDocMeta[] = filtered.map((item) => {
+      if (item.parentId !== trimmedId) return item;
+      const { parentId: _removed, ...rest } = item;
+      return rest;
+    });
+    if (cleanedList.length > 0 && !cleanedList.some((item) => item.role === 'master')) {
+      const { parentId: _removed, ...firstRest } = cleanedList[0];
+      cleanedList[0] = {
+        ...firstRest,
+        role: 'master',
+      };
+    }
+    writeDocIndex(cleanedList);
+  }
+  return existedInIndex || existedInStorage;
+}
+
+/**
+ * Registers the current active resume as the default master document on first initialization
+ * while keeping `rmp_active_resume_v1` and `rmp_doc_item_<id>` synchronized.
+ */
+export function ensureDefaultMasterIndex(activeDoc: ResumeDocument): ResumeDocMeta[] {
+  const validated = migrateResumeDocument(activeDoc);
+  const currentList = listResumeDocuments();
+  const existing = currentList.find((item) => item.id === validated.id);
+  const hasAnyMaster = currentList.some((item) => item.role === 'master');
+
+  if (!existing) {
+    const role: ResumeDocRole = hasAnyMaster ? 'tailored' : 'master';
+    saveResumeDocumentById(validated.id, validated, {
+      title: validated.title,
+      role,
+      targetJobTitle: validated.targetRole || undefined,
+    });
+  } else if (safeGetItem(getDocItemKey(validated.id)) === null) {
+    saveResumeDocumentById(validated.id, validated, {
+      role: existing.role,
+    });
+  }
+
+  // Keep legacy single-doc active slot synchronized with the active document
+  saveActiveResume(validated);
+  return listResumeDocuments();
+}
+
+export function commitSnapshotsRecovery(result: LoadSnapshotsResult): CommitRecoveryResult {
+  const plan = pendingSnapshotsRecoveryPlans.get(result);
+  if (!plan || !plan.corrupt) {
+    return { committed: false, corruptBackup: result.corruptBackup };
+  }
+  if (plan.committed) {
+    return { committed: false, corruptBackup: plan.committedBackup ?? result.corruptBackup };
+  }
+  plan.committed = true;
+
+  const existingMatch = findExistingCorruptBackupMatch(plan.corrupt.sourceKey, plan.corrupt.rawText);
+  const persistedBackup =
+    existingMatch ??
+    archiveCorruptPayload(plan.corrupt.sourceKey, plan.corrupt.rawText, plan.corrupt.reason);
+
+  plan.committedBackup = persistedBackup;
+  result.corruptBackup = persistedBackup;
+  return {
+    committed: !existingMatch,
+    corruptBackup: persistedBackup,
+  };
+}
+
+export function loadSnapshotsSafe(options?: LoadActiveResumeOptions): LoadSnapshotsResult {
+  const shouldHeal = options?.heal ?? true;
+  const raw = safeGetItem(SNAPSHOTS_KEY);
+  if (raw === null) {
+    return {
+      snapshots: [],
+      recoveredFromCorruption: false,
+      droppedCorruptItems: 0,
+    };
+  }
+
+  const unwrapped = unwrapEnvelopeOrLegacy<unknown>(raw);
+  if (!unwrapped.ok || !Array.isArray(unwrapped.data)) {
+    const reason = unwrapped.ok ? 'SNAPSHOTS_NOT_ARRAY' : unwrapped.reason;
+    const result: LoadSnapshotsResult = {
+      snapshots: [],
+      recoveredFromCorruption: true,
+      droppedCorruptItems: 0,
+      corruptBackup: {
+        key: '',
+        savedAt: new Date().toISOString(),
+        preview: buildPreview(raw),
+        rawText: raw,
+      },
+    };
+    pendingSnapshotsRecoveryPlans.set(result, {
+      corrupt: { sourceKey: SNAPSHOTS_KEY, rawText: raw, reason },
+      committed: false,
+    });
+    if (shouldHeal) {
+      commitSnapshotsRecovery(result);
+    }
+    return result;
+  }
+
+  const valid: StoredResumeSnapshot[] = [];
+  let droppedCorruptItems = 0;
+
+  for (const item of unwrapped.data) {
+    try {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        droppedCorruptItems += 1;
+        continue;
+      }
+      const record = item as Record<string, unknown>;
+      const migratedDoc = migrateResumeDocument(record.document);
+      valid.push({
+        id: typeof record.id === 'string' && record.id.trim() ? record.id : createStableId('snap'),
+        label: typeof record.label === 'string' && record.label.trim() ? record.label : '历史快照',
+        savedAt:
+          typeof record.savedAt === 'string' && record.savedAt
+            ? record.savedAt
+            : new Date().toISOString(),
+        fingerprint:
+          typeof record.fingerprint === 'string' && record.fingerprint
+            ? record.fingerprint
+            : getResumeContentFingerprint(migratedDoc),
+        overallScore:
+          typeof record.overallScore === 'number' && Number.isFinite(record.overallScore)
+            ? record.overallScore
+            : 0,
+        isBaseline: Boolean(record.isBaseline),
+        document: migratedDoc,
+      });
+    } catch {
+      droppedCorruptItems += 1;
+    }
+  }
+
+  if (droppedCorruptItems > 0) {
+    const result: LoadSnapshotsResult = {
+      snapshots: valid,
+      recoveredFromCorruption: true,
+      droppedCorruptItems,
+      corruptBackup: {
+        key: '',
+        savedAt: new Date().toISOString(),
+        preview: buildPreview(raw),
+        rawText: raw,
+      },
+    };
+    pendingSnapshotsRecoveryPlans.set(result, {
+      corrupt: {
+        sourceKey: SNAPSHOTS_KEY,
+        rawText: raw,
+        reason: `SNAPSHOT_ITEMS_DROPPED:${droppedCorruptItems}`,
+      },
+      committed: false,
+    });
+    if (shouldHeal) {
+      commitSnapshotsRecovery(result);
+    }
+    return result;
+  }
+
+  return {
+    snapshots: valid,
+    recoveredFromCorruption: false,
+    droppedCorruptItems: 0,
+  };
+}
+
+export function saveSnapshotsSafe(snapshots: StoredResumeSnapshot[]): StorageWriteResult {
+  const envelope = createStorageEnvelope(snapshots);
+  return safeSetItem(SNAPSHOTS_KEY, JSON.stringify(envelope));
+}
+
+function getIndexedDbFactory(): IDBFactory | null {
+  try {
+    if (typeof globalThis === 'undefined' || !('indexedDB' in globalThis)) {
+      return null;
+    }
+    return globalThis.indexedDB ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function openAvatarDatabase(): Promise<IDBDatabase | null> {
+  const factory = getIndexedDbFactory();
+  if (!factory) return Promise.resolve(null);
+
+  return new Promise((resolve) => {
+    try {
+      const request = factory.open(AVATAR_DB_NAME, AVATAR_DB_VERSION);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains(AVATAR_STORE_NAME)) {
+          db.createObjectStore(AVATAR_STORE_NAME);
+        }
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => resolve(null);
+      request.onblocked = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export async function saveAvatarBlob(docId: string, blob: Blob | string): Promise<boolean> {
+  const key = docId.trim();
+  if (!key) return false;
+  const db = await openAvatarDatabase();
+  if (!db) return false;
+
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(AVATAR_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(AVATAR_STORE_NAME);
+      store.put(blob, key);
+      tx.oncomplete = () => {
+        db.close();
+        resolve(true);
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve(false);
+      };
+      tx.onabort = () => {
+        db.close();
+        resolve(false);
+      };
+    } catch {
+      db.close();
+      resolve(false);
+    }
+  });
+}
+
+export async function loadAvatarBlob(docId: string): Promise<Blob | string | null> {
+  const key = docId.trim();
+  if (!key) return null;
+  const db = await openAvatarDatabase();
+  if (!db) return null;
+
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(AVATAR_STORE_NAME, 'readonly');
+      const store = tx.objectStore(AVATAR_STORE_NAME);
+      const req = store.get(key);
+      req.onsuccess = () => {
+        const val = req.result;
+        resolve(val instanceof Blob || typeof val === 'string' ? val : null);
+      };
+      req.onerror = () => resolve(null);
+      tx.oncomplete = () => db.close();
+      tx.onerror = () => {
+        db.close();
+        resolve(null);
+      };
+      tx.onabort = () => {
+        db.close();
+        resolve(null);
+      };
+    } catch {
+      db.close();
+      resolve(null);
+    }
+  });
+}
+
+export async function deleteAvatarBlob(docId: string): Promise<boolean> {
+  const key = docId.trim();
+  if (!key) return false;
+  const db = await openAvatarDatabase();
+  if (!db) return false;
+
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(AVATAR_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(AVATAR_STORE_NAME);
+      store.delete(key);
+      tx.oncomplete = () => {
+        db.close();
+        resolve(true);
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve(false);
+      };
+      tx.onabort = () => {
+        db.close();
+        resolve(false);
+      };
+    } catch {
+      db.close();
+      resolve(false);
+    }
+  });
+}

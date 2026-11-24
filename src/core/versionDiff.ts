@@ -1,0 +1,573 @@
+import type {
+  EducationItem,
+  ExperienceItem,
+  ProjectItem,
+  ResumeDocument,
+  SkillGroup,
+} from './resumeSchema';
+import { computeReadableDiff, type DiffToken } from '../methodology/resumeOptimizer';
+
+export type { DiffToken };
+export const computeWordDiff = computeReadableDiff;
+
+export type DiffStatus = 'added' | 'removed' | 'modified' | 'unchanged';
+
+export interface FieldDiffItem {
+  field: string;
+  label: string;
+  before: string;
+  after: string;
+  diffTokens: DiffToken[];
+}
+
+export interface BulletDiffItem {
+  id: string;
+  status: Exclude<DiffStatus, 'unchanged'>;
+  before: string;
+  after: string;
+  diffTokens: DiffToken[];
+}
+
+export interface ExperienceDiffItem {
+  id: string;
+  status: DiffStatus;
+  title: string;
+  baseItem?: ExperienceItem;
+  targetItem?: ExperienceItem;
+  fieldChanges: FieldDiffItem[];
+  bulletDiffs: BulletDiffItem[];
+}
+
+export interface ProjectDiffItem {
+  id: string;
+  status: DiffStatus;
+  title: string;
+  baseItem?: ProjectItem;
+  targetItem?: ProjectItem;
+  fieldChanges: FieldDiffItem[];
+  bulletDiffs: BulletDiffItem[];
+}
+
+export interface SkillGroupDiffItem {
+  id: string;
+  status: DiffStatus;
+  category: string;
+  baseCategory?: string;
+  targetCategory?: string;
+  addedItems: string[];
+  removedItems: string[];
+  diffTokens: DiffToken[];
+}
+
+export interface EducationDiffItem {
+  id: string;
+  status: DiffStatus;
+  title: string;
+  baseItem?: EducationItem;
+  targetItem?: EducationItem;
+  fieldChanges: FieldDiffItem[];
+}
+
+export interface ResumeVersionDiffSummary {
+  totalChanges: number;
+  basicsChanged: number;
+  experienceAdded: number;
+  experienceRemoved: number;
+  experienceModified: number;
+  projectsAdded: number;
+  projectsRemoved: number;
+  projectsModified: number;
+  skillsAdded: number;
+  skillsRemoved: number;
+  skillsModified: number;
+  educationAdded: number;
+  educationRemoved: number;
+  educationModified: number;
+  certificationsChanged: number;
+}
+
+export interface ResumeVersionDiffReport {
+  baseId: string;
+  targetId: string;
+  baseTitle: string;
+  targetTitle: string;
+  hasChanges: boolean;
+  summary: ResumeVersionDiffSummary;
+  basicsChanges: FieldDiffItem[];
+  experienceDiffs: ExperienceDiffItem[];
+  projectDiffs: ProjectDiffItem[];
+  skillDiffs: SkillGroupDiffItem[];
+  educationDiffs: EducationDiffItem[];
+  certifications: {
+    added: string[];
+    removed: string[];
+  };
+}
+
+function normalizeStr(value: string | undefined): string {
+  return (value ?? '').trim();
+}
+
+function buildFieldDiff(field: string, label: string, beforeRaw: string | undefined, afterRaw: string | undefined): FieldDiffItem | null {
+  const before = normalizeStr(beforeRaw);
+  const after = normalizeStr(afterRaw);
+  if (before === after) return null;
+  return {
+    field,
+    label,
+    before,
+    after,
+    diffTokens: computeWordDiff(before, after),
+  };
+}
+
+function pairByIdThenFallback<T extends { id: string }>(
+  baseList: T[],
+  targetList: T[],
+  getFallbackKey: (item: T) => string
+): Array<{ base?: T; target?: T }> {
+  const matchedTargetIdx = new Set<number>();
+  const matchedBaseIdx = new Set<number>();
+  const pairs: Array<{ base?: T; target?: T }> = [];
+
+  const targetById = new Map<string, number>();
+  targetList.forEach((item, idx) => {
+    targetById.set(item.id, idx);
+  });
+
+  // Pass 1: 稳定 ID 精确配对
+  baseList.forEach((baseItem, bIdx) => {
+    const tIdx = targetById.get(baseItem.id);
+    if (tIdx !== undefined && !matchedTargetIdx.has(tIdx)) {
+      matchedBaseIdx.add(bIdx);
+      matchedTargetIdx.add(tIdx);
+      pairs.push({ base: baseItem, target: targetList[tIdx] });
+    }
+  });
+
+  // Pass 2: 克隆后重新生成 ID 时，按语义键（如公司+岗位 / 项目名 / 技能分类）回退配对
+  baseList.forEach((baseItem, bIdx) => {
+    if (matchedBaseIdx.has(bIdx)) return;
+    const key = getFallbackKey(baseItem).toLowerCase();
+    if (!key) return;
+    const tIdx = targetList.findIndex(
+      (targetItem, idx) =>
+        !matchedTargetIdx.has(idx) && getFallbackKey(targetItem).toLowerCase() === key
+    );
+    if (tIdx !== -1) {
+      matchedBaseIdx.add(bIdx);
+      matchedTargetIdx.add(tIdx);
+      pairs.push({ base: baseItem, target: targetList[tIdx] });
+    }
+  });
+
+  // 剩余仅在 base 存在的项（已删除）
+  baseList.forEach((baseItem, bIdx) => {
+    if (!matchedBaseIdx.has(bIdx)) {
+      pairs.push({ base: baseItem });
+    }
+  });
+
+  // 剩余仅在 target 存在的项（新增）
+  targetList.forEach((targetItem, tIdx) => {
+    if (!matchedTargetIdx.has(tIdx)) {
+      pairs.push({ target: targetItem });
+    }
+  });
+
+  return pairs;
+}
+
+function diffBullets(
+  baseBullets: Array<{ id: string; text: string }>,
+  targetBullets: Array<{ id: string; text: string }>
+): BulletDiffItem[] {
+  const pairs = pairByIdThenFallback(baseBullets, targetBullets, (b) => normalizeStr(b.text));
+  const diffs: BulletDiffItem[] = [];
+
+  for (const pair of pairs) {
+    if (pair.base && !pair.target) {
+      const before = normalizeStr(pair.base.text);
+      diffs.push({
+        id: pair.base.id,
+        status: 'removed',
+        before,
+        after: '',
+        diffTokens: computeWordDiff(before, ''),
+      });
+    } else if (!pair.base && pair.target) {
+      const after = normalizeStr(pair.target.text);
+      diffs.push({
+        id: pair.target.id,
+        status: 'added',
+        before: '',
+        after,
+        diffTokens: computeWordDiff('', after),
+      });
+    } else if (pair.base && pair.target) {
+      const before = normalizeStr(pair.base.text);
+      const after = normalizeStr(pair.target.text);
+      if (before !== after) {
+        diffs.push({
+          id: pair.target.id,
+          status: 'modified',
+          before,
+          after,
+          diffTokens: computeWordDiff(before, after),
+        });
+      }
+    }
+  }
+
+  return diffs;
+}
+
+function formatExperienceTitle(item: ExperienceItem): string {
+  return [item.company, item.role].filter(Boolean).join(' · ') || '未命名工作经历';
+}
+
+function formatProjectTitle(item: ProjectItem): string {
+  return [item.name, item.role].filter(Boolean).join(' · ') || '未命名项目';
+}
+
+function formatEducationTitle(item: EducationItem): string {
+  return [item.school, item.degree, item.major].filter(Boolean).join(' · ') || '未命名教育经历';
+}
+
+/**
+ * 对比两份简历文档（如「母版 vs 定向版」「A 岗 vs B 岗」），输出结构化差异与词级 LCS Diff。
+ */
+export function diffResumeDocuments(
+  baseDoc: ResumeDocument,
+  targetDoc: ResumeDocument
+): ResumeVersionDiffReport {
+  // 1. 基础信息与目标岗位变更
+  const basicsFields: Array<[string, string, string | undefined, string | undefined]> = [
+    ['targetRole', '目标岗位', baseDoc.targetRole, targetDoc.targetRole],
+    ['targetJd', '目标 JD', baseDoc.targetJd, targetDoc.targetJd],
+    ['fullName', '姓名', baseDoc.basics.fullName, targetDoc.basics.fullName],
+    ['headline', '头衔定位', baseDoc.basics.headline, targetDoc.basics.headline],
+    ['email', '邮箱', baseDoc.basics.email, targetDoc.basics.email],
+    ['phone', '电话', baseDoc.basics.phone, targetDoc.basics.phone],
+    ['location', '城市', baseDoc.basics.location, targetDoc.basics.location],
+    ['website', '个人主页', baseDoc.basics.website, targetDoc.basics.website],
+    ['github', 'GitHub', baseDoc.basics.github, targetDoc.basics.github],
+    ['yearsOfExperience', '工作年限', baseDoc.basics.yearsOfExperience, targetDoc.basics.yearsOfExperience],
+    ['summary', '个人总结', baseDoc.basics.summary, targetDoc.basics.summary],
+  ];
+
+  const basicsChanges = basicsFields
+    .map(([field, label, before, after]) => buildFieldDiff(field, label, before, after))
+    .filter((item): item is FieldDiffItem => item !== null);
+
+  // 2. 工作经历 Diff
+  const expPairs = pairByIdThenFallback(
+    baseDoc.experience,
+    targetDoc.experience,
+    (e) => `${normalizeStr(e.company)}::${normalizeStr(e.role)}`
+  );
+  const experienceDiffs: ExperienceDiffItem[] = [];
+  for (const pair of expPairs) {
+    if (pair.base && !pair.target) {
+      experienceDiffs.push({
+        id: pair.base.id,
+        status: 'removed',
+        title: formatExperienceTitle(pair.base),
+        baseItem: pair.base,
+        fieldChanges: [],
+        bulletDiffs: pair.base.bullets.map((b) => ({
+          id: b.id,
+          status: 'removed',
+          before: normalizeStr(b.text),
+          after: '',
+          diffTokens: computeWordDiff(normalizeStr(b.text), ''),
+        })),
+      });
+    } else if (!pair.base && pair.target) {
+      experienceDiffs.push({
+        id: pair.target.id,
+        status: 'added',
+        title: formatExperienceTitle(pair.target),
+        targetItem: pair.target,
+        fieldChanges: [],
+        bulletDiffs: pair.target.bullets.map((b) => ({
+          id: b.id,
+          status: 'added',
+          before: '',
+          after: normalizeStr(b.text),
+          diffTokens: computeWordDiff('', normalizeStr(b.text)),
+        })),
+      });
+    } else if (pair.base && pair.target) {
+      const fieldChanges = [
+        buildFieldDiff('company', '公司', pair.base.company, pair.target.company),
+        buildFieldDiff('role', '职位', pair.base.role, pair.target.role),
+        buildFieldDiff('department', '部门', pair.base.department, pair.target.department),
+        buildFieldDiff('location', '地点', pair.base.location, pair.target.location),
+        buildFieldDiff(
+          'period',
+          '起止时间',
+          `${pair.base.startDate} - ${pair.base.endDate}`,
+          `${pair.target.startDate} - ${pair.target.endDate}`
+        ),
+        buildFieldDiff(
+          'techStack',
+          '技术栈',
+          pair.base.techStack.join(' / '),
+          pair.target.techStack.join(' / ')
+        ),
+      ].filter((item): item is FieldDiffItem => item !== null);
+      const bulletDiffs = diffBullets(pair.base.bullets, pair.target.bullets);
+
+      if (fieldChanges.length > 0 || bulletDiffs.length > 0) {
+        experienceDiffs.push({
+          id: pair.target.id,
+          status: 'modified',
+          title: formatExperienceTitle(pair.target),
+          baseItem: pair.base,
+          targetItem: pair.target,
+          fieldChanges,
+          bulletDiffs,
+        });
+      }
+    }
+  }
+
+  // 3. 项目经历 Diff
+  const projectPairs = pairByIdThenFallback(
+    baseDoc.projects,
+    targetDoc.projects,
+    (p) => normalizeStr(p.name)
+  );
+  const projectDiffs: ProjectDiffItem[] = [];
+  for (const pair of projectPairs) {
+    if (pair.base && !pair.target) {
+      projectDiffs.push({
+        id: pair.base.id,
+        status: 'removed',
+        title: formatProjectTitle(pair.base),
+        baseItem: pair.base,
+        fieldChanges: [],
+        bulletDiffs: pair.base.bullets.map((b) => ({
+          id: b.id,
+          status: 'removed',
+          before: normalizeStr(b.text),
+          after: '',
+          diffTokens: computeWordDiff(normalizeStr(b.text), ''),
+        })),
+      });
+    } else if (!pair.base && pair.target) {
+      projectDiffs.push({
+        id: pair.target.id,
+        status: 'added',
+        title: formatProjectTitle(pair.target),
+        targetItem: pair.target,
+        fieldChanges: [],
+        bulletDiffs: pair.target.bullets.map((b) => ({
+          id: b.id,
+          status: 'added',
+          before: '',
+          after: normalizeStr(b.text),
+          diffTokens: computeWordDiff('', normalizeStr(b.text)),
+        })),
+      });
+    } else if (pair.base && pair.target) {
+      const fieldChanges = [
+        buildFieldDiff('name', '项目名称', pair.base.name, pair.target.name),
+        buildFieldDiff('role', '项目角色', pair.base.role, pair.target.role),
+        buildFieldDiff('summary', '项目简介', pair.base.summary, pair.target.summary),
+        buildFieldDiff('link', '项目链接', pair.base.link, pair.target.link),
+        buildFieldDiff(
+          'period',
+          '起止时间',
+          `${pair.base.startDate} - ${pair.base.endDate}`,
+          `${pair.target.startDate} - ${pair.target.endDate}`
+        ),
+        buildFieldDiff(
+          'techStack',
+          '技术栈',
+          pair.base.techStack.join(' / '),
+          pair.target.techStack.join(' / ')
+        ),
+      ].filter((item): item is FieldDiffItem => item !== null);
+      const bulletDiffs = diffBullets(pair.base.bullets, pair.target.bullets);
+
+      if (fieldChanges.length > 0 || bulletDiffs.length > 0) {
+        projectDiffs.push({
+          id: pair.target.id,
+          status: 'modified',
+          title: formatProjectTitle(pair.target),
+          baseItem: pair.base,
+          targetItem: pair.target,
+          fieldChanges,
+          bulletDiffs,
+        });
+      }
+    }
+  }
+
+  // 4. 技能分组 Diff
+  const skillPairs = pairByIdThenFallback<SkillGroup>(
+    baseDoc.skills,
+    targetDoc.skills,
+    (s) => normalizeStr(s.category)
+  );
+  const skillDiffs: SkillGroupDiffItem[] = [];
+  for (const pair of skillPairs) {
+    if (pair.base && !pair.target) {
+      const beforeLine = pair.base.items.join(' / ');
+      skillDiffs.push({
+        id: pair.base.id,
+        status: 'removed',
+        category: pair.base.category || '未命名技能组',
+        baseCategory: pair.base.category,
+        addedItems: [],
+        removedItems: [...pair.base.items],
+        diffTokens: computeWordDiff(beforeLine, ''),
+      });
+    } else if (!pair.base && pair.target) {
+      const afterLine = pair.target.items.join(' / ');
+      skillDiffs.push({
+        id: pair.target.id,
+        status: 'added',
+        category: pair.target.category || '未命名技能组',
+        targetCategory: pair.target.category,
+        addedItems: [...pair.target.items],
+        removedItems: [],
+        diffTokens: computeWordDiff('', afterLine),
+      });
+    } else if (pair.base && pair.target) {
+      const baseSet = new Set(pair.base.items.map((x) => x.trim().toLowerCase()));
+      const targetSet = new Set(pair.target.items.map((x) => x.trim().toLowerCase()));
+      const addedItems = pair.target.items.filter((x) => !baseSet.has(x.trim().toLowerCase()));
+      const removedItems = pair.base.items.filter((x) => !targetSet.has(x.trim().toLowerCase()));
+      const categoryChanged = normalizeStr(pair.base.category) !== normalizeStr(pair.target.category);
+
+      if (categoryChanged || addedItems.length > 0 || removedItems.length > 0) {
+        skillDiffs.push({
+          id: pair.target.id,
+          status: 'modified',
+          category: pair.target.category || pair.base.category || '未命名技能组',
+          baseCategory: pair.base.category,
+          targetCategory: pair.target.category,
+          addedItems,
+          removedItems,
+          diffTokens: computeWordDiff(pair.base.items.join(' / '), pair.target.items.join(' / ')),
+        });
+      }
+    }
+  }
+
+  // 5. 教育背景 Diff
+  const eduPairs = pairByIdThenFallback(
+    baseDoc.education,
+    targetDoc.education,
+    (ed) => `${normalizeStr(ed.school)}::${normalizeStr(ed.major)}`
+  );
+  const educationDiffs: EducationDiffItem[] = [];
+  for (const pair of eduPairs) {
+    if (pair.base && !pair.target) {
+      educationDiffs.push({
+        id: pair.base.id,
+        status: 'removed',
+        title: formatEducationTitle(pair.base),
+        baseItem: pair.base,
+        fieldChanges: [],
+      });
+    } else if (!pair.base && pair.target) {
+      educationDiffs.push({
+        id: pair.target.id,
+        status: 'added',
+        title: formatEducationTitle(pair.target),
+        targetItem: pair.target,
+        fieldChanges: [],
+      });
+    } else if (pair.base && pair.target) {
+      const fieldChanges = [
+        buildFieldDiff('school', '学校', pair.base.school, pair.target.school),
+        buildFieldDiff('degree', '学历', pair.base.degree, pair.target.degree),
+        buildFieldDiff('major', '专业', pair.base.major, pair.target.major),
+        buildFieldDiff(
+          'period',
+          '起止时间',
+          `${pair.base.startDate} - ${pair.base.endDate}`,
+          `${pair.target.startDate} - ${pair.target.endDate}`
+        ),
+        buildFieldDiff('gpa', 'GPA', pair.base.gpa, pair.target.gpa),
+        buildFieldDiff('honors', '荣誉奖项', pair.base.honors, pair.target.honors),
+      ].filter((item): item is FieldDiffItem => item !== null);
+
+      if (fieldChanges.length > 0) {
+        educationDiffs.push({
+          id: pair.target.id,
+          status: 'modified',
+          title: formatEducationTitle(pair.target),
+          baseItem: pair.base,
+          targetItem: pair.target,
+          fieldChanges,
+        });
+      }
+    }
+  }
+
+  // 6. 证书/荣誉列表 Diff
+  const baseCertSet = new Set(baseDoc.certifications.map((c) => c.trim().toLowerCase()));
+  const targetCertSet = new Set(targetDoc.certifications.map((c) => c.trim().toLowerCase()));
+  const certAdded = targetDoc.certifications.filter((c) => !baseCertSet.has(c.trim().toLowerCase()));
+  const certRemoved = baseDoc.certifications.filter((c) => !targetCertSet.has(c.trim().toLowerCase()));
+
+  const countBy = <T extends { status: DiffStatus }>(list: T[], status: DiffStatus): number =>
+    list.filter((x) => x.status === status).length;
+
+  const summary: ResumeVersionDiffSummary = {
+    basicsChanged: basicsChanges.length,
+    experienceAdded: countBy(experienceDiffs, 'added'),
+    experienceRemoved: countBy(experienceDiffs, 'removed'),
+    experienceModified: countBy(experienceDiffs, 'modified'),
+    projectsAdded: countBy(projectDiffs, 'added'),
+    projectsRemoved: countBy(projectDiffs, 'removed'),
+    projectsModified: countBy(projectDiffs, 'modified'),
+    skillsAdded: countBy(skillDiffs, 'added'),
+    skillsRemoved: countBy(skillDiffs, 'removed'),
+    skillsModified: countBy(skillDiffs, 'modified'),
+    educationAdded: countBy(educationDiffs, 'added'),
+    educationRemoved: countBy(educationDiffs, 'removed'),
+    educationModified: countBy(educationDiffs, 'modified'),
+    certificationsChanged: certAdded.length + certRemoved.length,
+    totalChanges: 0,
+  };
+
+  summary.totalChanges =
+    summary.basicsChanged +
+    summary.experienceAdded +
+    summary.experienceRemoved +
+    summary.experienceModified +
+    summary.projectsAdded +
+    summary.projectsRemoved +
+    summary.projectsModified +
+    summary.skillsAdded +
+    summary.skillsRemoved +
+    summary.skillsModified +
+    summary.educationAdded +
+    summary.educationRemoved +
+    summary.educationModified +
+    summary.certificationsChanged;
+
+  return {
+    baseId: baseDoc.id,
+    targetId: targetDoc.id,
+    baseTitle: baseDoc.title,
+    targetTitle: targetDoc.title,
+    hasChanges: summary.totalChanges > 0,
+    summary,
+    basicsChanges,
+    experienceDiffs,
+    projectDiffs,
+    skillDiffs,
+    educationDiffs,
+    certifications: {
+      added: certAdded,
+      removed: certRemoved,
+    },
+  };
+}

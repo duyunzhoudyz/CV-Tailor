@@ -1,0 +1,17 @@
+node_modules
+dist
+.DS_Store
+*.local
+.env
+.env.*
+!.env.example
+.tmp
+coverage
+*.tsbuildinfo
+
+# BoardUI MCP config (contains your license key)
+.mcp.json
+
+# Local development tools
+.breezell
+.cursor

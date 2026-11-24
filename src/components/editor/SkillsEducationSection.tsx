@@ -1,0 +1,460 @@
+import React, { useState } from 'react';
+import { RiAddLine, RiDeleteBinLine } from '@remixicon/react';
+import {
+  CustomSection,
+  EducationItem,
+  ResumeDocument,
+  SkillGroup,
+  createStableId,
+} from '@/core/resumeSchema';
+import {
+  COMMON_CERTIFICATIONS,
+  DEGREE_OPTIONS,
+  SKILL_CATEGORY_TREE,
+} from '@/methodology/careerProfiles';
+import type { ResumeAuditReport } from '@/methodology/resumeAuditEngine';
+import { Input } from '@/components/base/input/input';
+import { ComboBox, ComboBoxItem } from '@/components/base/combobox/combobox';
+import { Select, SelectItem } from '@/components/base/select/select';
+import { NumberField } from '@/components/base/number-field/number-field';
+import { Textarea } from '@/components/base/textarea/textarea';
+import { Button } from '@/components/base/buttons/button';
+import { IconButton } from '@/components/base/buttons/icon-button';
+import { Label } from '@/components/base/input/label';
+import { RegionCascaderField } from '@/components/form/RegionCascaderField';
+import { MonthRangeField } from '@/components/form/MonthRangeField';
+import { TreeSelectField } from '@/components/form/TreeSelectField';
+import { TagInputField } from '@/components/form/TagInputField';
+
+interface SkillsEducationSectionProps {
+  mode: 'skills' | 'education';
+  doc: ResumeDocument;
+  audit: ResumeAuditReport;
+  onChangeDocument: (next: ResumeDocument) => void;
+}
+
+const PRESET_SKILL_CATEGORIES = [
+  '核心编程语言与框架',
+  '架构与性能调优',
+  'AI 与大模型应用工程',
+  '云原生与数据库',
+  '产品与商业化方法论',
+  '设计工具与体验系统',
+  '专业资质与办公工具',
+];
+
+function parseGpaScore(gpaStr: string): number {
+  if (!gpaStr.trim()) return Number.NaN;
+  const m = gpaStr.match(/(\d+(?:\.\d{1,2})?)/);
+  return m ? Number(m[1]) : Number.NaN;
+}
+
+function parseGpaScale(gpaStr: string): string {
+  if (/\/\s*5(?:\.0)?/.test(gpaStr)) return '5.0';
+  if (/\/\s*100/.test(gpaStr)) return '100';
+  return '4.0';
+}
+
+function extractGpaRankNote(gpaStr: string): string {
+  const m = gpaStr.match(/[（(]([^）)]+)[）)]/);
+  return m ? m[1].trim() : '';
+}
+
+function formatGpaWithRank(scoreNum: number, scale: string, rankNote: string): string {
+  const formatted = scale === '100' ? scoreNum.toFixed(1) : scoreNum.toFixed(2);
+  const cleanRank = rankNote.trim();
+  return cleanRank ? `${formatted} / ${scale}（${cleanRank}）` : `${formatted} / ${scale}`;
+}
+
+export const SkillsEducationSection: React.FC<SkillsEducationSectionProps> = ({
+  mode,
+  doc,
+  audit,
+  onChangeDocument,
+}) => {
+  const [gpaScaleByEdu, setGpaScaleByEdu] = useState<Record<string, string>>({});
+  if (mode === 'skills') {
+    const patchSkillGroup = (idx: number, patch: Partial<SkillGroup>) => {
+      const next = [...doc.skills];
+      next[idx] = { ...next[idx], ...patch };
+      onChangeDocument({ ...doc, updatedAt: new Date().toISOString(), skills: next });
+    };
+
+    const addSkillGroup = () => {
+      onChangeDocument({
+        ...doc,
+        updatedAt: new Date().toISOString(),
+        skills: [
+          ...doc.skills,
+          { id: createStableId('sk'), category: '新增技能分组', items: [] },
+        ],
+      });
+    };
+
+    return (
+      <div className="space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-caption-1-medium text-text-tertiary">
+            共 {doc.skills.length} 组技能
+          </span>
+          <Button variant="secondary" size="xs" leadingIcon={RiAddLine} onClick={addSkillGroup}>
+            新增分组
+          </Button>
+        </div>
+
+        {doc.skills.map((group, idx) => (
+          <div
+            key={group.id}
+            className="space-y-3 rounded-2xl border border-separator-border bg-background-secondary-default p-3.5"
+          >
+            <div className="flex items-end gap-2">
+              <div className="min-w-0 flex-1">
+                <ComboBox
+                  label={`技能分组 #${idx + 1} 名称`}
+                  size="small"
+                  allowsCustomValue
+                  inputValue={group.category}
+                  onInputChange={(val) => patchSkillGroup(idx, { category: val })}
+                  onSelectionChange={(k) => {
+                    if (k != null) patchSkillGroup(idx, { category: String(k) });
+                  }}
+                  placeholder="选择或输入分组名称"
+                >
+                  {PRESET_SKILL_CATEGORIES.map((cat) => (
+                    <ComboBoxItem key={cat} id={cat} textValue={cat}>
+                      {cat}
+                    </ComboBoxItem>
+                  ))}
+                </ComboBox>
+              </div>
+              <IconButton
+                size="small"
+                icon={RiDeleteBinLine}
+                aria-label={`删除技能分组 ${group.category}`}
+                onClick={() =>
+                  onChangeDocument({
+                    ...doc,
+                    updatedAt: new Date().toISOString(),
+                    skills: doc.skills.filter((s) => s.id !== group.id),
+                  })
+                }
+                className="text-text-error-primary"
+              />
+            </div>
+
+            <TreeSelectField
+              label="技能词清单"
+              treeOptions={SKILL_CATEGORY_TREE}
+              values={group.items}
+              quickSuggestions={audit.jdMatch.missingKeywords}
+              onChange={(items) => patchSkillGroup(idx, { items })}
+            />
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  // Education & Certifications & Imported Custom Notes
+  const patchEdu = (idx: number, patch: Partial<EducationItem>) => {
+    const next = [...doc.education];
+    next[idx] = { ...next[idx], ...patch };
+    onChangeDocument({ ...doc, updatedAt: new Date().toISOString(), education: next });
+  };
+
+  const addEdu = () => {
+    onChangeDocument({
+      ...doc,
+      updatedAt: new Date().toISOString(),
+      education: [
+        ...doc.education,
+        {
+          id: createStableId('edu'),
+          school: '',
+          degree: '本科 · 工学学士',
+          major: '',
+          location: '',
+          startDate: '2020.09',
+          endDate: '2024.06',
+          gpa: '',
+          honors: '',
+        },
+      ],
+    });
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-caption-1-medium text-text-tertiary">
+          共 {doc.education.length} 段教育
+        </span>
+        <Button variant="secondary" size="xs" leadingIcon={RiAddLine} onClick={addEdu}>
+          新增教育
+        </Button>
+      </div>
+
+      {doc.education.map((edu, idx) => {
+        const scale = edu.gpa.trim()
+          ? parseGpaScale(edu.gpa)
+          : gpaScaleByEdu[edu.id] || '4.0';
+        const scoreVal = parseGpaScore(edu.gpa || '');
+        const rankNote = extractGpaRankNote(edu.gpa || '');
+        return (
+          <div
+            key={edu.id}
+            className="space-y-3 rounded-2xl border border-separator-border bg-background-secondary-default p-3.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-body-2-medium text-text-primary">
+                教育 #{idx + 1} · {edu.school || '待填写院校'}
+              </span>
+              <IconButton
+                size="small"
+                icon={RiDeleteBinLine}
+                aria-label={`删除教育 ${edu.school}`}
+                className="text-text-error-primary"
+                onClick={() =>
+                  onChangeDocument({
+                    ...doc,
+                    updatedAt: new Date().toISOString(),
+                    education: doc.education.filter((e) => e.id !== edu.id),
+                  })
+                }
+              />
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Input
+                label="毕业院校"
+                size="small"
+                isRequired
+                value={edu.school}
+                onChange={(val) => patchEdu(idx, { school: val })}
+                placeholder="例如：北京邮电大学"
+              />
+              <Input
+                label="专业名称"
+                size="small"
+                value={edu.major}
+                onChange={(val) => patchEdu(idx, { major: val })}
+                placeholder="例如：计算机科学与技术"
+              />
+              <Select
+                label="学历学位"
+                size="sm"
+                selectedKey={
+                  DEGREE_OPTIONS.some((o) => o.value === edu.degree) ? edu.degree : null
+                }
+                placeholder={edu.degree || '选择学历学位'}
+                onSelectionChange={(k) => patchEdu(idx, { degree: String(k) })}
+              >
+                {DEGREE_OPTIONS.map((opt) => (
+                  <SelectItem key={opt.value} id={opt.value}>
+                    {opt.label}
+                  </SelectItem>
+                ))}
+              </Select>
+              <RegionCascaderField
+                label="学校所在地区"
+                value={edu.location || ''}
+                onChange={(city) => patchEdu(idx, { location: city })}
+              />
+            </div>
+
+            <MonthRangeField
+              label="就读年月"
+              startDate={edu.startDate}
+              endDate={edu.endDate}
+              presentLabel="在读"
+              onChange={(s, e) => patchEdu(idx, { startDate: s, endDate: e })}
+            />
+
+      <div className="space-y-2.5">
+        <div className="space-y-1">
+          <Label>GPA / 成绩</Label>
+          <div className="grid grid-cols-[minmax(0,1fr)_104px] gap-2">
+            <NumberField
+              aria-label="GPA 数值"
+              size="small"
+              placeholder="如 3.85"
+              minValue={0}
+              maxValue={scale === '100' ? 100 : Number(scale)}
+              step={scale === '100' ? 0.5 : 0.05}
+              value={scoreVal}
+              onChange={(num) => {
+                if (Number.isNaN(num)) {
+                  patchEdu(idx, { gpa: '' });
+                } else {
+                  patchEdu(idx, { gpa: formatGpaWithRank(num, scale, rankNote) });
+                }
+              }}
+            />
+            <Select
+              aria-label="GPA 满分制"
+              size="sm"
+              selectedKey={scale}
+              onSelectionChange={(k) => {
+                const nextScale = String(k);
+                setGpaScaleByEdu((prev) => ({ ...prev, [edu.id]: nextScale }));
+                if (!Number.isNaN(scoreVal)) {
+                  const clamped = Math.min(Number(nextScale), scoreVal);
+                  patchEdu(idx, { gpa: formatGpaWithRank(clamped, nextScale, rankNote) });
+                }
+              }}
+            >
+              <SelectItem id="4.0">4.0 制</SelectItem>
+              <SelectItem id="5.0">5.0 制</SelectItem>
+              <SelectItem id="100">百分制</SelectItem>
+            </Select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          <Input
+            label="排名备注"
+            aria-label="专业排名备注"
+            size="small"
+            value={rankNote}
+            onChange={(val) => {
+              if (!Number.isNaN(scoreVal)) {
+                patchEdu(idx, { gpa: formatGpaWithRank(scoreVal, scale, val) });
+              } else {
+                patchEdu(idx, { gpa: val.trim() });
+              }
+            }}
+            placeholder="选填，如：专业前 8%"
+          />
+
+          <Input
+            label="奖学金 / 荣誉"
+            size="small"
+            value={edu.honors || ''}
+            onChange={(val) => patchEdu(idx, { honors: val })}
+            placeholder="如：国家奖学金、ACM 铜奖"
+          />
+        </div>
+      </div>
+          </div>
+        );
+      })}
+
+      {/* Certifications TagInput (replaces the Enter-eating textarea!) */}
+      <div className="rounded-2xl border border-separator-border bg-background-secondary-default p-3.5">
+        <TagInputField
+          label="资格认证 / 语言成绩 / 荣誉证书"
+          placeholder="输入证书后按回车添加（例如：CET-6 612分、AWS SAA）"
+          values={doc.certifications}
+          presets={COMMON_CERTIFICATIONS}
+          onChange={(nextCerts) =>
+            onChangeDocument({
+              ...doc,
+              updatedAt: new Date().toISOString(),
+              certifications: nextCerts,
+            })
+          }
+        />
+      </div>
+
+      {/* Custom Sections (Papers, Patents, Campus Activities, Open Source) — Full CRUD */}
+      <div className="space-y-3 rounded-2xl border border-separator-border bg-background-secondary-default p-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Label>扩展模块（论文 / 专利 / 开源）</Label>
+          <Button
+            variant="secondary"
+            size="xs"
+            leadingIcon={RiAddLine}
+            onClick={() => {
+              const created: CustomSection = {
+                id: createStableId('cs'),
+                title: '发表论文与专利',
+                items: [],
+              };
+              onChangeDocument({
+                ...doc,
+                updatedAt: new Date().toISOString(),
+                customSections: [...(doc.customSections || []), created],
+              });
+            }}
+          >
+            新增扩展模块
+          </Button>
+        </div>
+
+        {(doc.customSections || []).map((cs, csIdx) => (
+          <div
+            key={cs.id}
+            className="space-y-2.5 rounded-xl border border-separator-border bg-background-primary-default p-3"
+          >
+            <div className="flex items-end gap-2">
+              <div className="min-w-0 flex-1">
+                <Input
+                  label={`扩展模块 #${csIdx + 1} 标题`}
+                  size="small"
+                  value={cs.title}
+                  onChange={(val) => {
+                    const next = [...(doc.customSections || [])];
+                    next[csIdx] = { ...cs, title: val };
+                    onChangeDocument({
+                      ...doc,
+                      updatedAt: new Date().toISOString(),
+                      customSections: next,
+                    });
+                  }}
+                />
+              </div>
+              <IconButton
+                size="small"
+                icon={RiDeleteBinLine}
+                aria-label={`删除扩展模块 ${cs.title}`}
+                className="text-text-error-primary"
+                onClick={() =>
+                  onChangeDocument({
+                    ...doc,
+                    updatedAt: new Date().toISOString(),
+                    customSections: (doc.customSections || []).filter((c) => c.id !== cs.id),
+                  })
+                }
+              />
+            </div>
+
+            <TagInputField
+              label="模块条目（回车添加一条）"
+              placeholder="例如：NeurIPS 2025 第一作者论文 / 国家发明专利 ZL2024..."
+              values={cs.items}
+              onChange={(nextItems) => {
+                const next = [...(doc.customSections || [])];
+                next[csIdx] = { ...cs, items: nextItems };
+                onChangeDocument({
+                  ...doc,
+                  updatedAt: new Date().toISOString(),
+                  customSections: next,
+                });
+              }}
+            />
+          </div>
+        ))}
+      </div>
+
+      {/* Preserve imported unmapped notes so zero content from old resumes is lost */}
+      {doc.unmappedNotes ? (
+        <div className="rounded-2xl border border-status-yellow-text/20 bg-status-yellow-background/30 p-3.5">
+          <Textarea
+            label="老简历导入未归类原文备忘（防内容丢失暂存区）"
+            rows={4}
+            autoResize
+            value={doc.unmappedNotes}
+            onChange={(val) =>
+              onChangeDocument({
+                ...doc,
+                updatedAt: new Date().toISOString(),
+                unmappedNotes: val,
+              })
+            }
+            hint="可将有用条目整理到上方对应模块后清空此区。"
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+};

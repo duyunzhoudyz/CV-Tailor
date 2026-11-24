@@ -1,0 +1,753 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import type { Key } from 'react-aria-components';
+import {
+  RiAddLine,
+  RiArrowDownLine,
+  RiArrowUpLine,
+  RiDeleteBinLine,
+  RiDraggable,
+} from '@remixicon/react';
+import {
+  DEFAULT_TARGET_PROFILE,
+  ExperienceItem,
+  ProjectItem,
+  ResumeDocument,
+  createStableId,
+} from '@/core/resumeSchema';
+import type { ByokConfig } from '@/byok/byokClient';
+import type { BulletDiagnosticItem, ResumeAuditReport } from '@/methodology/resumeAuditEngine';
+import { SKILL_CATEGORY_TREE } from '@/methodology/careerProfiles';
+import { Accordion, AccordionItem } from '@/components/base/accordion/accordion';
+import { Input } from '@/components/base/input/input';
+import { Button } from '@/components/base/buttons/button';
+import { IconButton } from '@/components/base/buttons/icon-button';
+import { Radio, RadioGroup } from '@/components/base/radio/radio';
+import { AlertDialog } from '@/components/base/modal/modal';
+import { Label } from '@/components/base/input/label';
+import { RegionCascaderField } from '@/components/form/RegionCascaderField';
+import { MonthRangeField } from '@/components/form/MonthRangeField';
+import { TreeSelectField } from '@/components/form/TreeSelectField';
+import { useDragReorder } from '@/utils/listReorder';
+import { cx } from '@/utils/cx';
+import { BulletEditorRow } from './BulletEditorRow';
+
+interface ExperienceAndProjectsSectionProps {
+  mode: 'experience' | 'projects';
+  doc: ResumeDocument;
+  audit: ResumeAuditReport;
+  byokConfig: ByokConfig;
+  highlightedBulletId?: string | null;
+  highlightedItemId?: string | null;
+  onChangeDocument: (next: ResumeDocument) => void;
+  onOpenByokModal: () => void;
+}
+
+export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSectionProps> = ({
+  mode,
+  doc,
+  audit,
+  byokConfig,
+  highlightedBulletId,
+  highlightedItemId,
+  onChangeDocument,
+  onOpenByokModal,
+}) => {
+  const [confirmDelete, setConfirmDelete] = useState<{ id: string; title: string } | null>(null);
+  const [expandedIds, setExpandedIds] = useState<Set<Key>>(() => {
+    const firstId = mode === 'experience' ? doc.experience[0]?.id : doc.projects[0]?.id;
+    return firstId ? new Set<Key>([firstId]) : new Set<Key>();
+  });
+
+  // Reset expanded card when switching documents
+  useEffect(() => {
+    const firstId = mode === 'experience' ? doc.experience[0]?.id : doc.projects[0]?.id;
+    setExpandedIds(firstId ? new Set<Key>([firstId]) : new Set<Key>());
+  }, [doc.id, mode]);
+
+  // Automatically expand the enclosing card when user clicks "定位修复" for any bullet or item
+  useEffect(() => {
+    if (highlightedItemId) {
+      const hasItem =
+        mode === 'experience'
+          ? doc.experience.some((e) => e.id === highlightedItemId)
+          : doc.projects.some((p) => p.id === highlightedItemId);
+      if (hasItem) {
+        setExpandedIds((prev) => new Set([...prev, highlightedItemId]));
+      }
+    }
+    if (!highlightedBulletId) return;
+    if (mode === 'experience') {
+      const owner = doc.experience.find((e) =>
+        e.bullets.some((b) => b.id === highlightedBulletId)
+      );
+      if (owner) {
+        setExpandedIds((prev) => new Set([...prev, owner.id]));
+      }
+    } else {
+      const owner = doc.projects.find((p) =>
+        p.bullets.some((b) => b.id === highlightedBulletId)
+      );
+      if (owner) {
+        setExpandedIds((prev) => new Set([...prev, owner.id]));
+      }
+    }
+  }, [highlightedBulletId, highlightedItemId, mode, doc.experience, doc.projects]);
+
+  const diagMap = new Map<string, BulletDiagnosticItem>(
+    audit.bulletDiagnostics.map((d) => [d.bulletId, d])
+  );
+  const profile = doc.targetProfile || DEFAULT_TARGET_PROFILE;
+
+  const handleReorderExperience = useCallback(
+    (nextExperience: ExperienceItem[]) => {
+      onChangeDocument({
+        ...doc,
+        updatedAt: new Date().toISOString(),
+        experience: nextExperience,
+      });
+    },
+    [doc, onChangeDocument]
+  );
+
+  const handleReorderProjects = useCallback(
+    (nextProjects: ProjectItem[]) => {
+      onChangeDocument({
+        ...doc,
+        updatedAt: new Date().toISOString(),
+        projects: nextProjects,
+      });
+    },
+    [doc, onChangeDocument]
+  );
+
+  const expDrag = useDragReorder(doc.experience, handleReorderExperience);
+  const projDrag = useDragReorder(doc.projects, handleReorderProjects);
+
+  if (mode === 'experience') {
+    const addExperience = () => {
+      const created: ExperienceItem = {
+        id: createStableId('exp'),
+        company: '新公司名称',
+        role: '岗位名称',
+        department: '',
+        location: '',
+        employmentType:
+          profile.careerStage === 'campus-intern' ? 'internship' : 'full-time',
+        startDate: '2024.06',
+        endDate: '至今',
+        techStack: [],
+        bullets: [
+          {
+            id: createStableId('b'),
+            text: '主导核心模块改造，通过具体技术方案与流程优化，实现 [待补充指标: 性能提升 X%]。',
+            methodologyTag: 'RAW',
+          },
+        ],
+      };
+      setExpandedIds((prev) => new Set([...prev, created.id]));
+      onChangeDocument({
+        ...doc,
+        updatedAt: new Date().toISOString(),
+        experience: [created, ...doc.experience],
+      });
+    };
+
+    const patchExperience = (expIdx: number, patch: Partial<ExperienceItem>) => {
+      const next = [...doc.experience];
+      next[expIdx] = { ...next[expIdx], ...patch };
+      onChangeDocument({ ...doc, updatedAt: new Date().toISOString(), experience: next });
+    };
+
+    const moveExperience = (expIdx: number, dir: -1 | 1) => {
+      const target = expIdx + dir;
+      if (target < 0 || target >= doc.experience.length) return;
+      const next = [...doc.experience];
+      [next[expIdx], next[target]] = [next[target], next[expIdx]];
+      onChangeDocument({ ...doc, updatedAt: new Date().toISOString(), experience: next });
+    };
+
+    const moveExpBullet = (expIdx: number, bIdx: number, dir: -1 | 1) => {
+      const bullets = [...doc.experience[expIdx].bullets];
+      const target = bIdx + dir;
+      if (target < 0 || target >= bullets.length) return;
+      [bullets[bIdx], bullets[target]] = [bullets[target], bullets[bIdx]];
+      patchExperience(expIdx, { bullets });
+    };
+
+    return (
+      <div className="space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-caption-1-medium text-text-tertiary">
+            共 {doc.experience.length} 段经历
+          </span>
+          <Button variant="secondary" size="xs" leadingIcon={RiAddLine} onClick={addExperience}>
+            新增经历
+          </Button>
+        </div>
+
+        <Accordion
+          variant="separated"
+          allowsMultipleExpanded
+          expandedKeys={expandedIds}
+          onExpandedChange={setExpandedIds}
+        >
+          {doc.experience.map((exp, expIdx) => {
+            const dragProps = expDrag.getItemDragProps(expIdx);
+            const isDragging = expDrag.dragIndex === expIdx;
+            const isDragOver =
+              expDrag.overIndex === expIdx &&
+              expDrag.dragIndex !== null &&
+              expDrag.dragIndex !== expIdx;
+
+            return (
+              <div
+                key={exp.id}
+                onDragOver={dragProps.onDragOver}
+                onDragEnter={dragProps.onDragEnter}
+                onDrop={dragProps.onDrop}
+                onDragEnd={dragProps.onDragEnd}
+                className={cx(
+                  'relative rounded-2xl transition-shadow',
+                  isDragging && 'opacity-60',
+                  isDragOver && 'ring-2 ring-accent-500/40'
+                )}
+              >
+                <Button
+                  iconOnly
+                  variant="ghost"
+                  size="xs"
+                  leadingIcon={RiDraggable}
+                  draggable={dragProps.draggable}
+                  aria-label={`拖动排序经历 ${exp.company || '未命名公司'}（支持 Alt+上下键）`}
+                  title="拖动调整顺序（聚焦后支持 Alt+↑/↓ 键盘排序）"
+                  onDragStart={dragProps.onDragStart}
+                  onDragEnd={dragProps.onDragEnd}
+                  onKeyDown={dragProps.onKeyDown}
+                  onClick={(e) => e.stopPropagation()}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className="absolute start-2.5 top-3.5 z-10 size-7 cursor-grab rounded-lg bg-transparent text-foreground-icon-tertiary hover:bg-background-secondary-hover hover:text-foreground-icon-primary active:cursor-grabbing"
+                />
+                <AccordionItem
+                  id={exp.id}
+                  className="[&_h3>button]:ps-10"
+                  title={`${exp.company || '未命名公司'} · ${exp.role || '职位待填'}`}
+                  description={`${exp.startDate || '?'} – ${exp.endDate || '?'} · ${exp.bullets.length} 条要点${exp.employmentType === 'internship' ? ' · 实习' : ''}`}
+                >
+                  <div id={`item-card-${exp.id}`} className="space-y-3 pt-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="space-y-1">
+                        <Label>雇佣性质</Label>
+                        <RadioGroup
+                          aria-label="雇佣性质"
+                          orientation="horizontal"
+                          value={exp.employmentType || 'full-time'}
+                          onChange={(val) =>
+                            patchExperience(expIdx, {
+                              employmentType: val as ExperienceItem['employmentType'],
+                            })
+                          }
+                          className="flex-row flex-wrap gap-3"
+                        >
+                          <Radio value="full-time" size="sm">
+                            全职
+                          </Radio>
+                          <Radio value="internship" size="sm">
+                            实习
+                          </Radio>
+                          <Radio value="part-time" size="sm">
+                            兼职
+                          </Radio>
+                          <Radio value="freelance" size="sm">
+                            自由职业
+                          </Radio>
+                        </RadioGroup>
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        <IconButton
+                          size="small"
+                          icon={RiArrowUpLine}
+                          disabled={expIdx === 0}
+                          aria-label={`上移经历 ${exp.company}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            moveExperience(expIdx, -1);
+                          }}
+                        />
+                        <IconButton
+                          size="small"
+                          icon={RiArrowDownLine}
+                          disabled={expIdx === doc.experience.length - 1}
+                          aria-label={`下移经历 ${exp.company}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            moveExperience(expIdx, 1);
+                          }}
+                        />
+                        <IconButton
+                          size="small"
+                          icon={RiDeleteBinLine}
+                          aria-label={`删除经历 ${exp.company}`}
+                          className="text-text-error-primary"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setConfirmDelete({ id: exp.id, title: `${exp.company} · ${exp.role}` });
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <Input
+                    label="公司 / 机构"
+                    size="small"
+                    value={exp.company}
+                    onChange={(val) => patchExperience(expIdx, { company: val })}
+                  />
+                  <Input
+                    label="职位"
+                    size="small"
+                    value={exp.role}
+                    onChange={(val) => patchExperience(expIdx, { role: val })}
+                  />
+                  <Input
+                    label="部门"
+                    size="small"
+                    value={exp.department || ''}
+                    onChange={(val) => patchExperience(expIdx, { department: val })}
+                    placeholder="选填，如：基础研发部"
+                  />
+                  <RegionCascaderField
+                    label="地点"
+                    value={exp.location || ''}
+                    onChange={(city) => patchExperience(expIdx, { location: city })}
+                  />
+                </div>
+
+                <MonthRangeField
+                  label="起止年月"
+                  startDate={exp.startDate}
+                  endDate={exp.endDate}
+                  presentLabel="至今"
+                  onChange={(s, e) => patchExperience(expIdx, { startDate: s, endDate: e })}
+                />
+
+                <TreeSelectField
+                  label="技术栈 / 关键词"
+                  treeOptions={SKILL_CATEGORY_TREE}
+                  values={exp.techStack}
+                  quickSuggestions={audit.jdMatch.missingKeywords}
+                  onChange={(nextStack) => patchExperience(expIdx, { techStack: nextStack })}
+                />
+
+                <div className="space-y-2.5 pt-1">
+                  <div className="flex items-center justify-between">
+                    <Label>核心要点</Label>
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      leadingIcon={RiAddLine}
+                      onClick={() =>
+                        patchExperience(expIdx, {
+                          bullets: [
+                            ...exp.bullets,
+                            {
+                              id: createStableId('b'),
+                              text: '',
+                              methodologyTag: 'RAW',
+                            },
+                          ],
+                        })
+                      }
+                    >
+                      添加要点
+                    </Button>
+                  </div>
+
+                  {exp.bullets.map((bullet, bIdx) => (
+                    <BulletEditorRow
+                      key={bullet.id}
+                      bullet={bullet}
+                      diagnostic={diagMap.get(bullet.id)}
+                      contextTitle={`${exp.company} · ${exp.role}`}
+                      techStack={exp.techStack}
+                      targetRole={doc.targetRole}
+                      targetJd={doc.targetJd}
+                      targetProfile={profile}
+                      missingJdKeywords={audit.jdMatch.missingKeywords}
+                      recommendedFramework={audit.recommendedMethodology}
+                      locale={doc.locale}
+                      byokConfig={byokConfig}
+                      verifiedFacts={doc.verifiedFacts}
+                      isHighlighted={highlightedBulletId === bullet.id}
+                      onUpdateText={(nextText, tag) => {
+                        const nextBullets = [...exp.bullets];
+                        nextBullets[bIdx] = {
+                          ...bullet,
+                          text: nextText,
+                          methodologyTag: tag ?? bullet.methodologyTag,
+                        };
+                        patchExperience(expIdx, { bullets: nextBullets });
+                      }}
+                      onMoveUp={bIdx > 0 ? () => moveExpBullet(expIdx, bIdx, -1) : undefined}
+                      onMoveDown={
+                        bIdx < exp.bullets.length - 1 ? () => moveExpBullet(expIdx, bIdx, 1) : undefined
+                      }
+                      onDelete={() => {
+                        patchExperience(expIdx, {
+                          bullets: exp.bullets.filter((b) => b.id !== bullet.id),
+                        });
+                      }}
+                      onOpenByokModal={onOpenByokModal}
+                    />
+                  ))}
+                </div>
+              </div>
+            </AccordionItem>
+              </div>
+            );
+          })}
+        </Accordion>
+
+        <AlertDialog
+          isOpen={Boolean(confirmDelete)}
+          onOpenChange={(open) => {
+            if (!open) setConfirmDelete(null);
+          }}
+          title="确认删除这段工作经历？"
+          description={
+            confirmDelete
+              ? `将移除「${confirmDelete.title}」及其全部要点（可在顶栏使用 Ctrl+Z 撤销）。`
+              : ''
+          }
+          confirmLabel="确认删除"
+          cancelLabel="取消"
+          onConfirm={() => {
+            if (confirmDelete) {
+              onChangeDocument({
+                ...doc,
+                updatedAt: new Date().toISOString(),
+                experience: doc.experience.filter((e) => e.id !== confirmDelete.id),
+              });
+              setConfirmDelete(null);
+            }
+          }}
+        />
+      </div>
+    );
+  }
+
+  // Projects mode
+  const addProject = () => {
+    const created: ProjectItem = {
+      id: createStableId('proj'),
+      name: '新核心项目',
+      role: '核心设计 / 负责人',
+      projectType: profile.careerStage === 'career-gap' ? 'open-source' : 'work',
+      link: '',
+      startDate: '2025.01',
+      endDate: '至今',
+      summary: '',
+      techStack: [],
+      bullets: [
+        {
+          id: createStableId('pb'),
+          text: '针对核心业务瓶颈完成架构设计与落地，达成 [待补充指标: 关键效率提升 X%]。',
+          methodologyTag: 'RAW',
+        },
+      ],
+    };
+      setExpandedIds((prev) => new Set([...prev, created.id]));
+      onChangeDocument({
+        ...doc,
+        updatedAt: new Date().toISOString(),
+        projects: [created, ...doc.projects],
+      });
+    };
+
+  const patchProject = (projIdx: number, patch: Partial<ProjectItem>) => {
+    const next = [...doc.projects];
+    next[projIdx] = { ...next[projIdx], ...patch };
+    onChangeDocument({ ...doc, updatedAt: new Date().toISOString(), projects: next });
+  };
+
+  const moveProject = (projIdx: number, dir: -1 | 1) => {
+    const target = projIdx + dir;
+    if (target < 0 || target >= doc.projects.length) return;
+    const next = [...doc.projects];
+    [next[projIdx], next[target]] = [next[target], next[projIdx]];
+    onChangeDocument({ ...doc, updatedAt: new Date().toISOString(), projects: next });
+  };
+
+  const moveProjBullet = (projIdx: number, bIdx: number, dir: -1 | 1) => {
+    const bullets = [...doc.projects[projIdx].bullets];
+    const target = bIdx + dir;
+    if (target < 0 || target >= bullets.length) return;
+    [bullets[bIdx], bullets[target]] = [bullets[target], bullets[bIdx]];
+    patchProject(projIdx, { bullets });
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-caption-1-medium text-text-tertiary">
+          共 {doc.projects.length} 个项目
+        </span>
+        <Button variant="secondary" size="xs" leadingIcon={RiAddLine} onClick={addProject}>
+          新增项目
+        </Button>
+      </div>
+
+      <Accordion
+        variant="separated"
+        allowsMultipleExpanded
+        expandedKeys={expandedIds}
+        onExpandedChange={setExpandedIds}
+      >
+        {doc.projects.map((proj, projIdx) => {
+          const dragProps = projDrag.getItemDragProps(projIdx);
+          const isDragging = projDrag.dragIndex === projIdx;
+          const isDragOver =
+            projDrag.overIndex === projIdx &&
+            projDrag.dragIndex !== null &&
+            projDrag.dragIndex !== projIdx;
+
+          return (
+            <div
+              key={proj.id}
+              onDragOver={dragProps.onDragOver}
+              onDragEnter={dragProps.onDragEnter}
+              onDrop={dragProps.onDrop}
+              onDragEnd={dragProps.onDragEnd}
+              className={cx(
+                'relative rounded-2xl transition-shadow',
+                isDragging && 'opacity-60',
+                isDragOver && 'ring-2 ring-accent-500/40'
+              )}
+            >
+              <Button
+                iconOnly
+                variant="ghost"
+                size="xs"
+                leadingIcon={RiDraggable}
+                draggable={dragProps.draggable}
+                aria-label={`拖动排序项目 ${proj.name || '未命名项目'}（支持 Alt+上下键）`}
+                title="拖动调整顺序（聚焦后支持 Alt+↑/↓ 键盘排序）"
+                onDragStart={dragProps.onDragStart}
+                onDragEnd={dragProps.onDragEnd}
+                onKeyDown={dragProps.onKeyDown}
+                onClick={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
+                className="absolute start-2.5 top-3.5 z-10 size-7 cursor-grab rounded-lg bg-transparent text-foreground-icon-tertiary hover:bg-background-secondary-hover hover:text-foreground-icon-primary active:cursor-grabbing"
+              />
+              <AccordionItem
+                id={proj.id}
+                className="[&_h3>button]:ps-10"
+                title={`${proj.name || '未命名项目'} · ${proj.role || '角色待填'}`}
+                description={`${proj.startDate || '?'} – ${proj.endDate || '?'} · ${proj.bullets.length} 条要点`}
+              >
+                <div id={`item-card-${proj.id}`} className="space-y-3 pt-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="space-y-1">
+                      <Label>项目性质</Label>
+                      <RadioGroup
+                        aria-label="项目性质"
+                        orientation="horizontal"
+                        value={proj.projectType || 'work'}
+                        onChange={(val) =>
+                          patchProject(projIdx, {
+                            projectType: val as ProjectItem['projectType'],
+                          })
+                        }
+                        className="flex-row flex-wrap gap-3"
+                      >
+                        <Radio value="work" size="sm">
+                          企业核心项目
+                        </Radio>
+                        <Radio value="open-source" size="sm">
+                          开源项目
+                        </Radio>
+                        <Radio value="academic" size="sm">
+                          科研 / 课程
+                        </Radio>
+                        <Radio value="personal" size="sm">
+                          独立作品
+                        </Radio>
+                      </RadioGroup>
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      <IconButton
+                        size="small"
+                        icon={RiArrowUpLine}
+                        disabled={projIdx === 0}
+                        aria-label={`上移项目 ${proj.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          moveProject(projIdx, -1);
+                        }}
+                      />
+                      <IconButton
+                        size="small"
+                        icon={RiArrowDownLine}
+                        disabled={projIdx === doc.projects.length - 1}
+                        aria-label={`下移项目 ${proj.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          moveProject(projIdx, 1);
+                        }}
+                      />
+                      <IconButton
+                        size="small"
+                        icon={RiDeleteBinLine}
+                        aria-label={`删除项目 ${proj.name}`}
+                        className="text-text-error-primary"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setConfirmDelete({ id: proj.id, title: proj.name });
+                        }}
+                      />
+                    </div>
+                  </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <Input
+                  label="项目名称"
+                  size="small"
+                  value={proj.name}
+                  onChange={(val) => patchProject(projIdx, { name: val })}
+                />
+                <Input
+                  label="角色"
+                  size="small"
+                  value={proj.role}
+                  onChange={(val) => patchProject(projIdx, { role: val })}
+                />
+                <Input
+                  label="项目链接"
+                  size="small"
+                  type="url"
+                  value={proj.link || ''}
+                  onChange={(val) => patchProject(projIdx, { link: val })}
+                  placeholder="https://github.com/..."
+                />
+                <Input
+                  label="一句话简介"
+                  size="small"
+                  value={proj.summary || ''}
+                  onChange={(val) => patchProject(projIdx, { summary: val })}
+                />
+              </div>
+
+              <MonthRangeField
+                label="起止年月"
+                startDate={proj.startDate}
+                endDate={proj.endDate}
+                presentLabel="至今"
+                onChange={(s, e) => patchProject(projIdx, { startDate: s, endDate: e })}
+              />
+
+              <TreeSelectField
+                label="技术栈 / 能力词"
+                treeOptions={SKILL_CATEGORY_TREE}
+                values={proj.techStack}
+                quickSuggestions={audit.jdMatch.missingKeywords}
+                onChange={(nextStack) => patchProject(projIdx, { techStack: nextStack })}
+              />
+
+              <div className="space-y-2.5 pt-1">
+                <div className="flex items-center justify-between">
+                  <Label>核心要点</Label>
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    leadingIcon={RiAddLine}
+                    onClick={() =>
+                      patchProject(projIdx, {
+                        bullets: [
+                          ...proj.bullets,
+                          {
+                            id: createStableId('pb'),
+                            text: '',
+                            methodologyTag: 'RAW',
+                          },
+                        ],
+                      })
+                    }
+                  >
+                    添加要点
+                  </Button>
+                </div>
+
+                {proj.bullets.map((bullet, bIdx) => (
+                  <BulletEditorRow
+                    key={bullet.id}
+                    bullet={bullet}
+                    diagnostic={diagMap.get(bullet.id)}
+                    contextTitle={proj.name}
+                    techStack={proj.techStack}
+                    targetRole={doc.targetRole}
+                    targetJd={doc.targetJd}
+                    targetProfile={profile}
+                    missingJdKeywords={audit.jdMatch.missingKeywords}
+                    recommendedFramework={audit.recommendedMethodology}
+                    locale={doc.locale}
+                    byokConfig={byokConfig}
+                    verifiedFacts={doc.verifiedFacts}
+                    isHighlighted={highlightedBulletId === bullet.id}
+                    onUpdateText={(nextText, tag) => {
+                      const nextBullets = [...proj.bullets];
+                      nextBullets[bIdx] = {
+                        ...bullet,
+                        text: nextText,
+                        methodologyTag: tag ?? bullet.methodologyTag,
+                      };
+                      patchProject(projIdx, { bullets: nextBullets });
+                    }}
+                    onMoveUp={bIdx > 0 ? () => moveProjBullet(projIdx, bIdx, -1) : undefined}
+                    onMoveDown={
+                      bIdx < proj.bullets.length - 1 ? () => moveProjBullet(projIdx, bIdx, 1) : undefined
+                    }
+                    onDelete={() => {
+                      patchProject(projIdx, {
+                        bullets: proj.bullets.filter((b) => b.id !== bullet.id),
+                      });
+                    }}
+                    onOpenByokModal={onOpenByokModal}
+                  />
+                ))}
+              </div>
+            </div>
+          </AccordionItem>
+            </div>
+          );
+        })}
+      </Accordion>
+
+      <AlertDialog
+        isOpen={Boolean(confirmDelete)}
+        onOpenChange={(open) => {
+          if (!open) setConfirmDelete(null);
+        }}
+        title="确认删除该项目经历？"
+        description={
+          confirmDelete
+            ? `将移除「${confirmDelete.title}」及其全部要点（可在顶栏使用 Ctrl+Z 撤销）。`
+            : ''
+        }
+        confirmLabel="确认删除"
+        cancelLabel="取消"
+        onConfirm={() => {
+          if (confirmDelete) {
+            onChangeDocument({
+              ...doc,
+              updatedAt: new Date().toISOString(),
+              projects: doc.projects.filter((p) => p.id !== confirmDelete.id),
+            });
+            setConfirmDelete(null);
+          }
+        }}
+      />
+    </div>
+  );
+};

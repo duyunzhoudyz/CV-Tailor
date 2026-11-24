@@ -1,0 +1,343 @@
+import React from 'react';
+import { RiDeleteBack2Line, RiSparkling2Line } from '@remixicon/react';
+import {
+  CareerStage,
+  DEFAULT_TARGET_PROFILE,
+  ResumeDocument,
+  RoleCategory,
+  RoleLevel,
+  StrategyFocus,
+} from '@/core/resumeSchema';
+import {
+  CAREER_STAGE_PROFILES,
+  ROLE_CASCADER_TREE,
+  ROLE_LEVEL_OPTIONS,
+  STRATEGY_FOCUS_OPTIONS,
+  getCareerStageProfile,
+  getRoleCategoryProfile,
+} from '@/methodology/careerProfiles';
+import type { ResumeAuditReport } from '@/methodology/resumeAuditEngine';
+import { Select, SelectItem } from '@/components/base/select/select';
+import {
+  SegmentedControl,
+  SegmentedControlItem,
+} from '@/components/base/segmented-control/segmented-control';
+import { Tag, TagGroup } from '@/components/base/tag-group/tag-group';
+import { Input } from '@/components/base/input/input';
+import { Textarea } from '@/components/base/textarea/textarea';
+import { Button } from '@/components/base/buttons/button';
+import { IconButton } from '@/components/base/buttons/icon-button';
+import { Chip } from '@/components/base/badges/chip';
+import { Label } from '@/components/base/input/label';
+import { CascaderField } from '@/components/form/CascaderField';
+
+interface TargetProfileSectionProps {
+  doc: ResumeDocument;
+  audit: ResumeAuditReport;
+  onChangeDocument: (next: ResumeDocument) => void;
+  onApplyStageStrategy: (stage: CareerStage, roleCategory: RoleCategory) => void;
+}
+
+const STAGE_LIST: CareerStage[] = [
+  'campus-intern',
+  'campus-grad',
+  'employed-passive',
+  'employed-active',
+  'unemployed-immediate',
+  'career-gap',
+  'career-switch',
+  'management-upgrade',
+];
+
+export const TargetProfileSection: React.FC<TargetProfileSectionProps> = ({
+  doc,
+  audit,
+  onChangeDocument,
+  onApplyStageStrategy,
+}) => {
+  const profile = doc.targetProfile || DEFAULT_TARGET_PROFILE;
+  const stageProfile = getCareerStageProfile(profile.careerStage);
+
+  const patchProfile = (patch: Partial<ResumeDocument['targetProfile']>) => {
+    onChangeDocument({
+      ...doc,
+      updatedAt: new Date().toISOString(),
+      targetProfile: {
+        ...profile,
+        ...patch,
+      },
+    });
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Compact Career Stage Picker (TagGroup single-select eliminates 8-card text wall) */}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <Label>求职状态</Label>
+          <Button
+            variant="secondary"
+            size="xs"
+            leadingIcon={RiSparkling2Line}
+            onClick={() => onApplyStageStrategy(profile.careerStage, profile.roleCategory)}
+          >
+            匹配模板
+          </Button>
+        </div>
+
+        <TagGroup
+          aria-label="当前求职状态"
+          selectionMode="single"
+          disallowEmptySelection
+          size="medium"
+          selectedKeys={new Set([profile.careerStage])}
+          onSelectionChange={(keys) => {
+            if (keys === 'all') return;
+            const first = Array.from(keys)[0];
+            if (!first) return;
+            const nextStage = String(first) as CareerStage;
+            const nextProf = getCareerStageProfile(nextStage);
+            patchProfile({
+              careerStage: nextStage,
+              strategyFocus: nextProf.defaultFocuses,
+            });
+          }}
+        >
+          {STAGE_LIST.map((stageKey) => (
+            <Tag key={stageKey} id={stageKey} color="neutral">
+              {CAREER_STAGE_PROFILES[stageKey].shortLabel}
+            </Tag>
+          ))}
+        </TagGroup>
+      </div>
+
+      {/* Role Cascader + Level */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <CascaderField
+          label="目标岗位"
+          placeholder="选择岗位大类与方向"
+          options={ROLE_CASCADER_TREE}
+          value={[profile.roleCategory, profile.roleSubcategory || '']}
+          onChange={([cat, sub], [, subLabel]) => {
+            const nextCat = (cat || 'frontend') as RoleCategory;
+            const prevCatProf = getRoleCategoryProfile(profile.roleCategory);
+            const catProf = getRoleCategoryProfile(nextCat);
+            const currentRole = doc.targetRole.trim();
+            const isAutoOrEmpty =
+              !currentRole ||
+              currentRole === prevCatProf.label ||
+              ROLE_CASCADER_TREE.some(
+                (n) => n.label === currentRole || n.children?.some((c) => c.label === currentRole)
+              );
+            onChangeDocument({
+              ...doc,
+              updatedAt: new Date().toISOString(),
+              targetRole: isAutoOrEmpty ? subLabel || catProf.label : doc.targetRole,
+              targetProfile: {
+                ...profile,
+                roleCategory: nextCat,
+                roleSubcategory: sub || '',
+              },
+            });
+          }}
+        />
+
+        <Select
+          label="目标职级"
+          selectedKey={profile.roleLevel}
+          onSelectionChange={(k) => patchProfile({ roleLevel: String(k) as RoleLevel })}
+        >
+          {ROLE_LEVEL_OPTIONS.map((opt) => (
+            <SelectItem key={opt.value} id={opt.value}>
+              {opt.label}
+            </SelectItem>
+          ))}
+        </Select>
+      </div>
+
+      <div className="space-y-3">
+        <Input
+          label="岗位名称"
+          size="small"
+          value={doc.targetRole}
+          onChange={(val) =>
+            onChangeDocument({
+              ...doc,
+              updatedAt: new Date().toISOString(),
+              targetRole: val,
+            })
+          }
+          placeholder="如：高级前端架构师…"
+        />
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <Input
+            label="目标行业"
+            size="small"
+            value={profile.targetIndustry || ''}
+            onChange={(val) => patchProfile({ targetIndustry: val })}
+            placeholder="如：AI / 出海 SaaS…"
+          />
+
+          <Input
+            label="到岗时间"
+            size="small"
+            value={profile.availabilityStatus || ''}
+            onChange={(val) => patchProfile({ availabilityStatus: val })}
+            placeholder="如：随时到岗 / 月内…"
+          />
+        </div>
+      </div>
+
+      {/* Methodology & Page Limit (stacked so 4-item SegmentedControl never clips in narrow column) */}
+      <div className="space-y-3">
+        <div className="space-y-1">
+          <div className="flex items-center justify-between">
+            <Label>优化方法论</Label>
+            <span className="text-caption-1-medium text-text-tertiary">
+              推荐 {audit.recommendedMethodology}
+            </span>
+          </div>
+          <SegmentedControl
+            aria-label="首选优化方法论"
+            selectedKeys={[profile.preferredMethodology]}
+            onSelectionChange={(keys) => {
+              const first = Array.from(keys)[0];
+              if (first) {
+                patchProfile({
+                  preferredMethodology: String(first) as ResumeDocument['targetProfile']['preferredMethodology'],
+                });
+              }
+            }}
+            className="w-full"
+          >
+            <SegmentedControlItem id="auto" className="flex-1 px-1.5">
+              自动
+            </SegmentedControlItem>
+            <SegmentedControlItem id="XYZ" className="flex-1 px-1.5">
+              XYZ
+            </SegmentedControlItem>
+            <SegmentedControlItem id="STAR" className="flex-1 px-1.5">
+              STAR
+            </SegmentedControlItem>
+            <SegmentedControlItem id="CAR" className="flex-1 px-1.5">
+              CAR
+            </SegmentedControlItem>
+          </SegmentedControl>
+        </div>
+
+        <div className="space-y-1">
+          <Label>篇幅上限</Label>
+          <SegmentedControl
+            aria-label="目标篇幅上限"
+            selectedKeys={[profile.preferredPageLimit]}
+            onSelectionChange={(keys) => {
+              const first = Array.from(keys)[0];
+              if (first) {
+                patchProfile({
+                  preferredPageLimit: String(first) as ResumeDocument['targetProfile']['preferredPageLimit'],
+                });
+              }
+            }}
+            className="w-full"
+          >
+            <SegmentedControlItem id="auto" className="flex-1 px-1.5">
+              自动({stageProfile.maxRecommendedPageFill > 130 ? '2页' : '1页'})
+            </SegmentedControlItem>
+            <SegmentedControlItem id="1-page" className="flex-1 px-1.5">
+              1 页
+            </SegmentedControlItem>
+            <SegmentedControlItem id="2-page" className="flex-1 px-1.5">
+              2 页
+            </SegmentedControlItem>
+          </SegmentedControl>
+        </div>
+      </div>
+
+      {/* Strategy Focus Multi-Select */}
+      <TagGroup
+        label="侧重点"
+        selectionMode="multiple"
+        size="small"
+        selectedKeys={new Set(profile.strategyFocus)}
+        onSelectionChange={(keys) => {
+          if (keys === 'all') return;
+          patchProfile({
+            strategyFocus: Array.from(keys).map(String) as StrategyFocus[],
+          });
+        }}
+      >
+        {STRATEGY_FOCUS_OPTIONS.map((opt) => (
+          <Tag key={opt.id} id={opt.id} color="neutral">
+            {opt.label}
+          </Tag>
+        ))}
+      </TagGroup>
+
+      {/* Target JD */}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <Label>目标 JD</Label>
+          {doc.targetJd ? (
+            <IconButton
+              size="small"
+              icon={RiDeleteBack2Line}
+              aria-label="清空 JD"
+              onClick={() =>
+                onChangeDocument({
+                  ...doc,
+                  updatedAt: new Date().toISOString(),
+                  targetJd: '',
+                })
+              }
+            />
+          ) : null}
+        </div>
+        <Textarea
+          aria-label="目标岗位 JD"
+          rows={4}
+          autoResize
+          maxRows={9}
+          value={doc.targetJd}
+          onChange={(val) =>
+            onChangeDocument({
+              ...doc,
+              updatedAt: new Date().toISOString(),
+              targetJd: val,
+            })
+          }
+          placeholder="粘贴目标岗位职责与任职要求，实时分析关键词缺口…"
+        />
+
+        {audit.jdMatch.hasTargetJd ? (
+          <div className="flex flex-wrap items-center gap-1 rounded-xl border border-separator-border bg-background-secondary-default p-2">
+            <Chip color="blue" variant="caption">
+              命中 {audit.jdMatch.coverageRate}%
+            </Chip>
+            {audit.jdMatch.evidenceDetails.slice(0, 14).map((d) => (
+              <Chip
+                key={d.keyword}
+                color={
+                  d.evidenceLevel === 'experience-proven'
+                    ? 'lime'
+                    : d.evidenceLevel === 'skills-only'
+                      ? 'cyan'
+                      : d.tier === 'must-have'
+                        ? 'orange'
+                        : 'yellow'
+                }
+                variant="caption"
+              >
+                {d.evidenceLevel === 'experience-proven'
+                  ? `✓ ${d.keyword}`
+                  : d.evidenceLevel === 'skills-only'
+                    ? `○ ${d.keyword}`
+                    : `! ${d.keyword}`}
+              </Chip>
+            ))}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+};
