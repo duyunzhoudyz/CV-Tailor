@@ -1,3 +1,6 @@
+import { isProStateStructurallyValid } from './licenseService';
+export { verifyLicenseKey } from './licenseService';
+
 export type EditionTier = 'community' | 'pro';
 export type LicensePlanType = 'monthly' | 'lifetime';
 
@@ -83,15 +86,6 @@ export const EDITION_CATALOG: Record<EditionTier, EditionFeatureMatrix> = {
   },
 };
 
-// Supports both 16688 storefront single-use keys (JJ-PRO-M-XXXX-XXXX / JJ-PRO-L-XXXX-XXXX)
-// and official reviewer demo key (RMP-PRO-2026-OPEN). Cryptographic authenticity is enforced server-side.
-const PRO_KEY_PATTERN = /^(?:JJ-PRO-[ML]-[A-Z0-9]{4}-[A-Z0-9]{4}|RMP-PRO-[A-Z0-9]{4}-[A-Z0-9]{4})$/i;
-
-export function verifyLicenseKey(rawKey: string): boolean {
-  const normalized = rawKey.trim().toUpperCase();
-  return PRO_KEY_PATTERN.test(normalized);
-}
-
 export function isSandboxPreviewAllowed(envOverride?: {
   DEV?: boolean;
   MODE?: string;
@@ -106,14 +100,9 @@ export function getEffectiveEdition(
   options?: { allowSandbox?: boolean }
 ): EditionTier {
   const sandboxAllowed = options?.allowSandbox ?? isSandboxPreviewAllowed();
-  const effectiveSandbox = sandboxAllowed && Boolean(state.sandboxPreviewEnabled);
-  if (state.expiresAt && new Date(state.expiresAt).getTime() < Date.now()) {
-    return effectiveSandbox ? 'pro' : 'community';
-  }
-  if (state.tier === 'pro' || effectiveSandbox) {
-    return 'pro';
-  }
-  return 'community';
+  return (sandboxAllowed && state.sandboxPreviewEnabled) || isProStateStructurallyValid(state)
+    ? 'pro'
+    : 'community';
 }
 
 export function getEffectiveCapabilities(

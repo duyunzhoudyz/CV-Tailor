@@ -1,15 +1,30 @@
 /**
  * Vercel Serverless Function: /api/byok-proxy
- * Zero-log stateless CORS relay for overseas/custom OpenAI-compatible gateways that reject browser OPTIONS preflight.
+ * Zero-log CORS relay for BYOK gateways that reject browser OPTIONS preflight.
  * Strictly blocks private/metadata IPs (IPv4 + IPv6 SSRF protection), blocks 3xx redirects,
  * rejects query/hash path smuggling, and never logs API keys or request payloads.
  */
 
 import { lookup as dnsLookup } from 'node:dns/promises';
+import { once } from 'node:events';
+import http from 'node:http';
+import https from 'node:https';
+import { isIP } from 'node:net';
+import { Readable } from 'node:stream';
+import {
+  clientIp, createRateLimiter, readApiJson, requestHeader, sendJson,
+  type ApiRequest, type RateLimitPolicy,
+} from './_http';
 
-export const ALLOWED_PROXY_PATHS = new Set(['/models', '/chat/completions', '/api/tags']);
+export const ALLOWED_PROXY_PATHS: ReadonlySet<string> = new Set([
+  '/models', '/chat/completions', '/responses', '/messages',
+  '/api/tags', '/api/chat', '/api/generate', '/v1beta/models',
+]);
 export const ALLOWED_PROXY_METHODS = new Set(['GET', 'POST']);
 export const MAX_PROXY_RESPONSE_BYTES = 4 * 1024 * 1024;
+const GEMINI_ACTION = /^\/v1beta\/models\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}:(generateContent|streamGenerateContent)(\?alt=sse)?$/;
+const AUTH_HEADERS = ['authorization', 'x-api-key', 'anthropic-version', 'anthropic-beta', 'x-goog-api-key'] as const;
+const checkProxyRate = createRateLimiter('byok', { maxRequests: 60, windowMs: 60_000 });
 
 export type ProxyDnsLookupFn = (
   hostname: string,
@@ -21,6 +36,9 @@ export interface ProxyHandlerDeps {
   lookupImpl?: ProxyDnsLookupFn;
   allowLocalhost?: boolean;
   maxResponseBytes?: number;
+  allowMissingOrigin?: boolean;
+  development?: boolean;
+  rateLimit?: RateLimitPolicy;
 }
 
 function parseIpv4Part(part: string): number | null {
@@ -98,8 +116,12 @@ function isBlockedIpv4Uint32(ip: number, allowLocalhost: boolean): boolean {
   // 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, >= 224.0.0.0 (multicast/reserved)
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 0 && c === 0) return true;
+  if (a === 192 && b === 0 && c === 2) return true;
+  if (a === 192 && b === 88 && c === 99) return true;
   if (a === 192 && b === 168) return true;
   if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a === 198 && b === 51 && c === 100) return true;
+  if (a === 203 && b === 0 && c === 113) return true;
   if (a >= 224) return true;
   return false;
 }
@@ -216,7 +238,10 @@ export function isBlockedProxyHost(hostname: string, allowLocalhost = false): bo
       const embeddedIp = ((groups[6] << 16) | groups[7]) >>> 0;
       return isBlockedIpv4Uint32(embeddedIp, allowLocalhost);
     }
-    return false;
+    // Only global unicast; exclude special service, Teredo, and documentation blocks.
+    return (groups[0] & 0xe000) !== 0x2000 ||
+      (groups[0] === 0x2001 && (groups[1] < 0x0200 || groups[1] === 0x0db8)) ||
+      (groups[0] & 0xfff0) === 0x3ff0;
   }
 
   // IPv4 check (dotted, octal, hex, decimal integer, shorthand)
@@ -255,8 +280,11 @@ export async function resolveAndVerifyProxyHost(
   }
 
   // Pure IP literals were already validated synchronously by isBlockedProxyHost above.
-  if (isIpLiteral(normalized)) {
+  if (isIP(normalized)) {
     return { ok: true, addresses: [normalized] };
+  }
+  if (isIpLiteral(normalized)) {
+    return { ok: false, status: 403, error: '不允许非标准形式的 IP 地址' };
   }
 
   const lookupFn: ProxyDnsLookupFn =
@@ -277,7 +305,7 @@ export async function resolveAndVerifyProxyHost(
   const addresses: string[] = [];
   for (const rec of records) {
     const addr = String(rec?.address || '').trim();
-    if (!addr || isBlockedProxyHost(addr, allowLocalhost)) {
+    if (!isIP(addr) || isBlockedProxyHost(addr, allowLocalhost)) {
       return { ok: false, status: 403, error: '目标域名解析到内网或受保护地址，已拦截' };
     }
     addresses.push(addr);
@@ -340,13 +368,13 @@ export async function readBoundedResponseText(
 export async function pipeBoundedSseResponse(
   upstreamRes: Response,
   res: any,
-  options?: { maxBytes?: number; isClientAborted?: () => boolean }
+  options?: { maxBytes?: number; isClientAborted?: () => boolean; signal?: AbortSignal; contentType?: string }
 ): Promise<{ totalBytes: number; truncated: boolean; aborted: boolean }> {
   const limit = Math.max(1, Math.floor(options?.maxBytes ?? MAX_PROXY_RESPONSE_BYTES));
   const checkAborted = () =>
     Boolean(options?.isClientAborted?.() || res.writableEnded || res.destroyed);
 
-  res.setHeader?.('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader?.('Content-Type', options?.contentType ?? 'text/event-stream; charset=utf-8');
   res.setHeader?.('Cache-Control', 'no-store, no-cache, no-transform');
   res.setHeader?.('Connection', 'keep-alive');
   res.setHeader?.('X-Accel-Buffering', 'no');
@@ -386,8 +414,8 @@ export async function pipeBoundedSseResponse(
           break;
         }
 
-        if (typeof res.write === 'function') {
-          res.write(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+        if (res.write?.(Buffer.from(value.buffer, value.byteOffset, value.byteLength)) === false) {
+          await once(res, 'drain', { signal: options?.signal });
         }
         if (typeof res.flush === 'function') {
           res.flush();
@@ -409,7 +437,9 @@ export async function pipeBoundedSseResponse(
     }
   }
 
-  if (!res.writableEnded && typeof res.end === 'function') {
+  if (truncated && typeof res.destroy === 'function' && res.headersSent) {
+    res.destroy();
+  } else if (!truncated && !res.writableEnded && typeof res.end === 'function') {
     res.end();
   }
   return { totalBytes, truncated, aborted };
@@ -427,6 +457,10 @@ export function isEventStreamContentType(contentType: string | null | undefined)
   return typeof contentType === 'string' && contentType.toLowerCase().includes('text/event-stream');
 }
 
+function isNdjson(contentType: string): boolean {
+  return /^(application\/(?:x-)?ndjson)(?:;|$)/i.test(contentType);
+}
+
 export function validateProxyTarget(
   rawBaseUrl: string,
   rawPath: string,
@@ -435,10 +469,12 @@ export function validateProxyTarget(
   const targetBaseUrl = String(rawBaseUrl || '').trim().replace(/\/+$/, '');
   const targetPath = String(rawPath || '').trim();
 
-  if (!targetBaseUrl || !targetPath || !ALLOWED_PROXY_PATHS.has(targetPath)) {
+  const gemini = GEMINI_ACTION.exec(targetPath);
+  if (!targetBaseUrl || (!ALLOWED_PROXY_PATHS.has(targetPath) && !gemini) ||
+      (gemini?.[2] && gemini[1] !== 'streamGenerateContent')) {
     return { ok: false, status: 400, error: '非法的代理目标地址或接口路径' };
   }
-  if (/[\s\\]/.test(targetBaseUrl)) {
+  if (/[\x00-\x20\x7f\s\\]/.test(targetBaseUrl) || !/^https?:\/\/[^/]/i.test(targetBaseUrl)) {
     return { ok: false, status: 400, error: 'Base URL 包含非法空白或转义字符' };
   }
 
@@ -453,11 +489,11 @@ export function validateProxyTarget(
     return { ok: false, status: 400, error: '仅支持 HTTP/HTTPS 协议端点' };
   }
   if (
-    baseParsed.search ||
-    baseParsed.hash ||
+    /[%?#]/.test(targetBaseUrl) ||
     baseParsed.username ||
     baseParsed.password ||
-    /^https?:\/\/[^/?#]*@/.test(targetBaseUrl)
+    /^https?:\/\/[^/?#]*@/i.test(targetBaseUrl) ||
+    /\/\.{1,2}(?:\/|$)/.test(targetBaseUrl.slice(targetBaseUrl.indexOf('://') + 3))
   ) {
     return { ok: false, status: 400, error: 'Base URL 不允许携带查询参数、锚点或内嵌凭据' };
   }
@@ -481,9 +517,9 @@ export function validateProxyTarget(
 
   if (
     parsedUrl.origin !== baseParsed.origin ||
-    parsedUrl.search !== '' ||
+    parsedUrl.search !== (gemini?.[2] ?? '') ||
     parsedUrl.hash !== '' ||
-    !parsedUrl.pathname.endsWith(targetPath)
+    parsedUrl.pathname !== `${baseParsed.pathname.replace(/\/$/, '')}${targetPath.split('?')[0]}`
   ) {
     return { ok: false, status: 400, error: '目标路径未通过白名单校验' };
   }
@@ -491,120 +527,212 @@ export function validateProxyTarget(
   return { ok: true, url: parsedUrl };
 }
 
-export default async function handler(req: any, res: any, deps?: ProxyHandlerDeps) {
+function allowedBrowserOrigin(req: ApiRequest, deps?: ProxyHandlerDeps): string | null {
+  const origin = requestHeader(req, 'origin');
+  const referer = requestHeader(req, 'referer');
+  const fetchSite = requestHeader(req, 'sec-fetch-site');
+  if (!origin && !referer) return fetchSite === 'same-origin' || (deps?.allowMissingOrigin && !fetchSite) ? '' : null;
+  try {
+    const source = new URL(origin || referer);
+    if (!/^https?:$/.test(source.protocol) || source.username || source.password ||
+        (origin && origin !== source.origin)) return null;
+
+    const trustForwarded = process.env.VERCEL === '1' || process.env.BYOK_PROXY_TRUST_FORWARDED_HOST === 'true';
+    const host = (trustForwarded && requestHeader(req, 'x-forwarded-host')) || requestHeader(req, 'host');
+    const forwardedProto = trustForwarded && requestHeader(req, 'x-forwarded-proto');
+    const secureSocket = process.env.VERCEL === '1' || req.socket?.encrypted;
+    const scheme = forwardedProto === 'https' || forwardedProto === 'http' ? `${forwardedProto}:`
+      : secureSocket ? 'https:' : 'http:';
+    const sameOrigin = host && source.origin === `${scheme}//${host.toLowerCase()}`;
+    const localDev = deps?.development !== false && process.env.NODE_ENV === 'development' && process.env.CI !== 'true' &&
+      process.env.VERCEL !== '1' && ['localhost', '127.0.0.1', '[::1]'].includes(source.hostname);
+    const allowlist = (process.env.BYOK_PROXY_ALLOWED_ORIGINS ?? '').split(',').map((entry) => entry.trim());
+    return sameOrigin || localDev || allowlist.includes(source.origin) ? origin : null;
+  } catch {
+    return null;
+  }
+}
+
+function fetchPinned(
+  url: URL,
+  addresses: string[],
+  options: { method: string; headers: Record<string, string>; body?: string; signal: AbortSignal }
+): Promise<Response> {
+  const hostname = url.hostname.replace(/^\[|\]$/g, '');
+  const approved = addresses.map((address) => ({ address, family: isIP(address) }));
+  const transport = url.protocol === 'https:' ? https : http;
+  return new Promise((resolve, reject) => {
+    const req = transport.request(url, {
+      method: options.method,
+      headers: {
+        ...options.headers,
+        'Accept-Encoding': 'identity',
+        ...(options.body === undefined ? {} : { 'Content-Length': Buffer.byteLength(options.body) }),
+      },
+      agent: false,
+      signal: options.signal,
+      // Keep the URL host for Host, certificate verification and SNI; never resolve it again.
+      lookup(_host, opts, callback) {
+        if (opts.all) callback(null, approved);
+        else callback(null, approved[0].address, approved[0].family);
+      },
+      ...(url.protocol === 'https:' && !isIP(hostname) ? { servername: hostname } : {}),
+    }, (incoming) => {
+      const status = incoming.statusCode ?? 502;
+      const headers = new Headers();
+      for (const name of ['content-type', 'content-length']) {
+        const value = incoming.headers[name];
+        if (typeof value === 'string') headers.set(name, value);
+      }
+      if (status < 200 || status > 599 || (incoming.headers['content-encoding'] && incoming.headers['content-encoding'] !== 'identity')) {
+        incoming.destroy();
+        reject(new Error('Invalid upstream response'));
+        return;
+      }
+      if ([204, 205, 304].includes(status)) {
+        incoming.resume();
+        resolve(new Response(null, { status, headers }));
+      } else {
+        const body = Readable.toWeb(incoming) as ReadableStream<Uint8Array>;
+        resolve(new Response(body, { status, headers }));
+      }
+    });
+    req.on('error', reject);
+    req.end(options.body);
+  });
+}
+
+export default async function handler(req: ApiRequest, res: any, deps?: ProxyHandlerDeps) {
   res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Vary', 'Origin');
+  const origin = allowedBrowserOrigin(req, deps);
+  if (origin === null) {
+    sendJson(res, 403, { error: '请求来源不受信任' });
+    return;
+  }
+  if (origin) res.setHeader('Access-Control-Allow-Origin', origin);
   if (req.method === 'OPTIONS') {
-    res.status(204).end();
+    res.setHeader('Access-Control-Allow-Methods', 'POST');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.statusCode = 204;
+    res.end();
     return;
   }
   if (req.method !== 'POST') {
-    res.status(405).json({ error: 'Method Not Allowed' });
+    sendJson(res, 405, { error: 'Method Not Allowed' });
     return;
   }
 
+  const controller = new AbortController();
+  const { signal } = controller;
+  const abort = () => controller.abort();
+  const onClose = () => { if (!res.writableEnded) abort(); };
+  const timer = setTimeout(abort, 90_000);
+  req.on?.('aborted', abort);
+  res.on?.('close', onClose);
+
   try {
-    const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body || {};
-    const rawMethod =
-      body.method === undefined || body.method === null || body.method === ''
-        ? 'POST'
-        : String(body.method).trim().toUpperCase();
-    if (!ALLOWED_PROXY_METHODS.has(rawMethod)) {
-      res.status(400).json({ error: '仅允许 GET 或 POST 请求方法' });
+    const retryAfter = await checkProxyRate(clientIp(req), false, deps?.rateLimit);
+    if (retryAfter) {
+      res.setHeader('Retry-After', String(retryAfter));
+      sendJson(res, 429, { error: '代理请求过于频繁，请稍后重试' });
       return;
     }
-    const apiKey = String(body.apiKey || '').trim();
 
-    const validation = validateProxyTarget(String(body.baseUrl || ''), String(body.path || ''), {
-      allowLocalhost: deps?.allowLocalhost,
-    });
+    const body = await readApiJson(req, 4 * 1024 * 1024, signal);
+    signal.throwIfAborted();
+    if (!body || typeof body.baseUrl !== 'string' || typeof body.path !== 'string') {
+      sendJson(res, 400, { error: '代理请求必须指定有效的 Base URL 和路径' });
+      return;
+    }
+    const method = String(body.method || 'POST').trim().toUpperCase();
+    const readOnly = ['/models', '/v1beta/models', '/api/tags'].includes(body.path.trim());
+    if (!ALLOWED_PROXY_METHODS.has(method) || (method === 'GET') !== readOnly) {
+      sendJson(res, 400, { error: '目标接口不支持该请求方法' });
+      return;
+    }
+    const validation = validateProxyTarget(body.baseUrl, body.path, { allowLocalhost: deps?.allowLocalhost });
     if (!validation.ok) {
-      res.status(validation.status).json({ error: validation.error });
+      sendJson(res, validation.status, { error: validation.error });
       return;
     }
-
-    const dnsCheck = await resolveAndVerifyProxyHost(validation.url.hostname, {
-      allowLocalhost: deps?.allowLocalhost,
-      lookupImpl: deps?.lookupImpl,
-    });
-    if (!dnsCheck.ok) {
-      res.status(dnsCheck.status).json({ error: dnsCheck.error });
-      return;
-    }
-
-    const wantsStream = isStreamProxyRequest(body);
-    const upstreamHeaders: Record<string, string> = {
+    const { url } = validation;
+    const wantsStream = isStreamProxyRequest(body) || url.pathname.endsWith(':streamGenerateContent');
+    const headers: Record<string, string> = {
       Accept: wantsStream ? 'text/event-stream, application/json' : 'application/json',
     };
-    if (apiKey) {
-      upstreamHeaders.Authorization = `Bearer ${apiKey}`;
+    if (method === 'POST') headers['Content-Type'] = 'application/json';
+    if (typeof body.apiKey === 'string' && body.apiKey.trim()) {
+      headers.authorization = `Bearer ${body.apiKey.trim()}`;
     }
-    if (rawMethod === 'POST') {
-      upstreamHeaders['Content-Type'] = 'application/json';
+    if (body.headers && typeof body.headers === 'object') {
+      for (const [key, value] of Object.entries(body.headers)) {
+        const name = key.toLowerCase();
+        if (AUTH_HEADERS.some((header) => header === name) && typeof value === 'string') headers[name] = value;
+      }
     }
-
-    const abortController = new AbortController();
-    let clientDisconnected = false;
-    const timeoutId = setTimeout(() => abortController.abort(), 90000);
-    const abortOnDisconnect = () => {
-      clientDisconnected = true;
-      abortController.abort();
-    };
-    const onResClose = () => {
-      if (!res.writableEnded) {
-        abortOnDisconnect();
-      }
-    };
-    req.on?.('aborted', abortOnDisconnect);
-    res.on?.('close', onResClose);
-
-    try {
-      const fetchImpl = deps?.fetchImpl ?? fetch;
-      const upstreamRes = await fetchImpl(validation.url.toString(), {
-        method: rawMethod,
-        headers: upstreamHeaders,
-        body: rawMethod === 'POST' ? JSON.stringify(body.payload ?? {}) : undefined,
-        redirect: 'manual',
-        signal: abortController.signal,
-      });
-
-      if (upstreamRes.status >= 300 && upstreamRes.status < 400) {
-        res.status(403).json({ error: '为防 SSRF 跳转绕过，代理禁止上游重定向，请填写最终直连 Base URL' });
-        return;
-      }
-
-      const contentType = upstreamRes.headers?.get?.('content-type') || 'application/json; charset=utf-8';
-      if (wantsStream && isEventStreamContentType(contentType)) {
-        await pipeBoundedSseResponse(upstreamRes, res, {
-          maxBytes: deps?.maxResponseBytes ?? MAX_PROXY_RESPONSE_BYTES,
-          isClientAborted: () => clientDisconnected || abortController.signal.aborted,
-        });
-        return;
-      }
-
-      const bodyResult = await readBoundedResponseText(
-        upstreamRes,
-        deps?.maxResponseBytes ?? MAX_PROXY_RESPONSE_BYTES
-      );
-      if (!bodyResult.ok) {
-        res.status(bodyResult.status).json({ error: bodyResult.error });
-        return;
-      }
-
-      res.status(upstreamRes.status).setHeader('Content-Type', contentType).send(bodyResult.text);
-    } finally {
-      clearTimeout(timeoutId);
-      req.off?.('aborted', abortOnDisconnect);
-      req.removeListener?.('aborted', abortOnDisconnect);
-      res.off?.('close', onResClose);
-      res.removeListener?.('close', onResClose);
-    }
-  } catch (err) {
-    if (res.writableEnded || res.headersSent) {
-      res.end?.();
+    if (Object.values(headers).some((value) => !/^[\x20-\x7e]{0,4096}$/.test(value))) {
+      sendJson(res, 400, { error: '代理鉴权请求头无效' });
       return;
     }
-    res.status(502).json({
-      error: `代理转发失败：${err instanceof Error ? err.message : '上游连接异常'}`,
-    });
+
+    const dnsCheck = await resolveAndVerifyProxyHost(url.hostname, deps);
+    signal.throwIfAborted();
+    if (!dnsCheck.ok) {
+      sendJson(res, dnsCheck.status, { error: dnsCheck.error });
+      return;
+    }
+    const outbound = { method, headers, body: method === 'POST' ? JSON.stringify(body.payload ?? {}) : undefined, signal };
+    const upstream = deps?.fetchImpl
+      ? await deps.fetchImpl(url.toString(), { ...outbound, redirect: 'manual' })
+      : await fetchPinned(url, dnsCheck.addresses, outbound);
+    if (upstream.status >= 300 && upstream.status < 400) {
+      await upstream.body?.cancel().catch(() => {});
+      sendJson(res, 403, { error: '代理禁止上游重定向，请填写最终直连 Base URL' });
+      return;
+    }
+
+    const upstreamType = upstream.headers?.get?.('content-type') || '';
+    const ndjson = isNdjson(upstreamType);
+    const sse = isEventStreamContentType(upstreamType);
+    if (wantsStream && (sse || ndjson)) {
+      const { truncated } = await pipeBoundedSseResponse(upstream, res, {
+        maxBytes: deps?.maxResponseBytes,
+        isClientAborted: () => signal.aborted,
+        signal,
+        contentType: ndjson ? 'application/x-ndjson; charset=utf-8' : undefined,
+      });
+      if (truncated) {
+        if (!res.headersSent && !res.destroyed) sendJson(res, 502, { error: '上游响应体积超过代理上限，已拒收' });
+        abort();
+      }
+      return;
+    }
+
+    const result = await readBoundedResponseText(upstream, deps?.maxResponseBytes);
+    if (!result.ok) {
+      sendJson(res, result.status, { error: result.error });
+      return;
+    }
+    const safeType = !upstreamType || /^application\/json(?:;|$)/i.test(upstreamType)
+      ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8';
+    res.setHeader('Content-Type', safeType);
+    if (typeof res.status === 'function') res.status(upstream.status).send(result.text);
+    else {
+      res.statusCode = upstream.status;
+      res.end(result.text);
+    }
+  } catch {
+    if (res.destroyed || res.writableEnded || req.aborted) return;
+    if (res.headersSent) {
+      res.destroy?.();
+      return;
+    }
+    sendJson(res, signal.aborted ? 504 : 502, { error: '代理未能完成上游请求' });
+  } finally {
+    clearTimeout(timer);
+    req.off?.('aborted', abort);
+    res.off?.('close', onClose);
   }
 }

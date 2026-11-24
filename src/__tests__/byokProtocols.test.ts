@@ -1,0 +1,270 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import proxyHandler, { validateProxyTarget } from '../../api/byok-proxy';
+import {
+  BYOK_PROTOCOL_METADATA, fetchAvailableByokModels, invokeByokModel, invokeByokModelStream,
+  loadByokConfig, normalizeByokProtocol, probeVisionCapability, saveByokConfig,
+  type ByokConfig, type CanonicalByokProtocol, type StructuredLlmRequest,
+} from '../byok/byokClient';
+
+const relayRoot = 'https://gateway.example';
+const dataUrl = 'data:image/png;base64,YWJj';
+const request: StructuredLlmRequest = {
+  systemPrompt: 'system', userPrompt: 'user', deterministicSeedInput: 'fixture', jsonMode: true,
+  images: [{ mimeType: 'image/png', base64: 'YWJj' }],
+};
+const sse = (data: unknown) => `data: ${JSON.stringify(data)}\r\n\r\n`;
+
+const protocols: Array<{
+  protocol: CanonicalByokProtocol;
+  baseUrl: string;
+  url: string;
+  streamUrl?: string;
+  auth: Record<string, string>;
+  payload: unknown;
+  output: unknown;
+  streamBody: string;
+  modelList: unknown;
+  modelEndpoint: string;
+}> = [
+  {
+    protocol: 'openai-chat-completions', baseUrl: `${relayRoot}/v1`, url: `${relayRoot}/v1/chat/completions`,
+    auth: { authorization: 'Bearer fixture' },
+    payload: { model: 'fixture-model', max_tokens: 4096, seed: expect.any(Number), response_format: { type: 'json_object' }, messages: [
+      { role: 'system', content: 'system' },
+      { role: 'user', content: [{ type: 'text', text: 'user' }, { type: 'image_url', image_url: { url: dataUrl } }] },
+    ] },
+    output: { model: 'provider-model', choices: [{ message: { content: '你好世界' } }] },
+    streamBody: sse({ model: 'provider-model', choices: [{ delta: { content: '你好', reasoning_content: '思考' } }] }) +
+      sse({ choices: [{ delta: { content: '世界' } }] }) + 'data: [DONE]\n\n',
+    modelList: { data: [{ id: 'fixture-model' }] }, modelEndpoint: `${relayRoot}/v1/models`,
+  },
+  {
+    protocol: 'openai-responses', baseUrl: `${relayRoot}/v1`, url: `${relayRoot}/v1/responses`,
+    auth: { authorization: 'Bearer fixture' },
+    payload: { model: 'fixture-model', instructions: 'system', text: { format: { type: 'json_object' } }, store: false, input: [
+      { role: 'user', content: [{ type: 'input_text', text: 'user' }, { type: 'input_image', image_url: dataUrl, detail: 'auto' }] },
+    ] },
+    output: { model: 'provider-model', output: [{ content: [{ type: 'output_text', text: '你好' }, { type: 'output_text', text: '世界' }] }] },
+    streamBody: sse({ type: 'response.output_text.delta', delta: '你好' }) +
+      sse({ type: 'response.output_text.delta', delta: '世界' }) +
+      sse({ type: 'response.completed', response: { model: 'provider-model', output_text: '你好世界' } }),
+    modelList: { data: [{ id: 'fixture-model' }] }, modelEndpoint: `${relayRoot}/v1/models`,
+  },
+  {
+    protocol: 'anthropic-messages', baseUrl: `${relayRoot}/v1`, url: `${relayRoot}/v1/messages`,
+    auth: { 'x-api-key': 'fixture', 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
+    payload: { model: 'fixture-model', system: 'system', max_tokens: 4096, messages: [
+      { role: 'user', content: [{ type: 'text', text: 'user' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'YWJj' } }] },
+    ] },
+    output: { model: 'provider-model', content: [{ type: 'text', text: '你好世界' }] },
+    streamBody: sse({ type: 'message_start', message: { model: 'provider-model' } }) +
+      'event: content_block_delta\n' + sse({ delta: { type: 'text_delta', text: '你好' } }) +
+      sse({ type: 'content_block_delta', delta: { type: 'thinking_delta', text: 'not shown' } }) +
+      sse({ type: 'content_block_delta', delta: { type: 'text_delta', text: '世界' } }) + sse({ type: 'message_stop' }),
+    modelList: { data: [{ id: 'fixture-model' }] }, modelEndpoint: `${relayRoot}/v1/models`,
+  },
+  {
+    protocol: 'ollama-chat', baseUrl: 'http://localhost:11434/v1/', url: 'http://localhost:11434/api/chat',
+    auth: {},
+    payload: { model: 'fixture-model', stream: false, format: 'json', options: { temperature: 0, top_p: 1, seed: expect.any(Number) }, messages: [
+      { role: 'system', content: 'system' }, { role: 'user', content: 'user', images: ['YWJj'] },
+    ] },
+    output: { model: 'provider-model', message: { content: '你好世界' }, done: true },
+    streamBody: '{"model":"provider-model","message":{"content":"你好"}}\r\n{"message":{"content":"世界"}}\n{"done":true}',
+    modelList: { models: [{ name: 'fixture-model' }] }, modelEndpoint: 'http://localhost:11434/api/tags',
+  },
+  {
+    protocol: 'gemini-generate-content', baseUrl: '',
+    url: 'https://generativelanguage.googleapis.com/v1beta/models/fixture-model:generateContent',
+    streamUrl: 'https://generativelanguage.googleapis.com/v1beta/models/fixture-model:streamGenerateContent?alt=sse',
+    auth: { 'x-goog-api-key': 'fixture' },
+    payload: { systemInstruction: { parts: [{ text: 'system' }] }, contents: [{ role: 'user', parts: [
+      { text: 'user' }, { inlineData: { mimeType: 'image/png', data: 'YWJj' } },
+    ] }], generationConfig: { temperature: 0, topP: 1, responseMimeType: 'application/json' } },
+    output: { modelVersion: 'provider-model', candidates: [{ content: { parts: [{ text: '你好' }, { text: '世界' }] } }] },
+    streamBody: 'data: {"modelVersion":"provider-model",\ndata: "candidates":[{"content":{"parts":[{"text":"你好"}]}}]}\n\n' +
+      sse({ candidates: [{ content: { parts: [{ text: 'private thinking', thought: true }, { text: '世界' }] } }] }),
+    modelList: { models: [
+      { name: 'models/fixture-model', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/embedding', supportedGenerationMethods: ['embedContent'] },
+    ] }, modelEndpoint: 'https://generativelanguage.googleapis.com/v1beta/models',
+  },
+];
+
+const configFor = (entry: (typeof protocols)[number]): ByokConfig => ({
+  protocol: entry.protocol, presetId: 'fixture', baseUrl: entry.baseUrl,
+  apiKey: entry.protocol === 'ollama-chat' ? '' : 'fixture', model: 'fixture-model', persistenceMode: 'session-only',
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  localStorage.clear();
+  sessionStorage.clear();
+});
+
+describe.each(protocols)('$protocol', (entry) => {
+  it('uses the native non-streaming wire contract, including images and JSON mode', async () => {
+    const mock = vi.fn<typeof fetch>().mockResolvedValue(Response.json(entry.output));
+    const reply = await invokeByokModel(configFor(entry), request, mock);
+    const [url, init] = mock.mock.calls[0];
+    expect(url).toBe(entry.url);
+    expect(init?.method).toBe('POST');
+    expect(new Headers(init?.headers)).toEqual(new Headers({ ...entry.auth, 'content-type': 'application/json' }));
+    expect(JSON.parse(String(init?.body))).toMatchObject(entry.payload as object);
+    expect(reply).toMatchObject({ rawText: '你好世界', modelUsed: 'provider-model' });
+  });
+
+  it('reads UTF-8 increments across chunk boundaries, using SSE or native NDJSON', async () => {
+    const bytes = new TextEncoder().encode(entry.streamBody);
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let i = 0; i < bytes.length; i += 7) controller.enqueue(bytes.slice(i, i + 7));
+        controller.close();
+      },
+    });
+    const mock = vi.fn<typeof fetch>().mockResolvedValue(new Response(body, { headers: {
+      'Content-Type': entry.protocol === 'ollama-chat' ? 'application/x-ndjson' : 'text/event-stream',
+    } }));
+    const onToken = vi.fn();
+    const onDelta = vi.fn();
+    const reply = await invokeByokModelStream(configFor(entry), request, { onToken, onDelta }, mock);
+    expect(mock.mock.calls[0][0]).toBe(entry.streamUrl ?? entry.url);
+    const sent = JSON.parse(String(mock.mock.calls[0][1]?.body));
+    if (entry.protocol === 'gemini-generate-content') expect(sent).not.toHaveProperty('stream');
+    else expect(sent.stream).toBe(true);
+    expect(onToken.mock.calls).toEqual([['你好', '你好'], ['世界', '你好世界']]);
+    expect(reply).toMatchObject({ rawText: '你好世界', modelUsed: 'provider-model' });
+    if (entry.protocol === 'openai-chat-completions') {
+      expect(onDelta).toHaveBeenCalledWith(expect.objectContaining({ reasoningContent: '思考' }));
+    }
+  });
+
+  it('lists models at the correct GET endpoint and runs a native vision probe', async () => {
+    const mock = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(entry.modelList))
+      .mockResolvedValueOnce(Response.json(entry.output));
+    expect(await fetchAvailableByokModels(configFor(entry), mock)).toEqual(['fixture-model']);
+    expect(mock.mock.calls[0]).toEqual([entry.modelEndpoint, expect.objectContaining({ method: 'GET' })]);
+    const probe = await probeVisionCapability(configFor(entry), mock, { bypassCache: true });
+    expect(probe).toMatchObject({ supported: true, source: 'live-probe' });
+    expect(mock.mock.calls[1][0]).toBe(entry.url);
+  });
+});
+
+describe('BYOK protocol compatibility edges', () => {
+  it.each(['openai-compatible', 'ollama'] as const)('migrates storage alias %s without touching the secret', (legacy) => {
+    const protocol = normalizeByokProtocol(legacy);
+    const meta = { presetId: 'ollama', baseUrl: 'http://localhost:11434/v1', model: 'legacy-model', protocol: legacy };
+    localStorage.setItem('rmp_byok_meta_v1', JSON.stringify(meta));
+    sessionStorage.setItem('rmp_byok_secret_v1', 'existing-secret');
+    expect(loadByokConfig()).toMatchObject({ ...meta, protocol, apiKey: 'existing-secret' });
+    expect(JSON.parse(localStorage.getItem('rmp_byok_meta_v1') ?? '')).toMatchObject({ protocol });
+    expect(localStorage.getItem('rmp_byok_meta_v1')).not.toContain('existing-secret');
+  });
+
+  it('round trips all canonical protocols with unchanged key storage', () => {
+    expect(Object.keys(BYOK_PROTOCOL_METADATA)).toHaveLength(5);
+    for (const entry of protocols) {
+      const config = { ...configFor(entry), persistenceMode: 'local-persistent' as const };
+      saveByokConfig(config);
+      expect(loadByokConfig()).toMatchObject({ protocol: config.protocol, apiKey: config.apiKey, baseUrl: config.baseUrl });
+    }
+  });
+
+  it.each([false, true])('retries Responses 400 without JSON format (stream=%s)', async (stream) => {
+    const entry = protocols.find((x) => x.protocol === 'openai-responses')!;
+    const mock = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({}, { status: 400 }))
+      .mockResolvedValueOnce(Response.json({ output_text: 'compatible response' }));
+    const output = stream
+      ? await invokeByokModelStream(configFor(entry), request, { onToken: vi.fn() }, mock)
+      : await invokeByokModel(configFor(entry), request, mock);
+    const [before, after] = mock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+    const { text, ...expected } = before;
+    expect(text).toEqual({ format: { type: 'json_object' } });
+    expect(after).toEqual(expected);
+    expect(output.rawText).toBe('compatible response');
+  });
+
+  it('rejects Responses SSE error events before treating partial text as complete', async () => {
+    const entry = protocols.find((x) => x.protocol === 'openai-responses')!;
+    const mock = vi.fn<typeof fetch>().mockResolvedValue(new Response(sse({ type: 'error', message: 'upstream fixture' }), {
+      headers: { 'content-type': 'text/event-stream' },
+    }));
+    await expect(invokeByokModelStream(configFor(entry), request, { onToken: vi.fn() }, mock)).rejects.toMatchObject({ code: 'UPSTREAM_ERROR' });
+  });
+
+  it.each(['deepseek-reasoner', 'o3-mini', 'gpt-5'])('omits unsupported chat sampling parameters for %s', async (model) => {
+    const entry = protocols[0];
+    const mock = vi.fn<typeof fetch>().mockResolvedValue(Response.json(entry.output));
+    await invokeByokModel({ ...configFor(entry), model }, request, mock);
+    const payload = JSON.parse(String(mock.mock.calls[0][1]?.body));
+    for (const key of ['temperature', 'top_p', 'seed', 'response_format']) expect(payload).not.toHaveProperty(key);
+    expect(payload[model === 'deepseek-reasoner' ? 'max_tokens' : 'max_completion_tokens']).toBe(4096);
+  });
+
+  it('relays Anthropic only on CORS failure and falls back to recommendations for unsupported /models', async () => {
+    const entry = protocols.find((x) => x.protocol === 'anthropic-messages')!;
+    const config = configFor(entry);
+    const mock = vi.fn<typeof fetch>().mockRejectedValueOnce(new TypeError('CORS')).mockResolvedValueOnce(Response.json(entry.output));
+    expect((await invokeByokModel(config, request, mock)).rawText).toBe('你好世界');
+    const [, relayed] = mock.mock.calls;
+    expect(relayed[0]).toBe('/api/byok-proxy');
+    const envelope = JSON.parse(String(relayed[1]?.body));
+    expect(envelope).toMatchObject({ path: '/messages', method: 'POST', headers: { 'x-api-key': 'fixture', 'anthropic-version': '2023-06-01' } });
+    expect(envelope.headers).not.toHaveProperty('anthropic-dangerous-direct-browser-access');
+    mock.mockResolvedValueOnce(Response.json({}, { status: 404 }));
+    expect(await fetchAvailableByokModels(config, mock)).toEqual(expect.arrayContaining([expect.stringMatching(/^claude-/)]));
+    mock.mockResolvedValueOnce(Response.json({}, { status: 401 }));
+    await expect(fetchAvailableByokModels(config, mock)).rejects.toMatchObject({ code: 'AUTH_FAILED' });
+  });
+
+  it('keeps local Ollama local and gives explicit CORS repair guidance', async () => {
+    const entry = protocols.find((x) => x.protocol === 'ollama-chat')!;
+    const mock = vi.fn<typeof fetch>().mockRejectedValue(new TypeError('CORS'));
+    await expect(fetchAvailableByokModels(configFor(entry), mock)).rejects.toMatchObject({ actionableFix: expect.stringContaining('OLLAMA_ORIGINS=*') });
+    expect(mock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('BYOK relay protocol boundary', () => {
+  it('allows only declared paths and the exact Gemini streaming query', () => {
+    for (const path of ['/models', '/chat/completions', '/responses', '/messages', '/api/tags', '/api/chat', '/api/generate',
+      '/v1beta/models', '/v1beta/models/gemini-2.5-flash:generateContent', '/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse']) {
+      expect(validateProxyTarget(relayRoot, path), path).toMatchObject({ ok: true });
+    }
+    for (const path of ['/models?', '/models?alt=sse', '/responses#', '/api/chat?stream=true', '/messages?beta=yes',
+      '/v1beta/models/not/safe:generateContent', '/v1beta/models/not%2Fsafe:generateContent',
+      '/v1beta/models/safe:generateContent?alt=sse', '/v1beta/models/safe:streamGenerateContent?alt=sse&extra=yes',
+      '/v1beta/models/safe:streamGenerateContent?alt=sse#', '/v1beta/models/safe:streamGenerateContent?al%74=sse']) {
+      expect(validateProxyTarget(relayRoot, path), path).toMatchObject({ ok: false });
+    }
+    for (const baseUrl of [`${relayRoot}?`, `${relayRoot}#`, 'https://@gateway.example', `${relayRoot}/abc/%2e%2e`]) {
+      expect(validateProxyTarget(baseUrl, '/models'), baseUrl).toMatchObject({ ok: false });
+    }
+  });
+
+  it('streams NDJSON and forwards only declared provider headers', async () => {
+    const headers = new Headers();
+    const res = {
+      setHeader: (key: string, value: string) => headers.set(key, value),
+      status: vi.fn(), write: vi.fn(), end: vi.fn(),
+    };
+    const upstream = vi.fn<typeof fetch>().mockResolvedValue(new Response('{"message":{"content":"fixture"}}\n', {
+      headers: { 'content-type': 'application/x-ndjson' },
+    }));
+    await proxyHandler({ method: 'POST', headers: { 'sec-fetch-site': 'same-origin' }, body: {
+      baseUrl: relayRoot, path: '/api/chat', method: 'POST', stream: true, payload: { model: 'fixture', stream: true }, headers: {
+        Authorization: 'Bearer fixture', 'X-Api-Key': 'fixture', 'X-Goog-Api-Key': 'fixture',
+        'Anthropic-Version': '2023-06-01', 'Anthropic-Beta': 'fixture', 'X-Forwarded-Host': 'ignored',
+        Cookie: 'ignored', 'Anthropic-Dangerous-Direct-Browser-Access': 'true',
+      },
+    } }, res, { fetchImpl: upstream, lookupImpl: async () => [{ address: '104.18.2.3', family: 4 }] });
+    expect(new Headers(upstream.mock.calls[0][1]?.headers)).toEqual(new Headers({
+      accept: 'text/event-stream, application/json', 'content-type': 'application/json',
+      authorization: 'Bearer fixture', 'x-api-key': 'fixture', 'x-goog-api-key': 'fixture',
+      'anthropic-version': '2023-06-01', 'anthropic-beta': 'fixture',
+    }));
+    expect(headers.get('content-type')).toContain('ndjson');
+    expect(res.write.mock.calls[0][0].toString()).toContain('fixture');
+    expect(res.end).toHaveBeenCalled();
+  });
+});
