@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   RiAlertLine,
   RiBriefcase4Line,
@@ -19,6 +19,7 @@ import { Chip } from '@/components/base/badges/chip';
 import { ProgressBar } from '@/components/base/progress/progress';
 import { ScrollFade, useScrollFade } from '@/components/foundations/scroll-fade/scroll-fade';
 import { isByokConfigUsable, type ByokConfig } from '@/byok/byokClient';
+import { translateUi, useOptionalI18n } from '@/core/i18n';
 import type { ResumeDocument } from '@/core/resumeSchema';
 import {
   parseResumeFile,
@@ -27,12 +28,17 @@ import {
 } from '@/core/documentParser';
 import { extractJobMetadataFromJd } from '@/methodology/jdGapAnalyzer';
 
+export type ResumeImportTab = 'upload' | 'paste';
+
 interface ResumeImportModalProps {
   isOpen: boolean;
   fallbackDoc: ResumeDocument;
   masterDoc?: ResumeDocument | null;
   initialTargetJd?: string;
   byokConfig: ByokConfig;
+  activeTab?: ResumeImportTab;
+  onActiveTabChange?: (tab: ResumeImportTab) => void;
+  byokReturnFocusTick?: number;
   onConfirmImport: (preview: ParsedResumeImportPreview) => void;
   onOpenByokModal?: () => void;
   onClose: () => void;
@@ -63,17 +69,39 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
   masterDoc,
   initialTargetJd = '',
   byokConfig,
+  activeTab,
+  onActiveTabChange,
+  byokReturnFocusTick = 0,
   onConfirmImport,
   onOpenByokModal,
   onClose,
 }) => {
+  const i18n = useOptionalI18n();
+  const uiLocale = i18n?.locale ?? 'zh-CN';
+  const t = useCallback(
+    (key: string, params?: Readonly<Record<string, string | number>>) =>
+      i18n ? i18n.t(key, params) : translateUi('zh-CN', key, params),
+    [i18n]
+  );
+
   const hasKey = isByokConfigUsable(byokConfig);
+  const [internalTab, setInternalTab] = useState<ResumeImportTab>('upload');
   const [useAiRefinement, setUseAiRefinement] = useState(() => hasKey);
   const [pastedText, setPastedText] = useState('');
   const [targetJdText, setTargetJdText] = useState(initialTargetJd);
   const [parsing, setParsing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [preview, setPreview] = useState<ParsedResumeImportPreview | null>(null);
+
+  const byokConfigButtonRef = useRef<HTMLButtonElement | null>(null);
+  const aiSwitchWrapRef = useRef<HTMLDivElement | null>(null);
+  const handledByokReturnTickRef = useRef(byokReturnFocusTick);
+
+  const selectedTab: ResumeImportTab = activeTab ?? internalTab;
+  const handleSelectTab = (nextTab: ResumeImportTab) => {
+    setInternalTab(nextTab);
+    onActiveTabChange?.(nextTab);
+  };
 
   const generalScrollFade = useScrollFade();
   const jdGapScrollFade = useScrollFade();
@@ -89,6 +117,40 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
       }
     }
   }, [isOpen, hasKey, initialTargetJd]);
+
+  // Restore focus to the BYOK trigger button (or adjacent enabled AI switch if a key was just saved) when returning from BYOK settings
+  useEffect(() => {
+    if (!isOpen || byokReturnFocusTick === handledByokReturnTickRef.current) {
+      return;
+    }
+    handledByokReturnTickRef.current = byokReturnFocusTick;
+    let cancelled = false;
+    const focusRestoredControl = () => {
+      if (cancelled) return;
+      if (byokConfigButtonRef.current && byokConfigButtonRef.current.isConnected) {
+        byokConfigButtonRef.current.focus();
+        return;
+      }
+      const fallbackControl = aiSwitchWrapRef.current?.querySelector<HTMLElement>(
+        'input:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      );
+      if (fallbackControl && fallbackControl.isConnected) {
+        fallbackControl.focus();
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      const rafId = requestAnimationFrame(focusRestoredControl);
+      return () => {
+        cancelled = true;
+        cancelAnimationFrame(rafId);
+      };
+    }
+    const timerId = setTimeout(focusRestoredControl, 0);
+    return () => {
+      cancelled = true;
+      clearTimeout(timerId);
+    };
+  }, [isOpen, byokReturnFocusTick]);
 
   const resetModalState = () => {
     setErrorMsg(null);
@@ -115,7 +177,7 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
       });
       setPreview(result);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '解析文件失败，请尝试粘贴全文。');
+      setErrorMsg(err instanceof Error ? err.message : t('import.modal.parseFileError'));
     } finally {
       setParsing(false);
     }
@@ -137,7 +199,7 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
       });
       setPreview(result);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '解析文本失败');
+      setErrorMsg(err instanceof Error ? err.message : t('import.modal.parseTextError'));
     } finally {
       setParsing(false);
     }
@@ -164,13 +226,16 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
     >
       <ModalHeader
         icon={RiUploadCloud2Line}
-        title="导入老简历并初诊"
-        description="支持 PDF / Word (.docx) / JSON / 文本，解析后自动锁定原始基线"
-        closeLabel="关闭导入弹窗"
+        title={t('import.modal.title')}
+        description={t('import.modal.description')}
+        closeLabel={t('import.modal.closeLabel')}
       />
 
       <ModalBody className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-separator-border bg-background-secondary-default px-3.5 py-2.5">
+        <div
+          ref={aiSwitchWrapRef}
+          className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-separator-border bg-background-secondary-default px-3.5 py-2.5"
+        >
           <Switch
             size="sm"
             isSelected={useAiRefinement && hasKey}
@@ -178,16 +243,21 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
             onChange={setUseAiRefinement}
           >
             <span className="text-body-2-medium text-text-primary">
-              BYOK 语义精解析（保真不改原句，支持扫描件直读）
+              {t('import.modal.aiRefineLabel')}
             </span>
           </Switch>
           <div className="flex items-center gap-1.5">
             <Chip color={hasKey ? 'lime' : 'neutral'} variant="caption">
-              {hasKey ? byokConfig.model : '离线规则引擎'}
+              {hasKey ? byokConfig.model : t('import.modal.offlineEngine')}
             </Chip>
             {!hasKey && onOpenByokModal ? (
-              <Button variant="secondary" size="xs" onClick={onOpenByokModal}>
-                配置模型
+              <Button
+                ref={byokConfigButtonRef}
+                variant="secondary"
+                size="xs"
+                onClick={onOpenByokModal}
+              >
+                {t('import.modal.configureModel')}
               </Button>
             ) : null}
           </div>
@@ -195,22 +265,25 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
 
         {!preview ? (
           <div className="space-y-4">
-            <Tabs defaultSelectedKey="upload">
-              <TabList aria-label="导入方式" className="grid grid-cols-2 gap-1">
+            <Tabs
+              selectedKey={selectedTab}
+              onSelectionChange={(key) => handleSelectTab(String(key) as ResumeImportTab)}
+            >
+              <TabList aria-label={t('import.modal.methodAria')} className="grid grid-cols-2 gap-1">
                 <Tab
                   id="upload"
                   icon={RiUploadCloud2Line}
-                  aria-label="上传文件（PDF / Word / JSON）"
+                  aria-label={t('import.modal.tabUploadAria')}
                   className="min-w-0 justify-center px-2 text-center whitespace-normal"
                 >
-                  上传文件
+                  {t('import.modal.tabUpload')}
                 </Tab>
                 <Tab
                   id="paste"
                   icon={RiFileTextLine}
                   className="min-w-0 justify-center px-2 text-center whitespace-normal"
                 >
-                  粘贴文本
+                  {t('import.modal.tabPaste')}
                 </Tab>
               </TabList>
 
@@ -220,17 +293,20 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
                   isBusy={parsing}
                   allowedExtensions={['pdf', 'docx', 'doc', 'json', 'md', 'txt']}
                   maxBytes={10 * 1024 * 1024}
+                  promptPrefix={t('import.modal.uploadPromptPrefix')}
+                  selectActionLabel={t('import.modal.uploadSelectAction')}
+                  supportedHintPrefix={t('import.modal.uploadSupportedPrefix')}
                   onUploadComplete={handleFileReady}
                 />
               </TabPanel>
 
               <TabPanel id="paste" className="space-y-3 pt-1">
                 <Textarea
-                  label="粘贴老简历原始文本"
+                  label={t('import.modal.pasteLabel')}
                   rows={7}
                   value={pastedText}
                   onChange={setPastedText}
-                  placeholder="直接从 Word、WPS、PDF 或招聘网站复制整份老简历粘贴到此处…"
+                  placeholder={t('import.modal.pastePlaceholder')}
                 />
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <Button
@@ -238,7 +314,7 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
                     size="small"
                     onClick={() => setPastedText(SAMPLE_OLD_RESUME_TEXT)}
                   >
-                    填入示例
+                    {t('import.modal.fillSample')}
                   </Button>
                   <Button
                     variant="primary"
@@ -247,46 +323,49 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
                     disabled={parsing || pastedText.trim().length < 20}
                     onClick={handleParsePasted}
                   >
-                    解析并生成诊断报告
+                    {t('import.modal.parseAndDiagnose')}
                   </Button>
                 </div>
               </TabPanel>
             </Tabs>
 
             {/* 同屏折叠目标岗位 JD 输入区（0-LLM 实时提取岗位/公司元数据） */}
-            <Accordion variant="separated" defaultExpandedKeys={targetJdText.trim() ? ['target-jd'] : []}>
+            <Accordion
+              variant="separated"
+              defaultExpandedKeys={targetJdText.trim() ? ['target-jd'] : []}
+            >
               <AccordionItem
                 id="target-jd"
                 icon={RiBriefcase4Line}
-                title="目标岗位 JD（强烈推荐，可跳过）"
-                description="粘贴拟投递岗位 JD，导入瞬间联合输出通用硬伤 + 定向关键词差距，自动补全目标岗位"
+                title={t('import.modal.jdAccordionTitle')}
+                description={t('import.modal.jdAccordionDesc')}
               >
                 <div className="space-y-2.5 pt-1">
                   <Textarea
-                    label="粘贴目标岗位 JD"
+                    label={t('import.modal.jdTextareaLabel')}
                     rows={4}
                     value={targetJdText}
                     onChange={setTargetJdText}
-                    placeholder="例如：岗位：高级后端工程师 | 公司：字节跳动&#10;任职要求：精通 Java、Redis、Kubernetes、高并发架构设计…"
+                    placeholder={t('import.modal.jdTextareaPlaceholder')}
                   />
                   {inferredJdMeta.role || inferredJdMeta.company || inferredJdMeta.jobId ? (
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="text-caption-1-medium text-text-tertiary">
-                        0-LLM 识别：
+                        {t('import.modal.jdInferredPrefix')}
                       </span>
                       {inferredJdMeta.role ? (
                         <Chip color="blue" variant="caption">
-                          岗位：{inferredJdMeta.role}
+                          {t('import.modal.jdRoleChip', { value: inferredJdMeta.role })}
                         </Chip>
                       ) : null}
                       {inferredJdMeta.company ? (
                         <Chip color="purple" variant="caption">
-                          公司：{inferredJdMeta.company}
+                          {t('import.modal.jdCompanyChip', { value: inferredJdMeta.company })}
                         </Chip>
                       ) : null}
                       {inferredJdMeta.jobId ? (
                         <Chip color="neutral" variant="caption">
-                          编号：{inferredJdMeta.jobId}
+                          {t('import.modal.jdIdChip', { value: inferredJdMeta.jobId })}
                         </Chip>
                       ) : null}
                     </div>
@@ -299,10 +378,7 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
 
         {parsing ? (
           <div className="rounded-2xl border border-separator-border bg-background-secondary-default p-4">
-            <ProgressBar
-              label="正在本地解析老简历结构并运行差异化健康度诊断…"
-              isIndeterminate
-            />
+            <ProgressBar label={t('import.modal.parsingProgress')} isIndeterminate />
           </div>
         ) : null}
 
@@ -327,23 +403,24 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
                 <div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="text-headline-medium text-text-primary">
-                      老简历初诊完成（评级 {preview.initialAudit.grade}）
+                      {t('import.modal.resultTitle', { grade: preview.initialAudit.grade })}
                     </span>
                     <Chip color="blue" variant="caption">
-                      引擎：{preview.parserEngine}
+                      {t('import.modal.engineChip', { engine: preview.parserEngine })}
                     </Chip>
                     <Chip color="lime" variant="caption">
-                      字段覆盖率 {preview.mappedCoverageRate}%
+                      {t('import.modal.coverageChip', { rate: preview.mappedCoverageRate })}
                     </Chip>
                   </div>
                   <p className="mt-0.5 text-caption-1-regular text-text-secondary">
-                    自动推断画像：{preview.initialAudit.appliedStrategySummary} · 发现{' '}
-                    {preview.initialAudit.actionableChecklist.length} 项待优化问题
+                    {uiLocale === 'en-US'
+                      ? `${preview.initialAudit.appliedStrategySummary} · ${preview.initialAudit.actionableChecklist.length} items to review`
+                      : `自动推断画像：${preview.initialAudit.appliedStrategySummary} · 发现 ${preview.initialAudit.actionableChecklist.length} 项待优化问题`}
                   </p>
                 </div>
               </div>
               <Button variant="secondary" size="small" onClick={resetModalState}>
-                重新选择文件
+                {t('import.modal.reselectFile')}
               </Button>
             </div>
 
@@ -363,22 +440,25 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
               {/* 卡 1：通用硬伤 */}
               <div className="flex flex-col rounded-3xl border border-border-button-default bg-background-primary-default p-4">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-headline-medium text-text-primary">通用硬伤诊断</span>
+                  <span className="text-headline-medium text-text-primary">
+                    {t('import.modal.generalIssuesTitle')}
+                  </span>
                   <Chip color="orange" variant="caption">
-                    {generalIssues.length} 项待优化
+                    {t('import.modal.issuesCount', { count: generalIssues.length })}
                   </Chip>
                 </div>
 
                 <div className="mt-2.5 rounded-xl bg-background-secondary-default p-2.5">
-                  <div className="text-body-2-medium text-text-primary">
+                  <div lang="zh-CN" className="text-body-2-medium text-text-primary">
                     {preview.document.basics.fullName} ·{' '}
-                    {preview.document.basics.headline || preview.document.targetRole || '待补充头衔'}
+                    {preview.document.basics.headline ||
+                      preview.document.targetRole ||
+                      (uiLocale === 'en-US' ? 'Headline pending' : '待补充头衔')}
                   </div>
                   <div className="mt-1 text-caption-1-regular text-text-secondary">
-                    工作经历 {preview.document.experience.length} 段 · 项目{' '}
-                    {preview.document.projects.length} 段 · 技能组{' '}
-                    {preview.document.skills.length} 组 · 教育{' '}
-                    {preview.document.education.length} 段
+                    {uiLocale === 'en-US'
+                      ? `${preview.document.experience.length} roles · ${preview.document.projects.length} projects · ${preview.document.skills.length} skill groups · ${preview.document.education.length} education`
+                      : `工作经历 ${preview.document.experience.length} 段 · 项目 ${preview.document.projects.length} 段 · 技能组 ${preview.document.skills.length} 组 · 教育 ${preview.document.education.length} 段`}
                   </div>
                 </div>
 
@@ -427,7 +507,7 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
                   <div className="flex items-center gap-1.5">
                     <RiFocus3Line className="size-4 text-foreground-icon-secondary" aria-hidden />
                     <span className="text-headline-medium text-text-primary">
-                      面向目标 JD 定向差距
+                      {t('import.modal.jdGapTitle')}
                     </span>
                   </div>
                   {preview.jdGapReport.hasTargetJd ? (
@@ -441,11 +521,11 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
                       }
                       variant="caption"
                     >
-                      匹配率 {preview.jdGapReport.matchRate}%
+                      {t('import.modal.matchRate', { rate: preview.jdGapReport.matchRate })}
                     </Chip>
                   ) : (
                     <Chip color="neutral" variant="caption">
-                      未提供 JD
+                      {t('import.modal.noJdChip')}
                     </Chip>
                   )}
                 </div>
@@ -461,12 +541,16 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
                         <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-background-secondary-default p-2.5">
                           {preview.jdGapReport.inferredMeta.role ? (
                             <Chip color="blue" variant="caption">
-                              目标岗位：{preview.jdGapReport.inferredMeta.role}
+                              {t('import.modal.jdRoleChip', {
+                                value: preview.jdGapReport.inferredMeta.role,
+                              })}
                             </Chip>
                           ) : null}
                           {preview.jdGapReport.inferredMeta.company ? (
                             <Chip color="purple" variant="caption">
-                              目标公司：{preview.jdGapReport.inferredMeta.company}
+                              {t('import.modal.jdCompanyChip', {
+                                value: preview.jdGapReport.inferredMeta.company,
+                              })}
                             </Chip>
                           ) : null}
                         </div>
@@ -475,7 +559,9 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
                       {/* 1. 已命中（经历实证） */}
                       <div className="space-y-1.5">
                         <div className="text-caption-1-semibold text-text-secondary">
-                          已命中（经历实证 · {preview.jdGapReport.provenKeywords.length}）
+                          {uiLocale === 'en-US'
+                            ? `Covered in experience (${preview.jdGapReport.provenKeywords.length})`
+                            : `已命中（经历实证 · ${preview.jdGapReport.provenKeywords.length}）`}
                         </div>
                         <div className="flex flex-wrap gap-1.5">
                           {preview.jdGapReport.provenKeywords.length > 0 ? (
@@ -486,7 +572,9 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
                             ))
                           ) : (
                             <span className="text-caption-1-regular text-text-tertiary">
-                              暂无经历正文实证词
+                              {uiLocale === 'en-US'
+                                ? 'No experience-backed keywords yet'
+                                : '暂无经历正文实证词'}
                             </span>
                           )}
                         </div>
@@ -495,7 +583,9 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
                       {/* 2. 仅技能栏未实证 */}
                       <div className="space-y-1.5">
                         <div className="text-caption-1-semibold text-text-secondary">
-                          仅技能栏未实证（{preview.jdGapReport.buriedKeywords.length}）
+                          {uiLocale === 'en-US'
+                            ? `Skills only, unverified (${preview.jdGapReport.buriedKeywords.length})`
+                            : `仅技能栏未实证（${preview.jdGapReport.buriedKeywords.length}）`}
                         </div>
                         <div className="flex flex-wrap gap-1.5">
                           {preview.jdGapReport.buriedKeywords.length > 0 ? (
@@ -506,7 +596,9 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
                             ))
                           ) : (
                             <span className="text-caption-1-regular text-text-tertiary">
-                              无仅停留在技能栏的关键词
+                              {uiLocale === 'en-US'
+                                ? 'No skills-only keywords'
+                                : '无仅停留在技能栏的关键词'}
                             </span>
                           )}
                         </div>
@@ -516,8 +608,9 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
                       {preview.jdGapReport.injectableFromMaster.length > 0 ? (
                         <div className="space-y-1.5">
                           <div className="text-caption-1-semibold text-text-secondary">
-                            母版可零编造补回（{preview.jdGapReport.injectableFromMaster.length}，潜力匹配率{' '}
-                            {preview.jdGapReport.potentialMatchRate}%）
+                            {uiLocale === 'en-US'
+                              ? `Recoverable from master (${preview.jdGapReport.injectableFromMaster.length}, potential ${preview.jdGapReport.potentialMatchRate}%)`
+                              : `母版可零编造补回（${preview.jdGapReport.injectableFromMaster.length}，潜力匹配率 ${preview.jdGapReport.potentialMatchRate}%）`}
                           </div>
                           <div className="flex flex-wrap gap-1.5">
                             {preview.jdGapReport.injectableFromMaster.map((kw) => (
@@ -532,7 +625,9 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
                       {/* 4. 真实缺失词 */}
                       <div className="space-y-1.5">
                         <div className="text-caption-1-semibold text-text-secondary">
-                          真实缺失词（{preview.jdGapReport.trueMissingKeywords.length}）
+                          {uiLocale === 'en-US'
+                            ? `Missing keywords (${preview.jdGapReport.trueMissingKeywords.length})`
+                            : `真实缺失词（${preview.jdGapReport.trueMissingKeywords.length}）`}
                         </div>
                         <div className="flex flex-wrap gap-1.5">
                           {preview.jdGapReport.trueMissingKeywords.length > 0 ? (
@@ -543,7 +638,9 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
                             ))
                           ) : (
                             <span className="text-caption-1-regular text-text-tertiary">
-                              当前 JD 核心关键词已全部覆盖
+                              {uiLocale === 'en-US'
+                                ? 'All core JD keywords covered'
+                                : '当前 JD 核心关键词已全部覆盖'}
                             </span>
                           )}
                         </div>
@@ -557,12 +654,11 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
                 ) : (
                   <div className="mt-2.5 flex flex-1 flex-col justify-between gap-3 rounded-2xl bg-background-secondary-default p-3.5">
                     <p className="text-body-2-regular text-text-secondary">
-                      本次未粘贴目标岗位 JD，因此仅完成了通用结构与方法论初诊。返回补填目标 JD
-                      即可立即识别「已命中 / 仅技能栏未实证 / 真实缺失词」。
+                      {t('import.modal.noJdBody')}
                     </p>
                     <div>
                       <Button variant="secondary" size="small" onClick={resetModalState}>
-                        返回补充目标 JD
+                        {t('import.modal.backAddJd')}
                       </Button>
                     </div>
                   </div>
@@ -575,7 +671,7 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
               <AccordionItem
                 id="raw-text-preview"
                 icon={RiFileTextLine}
-                title={`提取的原始文本对照（${preview.sourceFileName}）`}
+                title={t('import.modal.rawTextTitle', { file: preview.sourceFileName })}
               >
                 <div className="relative">
                   <pre
@@ -598,7 +694,7 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
       {preview ? (
         <ModalFooter>
           <Button variant="secondary" onClick={onClose}>
-            取消
+            {t('common.cancel')}
           </Button>
           <Button
             variant="primary"
@@ -609,7 +705,7 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
               onClose();
             }}
           >
-            确认导入并体检
+            {t('import.modal.confirmImport')}
           </Button>
         </ModalFooter>
       ) : null}

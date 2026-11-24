@@ -15,7 +15,10 @@ import { DEFAULT_RESUME_DOCUMENT } from '../core/sampleResumes';
 import {
   ACTIVE_RESUME_KEY,
   ACTIVE_RESUME_LAST_GOOD_KEY,
+  DOC_INDEX_KEY,
+  DOC_ITEM_PREFIX,
   SNAPSHOTS_KEY,
+  createStorageEnvelope,
   ensureDefaultMasterIndex,
   listCorruptBackups,
   listResumeDocuments,
@@ -886,5 +889,562 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     expect(await screen.findByRole('button', { name: 'Export PDF' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Import' })).toBeInTheDocument();
     expect(screen.getByRole('radio', { name: 'Edit content' })).toBeInTheDocument();
+  }, 15000);
+
+  it('[rev2A P0-01] preserves last_good-only original on Landing sample & ATS import and aborts without overwriting on archive failure', async () => {
+    const user = userEvent.setup();
+    const buildLastGoodOnlyDoc = (id: string, name: string) => ({
+      ...structuredClone(DEFAULT_RESUME_DOCUMENT),
+      id,
+      title: `${name} · 唯一原稿`,
+      basics: { ...DEFAULT_RESUME_DOCUMENT.basics, fullName: name },
+    });
+
+    // 1. Landing sample with ONLY last_good (no active, no doc_index) -> archives original before switching
+    const origLanding = buildLastGoodOnlyDoc('last-good-landing-orig', '钱唯一');
+    localStorage.setItem(
+      ACTIVE_RESUME_LAST_GOOD_KEY,
+      JSON.stringify(createStorageEnvelope(origLanding))
+    );
+    expect(localStorage.getItem(ACTIVE_RESUME_KEY)).toBeNull();
+    expect(localStorage.getItem(DOC_INDEX_KEY)).toBeNull();
+
+    window.location.hash = '#/';
+    const view1 = render(<App />);
+    const sampleBtn = await screen.findByRole('button', { name: /应届硕博校招/ });
+    await user.click(sampleBtn);
+
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#/studio');
+    });
+    const docsAfterLanding = listResumeDocuments();
+    expect(docsAfterLanding).toHaveLength(2);
+    expect(docsAfterLanding.some((d) => d.id === origLanding.id)).toBe(true);
+    expect(loadResumeDocumentById(origLanding.id)?.basics.fullName).toBe('钱唯一');
+    view1.unmount();
+
+    // 2. Standalone ATS import with ONLY last_good -> archives original before importing
+    localStorage.clear();
+    const origAts = buildLastGoodOnlyDoc('last-good-ats-orig', '孙孤本');
+    localStorage.setItem(
+      ACTIVE_RESUME_LAST_GOOD_KEY,
+      JSON.stringify(createStorageEnvelope(origAts))
+    );
+    window.location.hash = '#/ats';
+    const view2 = render(<App />);
+    await user.click(await screen.findByRole('button', { name: /一键加载示例简历 \+ JD/ }));
+    const importBtns = await screen.findAllByRole('button', { name: /一键带入工作台深度精修/ });
+    await user.click(importBtns[0]);
+
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#/studio');
+    });
+    const docsAfterAts = listResumeDocuments();
+    expect(docsAfterAts).toHaveLength(2);
+    expect(docsAfterAts.some((d) => d.id === origAts.id)).toBe(true);
+    expect(loadResumeDocumentById(origAts.id)?.basics.fullName).toBe('孙孤本');
+    view2.unmount();
+
+    // 3. If archiving the last_good original fails (QuotaExceededError), abort overwrite & keep last_good intact
+    localStorage.clear();
+    const origFail = buildLastGoodOnlyDoc('last-good-fail-orig', '周保底');
+    const serializedFail = JSON.stringify(createStorageEnvelope(origFail));
+    localStorage.setItem(ACTIVE_RESUME_LAST_GOOD_KEY, serializedFail);
+
+    const origSetItem = Storage.prototype.setItem;
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string
+    ) {
+      if (key.startsWith(DOC_ITEM_PREFIX)) {
+        throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      }
+      return origSetItem.call(this, key, value);
+    });
+
+    window.location.hash = '#/';
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: /应届硕博校招/ }));
+
+    expect(window.location.hash).toBe('#/');
+    expect(localStorage.getItem(ACTIVE_RESUME_LAST_GOOD_KEY)).toBe(serializedFail);
+    expect(localStorage.getItem(ACTIVE_RESUME_KEY)).toBeNull();
+    setItemSpy.mockRestore();
+  }, 15000);
+
+  it('[rev2A P1-10] never creates a 3rd index entry when 2 docs exist alongside an unregistered active doc on Keep or Replace', async () => {
+    const user = userEvent.setup();
+    const seedFullIndexWithOrphanActive = () => {
+      localStorage.clear();
+      const doc1 = {
+        ...structuredClone(DEFAULT_RESUME_DOCUMENT),
+        id: 'full-doc-1',
+        title: '母版一号',
+        basics: { ...DEFAULT_RESUME_DOCUMENT.basics, fullName: '吴母版' },
+      };
+      const doc2 = {
+        ...structuredClone(DEFAULT_RESUME_DOCUMENT),
+        id: 'full-doc-2',
+        title: '定向二号',
+        basics: { ...DEFAULT_RESUME_DOCUMENT.basics, fullName: '吴定向' },
+      };
+      const orphanActive = {
+        ...structuredClone(DEFAULT_RESUME_DOCUMENT),
+        id: 'orphan-unindexed-active',
+        title: '未登记活动稿',
+        basics: { ...DEFAULT_RESUME_DOCUMENT.basics, fullName: '吴未登记' },
+      };
+      ensureDefaultMasterIndex(doc1);
+      saveResumeDocumentById(doc2.id, doc2, { role: 'tailored', parentId: doc1.id, title: doc2.title });
+      saveActiveResume(orphanActive);
+      expect(listResumeDocuments()).toHaveLength(2);
+    };
+
+    // 1. Keep existing -> enters Studio without Studio boot appending a 3rd entry
+    seedFullIndexWithOrphanActive();
+    window.location.hash = '#/ats';
+    const view1 = render(<App />);
+    await user.click(await screen.findByRole('button', { name: /一键加载示例简历 \+ JD/ }));
+    const importBtns1 = await screen.findAllByRole('button', { name: /一键带入工作台深度精修/ });
+    await user.click(importBtns1[0]);
+    expect(await screen.findByText(/免费版文档库已达上限（2 份）/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '继续现有简历' }));
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#/studio');
+    });
+    expect(listResumeDocuments()).toHaveLength(2);
+    expect(loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc.basics.fullName).toBe('吴未登记');
+    view1.unmount();
+
+    // 2. Replace -> explicitly targets existing indexed doc (定向二号) and keeps library strictly at 2
+    seedFullIndexWithOrphanActive();
+    window.location.hash = '#/ats';
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: /一键加载示例简历 \+ JD/ }));
+    const importBtns2 = await screen.findAllByRole('button', { name: /一键带入工作台深度精修/ });
+    await user.click(importBtns2[0]);
+    const replaceBtn = await screen.findByRole('button', { name: /替换「定向二号」/ });
+    await user.click(replaceBtn);
+
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#/studio');
+    });
+    const docsAfterReplace = listResumeDocuments();
+    expect(docsAfterReplace).toHaveLength(2);
+    expect(docsAfterReplace.map((d) => d.id).sort()).toEqual(['full-doc-1', 'full-doc-2']);
+    expect(loadResumeDocumentById('full-doc-2')?.basics.fullName).toBe('林知远');
+  }, 15000);
+
+  it('[rev2A P0-02, P1-05, P1-08 & rev2B P1-02, P2-03] isolates BYOK keys on path case change, invalidates diagnostics on model edit, and gates custom cloud relay', async () => {
+    const user = userEvent.setup();
+
+    let resolveFetch: ((list: string[]) => void) | null = null;
+    const fetchModelsSpy = vi
+      .spyOn(byokClient, 'fetchAvailableByokModels')
+      .mockImplementation(
+        () =>
+          new Promise<string[]>((resolve) => {
+            resolveFetch = resolve;
+          })
+      );
+
+    let resolveConn: ((res: { ok: boolean; latencyMs: number; modelEcho: string }) => void) | null = null;
+    const testConnSpy = vi
+      .spyOn(byokClient, 'testByokConnection')
+      .mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolveConn = resolve;
+          })
+      );
+    const visionProbeSpy = vi.spyOn(byokClient, 'probeVisionCapability');
+
+    const initialConfig: byokClient.ByokConfig = {
+      ...byokClient.DEFAULT_BYOK_CONFIG,
+      presetId: 'openai-gateway',
+      protocol: 'openai-chat-completions',
+      baseUrl: 'https://gateway.example/Case/v1',
+      apiKey: 'sk-case-sensitive-secret-9999',
+      model: 'qa-old-model',
+      allowCloudProxyFallback: false,
+    };
+
+    const onSaveSpy = vi.fn();
+    render(
+      <I18nProvider>
+        <ByokSettingsModal
+          isOpen
+          config={initialConfig}
+          onSave={onSaveSpy}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>
+    );
+
+    // Custom non-official endpoint renders explicit cloud relay opt-in checkbox, unchecked by default
+    const proxyCheckbox = screen.getByRole('checkbox', {
+      name: /允许自定义端点在直连跨域失败时使用云中继/,
+    });
+    expect(proxyCheckbox).not.toBeChecked();
+
+    // 1. Trigger manual fetch on /Case/v1, then change path case to /case/v1
+    await user.click(screen.getByRole('button', { name: '拉取模型' }));
+    expect(fetchModelsSpy).toHaveBeenCalledTimes(1);
+    const caseFetchSignal = fetchModelsSpy.mock.calls[0]?.[2] as AbortSignal | undefined;
+    expect(caseFetchSignal?.aborted).toBe(false);
+
+    const urlInput = screen.getByLabelText(/API Base URL/) as HTMLInputElement;
+    await user.clear(urlInput);
+    await user.type(urlInput, 'https://gateway.example/case/v1');
+
+    // Old key must be atomically cleared and in-flight fetch aborted
+    expect((screen.getByLabelText('API Key') as HTMLInputElement).value).toBe('');
+    expect(caseFetchSignal?.aborted).toBe(true);
+
+    // Late resolution from /Case/v1 must be discarded
+    await act(async () => {
+      resolveFetch?.(['stale-upper-case-model']);
+      await Promise.resolve();
+    });
+    expect(screen.queryByText(/已拉取 1 个可用模型/)).not.toBeInTheDocument();
+
+    // 2. Enter a fresh key for /case/v1, run connectivity test for qa-old-model, then change model mid-flight
+    await user.type(screen.getByLabelText('API Key'), 'sk-lower-case-secret-1234');
+    await user.click(screen.getByRole('button', { name: '测试连通' }));
+    expect(testConnSpy).toHaveBeenCalledTimes(1);
+
+    const modelInput = screen.getByRole('combobox') as HTMLInputElement;
+    await user.clear(modelInput);
+    await user.type(modelInput, 'qa-new-model');
+    await user.keyboard('{Escape}');
+
+    // Late completion for qa-old-model must NOT render stale success OR trigger vision probe
+    await act(async () => {
+      resolveConn?.({ ok: true, latencyMs: 120, modelEcho: 'qa-old-model' });
+      await Promise.resolve();
+    });
+    expect(screen.queryByText(/连通正常/)).not.toBeInTheDocument();
+    expect(visionProbeSpy).not.toHaveBeenCalled();
+
+    // Opt in to custom cloud proxy (re-query live checkbox after URL edit) and verify saved flag
+    const liveProxyCheckbox = screen.getByRole('checkbox', {
+      name: /允许自定义端点在直连跨域失败时使用云中继/,
+    });
+    expect(liveProxyCheckbox).not.toBeChecked();
+    await user.click(liveProxyCheckbox);
+    expect(liveProxyCheckbox).toBeChecked();
+    await user.click(screen.getByRole('button', { name: '保存' }));
+    expect(onSaveSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        baseUrl: 'https://gateway.example/case/v1',
+        model: 'qa-new-model',
+        allowCloudProxyFallback: true,
+      })
+    );
+  }, 15000);
+
+  it('[rev2A P1-02] serializes overlapping PDF exports with a mutex and prevents Pro template leaks', async () => {
+    const proDoc = {
+      ...structuredClone(DEFAULT_RESUME_DOCUMENT),
+      id: 'overlap-pro-doc',
+      layout: {
+        ...DEFAULT_RESUME_DOCUMENT.layout,
+        templateId: 'deedy-modern-pro',
+      },
+    };
+    ensureDefaultMasterIndex(proDoc);
+    saveActiveResume(proDoc);
+    localStorage.setItem(
+      'rmp_license_state_v1',
+      JSON.stringify({ tier: 'community', licenseKey: '', sandboxPreviewEnabled: false })
+    );
+
+    let resolveFirstPrint: ((res: { usedIframe: boolean; fontTimedOut: boolean }) => void) | null = null;
+    const capturedTemplateIds: Array<string | null> = [];
+    const printSpy = vi
+      .spyOn(printChannel, 'printResumeInIsolatedIframe')
+      .mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            capturedTemplateIds.push(
+              document.getElementById('resume-a4-sheet')?.getAttribute('data-template-id') ?? null
+            );
+            resolveFirstPrint = resolve;
+          })
+      );
+
+    window.location.hash = '#/studio';
+    const user = userEvent.setup();
+    render(<App />);
+    expect(await screen.findByText(/降级后保留布局，导出自动回退免费模板/)).toBeInTheDocument();
+
+    const exportPdfBtn = screen.getByRole('button', { name: '导出 PDF' });
+    await user.click(exportPdfBtn);
+
+    await waitFor(() => {
+      expect(printSpy).toHaveBeenCalledTimes(1);
+    });
+    // Overlapping second click while first print is awaiting fonts must be rejected by mutex
+    await user.click(exportPdfBtn);
+    expect(printSpy).toHaveBeenCalledTimes(1);
+    // Live sheet stays pinned to free fallback ats-standard while print is in flight
+    expect(document.getElementById('resume-a4-sheet')?.getAttribute('data-template-id')).toBe(
+      'ats-standard'
+    );
+
+    await act(async () => {
+      resolveFirstPrint?.({ usedIframe: true, fontTimedOut: false });
+      await Promise.resolve();
+    });
+
+    expect(capturedTemplateIds).toEqual(['ats-standard']);
+    expect(loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc.layout.templateId).toBe(
+      'deedy-modern-pro'
+    );
+  }, 15000);
+
+  it('[rev2B P1-01, rev2A P1-13 & P1-16] handles Undo-before-leave, write-failure retry on pagehide, and deleting active doc without resurrection', async () => {
+    const user = userEvent.setup();
+
+    // 1. SET -> UNDO -> leave (< 350ms) must NOT resurrect discarded edit; SET -> UNDO -> REDO -> leave saves redo
+    window.location.hash = '#/studio';
+    const view1 = render(<App />);
+    const nameInput1 = await screen.findByDisplayValue('林知远');
+    await user.clear(nameInput1);
+    await user.type(nameInput1, '已撤销临时姓名');
+    await user.click(screen.getByRole('button', { name: '撤销' }));
+    await user.click(screen.getByRole('button', { name: '返回官网首页' }));
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#/');
+    });
+    expect(loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc.basics.fullName).toBe('林知远');
+    expect(localStorage.getItem(ACTIVE_RESUME_LAST_GOOD_KEY)).not.toContain('已撤销临时姓名');
+
+    // Re-enter Studio, edit -> Undo -> Redo -> leave -> persists redone name
+    const enterBtns = await screen.findAllByRole('button', { name: /继续编辑本地简历|继续编辑/ });
+    await user.click(enterBtns[0]);
+    const nameInputRedo = await screen.findByDisplayValue('林知远');
+    await user.clear(nameInputRedo);
+    await user.type(nameInputRedo, '重做保留姓名');
+    await user.click(screen.getByRole('button', { name: '撤销' }));
+    await user.click(screen.getByRole('button', { name: '重做' }));
+    await user.click(screen.getByRole('button', { name: '返回官网首页' }));
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#/');
+    });
+    expect(loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc.basics.fullName).toBe(
+      '重做保留姓名'
+    );
+    view1.unmount();
+
+    // 2. Write failure on leave preserves pending draft so pagehide succeeds once storage recovers
+    localStorage.clear();
+    window.location.hash = '#/studio';
+    const view2 = render(<App />);
+    const nameInput2 = await screen.findByDisplayValue('林知远');
+    await user.clear(nameInput2);
+    await user.type(nameInput2, '故障恢复补写姓名');
+
+    const origSetItem = Storage.prototype.setItem;
+    let blockActiveWrite = true;
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string
+    ) {
+      if (blockActiveWrite && key === ACTIVE_RESUME_KEY) {
+        throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      }
+      return origSetItem.call(this, key, value);
+    });
+
+    await user.click(screen.getByRole('button', { name: '返回官网首页' }));
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#/');
+    });
+    // Storage failed on leave -> old name still on disk
+    expect(loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc.basics.fullName).toBe('林知远');
+
+    // Storage recovers -> pagehide flushes retained pending draft
+    blockActiveWrite = false;
+    act(() => {
+      window.dispatchEvent(new Event('pagehide'));
+    });
+    expect(loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc.basics.fullName).toBe(
+      '故障恢复补写姓名'
+    );
+    expect(localStorage.getItem(ACTIVE_RESUME_LAST_GOOD_KEY)).toContain('故障恢复补写姓名');
+    setItemSpy.mockRestore();
+    view2.unmount();
+
+    // 3. Edit active doc -> immediately delete active doc within 350ms -> pagehide must NOT resurrect deleted doc
+    localStorage.clear();
+    const docA = {
+      ...structuredClone(DEFAULT_RESUME_DOCUMENT),
+      id: 'del-active-a',
+      title: '待删文档甲',
+      basics: { ...DEFAULT_RESUME_DOCUMENT.basics, fullName: '陈甲' },
+    };
+    const docB = {
+      ...structuredClone(DEFAULT_RESUME_DOCUMENT),
+      id: 'del-survive-b',
+      title: '存活文档乙',
+      basics: { ...DEFAULT_RESUME_DOCUMENT.basics, fullName: '陈乙' },
+    };
+    ensureDefaultMasterIndex(docA);
+    saveResumeDocumentById(docB.id, docB, { role: 'tailored', parentId: docA.id, title: docB.title });
+    saveActiveResume(docA);
+
+    window.location.hash = '#/studio';
+    render(<App />);
+    const nameInput3 = await screen.findByDisplayValue('陈甲');
+    await user.clear(nameInput3);
+    await user.type(nameInput3, '即将删除脏草稿');
+
+    // Open DocumentHubDrawer and confirm deleting active docA
+    await user.click(screen.getByRole('button', { name: /简历库/ }));
+    expect((await screen.findAllByText('待删文档甲')).length).toBeGreaterThan(0);
+    const deleteBtns = screen.getAllByRole('button', { name: /删除/ });
+    await user.click(deleteBtns[0]);
+    const confirmDeleteBtn = await screen.findByRole('button', { name: '确认删除' });
+    await user.click(confirmDeleteBtn);
+
+    await waitFor(() => {
+      expect(listResumeDocuments().map((d) => d.id)).toEqual(['del-survive-b']);
+    });
+
+    // Fire pagehide immediately -> must NOT write back deleted docA!
+    act(() => {
+      window.dispatchEvent(new Event('pagehide'));
+    });
+    expect(loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc.id).toBe('del-survive-b');
+    expect(loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc.basics.fullName).toBe('陈乙');
+    expect(localStorage.getItem(ACTIVE_RESUME_LAST_GOOD_KEY)).not.toContain('即将删除脏草稿');
+  }, 15000);
+
+  it('[rev2A P1-01 & rev2B P2] schedules foreground license expiry renewal, preserves token across offline expiry for online recovery, restores Import tab/focus, and translates en-US chrome + mobile exports', async () => {
+    const user = userEvent.setup();
+    const nowSec = Math.floor(Date.now() / 1000);
+    const makeSignedLikeToken = (expSec: number, sig: string) => {
+      const payloadJson = JSON.stringify({
+        code: 'JJ-PRO-M-SCHED-0001',
+        deviceId: licenseService.getOrCreateDeviceId(),
+        iat: nowSec - 60,
+        exp: expSec,
+        alg: 'Ed25519',
+        expiresAt: null,
+      });
+      const b64 = btoa(payloadJson).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      return `${b64}.${sig}`;
+    };
+
+    const shortLivedToken = makeSignedLikeToken(nowSec + 1, 'sigInitial');
+    const renewedToken = makeSignedLikeToken(nowSec + 7 * 86400, 'sigRenewed');
+
+    const verifyBootSpy = vi
+      .spyOn(licenseService, 'verifyBootLicenseState')
+      .mockImplementation((state) => state);
+    const verifyTokenSpy = vi
+      .spyOn(licenseService, 'verifyCurrentDeviceToken')
+      // 1st call (boot): valid without immediate rotation
+      .mockResolvedValueOnce({ valid: true })
+      // 2nd call (scheduled at exp): offline expiry -> downgrade to community, preserve deviceToken
+      .mockResolvedValueOnce({
+        valid: false,
+        reason: 'TICKET_EXPIRED',
+        preserveTokenForOnlineRecovery: true,
+        message: '离线票据到期',
+      })
+      // 3rd call (online event): online recovery succeeds with renewed ticket
+      .mockResolvedValueOnce({
+        valid: true,
+        renewedDeviceToken: renewedToken,
+      });
+
+    localStorage.setItem(
+      'rmp_license_state_v1',
+      JSON.stringify({
+        tier: 'pro',
+        plan: 'monthly',
+        licenseKey: 'JJ-PRO-M-SCHED-0001',
+        deviceToken: shortLivedToken,
+        sandboxPreviewEnabled: false,
+      })
+    );
+
+    window.location.hash = '#/studio';
+    render(<App />);
+
+    // Boot verification runs once
+    await waitFor(() => {
+      expect(verifyTokenSpy).toHaveBeenCalledTimes(1);
+    });
+
+    // Foreground scheduler triggers automatically at expiry (~1s) and pauses Pro while preserving deviceToken
+    await waitFor(
+      () => {
+        expect(verifyTokenSpy).toHaveBeenCalledTimes(2);
+        const stored = JSON.parse(localStorage.getItem('rmp_license_state_v1') || '{}');
+        expect(stored.tier).toBe('community');
+        expect(stored.deviceToken).toBe(shortLivedToken);
+      },
+      { timeout: 4000 }
+    );
+
+    // Network comes back online -> automatic recovery renews ticket and restores Pro
+    act(() => {
+      window.dispatchEvent(new Event('online'));
+    });
+    await waitFor(() => {
+      expect(verifyTokenSpy).toHaveBeenCalledTimes(3);
+      const stored = JSON.parse(localStorage.getItem('rmp_license_state_v1') || '{}');
+      expect(stored.tier).toBe('pro');
+      expect(stored.deviceToken).toBe(renewedToken);
+    });
+
+    verifyBootSpy.mockRestore();
+
+    // Import modal -> Paste tab -> BYOK -> close BYOK -> stays on Paste tab with text & restores focus; close Import returns focus to Import trigger
+    const importBtn = screen.getByRole('button', { name: '导入' });
+    await user.click(importBtn);
+    await user.click(await screen.findByRole('tab', { name: '粘贴文本' }));
+    const pasteBox = screen.getByLabelText('粘贴老简历原始文本') as HTMLTextAreaElement;
+    await user.type(pasteBox, '保留的粘贴简历内容测试文本');
+
+    await user.click(screen.getByRole('button', { name: '配置模型' }));
+    expect(await screen.findByText(/AI 模型配置/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '关闭模型配置' }));
+
+    const restoredPasteTab = await screen.findByRole('tab', { name: '粘贴文本' });
+    expect(restoredPasteTab).toHaveAttribute('aria-selected', 'true');
+    expect((screen.getByLabelText('粘贴老简历原始文本') as HTMLTextAreaElement).value).toBe(
+      '保留的粘贴简历内容测试文本'
+    );
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: '配置模型' }));
+    });
+
+    await user.click(screen.getByRole('button', { name: '关闭导入弹窗' }));
+    await waitFor(() => {
+      expect(document.activeElement).toBe(importBtn);
+    });
+
+    // Switch to English UI and verify More menu (JSON Resume, Markdown, English samples), Import modal, and BYOK modal
+    await user.click(screen.getByRole('button', { name: '界面语言（中/EN）' }));
+    await user.click(await screen.findByRole('button', { name: 'More workspace actions' }));
+    expect(await screen.findByText('JSON Resume v1')).toBeInTheDocument();
+    expect(screen.getByText('Markdown (.md)')).toBeInTheDocument();
+    expect(screen.getAllByText(/Senior Frontend & AI Architect/).length).toBeGreaterThan(0);
+    await user.keyboard('{Escape}');
+
+    await user.click(screen.getByRole('button', { name: 'Import' }));
+    expect(await screen.findByText('Import & diagnose existing résumé')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Paste text' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Configure model' }));
+    expect(await screen.findByText('Vision capability')).toBeInTheDocument();
+    expect(screen.getByText('Key storage')).toBeInTheDocument();
+    expect(screen.getByText('Model')).toBeInTheDocument();
   }, 15000);
 });

@@ -862,16 +862,50 @@ export function deleteResumeDocumentById(id: string): boolean {
 }
 
 /**
+ * Pure read-only inspection of the `active` and `last_good` slots for any valid recoverable resume
+ * without mutating localStorage or creating cold backups.
+ */
+export function readRecoverableActiveResume(): {
+  doc: ResumeDocument;
+  source: 'active' | 'last_good';
+} | null {
+  const primaryRaw = safeGetItem(ACTIVE_RESUME_KEY);
+  if (primaryRaw !== null) {
+    const primaryParsed = parseResumeFromRawText(primaryRaw);
+    if (primaryParsed.ok) {
+      return { doc: primaryParsed.doc, source: 'active' };
+    }
+  }
+  const lastGoodRaw = safeGetItem(ACTIVE_RESUME_LAST_GOOD_KEY);
+  if (lastGoodRaw !== null) {
+    const lastGoodParsed = parseResumeFromRawText(lastGoodRaw);
+    if (lastGoodParsed.ok) {
+      return { doc: lastGoodParsed.doc, source: 'last_good' };
+    }
+  }
+  return null;
+}
+
+/**
  * Registers the current active resume as the default master document on first initialization
  * while keeping `rmp_active_resume_v1` and `rmp_doc_item_<id>` synchronized.
+ * When `options.maxDocuments` is provided and the index is already at capacity, an unregistered
+ * active document is NOT appended past the quota cap.
  */
-export function ensureDefaultMasterIndex(activeDoc: ResumeDocument): ResumeDocMeta[] {
+export function ensureDefaultMasterIndex(
+  activeDoc: ResumeDocument,
+  options?: { maxDocuments?: number }
+): ResumeDocMeta[] {
   const validated = migrateResumeDocument(activeDoc);
   const currentList = listResumeDocuments();
   const existing = currentList.find((item) => item.id === validated.id);
   const hasAnyMaster = currentList.some((item) => item.role === 'master');
+  const maxDocuments = options?.maxDocuments;
 
   if (!existing) {
+    if (typeof maxDocuments === 'number' && currentList.length >= maxDocuments) {
+      return currentList;
+    }
     const role: ResumeDocRole = hasAnyMaster ? 'tailored' : 'master';
     saveResumeDocumentById(validated.id, validated, {
       title: validated.title,

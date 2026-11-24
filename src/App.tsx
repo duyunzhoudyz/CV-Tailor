@@ -53,15 +53,19 @@ import {
   hasEnglishTranslationCoverage,
   translateResumeIncrementalWithByok,
 } from './core/bilingualTranslator';
-import { verifyBootLicenseState, verifyCurrentDeviceToken } from './core/licenseService';
+import {
+  getDeviceTokenExpiryMs,
+  verifyBootLicenseState,
+  verifyCurrentDeviceToken,
+} from './core/licenseService';
 import { navigateToRoute, useAppRoute } from './core/appRouter';
 import { I18nProvider, useI18n, useOptionalI18n } from './core/i18n';
 import {
-  ACTIVE_RESUME_KEY,
   CorruptBackupRecord,
   LoadActiveResumeResult,
   LoadSnapshotsResult,
   ResumeDocMeta,
+  StorageWriteResult,
   commitActiveResumeRecovery,
   commitSnapshotsRecovery,
   deleteAvatarBlob,
@@ -72,6 +76,7 @@ import {
   loadAvatarBlob,
   loadResumeDocumentById,
   loadSnapshotsSafe,
+  readRecoverableActiveResume,
   saveActiveResume,
   saveAvatarBlob,
   saveResumeDocumentById,
@@ -94,6 +99,7 @@ import {
 } from './templates/renderer/templateManifest';
 import { printResumeInIsolatedIframe } from './templates/renderer/printChannel';
 import { ResumeEditorPanel } from './components/ResumeEditorPanel';
+import type { ResumeImportTab } from './components/ResumeImportModal';
 import type { StoredSnapshot } from './components/SnapshotDrawer';
 import type { ParsedResumeImportPreview } from './core/documentParser';
 import {
@@ -211,6 +217,8 @@ type RightPreviewMode = 'a4-paper' | 'ats-xray';
 const STORAGE_LICENSE_KEY = 'rmp_license_state_v1';
 const STORAGE_WORKBENCH_WIDTH_KEY = 'rmp_workbench_width_v1';
 const STORAGE_THEME_KEY = 'rmp_ui_theme_v1';
+const LICENSE_RENEWAL_LEAD_MS = 5 * 60 * 1000;
+const MAX_SAFE_TIMEOUT_MS = 2_147_483_647;
 const MAX_UNDO_HISTORY = 40;
 const A4_BASE_WIDTH_PX = 794;
 const MIN_ZOOM_PERCENT = 35;
@@ -415,7 +423,7 @@ const AppInner: React.FC = () => {
 
   const [hasStoredLocalData, setHasStoredLocalData] = useState<boolean>(() => {
     try {
-      return Boolean(localStorage.getItem(ACTIVE_RESUME_KEY)) || listResumeDocuments().length > 0;
+      return Boolean(readRecoverableActiveResume()) || listResumeDocuments().length > 0;
     } catch {
       return false;
     }
@@ -534,14 +542,21 @@ const AppInner: React.FC = () => {
   const [isEditionModalOpen, setIsEditionModalOpen] = useState(false);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [resumeImportAfterByok, setResumeImportAfterByok] = useState(false);
+  const [importModalTab, setImportModalTab] = useState<ResumeImportTab>('upload');
+  const [importByokReturnTick, setImportByokReturnTick] = useState(0);
+  const importTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const importReturnFocusElRef = useRef<HTMLElement | null>(null);
   const [isSnapshotDrawerOpen, setIsSnapshotDrawerOpen] = useState(false);
   const [isDocHubOpen, setIsDocHubOpen] = useState(false);
   const [isEnglishModalOpen, setIsEnglishModalOpen] = useState(false);
   const [isQuickApplyOpen, setIsQuickApplyOpen] = useState(false);
   const [isBatchJdModalOpen, setIsBatchJdModalOpen] = useState(false);
   const [pendingQuotaImport, setPendingQuotaImport] = useState<PendingQuotaImport | null>(null);
+  const [quotaReplaceTargetId, setQuotaReplaceTargetId] = useState<string>('');
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [isPdfExporting, setIsPdfExporting] = useState(false);
+  const pdfExportInFlightRef = useRef(false);
 
   const [docIndex, setDocIndex] = useState<ResumeDocMeta[]>(() => listResumeDocuments());
 
@@ -556,6 +571,7 @@ const AppInner: React.FC = () => {
   licenseStateRef.current = licenseState;
   const lastLicenseVerifyAtRef = useRef(0);
   const licenseVerifyInFlightRef = useRef(false);
+  const pendingLicenseRecheckRef = useRef<'scheduled' | 'online' | null>(null);
 
   // Close transient menus whenever any Modal or Drawer opens (P1-8 overlay exclusivity)
   const hasAnyModalOrDrawerOpen =
@@ -593,78 +609,146 @@ const AppInner: React.FC = () => {
     previewScrollFade.reset();
   }, [previewMode, resumeDoc.id, previewScrollFade.reset]);
 
-  // Verify boot license state, renew sliding 7-day device ticket online, and re-verify on tab visibility return
-  const runOnlineLicenseCheck = useCallback((trigger: 'boot' | 'visibility') => {
-    const current = licenseStateRef.current;
-    const isDevSandbox = isSandboxPreviewAllowed() && current.sandboxPreviewEnabled;
-    if (current.tier !== 'pro' || isDevSandbox) return;
+  // Verify boot license state, renew sliding 7-day device ticket online (boot / visibility / scheduled / online),
+  // preserve expired signed tickets for online recovery while clearing explicitly rejected/invalid ones.
+  const runOnlineLicenseCheck = useCallback(
+    (trigger: 'boot' | 'visibility' | 'scheduled' | 'online') => {
+      const current = licenseStateRef.current;
+      const isDevSandbox = isSandboxPreviewAllowed() && current.sandboxPreviewEnabled;
+      const isRecoveryEligible =
+        current.tier === 'community' &&
+        Boolean(current.deviceToken) &&
+        Boolean(current.licenseKey);
 
-    const now = Date.now();
-    if (trigger === 'visibility' && now - lastLicenseVerifyAtRef.current < 60_000) {
-      return;
-    }
-    if (licenseVerifyInFlightRef.current) return;
+      if (isDevSandbox || (current.tier !== 'pro' && !isRecoveryEligible)) return;
 
-    const verified = verifyBootLicenseState(current);
-    if (verified.tier !== 'pro' || !verified.deviceToken) {
-      setLicenseState(verified);
-      try {
-        localStorage.setItem(STORAGE_LICENSE_KEY, JSON.stringify(verified));
-      } catch {
-        // ignore storage errors
+      const now = Date.now();
+      const expiryMs = current.deviceToken ? getDeviceTokenExpiryMs(current.deviceToken) : null;
+      const isAtOrPastExpiry = expiryMs !== null && now >= expiryMs;
+
+      if (
+        trigger === 'visibility' &&
+        current.tier === 'pro' &&
+        !isAtOrPastExpiry &&
+        now - lastLicenseVerifyAtRef.current < 60_000
+      ) {
+        return;
       }
-      if (!bootLicenseToastSentRef.current) {
-        bootLicenseToastSentRef.current = true;
-        toast.error('本地 Pro 授权凭证缺失或离线验签未通过，已自动切回免费基础版');
-      }
-      return;
-    }
-
-    const tokenBeingChecked = verified.deviceToken;
-    licenseVerifyInFlightRef.current = true;
-    lastLicenseVerifyAtRef.current = now;
-    void verifyCurrentDeviceToken(tokenBeingChecked)
-      .then((res) => {
-        const latest = licenseStateRef.current;
-        // Ignore stale verification if user replaced/cleared license while request was in flight
-        if (latest.tier !== 'pro' || latest.deviceToken !== tokenBeingChecked) {
-          return;
+      if (licenseVerifyInFlightRef.current) {
+        if (trigger === 'online' || trigger === 'scheduled') {
+          pendingLicenseRecheckRef.current = trigger;
         }
-        if (res.valid) {
-          if (res.renewedDeviceToken && res.renewedDeviceToken !== latest.deviceToken) {
-            const renewed: LicenseState = {
-              ...latest,
-              deviceToken: res.renewedDeviceToken,
-            };
-            setLicenseState(renewed);
-            try {
-              localStorage.setItem(STORAGE_LICENSE_KEY, JSON.stringify(renewed));
-            } catch {
-              // ignore storage errors
-            }
+        return;
+      }
+
+      let tokenBeingChecked = current.deviceToken;
+      if (current.tier === 'pro') {
+        const verified = verifyBootLicenseState(current);
+        if (verified.tier !== 'pro' || !verified.deviceToken) {
+          setLicenseState(verified);
+          try {
+            localStorage.setItem(STORAGE_LICENSE_KEY, JSON.stringify(verified));
+          } catch {
+            // ignore storage errors
+          }
+          if (!bootLicenseToastSentRef.current) {
+            bootLicenseToastSentRef.current = true;
+            toast.error('本地 Pro 授权凭证缺失或离线验签未通过，已自动切回免费基础版');
           }
           return;
         }
-        const downgraded: LicenseState = {
-          ...latest,
-          tier: 'community',
-          deviceToken: undefined,
-        };
-        setLicenseState(downgraded);
-        try {
-          localStorage.setItem(STORAGE_LICENSE_KEY, JSON.stringify(downgraded));
-        } catch {
-          // ignore
-        }
-        if (!bootLicenseToastSentRef.current) {
-          bootLicenseToastSentRef.current = true;
-          toast.error(res.message || '授权已在其他设备迁移或已过期，当前已切回免费基础版');
-        }
-      })
-      .finally(() => {
-        licenseVerifyInFlightRef.current = false;
-      });
-  }, []);
+        tokenBeingChecked = verified.deviceToken;
+      }
+
+      if (!tokenBeingChecked) return;
+
+      licenseVerifyInFlightRef.current = true;
+      lastLicenseVerifyAtRef.current = now;
+      void verifyCurrentDeviceToken(tokenBeingChecked)
+        .then((res) => {
+          const latest = licenseStateRef.current;
+          // Ignore stale verification if user replaced or cleared license while request was in flight
+          if (latest.deviceToken !== tokenBeingChecked) {
+            return;
+          }
+          if (latest.tier !== 'pro' && !isRecoveryEligible) {
+            return;
+          }
+          if (res.valid) {
+            const nextToken = res.renewedDeviceToken || latest.deviceToken;
+            const restoredFromOfflineExpiry = latest.tier !== 'pro';
+            if (restoredFromOfflineExpiry || nextToken !== latest.deviceToken) {
+              const renewed: LicenseState = {
+                ...latest,
+                tier: 'pro',
+                deviceToken: nextToken,
+              };
+              setLicenseState(renewed);
+              try {
+                localStorage.setItem(STORAGE_LICENSE_KEY, JSON.stringify(renewed));
+              } catch {
+                // ignore storage errors
+              }
+              if (restoredFromOfflineExpiry) {
+                bootLicenseToastSentRef.current = false;
+                toast.success('网络已恢复，Pro 授权票据已自动续签');
+              }
+            }
+            return;
+          }
+
+          if (res.preserveTokenForOnlineRecovery === true) {
+            // Offline ticket grace expired without server rejection: disable Pro immediately,
+            // but retain the signed deviceToken so the `online` listener can renew automatically.
+            if (latest.tier !== 'community') {
+              const paused: LicenseState = {
+                ...latest,
+                tier: 'community',
+                deviceToken: latest.deviceToken,
+              };
+              setLicenseState(paused);
+              try {
+                localStorage.setItem(STORAGE_LICENSE_KEY, JSON.stringify(paused));
+              } catch {
+                // ignore
+              }
+            }
+            if (!bootLicenseToastSentRef.current) {
+              bootLicenseToastSentRef.current = true;
+              toast.info(
+                res.message || '离线授权票据已到期，已暂切回免费基础版；恢复联网后将自动续签 Pro'
+              );
+            }
+            return;
+          }
+
+          const downgraded: LicenseState = {
+            ...latest,
+            tier: 'community',
+            deviceToken: undefined,
+          };
+          setLicenseState(downgraded);
+          try {
+            localStorage.setItem(STORAGE_LICENSE_KEY, JSON.stringify(downgraded));
+          } catch {
+            // ignore
+          }
+          if (!bootLicenseToastSentRef.current) {
+            bootLicenseToastSentRef.current = true;
+            toast.error(res.message || '授权已在其他设备迁移或已过期，当前已切回免费基础版');
+          }
+        })
+        .finally(() => {
+          licenseVerifyInFlightRef.current = false;
+          const queued = pendingLicenseRecheckRef.current;
+          pendingLicenseRecheckRef.current = null;
+          if (queued) {
+            runOnlineLicenseCheck(queued);
+          }
+        });
+    },
+    []
+  );
 
   useEffect(() => {
     runOnlineLicenseCheck('boot');
@@ -673,17 +757,86 @@ const AppInner: React.FC = () => {
         runOnlineLicenseCheck('visibility');
       }
     };
+    const onOnline = () => {
+      runOnlineLicenseCheck('online');
+    };
     document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('online', onOnline);
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('online', onOnline);
     };
   }, [runOnlineLicenseCheck]);
+
+  // Foreground expiry scheduler: proactively renews Pro tickets ahead of/at `exp` without waiting for tab switch
+  useEffect(() => {
+    const isDevSandbox = isSandboxPreviewAllowed() && licenseState.sandboxPreviewEnabled;
+    if (licenseState.tier !== 'pro' || isDevSandbox || !licenseState.deviceToken) return;
+
+    const expiryMs = getDeviceTokenExpiryMs(licenseState.deviceToken);
+    if (expiryMs === null) return;
+
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    let cancelled = false;
+    let leadAttempted = false;
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      const now = Date.now();
+      const leadTargetMs = expiryMs - LICENSE_RENEWAL_LEAD_MS;
+      let targetMs: number;
+      if (!leadAttempted && leadTargetMs > now) {
+        targetMs = leadTargetMs;
+      } else if (expiryMs > now) {
+        targetMs = expiryMs;
+      } else {
+        // Already past expiry on effect start: the boot/visibility/online check already handles it
+        return;
+      }
+
+      const remainingMs = Math.max(0, targetMs - now);
+      const safeDelayMs = Math.min(remainingMs, MAX_SAFE_TIMEOUT_MS);
+      timerId = setTimeout(() => {
+        timerId = null;
+        if (cancelled) return;
+        if (Date.now() < targetMs) {
+          scheduleNext();
+          return;
+        }
+        if (targetMs === leadTargetMs) {
+          leadAttempted = true;
+        }
+        runOnlineLicenseCheck('scheduled');
+        if (targetMs < expiryMs) {
+          scheduleNext();
+        }
+      }, safeDelayMs);
+    };
+
+    scheduleNext();
+    return () => {
+      cancelled = true;
+      if (timerId !== null) {
+        clearTimeout(timerId);
+      }
+    };
+  }, [
+    licenseState.tier,
+    licenseState.deviceToken,
+    licenseState.sandboxPreviewEnabled,
+    runOnlineLicenseCheck,
+  ]);
 
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const latestResumeDocRef = useRef(resumeDoc);
   latestResumeDocRef.current = resumeDoc;
+  const docHistoryRef = useRef(docHistory);
+  docHistoryRef.current = docHistory;
   const pendingSaveDocRef = useRef<ResumeDocument | null>(null);
   const lastCommittedDocRef = useRef<ResumeDocument>(initialLoad.doc);
+  const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const deletedDocIdsRef = useRef<Set<string>>(new Set());
+  const saveWriteFailureNotifiedRef = useRef(false);
   const prevRouteRef = useRef(appRoute);
   const cachedPhysicalMetricsRef = useRef<Map<string, PhysicalPageMetrics>>(new Map());
   const snapshotsDidMountRef = useRef(false);
@@ -691,9 +844,23 @@ const AppInner: React.FC = () => {
   const snapshotsAlertedRef = useRef(false);
   const studioBootCommittedRef = useRef(false);
 
-  const commitActiveDocNow = useCallback((doc: ResumeDocument) => {
+  const cancelAutosaveTimer = useCallback(() => {
+    if (autosaveTimerRef.current !== null) {
+      clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+  }, []);
+
+  const commitActiveDocNow = useCallback((doc: ResumeDocument): StorageWriteResult => {
+    if (deletedDocIdsRef.current.has(doc.id)) {
+      if (pendingSaveDocRef.current?.id === doc.id) {
+        pendingSaveDocRef.current = null;
+      }
+      return { ok: true };
+    }
     const res = saveActiveResume(doc);
     if (res.ok) {
+      saveWriteFailureNotifiedRef.current = false;
       if (pendingSaveDocRef.current === doc || pendingSaveDocRef.current?.id === doc.id) {
         pendingSaveDocRef.current = null;
       }
@@ -704,31 +871,63 @@ const AppInner: React.FC = () => {
     return res;
   }, []);
 
-  const flushPendingActiveSave = useCallback(() => {
-    const dirty = pendingSaveDocRef.current;
-    if (!dirty) return;
-    pendingSaveDocRef.current = null;
-    const res = saveActiveResume(dirty);
-    if (res.ok) {
-      lastCommittedDocRef.current = dirty;
-      setHasStoredLocalData(true);
-      setDocIndex(listResumeDocuments());
-    }
-  }, []);
+  const flushPendingActiveSave = useCallback(
+    (options?: { silent?: boolean }): StorageWriteResult | null => {
+      cancelAutosaveTimer();
+      const dirty = pendingSaveDocRef.current;
+      if (!dirty) return null;
+      if (deletedDocIdsRef.current.has(dirty.id)) {
+        pendingSaveDocRef.current = null;
+        return null;
+      }
+      if (dirty === lastCommittedDocRef.current) {
+        pendingSaveDocRef.current = null;
+        return null;
+      }
+      const res = saveActiveResume(dirty);
+      if (res.ok) {
+        saveWriteFailureNotifiedRef.current = false;
+        pendingSaveDocRef.current = null;
+        lastCommittedDocRef.current = dirty;
+        setHasStoredLocalData(true);
+        setDocIndex(listResumeDocuments());
+      } else if (!options?.silent && !saveWriteFailureNotifiedRef.current) {
+        saveWriteFailureNotifiedRef.current = true;
+        toast.error(
+          res.error === 'QUOTA_EXCEEDED'
+            ? '本地存储空间已满，未保存改动已暂留内存，请先导出 JSON 备份'
+            : '本地保存失败，未保存改动已暂留内存，请及时导出 JSON 备份'
+        );
+      }
+      return res;
+    },
+    [cancelAutosaveTimer]
+  );
 
   // Commit deferred cold-backup/healing and register default master index once Studio is entered (StrictMode-safe).
+  // Respects the current edition document cap so entering Studio with an unregistered active doc never creates a 3rd entry.
   useEffect(() => {
     if (appRoute !== 'studio' || studioBootCommittedRef.current) return;
     studioBootCommittedRef.current = true;
-    const activeRecovery = commitActiveResumeRecovery(initialLoad);
-    if (activeRecovery.corruptBackup) {
-      setCorruptRecoveryBanner((prev) =>
-        prev ? { ...prev, backup: activeRecovery.corruptBackup! } : prev
-      );
+    if (latestResumeDocRef.current === initialLoad.doc) {
+      const activeRecovery = commitActiveResumeRecovery(initialLoad);
+      if (activeRecovery.corruptBackup) {
+        setCorruptRecoveryBanner((prev) =>
+          prev ? { ...prev, backup: activeRecovery.corruptBackup! } : prev
+        );
+      }
     }
-    const initializedIndex = ensureDefaultMasterIndex(latestResumeDocRef.current);
-    lastCommittedDocRef.current = latestResumeDocRef.current;
+    const maxDocs = getEffectiveCapabilities(licenseStateRef.current).maxManagedDocuments;
+    const initializedIndex = ensureDefaultMasterIndex(latestResumeDocRef.current, {
+      maxDocuments: maxDocs,
+    });
+    if (pendingSaveDocRef.current === null) {
+      lastCommittedDocRef.current = latestResumeDocRef.current;
+    }
     setDocIndex(initializedIndex);
+    if (initializedIndex.length > 0) {
+      setHasStoredLocalData(true);
+    }
 
     if (
       initialSnapshotsLoad.recoveredFromCorruption ||
@@ -756,21 +955,36 @@ const AppInner: React.FC = () => {
   }, [appRoute, flushPendingActiveSave]);
 
   const updateResumeDoc = useCallback((next: ResumeDocument, coalesce = true) => {
-    pendingSaveDocRef.current = next;
+    deletedDocIdsRef.current.delete(next.id);
+    pendingSaveDocRef.current = next === lastCommittedDocRef.current ? null : next;
     dispatchDoc({ type: 'SET', next, coalesce });
   }, []);
 
   const handleUndo = useCallback(() => {
-    if (undoStackLength === 0) return;
+    const past = docHistoryRef.current.past;
+    if (past.length === 0) return;
+    const nextPresent = past[past.length - 1];
+    cancelAutosaveTimer();
+    pendingSaveDocRef.current =
+      nextPresent === lastCommittedDocRef.current || deletedDocIdsRef.current.has(nextPresent.id)
+        ? null
+        : nextPresent;
     dispatchDoc({ type: 'UNDO' });
     toast.info('已撤销');
-  }, [undoStackLength]);
+  }, [cancelAutosaveTimer]);
 
   const handleRedo = useCallback(() => {
-    if (redoStackLength === 0) return;
+    const future = docHistoryRef.current.future;
+    if (future.length === 0) return;
+    const nextPresent = future[future.length - 1];
+    cancelAutosaveTimer();
+    pendingSaveDocRef.current =
+      nextPresent === lastCommittedDocRef.current || deletedDocIdsRef.current.has(nextPresent.id)
+        ? null
+        : nextPresent;
     dispatchDoc({ type: 'REDO' });
     toast.info('已重做');
-  }, [redoStackLength]);
+  }, [cancelAutosaveTimer]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -854,10 +1068,21 @@ const AppInner: React.FC = () => {
 
   useEffect(() => {
     if (appRoute !== 'studio') return;
-    if (resumeDoc !== lastCommittedDocRef.current) {
-      pendingSaveDocRef.current = resumeDoc;
+    cancelAutosaveTimer();
+    if (deletedDocIdsRef.current.has(resumeDoc.id) || resumeDoc === lastCommittedDocRef.current) {
+      // Undo returning to the committed snapshot or a deleted document must immediately clear any dirty draft.
+      pendingSaveDocRef.current = null;
+      return;
     }
-    const timer = setTimeout(() => {
+    pendingSaveDocRef.current = resumeDoc;
+    autosaveTimerRef.current = setTimeout(() => {
+      autosaveTimerRef.current = null;
+      if (
+        pendingSaveDocRef.current !== resumeDoc ||
+        deletedDocIdsRef.current.has(resumeDoc.id)
+      ) {
+        return;
+      }
       const res = commitActiveDocNow(resumeDoc);
       if (!res.ok) {
         toast.error(
@@ -867,8 +1092,8 @@ const AppInner: React.FC = () => {
         );
       }
     }, 350);
-    return () => clearTimeout(timer);
-  }, [appRoute, resumeDoc, commitActiveDocNow]);
+    return () => cancelAutosaveTimer();
+  }, [appRoute, resumeDoc, cancelAutosaveTimer, commitActiveDocNow]);
 
   // Load persisted portrait avatar for the current document from IndexedDB (revoking Blob URLs on switch/unmount)
   useEffect(() => {
@@ -894,12 +1119,19 @@ const AppInner: React.FC = () => {
     };
   }, [resumeDoc.id, avatarReloadTick]);
 
-  // Flush pending edits synchronously before tab closes or unmount so zero recent typing is lost
+  // Flush pending edits synchronously before tab closes or unmount; never resurrect deleted docs or discard failed writes
   useEffect(() => {
     const flushNow = () => {
-      if (pendingSaveDocRef.current) {
-        saveActiveResume(pendingSaveDocRef.current);
-        lastCommittedDocRef.current = pendingSaveDocRef.current;
+      cancelAutosaveTimer();
+      const dirty = pendingSaveDocRef.current;
+      if (!dirty) return;
+      if (deletedDocIdsRef.current.has(dirty.id) || dirty === lastCommittedDocRef.current) {
+        pendingSaveDocRef.current = null;
+        return;
+      }
+      const res = saveActiveResume(dirty);
+      if (res.ok) {
+        lastCommittedDocRef.current = dirty;
         pendingSaveDocRef.current = null;
       }
     };
@@ -908,9 +1140,10 @@ const AppInner: React.FC = () => {
     return () => {
       window.removeEventListener('beforeunload', flushNow);
       window.removeEventListener('pagehide', flushNow);
+      pdfExportInFlightRef.current = false;
       flushNow();
     };
-  }, []);
+  }, [cancelAutosaveTimer]);
 
   useEffect(() => {
     try {
@@ -1085,9 +1318,12 @@ const AppInner: React.FC = () => {
       return;
     }
     const sourceDocId = resumeDoc.id;
-    flushPendingActiveSave();
-    saveActiveResume(resumeDoc);
+    const flushRes = flushPendingActiveSave();
+    if (flushRes && !flushRes.ok) {
+      return;
+    }
     const derived = derivedFromModal ?? deriveStandaloneEnglishDocument(resumeDoc);
+    deletedDocIdsRef.current.delete(derived.id);
     const saveRes = saveResumeDocumentById(derived.id, derived, {
       role: 'tailored',
       parentId: sourceDocId,
@@ -1114,14 +1350,17 @@ const AppInner: React.FC = () => {
       setIsDocHubOpen(false);
       return;
     }
-    flushPendingActiveSave();
-    saveActiveResume(resumeDoc);
+    const flushRes = flushPendingActiveSave();
+    if (flushRes && !flushRes.ok) {
+      return;
+    }
     const target = loadResumeDocumentById(docId);
     if (!target) {
       toast.error('未找到目标简历文档，已刷新文档列表');
       setDocIndex(listResumeDocuments());
       return;
     }
+    deletedDocIdsRef.current.delete(target.id);
     resetTransientDocState();
     commitActiveDocNow(target);
     dispatchDoc({ type: 'RESET', next: target });
@@ -1147,8 +1386,10 @@ const AppInner: React.FC = () => {
       setIsEditionModalOpen(true);
       return;
     }
-    flushPendingActiveSave();
-    saveActiveResume(resumeDoc);
+    const flushRes = flushPendingActiveSave();
+    if (flushRes && !flushRes.ok) {
+      return;
+    }
     const sourceDoc =
       params.parentId === resumeDoc.id
         ? resumeDoc
@@ -1162,6 +1403,7 @@ const AppInner: React.FC = () => {
       targetJd: params.targetJd.trim(),
       updatedAt: nowIso,
     };
+    deletedDocIdsRef.current.delete(newDoc.id);
     const saveRes = saveResumeDocumentById(newDoc.id, newDoc, {
       role: 'tailored',
       parentId: sourceDoc.id,
@@ -1202,6 +1444,11 @@ const AppInner: React.FC = () => {
 
   const handleDeleteDocument = (docId: string) => {
     if (docIndex.length <= 1) return;
+    cancelAutosaveTimer();
+    deletedDocIdsRef.current.add(docId);
+    if (pendingSaveDocRef.current?.id === docId) {
+      pendingSaveDocRef.current = null;
+    }
     deleteResumeDocumentById(docId);
     void deleteAvatarBlob(docId);
     const remaining = listResumeDocuments();
@@ -1211,12 +1458,17 @@ const AppInner: React.FC = () => {
       const fallbackMeta = remaining[0];
       const nextActive =
         (fallbackMeta && loadResumeDocumentById(fallbackMeta.id)) || DEFAULT_RESUME_DOCUMENT;
+      deletedDocIdsRef.current.delete(nextActive.id);
+      pendingSaveDocRef.current = null;
+      lastCommittedDocRef.current = nextActive;
       commitActiveDocNow(nextActive);
       dispatchDoc({ type: 'RESET', next: nextActive });
       const matchedPreset = SAMPLE_PRESETS.find((p) => p.document.id === nextActive.id);
       setActivePresetId(matchedPreset ? matchedPreset.id : 'custom-imported');
       setBaselineScore(null);
-      setDocIndex(ensureDefaultMasterIndex(nextActive));
+      setDocIndex(
+        ensureDefaultMasterIndex(nextActive, { maxDocuments: capabilities.maxManagedDocuments })
+      );
     }
     toast.info('已删除该简历版本');
   };
@@ -1299,7 +1551,10 @@ const AppInner: React.FC = () => {
   };
 
   const handleConfirmOldResumeImport = (preview: ParsedResumeImportPreview) => {
-    flushPendingActiveSave();
+    const flushRes = flushPendingActiveSave();
+    if (flushRes && !flushRes.ok) {
+      return;
+    }
     resetTransientDocState();
     const importedDoc = preview.document;
     const tpl = getTemplateById(importedDoc.layout.templateId);
@@ -1313,6 +1568,7 @@ const AppInner: React.FC = () => {
         templateId: safeTplId,
       },
     };
+    deletedDocIdsRef.current.delete(finalDoc.id);
 
     const baselineSnap: StoredSnapshot = {
       id: createStableId('baseline'),
@@ -1330,9 +1586,11 @@ const AppInner: React.FC = () => {
     setBaselineScore(preview.initialAudit.overallScore);
     setActivePresetId('custom-imported');
     dispatchDoc({ type: 'RESET', next: finalDoc });
-    setDocIndex(ensureDefaultMasterIndex(finalDoc));
-    lastCommittedDocRef.current = finalDoc;
-    pendingSaveDocRef.current = null;
+    const nextIndex = ensureDefaultMasterIndex(finalDoc, {
+      maxDocuments: capabilities.maxManagedDocuments,
+    });
+    setDocIndex(nextIndex);
+    commitActiveDocNow(finalDoc);
     setHasStoredLocalData(true);
     setLeftTab('clinic');
     toast.success(`老简历初诊 ${preview.initialAudit.overallScore} 分，已锁基线`);
@@ -1638,25 +1896,56 @@ const AppInner: React.FC = () => {
       baselineScore?: number;
       successMessage: string;
     }) => {
-      flushPendingActiveSave();
-      let existingDocs = listResumeDocuments();
-      let hasActiveSlot = false;
-      try {
-        hasActiveSlot = Boolean(localStorage.getItem(ACTIVE_RESUME_KEY));
-      } catch {
-        hasActiveSlot = false;
+      const flushRes = flushPendingActiveSave();
+      if (flushRes && !flushRes.ok) {
+        toast.error('当前未保存草稿写入失败，已中止覆盖以保护原稿，请先导出备份');
+        return;
       }
-      if (existingDocs.length === 0 && hasActiveSlot) {
-        existingDocs = ensureDefaultMasterIndex(latestResumeDocRef.current);
+
+      if (initialLoad.recoveredFromCorruption) {
+        commitActiveResumeRecovery(initialLoad);
+      }
+
+      let existingDocs = listResumeDocuments();
+      const recoverable = readRecoverableActiveResume();
+
+      // Preserve any unregistered recoverable original (including last_good-only recovery) before switching active.
+      if (recoverable && !existingDocs.some((d) => d.id === recoverable.doc.id)) {
+        if (existingDocs.length < capabilities.maxManagedDocuments) {
+          const archiveRole = existingDocs.some((d) => d.role === 'master') ? 'tailored' : 'master';
+          const archiveParent =
+            archiveRole === 'tailored' ? existingDocs.find((d) => d.role === 'master') : undefined;
+          const archiveRes = saveResumeDocumentById(recoverable.doc.id, recoverable.doc, {
+            role: archiveRole,
+            parentId: archiveParent?.id,
+            title: recoverable.doc.title,
+            targetJobTitle: recoverable.doc.targetRole || undefined,
+          });
+          if (!archiveRes.ok) {
+            toast.error('现有可恢复原稿归档失败，已中止覆盖，请先导出 JSON 备份后再试');
+            return;
+          }
+          existingDocs = listResumeDocuments();
+          setDocIndex(existingDocs);
+          setHasStoredLocalData(true);
+        }
       }
 
       if (existingDocs.length >= capabilities.maxManagedDocuments) {
+        const activeInIndex = existingDocs.find((d) => d.id === latestResumeDocRef.current.id);
+        const defaultTarget =
+          activeInIndex ??
+          existingDocs.find((d) => d.role === 'tailored') ??
+          existingDocs[existingDocs.length - 1];
+        setDocIndex(existingDocs);
+        setQuotaReplaceTargetId(defaultTarget?.id ?? '');
         setPendingQuotaImport(params);
         return;
       }
 
       const role = existingDocs.some((d) => d.role === 'master') ? 'tailored' : 'master';
       const parentMaster = existingDocs.find((d) => d.role === 'master');
+      deletedDocIdsRef.current.delete(params.doc.id);
       const saveRes = saveResumeDocumentById(params.doc.id, params.doc, {
         role,
         parentId: role === 'tailored' ? parentMaster?.id : undefined,
@@ -1685,33 +1974,46 @@ const AppInner: React.FC = () => {
       capabilities.maxManagedDocuments,
       commitActiveDocNow,
       flushPendingActiveSave,
+      initialLoad,
       resetTransientDocState,
     ]
   );
 
   const handleResolveQuotaKeepExisting = useCallback(() => {
     setPendingQuotaImport(null);
+    setQuotaReplaceTargetId('');
     navigateToRoute('studio');
   }, []);
 
   const handleResolveQuotaReplaceCurrent = useCallback(() => {
     if (!pendingQuotaImport) return;
     const pending = pendingQuotaImport;
-    setPendingQuotaImport(null);
-    flushPendingActiveSave();
+    const flushRes = flushPendingActiveSave();
+    if (flushRes && !flushRes.ok) {
+      return;
+    }
 
-    const currentActive = latestResumeDocRef.current;
     const currentDocs = listResumeDocuments();
-    const existingMeta = currentDocs.find((d) => d.id === currentActive.id);
+    const existingMeta =
+      currentDocs.find((d) => d.id === quotaReplaceTargetId) ??
+      currentDocs.find((d) => d.id === latestResumeDocRef.current.id);
+    if (!existingMeta) {
+      toast.error('未找到可替换的已登记简历，请先在简历库中清理或升级 Pro');
+      return;
+    }
+
+    setPendingQuotaImport(null);
+    setQuotaReplaceTargetId('');
     const replacedDoc: ResumeDocument = normalizeResumeDocument({
       ...pending.doc,
-      id: currentActive.id,
+      id: existingMeta.id,
       updatedAt: new Date().toISOString(),
     });
+    deletedDocIdsRef.current.delete(replacedDoc.id);
 
-    const saveRes = saveResumeDocumentById(replacedDoc.id, replacedDoc, {
-      role: existingMeta?.role ?? (currentDocs.some((d) => d.role === 'master') ? 'tailored' : 'master'),
-      parentId: existingMeta?.parentId,
+    const saveRes = saveResumeDocumentById(existingMeta.id, replacedDoc, {
+      role: existingMeta.role,
+      parentId: existingMeta.parentId,
       title: replacedDoc.title,
       targetJobTitle: replacedDoc.targetRole || undefined,
     });
@@ -1730,24 +2032,23 @@ const AppInner: React.FC = () => {
     setMobilePane('workbench');
     navigateToRoute('studio');
     toast.success(pending.successMessage || `已替换为「${replacedDoc.title}」`);
-  }, [commitActiveDocNow, flushPendingActiveSave, pendingQuotaImport, resetTransientDocState]);
+  }, [
+    commitActiveDocNow,
+    flushPendingActiveSave,
+    pendingQuotaImport,
+    quotaReplaceTargetId,
+    resetTransientDocState,
+  ]);
 
   const handleResolveQuotaUpgrade = useCallback(() => {
     setPendingQuotaImport(null);
+    setQuotaReplaceTargetId('');
     navigateToRoute('studio');
     setIsEditionModalOpen(true);
   }, []);
 
   const handleEnterStudioFromLanding = useCallback(
     (options?: { sampleId?: string; templateId?: string; accentColor?: string }) => {
-      let hasLocalUserResume = false;
-      try {
-        hasLocalUserResume =
-          Boolean(localStorage.getItem(ACTIVE_RESUME_KEY)) || listResumeDocuments().length > 0;
-      } catch {
-        hasLocalUserResume = listResumeDocuments().length > 0;
-      }
-
       if (options?.templateId) {
         const tpl = getTemplateById(options.templateId);
         if (tpl.tier === 'pro' && !capabilities.allowProTemplates) {
@@ -1798,24 +2099,6 @@ const AppInner: React.FC = () => {
             },
           });
 
-          if (!hasLocalUserResume) {
-            resetTransientDocState();
-            const saveRes = saveResumeDocumentById(nextDoc.id, nextDoc, {
-              role: 'master',
-              title: nextDoc.title,
-              targetJobTitle: nextDoc.targetRole || undefined,
-            });
-            if (saveRes.ok) {
-              setActivePresetId(preset.id);
-              setBaselineScore(null);
-              dispatchDoc({ type: 'RESET', next: nextDoc });
-              commitActiveDocNow(nextDoc);
-              setDocIndex(listResumeDocuments());
-            }
-            navigateToRoute('studio');
-            return;
-          }
-
           commitNewExternalDocument({
             source: 'landing-sample',
             doc: nextDoc,
@@ -1828,13 +2111,7 @@ const AppInner: React.FC = () => {
       }
       navigateToRoute('studio');
     },
-    [
-      capabilities.allowProTemplates,
-      commitActiveDocNow,
-      commitNewExternalDocument,
-      resetTransientDocState,
-      updateResumeDoc,
-    ]
+    [capabilities.allowProTemplates, commitNewExternalDocument, updateResumeDoc]
   );
 
   const handleImportFromStandaloneAts = useCallback(
@@ -2100,11 +2377,156 @@ const AppInner: React.FC = () => {
     updateResumeDoc,
   ]);
 
+  const handleExportSourceJson = useCallback(() => {
+    triggerBrowserDownload(
+      `${resumeDoc.basics.fullName || 'resume'}.resumemaker.json`,
+      JSON.stringify(normalizedDoc, null, 2),
+      'application/json;charset=utf-8'
+    );
+    setExportMenuOpen(false);
+    setMoreMenuOpen(false);
+    toast.success('已导出源码 JSON');
+  }, [normalizedDoc, resumeDoc.basics.fullName]);
+
+  const handleExportJsonResume = useCallback(() => {
+    triggerBrowserDownload(
+      `${resumeDoc.basics.fullName || 'resume'}.jsonresume.json`,
+      JSON.stringify(exportToJsonResume(resumeDoc), null, 2),
+      'application/json;charset=utf-8'
+    );
+    setExportMenuOpen(false);
+    setMoreMenuOpen(false);
+    toast.success('已导出 JSON Resume');
+  }, [resumeDoc]);
+
+  const handleExportMarkdown = useCallback(() => {
+    triggerBrowserDownload(
+      `${resumeDoc.basics.fullName || 'resume'}.md`,
+      exportToMarkdown(resumeDoc),
+      'text/markdown;charset=utf-8'
+    );
+    setExportMenuOpen(false);
+    setMoreMenuOpen(false);
+    toast.success('已导出 Markdown');
+  }, [resumeDoc]);
+
+  const handleOpenQuickApply = useCallback(() => {
+    setExportMenuOpen(false);
+    setMoreMenuOpen(false);
+    setIsQuickApplyOpen(true);
+  }, []);
+
+  const openImportModalFromElement = useCallback((triggerEl?: HTMLElement | null) => {
+    const activeEl =
+      triggerEl ??
+      (document.activeElement instanceof HTMLElement ? document.activeElement : null) ??
+      importTriggerRef.current;
+    importReturnFocusElRef.current = activeEl;
+    setIsImportModalOpen(true);
+  }, []);
+
+  const handleExportPdf = useCallback(() => {
+    if (pdfExportInFlightRef.current) {
+      toast.info(t('studio.export.pdfInProgress'));
+      return;
+    }
+
+    pdfExportInFlightRef.current = true;
+    setIsPdfExporting(true);
+
+    const frozenDocId = resumeDoc.id;
+    const frozenFullName = resumeDoc.basics.fullName || '简历';
+    const frozenNeedsFreeFallback = isSavedTemplateProLocked || Boolean(activePreviewTemplateId);
+    const frozenTargetTemplateId = exportTemplateId;
+    const frozenTargetTemplate = getTemplateById(frozenTargetTemplateId);
+    const needsViewSwitch = previewMode !== 'a4-paper';
+
+    if (frozenNeedsFreeFallback) {
+      setPreviewTemplateId(null);
+      setPreviewAccentColor(null);
+      setExportFallbackTemplateId(frozenTargetTemplateId);
+      toast.info(
+        `当前为免费基础版，已自动回退免费模板「${frozenTargetTemplate.name}」导出；升级 Pro 可解锁全部 ${RESUME_TEMPLATES.length} 套`
+      );
+    }
+    if (needsViewSwitch) {
+      setPreviewMode('a4-paper');
+    }
+
+    const waitFrames = (frames: number) =>
+      new Promise<void>((resolve) => {
+        const tick = (remaining: number) => {
+          if (remaining <= 0) {
+            resolve();
+            return;
+          }
+          if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(() => tick(remaining - 1));
+          } else {
+            setTimeout(() => tick(remaining - 1), 0);
+          }
+        };
+        tick(frames);
+      });
+
+    void (async () => {
+      try {
+        if (needsViewSwitch || frozenNeedsFreeFallback) {
+          await waitFrames(2);
+        }
+
+        // Verify the rendered A4 sheet and active document still match the frozen export target before cloning
+        const liveSheet = sheetRef.current || document.getElementById('resume-a4-sheet');
+        const renderedTplId = liveSheet?.getAttribute('data-template-id');
+        const renderedTpl = renderedTplId ? getTemplateById(renderedTplId) : null;
+        const allowProNow = getEffectiveCapabilities(licenseStateRef.current).allowProTemplates;
+        if (
+          !liveSheet ||
+          latestResumeDocRef.current.id !== frozenDocId ||
+          (renderedTplId && renderedTplId !== frozenTargetTemplateId) ||
+          (!allowProNow && renderedTpl?.tier === 'pro')
+        ) {
+          toast.info(t('studio.export.pdfAbortedMismatch'));
+          return;
+        }
+
+        syncPaginationBeforePrint();
+        const safeTitle = `${frozenFullName}-${frozenTargetTemplate.name}`;
+        const result = await printResumeInIsolatedIframe({
+          documentTitle: safeTitle,
+        });
+        if (result.fontTimedOut) {
+          toast.info('部分字体加载较慢，已回退系统稳态字体以保证折行一致');
+        }
+      } finally {
+        setExportFallbackTemplateId(null);
+        pdfExportInFlightRef.current = false;
+        setIsPdfExporting(false);
+      }
+    })();
+  }, [
+    activePreviewTemplateId,
+    exportTemplateId,
+    isSavedTemplateProLocked,
+    previewMode,
+    resumeDoc.basics.fullName,
+    resumeDoc.id,
+    syncPaginationBeforePrint,
+    t,
+  ]);
+
+  const quotaActiveInIndex = docIndex.find((d) => d.id === resumeDoc.id) ?? null;
+  const quotaReplaceTargetMeta =
+    docIndex.find((d) => d.id === quotaReplaceTargetId) ?? quotaActiveInIndex ?? null;
+
   const quotaConflictModal = pendingQuotaImport ? (
     <Modal
       isOpen={Boolean(pendingQuotaImport)}
       onOpenChange={(open) => {
-        if (!open) setPendingQuotaImport(null);
+        if (!open) {
+          setPendingQuotaImport(null);
+          setQuotaReplaceTargetId('');
+        }
       }}
       size="md"
     >
@@ -2116,9 +2538,17 @@ const AppInner: React.FC = () => {
       />
       <ModalBody>
         <p className="text-body-2-regular text-text-secondary">
-          {uiLocale === 'en-US'
-            ? `Your library currently stores ${docIndex.length}/${capabilities.maxManagedDocuments} résumés. Replacing the active draft updates your current document slot without creating a 3rd record.`
-            : `当前免费基础版文档库已存 ${docIndex.length}/${capabilities.maxManagedDocuments} 份简历。选择「替换当前活动稿」将仅覆盖当前活动槽位，不会突破免费配额上限。`}
+          {quotaActiveInIndex
+            ? uiLocale === 'en-US'
+              ? `Your library currently stores ${docIndex.length}/${capabilities.maxManagedDocuments} résumés. Replacing the active draft updates your current document slot without creating a 3rd record.`
+              : `当前免费基础版文档库已存 ${docIndex.length}/${capabilities.maxManagedDocuments} 份简历。选择「替换当前活动稿」将仅覆盖当前活动槽位，不会突破免费配额上限。`
+            : quotaReplaceTargetMeta
+              ? uiLocale === 'en-US'
+                ? `Your library already has ${docIndex.length}/${capabilities.maxManagedDocuments} indexed résumés. Replacing "${quotaReplaceTargetMeta.title}" updates that existing slot without creating a 3rd record; keeping your existing résumé opens Studio without adding a 3rd entry.`
+                : `当前免费基础版文档库已存 ${docIndex.length}/${capabilities.maxManagedDocuments} 份已登记简历（当前活动稿未在索引中）。选择「替换「${quotaReplaceTargetMeta.title}」」将覆盖该已有索引槽位，选择「继续现有简历」也不会新增第 3 条索引记录。`
+              : uiLocale === 'en-US'
+                ? `Your library has reached ${docIndex.length}/${capabilities.maxManagedDocuments} résumés. Upgrade to Pro or clear a slot in the library first.`
+                : `当前文档库已达 ${docIndex.length}/${capabilities.maxManagedDocuments} 份上限，请先清理简历库或升级 Pro。`}
         </p>
       </ModalBody>
       <ModalFooter className="flex-wrap sm:justify-between">
@@ -2126,8 +2556,16 @@ const AppInner: React.FC = () => {
           {t('studio.quota.keepExisting')}
         </Button>
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="secondary" onClick={handleResolveQuotaReplaceCurrent}>
-            {t('studio.quota.replaceCurrent')}
+          <Button
+            variant="secondary"
+            disabled={!quotaReplaceTargetMeta}
+            onClick={handleResolveQuotaReplaceCurrent}
+          >
+            {quotaActiveInIndex
+              ? t('studio.quota.replaceCurrent')
+              : quotaReplaceTargetMeta
+                ? t('studio.quota.replaceNamed', { title: quotaReplaceTargetMeta.title })
+                : t('studio.quota.replaceCurrent')}
           </Button>
           <Button
             variant="primary"
@@ -2242,7 +2680,7 @@ const AppInner: React.FC = () => {
             >
               {SAMPLE_PRESETS.map((p) => (
                 <SelectItem key={p.id} id={p.id}>
-                  {p.label}
+                  {t(`studio.sample.${p.id}`)}
                 </SelectItem>
               ))}
             </Select>
@@ -2360,11 +2798,12 @@ const AppInner: React.FC = () => {
           <div className="mx-0.5 hidden h-4 w-px shrink-0 bg-separator-border xl:block" />
 
           <Button
+            ref={importTriggerRef}
             variant="secondary"
             size="small"
             leadingIcon={RiUploadCloud2Line}
             aria-label={t('studio.header.importShort')}
-            onClick={() => setIsImportModalOpen(true)}
+            onClick={() => openImportModalFromElement(importTriggerRef.current)}
             title={t('studio.header.importTitle')}
             className="shrink-0 max-sm:size-8 max-sm:gap-0 max-sm:p-0"
             contentClassName="max-sm:hidden"
@@ -2375,9 +2814,9 @@ const AppInner: React.FC = () => {
           <Button
             variant="secondary"
             size="small"
-            aria-label={`${t('studio.header.modelSettings')}：${byokConfig.model}`}
+            aria-label={t('studio.header.modelSettingsWithModel', { model: byokConfig.model })}
             onClick={() => setIsByokModalOpen(true)}
-            title={`${t('studio.header.modelSettings')}：${byokConfig.model}`}
+            title={t('studio.header.modelSettingsWithModel', { model: byokConfig.model })}
             className="hidden shrink-0 sm:inline-flex max-[1399px]:size-8 max-[1399px]:p-0"
             contentClassName="inline-flex items-center gap-1.5 max-[1399px]:px-0"
           >
@@ -2553,7 +2992,7 @@ const AppInner: React.FC = () => {
                       }}
                     >
                       <RiFileTextLine className="size-4 text-foreground-icon-secondary" />
-                      <span className="truncate">{p.label}</span>
+                      <span className="truncate">{t(`studio.sample.${p.id}`)}</span>
                     </DropdownItem>
                   ))}
                 </DropdownGroup>
@@ -2612,28 +3051,21 @@ const AppInner: React.FC = () => {
                       <RiFileWord2Line className="size-4 text-accent-600" />
                       <span>{t('studio.header.exportWord')}</span>
                     </DropdownItem>
-                    <DropdownItem
-                      onSelect={() => {
-                        setMoreMenuOpen(false);
-                        setIsQuickApplyOpen(true);
-                      }}
-                    >
+                    <DropdownItem onSelect={handleOpenQuickApply}>
                       <RiClipboardLine className="size-4 text-foreground-icon-secondary" />
                       <span>{t('studio.header.exportQuickApply')}</span>
                     </DropdownItem>
-                    <DropdownItem
-                      onSelect={() => {
-                        triggerBrowserDownload(
-                          `${resumeDoc.basics.fullName || 'resume'}.resumemaker.json`,
-                          JSON.stringify(normalizedDoc, null, 2),
-                          'application/json;charset=utf-8'
-                        );
-                        setMoreMenuOpen(false);
-                        toast.success('已导出源码 JSON');
-                      }}
-                    >
+                    <DropdownItem onSelect={handleExportSourceJson}>
                       <RiFileCodeLine className="size-4 text-foreground-icon-secondary" />
                       <span>{t('studio.header.exportSourceJson')}</span>
+                    </DropdownItem>
+                    <DropdownItem onSelect={handleExportJsonResume}>
+                      <RiFileCodeLine className="size-4 text-foreground-icon-secondary" />
+                      <span>{t('studio.header.exportJsonResume')}</span>
+                    </DropdownItem>
+                    <DropdownItem onSelect={handleExportMarkdown}>
+                      <RiFileTextLine className="size-4 text-foreground-icon-secondary" />
+                      <span>{t('studio.header.exportMarkdown')}</span>
                     </DropdownItem>
                   </DropdownGroup>
                 </div>
@@ -2665,54 +3097,19 @@ const AppInner: React.FC = () => {
                     <RiFileWord2Line className="size-4 text-accent-600" />
                     <span>{t('studio.header.exportWord')}</span>
                   </DropdownItem>
-                  <DropdownItem
-                    onSelect={() => {
-                      setExportMenuOpen(false);
-                      setIsQuickApplyOpen(true);
-                    }}
-                  >
+                  <DropdownItem onSelect={handleOpenQuickApply}>
                     <RiClipboardLine className="size-4 text-foreground-icon-secondary" />
                     <span>{t('studio.header.exportQuickApply')}</span>
                   </DropdownItem>
-                  <DropdownItem
-                    onSelect={() => {
-                      triggerBrowserDownload(
-                        `${resumeDoc.basics.fullName || 'resume'}.resumemaker.json`,
-                        JSON.stringify(normalizedDoc, null, 2),
-                        'application/json;charset=utf-8'
-                      );
-                      setExportMenuOpen(false);
-                      toast.success('已导出源码 JSON');
-                    }}
-                  >
+                  <DropdownItem onSelect={handleExportSourceJson}>
                     <RiFileCodeLine className="size-4 text-foreground-icon-secondary" />
                     <span>{t('studio.header.exportSourceJson')}</span>
                   </DropdownItem>
-                  <DropdownItem
-                    onSelect={() => {
-                      triggerBrowserDownload(
-                        `${resumeDoc.basics.fullName || 'resume'}.jsonresume.json`,
-                        JSON.stringify(exportToJsonResume(resumeDoc), null, 2),
-                        'application/json;charset=utf-8'
-                      );
-                      setExportMenuOpen(false);
-                      toast.success('已导出 JSON Resume');
-                    }}
-                  >
+                  <DropdownItem onSelect={handleExportJsonResume}>
                     <RiFileCodeLine className="size-4 text-foreground-icon-secondary" />
                     <span>{t('studio.header.exportJsonResume')}</span>
                   </DropdownItem>
-                  <DropdownItem
-                    onSelect={() => {
-                      triggerBrowserDownload(
-                        `${resumeDoc.basics.fullName || 'resume'}.md`,
-                        exportToMarkdown(resumeDoc),
-                        'text/markdown;charset=utf-8'
-                      );
-                      setExportMenuOpen(false);
-                      toast.success('已导出 Markdown');
-                    }}
-                  >
+                  <DropdownItem onSelect={handleExportMarkdown}>
                     <RiFileTextLine className="size-4 text-foreground-icon-secondary" />
                     <span>{t('studio.header.exportMarkdown')}</span>
                   </DropdownItem>
@@ -2725,43 +3122,12 @@ const AppInner: React.FC = () => {
             variant="primary"
             size="small"
             leadingIcon={RiPrinterLine}
-            className="shrink-0"
-            onClick={() => {
-              const needsFreeFallback = isSavedTemplateProLocked || Boolean(activePreviewTemplateId);
-              const effectiveExportTemplate = exportTemplate;
-              const runPrint = async () => {
-                try {
-                  syncPaginationBeforePrint();
-                  const safeTitle = `${resumeDoc.basics.fullName || '简历'}-${effectiveExportTemplate.name}`;
-                  const result = await printResumeInIsolatedIframe({
-                    documentTitle: safeTitle,
-                  });
-                  if (result.fontTimedOut) {
-                    toast.info('部分字体加载较慢，已回退系统稳态字体以保证折行一致');
-                  }
-                } finally {
-                  setExportFallbackTemplateId(null);
-                }
-              };
-              if (needsFreeFallback) {
-                setPreviewTemplateId(null);
-                setPreviewAccentColor(null);
-                if (isSavedTemplateProLocked) {
-                  setExportFallbackTemplateId(exportTemplateId);
-                }
-                toast.info(
-                  `当前为免费基础版，已自动回退免费模板「${effectiveExportTemplate.name}」导出；升级 Pro 可解锁全部 ${RESUME_TEMPLATES.length} 套`
-                );
-              }
-              if (previewMode !== 'a4-paper') {
-                setPreviewMode('a4-paper');
-                requestAnimationFrame(() => requestAnimationFrame(() => void runPrint()));
-              } else if (needsFreeFallback) {
-                requestAnimationFrame(() => requestAnimationFrame(() => void runPrint()));
-              } else {
-                void runPrint();
-              }
-            }}
+            aria-label={t('studio.action.exportPdf')}
+            title={t('studio.action.exportPdf')}
+            aria-busy={isPdfExporting || undefined}
+            className="shrink-0 max-[360px]:size-8 max-[360px]:gap-0 max-[360px]:p-0"
+            contentClassName="max-[360px]:hidden"
+            onClick={handleExportPdf}
           >
             {t('studio.action.exportPdf')}
           </Button>
@@ -3118,12 +3484,12 @@ const AppInner: React.FC = () => {
         <div
           role="separator"
           aria-orientation="vertical"
-          aria-label="拖动调整左侧工作区与右侧画布比例（双击重置）"
+          aria-label={t('studio.header.splitResizerAria')}
           aria-valuemin={420}
           aria-valuemax={1000}
           aria-valuenow={workbenchWidth}
           tabIndex={0}
-          title="拖动调整左右分栏宽度 · 双击恢复默认比例"
+          title={t('studio.header.splitResizerTitle')}
           onPointerDown={handleStartSplitResize}
           onDoubleClick={() => setWorkbenchWidth(computeDefaultWorkbenchWidth())}
           onKeyDown={(e) => {
@@ -3449,7 +3815,7 @@ const AppInner: React.FC = () => {
                     document={resumeDoc}
                     audit={auditReport}
                     onAdoptKeyword={handleAdoptMissingKeyword}
-                    onOpenImportModal={() => setIsImportModalOpen(true)}
+                    onOpenImportModal={() => openImportModalFromElement()}
                     onOpenQuickApplyCopy={() => setIsQuickApplyOpen(true)}
                   />
                 </Suspense>
@@ -3477,6 +3843,7 @@ const AppInner: React.FC = () => {
               setIsByokModalOpen(false);
               if (resumeImportAfterByok) {
                 setResumeImportAfterByok(false);
+                setImportByokReturnTick((tick) => tick + 1);
                 setIsImportModalOpen(true);
               }
             }}
@@ -3502,6 +3869,9 @@ const AppInner: React.FC = () => {
             fallbackDoc={resumeDoc}
             masterDoc={masterDocument}
             byokConfig={byokConfig}
+            activeTab={importModalTab}
+            onActiveTabChange={setImportModalTab}
+            byokReturnFocusTick={importByokReturnTick}
             onConfirmImport={handleConfirmOldResumeImport}
             onOpenByokModal={() => {
               setResumeImportAfterByok(true);
@@ -3511,6 +3881,22 @@ const AppInner: React.FC = () => {
             onClose={() => {
               setResumeImportAfterByok(false);
               setIsImportModalOpen(false);
+              setImportModalTab('upload');
+              const restoreEl =
+                (importReturnFocusElRef.current?.isConnected
+                  ? importReturnFocusElRef.current
+                  : null) || importTriggerRef.current;
+              if (restoreEl) {
+                if (typeof requestAnimationFrame === 'function') {
+                  requestAnimationFrame(() => {
+                    if (restoreEl.isConnected) restoreEl.focus();
+                  });
+                } else {
+                  setTimeout(() => {
+                    if (restoreEl.isConnected) restoreEl.focus();
+                  }, 0);
+                }
+              }
             }}
           />
         ) : null}

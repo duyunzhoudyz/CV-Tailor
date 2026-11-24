@@ -909,7 +909,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       </span>
                       <div className="min-w-0">
                         <div className="text-body-2-semibold text-text-primary">{fact.title}</div>
-                        <div className="mt-0.5 text-caption-1-regular text-text-secondary">
+                        <div className="mt-0.5 text-caption-1-regular text-text-primary/80">
                           {fact.detail}
                         </div>
                       </div>
@@ -920,7 +920,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
               {/* Direct sample preset entry */}
               <div className="mt-6">
-                <p className="text-caption-1-medium text-text-secondary">
+                <p className="text-caption-1-medium text-text-primary">
                   {copy.heroPresetsLabel}
                 </p>
                 <div className="mt-2 flex flex-wrap gap-2">
@@ -929,14 +929,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       key={preset.id}
                       type="button"
                       onClick={() => onEnterStudio({ sampleId: preset.id })}
-                      className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-border-button-default bg-background-primary-default px-3 py-1 text-caption-1-medium text-text-secondary transition-colors duration-150 hover:border-border-button-hover hover:bg-background-primary-hover hover:text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-border-button-default bg-background-primary-default px-3 py-1 text-caption-1-medium text-text-primary transition-colors duration-150 hover:border-border-button-hover hover:bg-background-primary-hover outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
                     >
                       <span>
                         {locale === 'en-US'
                           ? SAMPLE_PRESET_LABELS_EN[preset.id] || preset.id
                           : preset.label.split('（')[0]}
                       </span>
-                      <RiArrowRightUpLine className="size-3.5 text-foreground-icon-tertiary" aria-hidden="true" />
+                      <RiArrowRightUpLine className="size-3.5 text-foreground-icon-secondary" aria-hidden="true" />
                     </button>
                   ))}
                 </div>
@@ -1031,7 +1031,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                             {tpl.tier === 'community' ? copy.tierCommunity : copy.tierPro}
                           </span>
                         </div>
-                        <span className="mt-0.5 truncate text-caption-2-regular text-text-secondary">
+                        <span className="mt-0.5 truncate text-caption-2-regular text-text-primary/80">
                           {locale === 'zh-CN' ? tpl.englishCode : tpl.sourceInspiration}
                         </span>
                       </button>
@@ -1085,7 +1085,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   <div className="truncate text-body-2-medium text-text-primary">
                     {locale === 'zh-CN' ? activeTemplateMeta.name : activeTemplateMeta.englishCode}
                   </div>
-                  <p className="truncate text-caption-1-regular text-text-secondary">
+                  <p className="truncate text-caption-1-regular text-text-primary/85">
                     {locale === 'zh-CN' ? activeTemplateMeta.designHighlight : copy.stageScaleCaption}
                   </p>
                 </div>
@@ -1143,7 +1143,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       <span className="flex size-10 items-center justify-center rounded-2xl border border-separator-border bg-background-secondary-default text-accent-600">
                         <Icon className="size-5" aria-hidden="true" />
                       </span>
-                      <span className="font-mono text-caption-1-semibold text-text-secondary tabular-nums">
+                      <span className="font-mono text-caption-1-semibold text-text-primary/80 tabular-nums">
                         {step.step}
                       </span>
                     </div>
@@ -1202,7 +1202,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                         <div className="truncate text-body-2-medium text-text-primary">
                           {locale === 'zh-CN' ? tpl.name : tpl.englishCode}
                         </div>
-                        <div className="truncate text-caption-1-regular text-text-secondary">
+                        <div className="truncate text-caption-1-regular text-text-primary/80">
                           {locale === 'zh-CN' ? tpl.designHighlight : tpl.sourceInspiration}
                         </div>
                       </div>
@@ -1258,7 +1258,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       ))}
                     </div>
                   </div>
-                  <p className="mt-2 text-caption-1-regular text-text-secondary">
+                  <p className="mt-2 text-caption-1-regular text-text-primary/80">
                     {copy.templatesFontBody}
                   </p>
                 </div>
@@ -1301,7 +1301,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     {proto.endpoint}
                   </code>
                 </div>
-                <p className="mt-3 text-caption-1-regular text-text-secondary">{proto.models}</p>
+                <p className="mt-3 text-caption-1-regular text-text-primary/80">{proto.models}</p>
               </li>
             ))}
           </ul>
@@ -1309,7 +1309,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           {/* Compatible vendor logos & SSRF-guarded zero-log proxy banner */}
           <div className="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-12">
             <div className="rounded-3xl border border-separator-border bg-background-secondary-default/75 p-5 lg:col-span-6">
-              <div className="text-caption-1-semibold text-text-secondary">
+              <div className="text-caption-1-semibold text-text-primary">
                 {copy.protocolsVendorsTitle}
               </div>
               <ul className="mt-3 flex flex-wrap gap-2">
@@ -1567,12 +1567,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         <div className="mx-auto flex max-w-7xl flex-col justify-between gap-6 px-4 py-8 sm:px-6 md:flex-row md:items-center lg:px-8">
           <div className="flex flex-col gap-1.5">
             <BrandWordmark showChineseBadge size="sm" />
-            <p className="text-caption-1-regular text-text-secondary">
+            <p className="text-caption-1-regular text-text-primary/85">
               {BRAND_NAME_EN}（{BRAND_NAME_ZH}） · {t('landing.footer.tagline')}
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-caption-1-medium text-text-secondary">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-caption-1-medium text-text-primary/85">
             <a
               href={BRAND_REPO_URL}
               target="_blank"
@@ -1592,7 +1592,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <RiArrowRightUpLine className="size-3.5" aria-hidden="true" />
             </a>
             <span>{copy.footerLicense}</span>
-            <span className="text-text-secondary">
+            <span className="text-text-primary/85">
               {copy.footerSecurityNote}:{' '}
               <a
                 href={`mailto:${BRAND_SECURITY_EMAIL}`}
