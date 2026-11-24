@@ -50,14 +50,14 @@ export const UI_MESSAGES = {
   'landing.workflow.export.title': ['预览并导出', 'Preview and export'],
   'landing.workflow.export.description': ['选用 A4 模板，检查分页后导出 PDF 或 Word。', 'Choose an A4 template, check the page breaks, and export to PDF or Word.'],
   'landing.byok.title': ['自带模型密钥（BYOK）', 'Bring your own API key (BYOK)'],
-  'landing.byok.description': ['使用支持 OpenAI 兼容接口的服务商，或连接本地 Ollama。简历体检无需密钥。', 'Use an OpenAI-compatible provider or connect to local Ollama. The résumé check works without an API key.'],
+  'landing.byok.description': ['支持 5 大主流标准协议：OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Ollama 原生 /api/chat 与 Google Gemini Native。简历体检无需密钥。', 'Supports 5 standard protocols: OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, local Ollama /api/chat, and Google Gemini Native. The résumé check works without an API key.'],
   'landing.byok.presets': ['常用模型服务预设', 'Popular provider presets'],
   'landing.byok.deepseek': ['DeepSeek 深度求索', 'DeepSeek'],
   'landing.byok.qwen': ['阿里云百炼 · 通义千问', 'Alibaba Cloud Qwen'],
   'landing.byok.kimi': ['月之暗面 · Kimi', 'Moonshot AI · Kimi'],
   'landing.byok.glm': ['智谱 GLM', 'Zhipu GLM'],
   'landing.byok.minimax': ['MiniMax 稀宇科技', 'MiniMax'],
-  'landing.byok.other': ['还可选择硅基流动、OpenAI 兼容网关和本地 Ollama。', 'SiliconFlow, OpenAI-compatible gateways, and local Ollama are also available.'],
+  'landing.byok.other': ['同时内置硅基流动、OpenAI（Chat / Responses）、Anthropic Claude、Google Gemini、自定义兼容网关与本地 Ollama（/api/chat）。', 'Also includes SiliconFlow, OpenAI (Chat / Responses), Anthropic Claude, Google Gemini, custom gateways, and local Ollama (/api/chat).'],
   'landing.templates.title': ['21 套 A4 精排模板', '21 carefully typeset A4 templates'],
   'landing.templates.description': ['4 套免费模板与 17 套 Pro 模板，覆盖校招、技术、设计、管理、学术和双语。', 'Choose from 4 free and 17 Pro templates for early careers, tech, design, leadership, academia, and bilingual applications.'],
   'landing.templates.action': ['到工作台挑选模板', 'Browse templates in the studio'],
@@ -116,8 +116,14 @@ export const UI_MESSAGES = {
   'studio.header.documents': ['文档库', 'Document library'],
   'studio.header.modelSettings': ['模型配置', 'Model settings'],
   'studio.header.edition': ['版本与权益', 'Plans and pricing'],
-  'studio.header.batchJd': ['多岗位批量体检', 'Check multiple job descriptions'],
+  'studio.header.batchJd': ['多 JD 队列', 'Batch JD'],
   'studio.header.fonts': ['切片字体', 'Web fonts'],
+  'studio.header.backLanding': ['返回官网首页', 'Back to homepage'],
+  'studio.header.atsCheck': ['独立 ATS 体检', 'Standalone ATS check'],
+  'studio.header.toggleDark': ['切换深色模式', 'Switch to dark mode'],
+  'studio.header.toggleLight': ['切换浅色模式', 'Switch to light mode'],
+  'studio.header.uiLanguage': ['界面语言（中/EN）', 'UI language (中/EN)'],
+  'studio.header.moreActions': ['更多工作台操作', 'More workspace actions'],
   'studio.tab.target': ['求职定位与 JD', 'Target role and job description'],
   'studio.tab.content': ['简历内容', 'Résumé content'],
   'studio.tab.methodology': ['方法论工坊', 'Writing workshop'],
@@ -233,4 +239,8 @@ export function useI18n(): I18nValue {
   const context = useContext(I18nContext);
   if (!context) throw new Error('useI18n must be used within an I18nProvider.');
   return context;
+}
+
+export function useOptionalI18n(): I18nValue | null {
+  return useContext(I18nContext);
 }
