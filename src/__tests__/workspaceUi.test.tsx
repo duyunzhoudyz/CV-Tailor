@@ -1,9 +1,16 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from '../App';
 import { AppErrorBoundary } from '../components/ErrorBoundary';
+import { ByokSettingsModal } from '../components/ByokSettingsModal';
+import { BatchJdQueueModal } from '../components/BatchJdQueueModal';
+import * as byokClient from '../byok/byokClient';
+import * as batchJdQueue from '../methodology/batchJdQueue';
+import * as printChannel from '../templates/renderer/printChannel';
+import * as licenseService from '../core/licenseService';
+import { I18nProvider } from '../core/i18n';
 import { DEFAULT_RESUME_DOCUMENT } from '../core/sampleResumes';
 import {
   ACTIVE_RESUME_KEY,
@@ -12,6 +19,8 @@ import {
   ensureDefaultMasterIndex,
   listCorruptBackups,
   listResumeDocuments,
+  loadActiveResume,
+  loadResumeDocumentById,
   readCorruptBackupRaw,
   saveActiveResume,
   saveResumeDocumentById,
@@ -507,5 +516,375 @@ describe('resumemaker-pro Web Workspace Integration', () => {
         expect(infoCard?.textContent).toContain(check.extra);
       }
     }
+  }, 15000);
+
+  it('[P0-01 & P1-01] preserves existing active resume, master, and last_good when using a template from Landing or opening Studio from blank ATS', async () => {
+    const userDoc = {
+      ...structuredClone(DEFAULT_RESUME_DOCUMENT),
+      id: DEFAULT_RESUME_DOCUMENT.id,
+      title: '王真实 · 原创母版',
+      basics: { ...DEFAULT_RESUME_DOCUMENT.basics, fullName: '王真实' },
+    };
+    ensureDefaultMasterIndex(userDoc);
+    saveActiveResume(userDoc);
+
+    window.location.hash = '#/';
+    const user = userEvent.setup();
+    render(<App />);
+
+    // 1. Click "在工作台使用此模板" on Landing preview stage -> must NOT overwrite content or last_good
+    const useTplBtn = await screen.findByRole('button', { name: '在工作台使用此模板' });
+    await user.click(useTplBtn);
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#/studio');
+    });
+    expect(await screen.findByRole('heading', { name: '王真实' })).toBeInTheDocument();
+    expect(loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc.basics.fullName).toBe('王真实');
+    expect(localStorage.getItem(ACTIVE_RESUME_LAST_GOOD_KEY)).toContain('王真实');
+    expect(loadResumeDocumentById(userDoc.id)?.basics.fullName).toBe('王真实');
+
+    // 2. Navigate to blank Standalone ATS and click top-bar "进入完整工作台" -> pure navigation, zero overwrite
+    window.location.hash = '#/ats';
+    await act(async () => {
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    });
+    const openStudioBtn = await screen.findByRole('button', { name: '进入完整工作台' });
+    await user.click(openStudioBtn);
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#/studio');
+    });
+    expect(await screen.findByRole('heading', { name: '王真实' })).toBeInTheDocument();
+    expect(loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc.basics.fullName).toBe('王真实');
+    expect(localStorage.getItem(ACTIVE_RESUME_LAST_GOOD_KEY)).toContain('王真实');
+  }, 15000);
+
+  it('[P1-10] enforces community 2-document quota on Standalone ATS import and never creates a 3rd document', async () => {
+    const doc1 = {
+      ...structuredClone(DEFAULT_RESUME_DOCUMENT),
+      id: 'quota-doc-1',
+      title: '用户母版一',
+      basics: { ...DEFAULT_RESUME_DOCUMENT.basics, fullName: '赵一' },
+    };
+    const doc2 = {
+      ...structuredClone(DEFAULT_RESUME_DOCUMENT),
+      id: 'quota-doc-2',
+      title: '用户定向二',
+      basics: { ...DEFAULT_RESUME_DOCUMENT.basics, fullName: '赵二' },
+    };
+    ensureDefaultMasterIndex(doc1);
+    saveResumeDocumentById(doc2.id, doc2, { role: 'tailored', parentId: doc1.id, title: doc2.title });
+    saveActiveResume(doc1);
+    expect(listResumeDocuments()).toHaveLength(2);
+
+    window.location.hash = '#/ats';
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole('button', { name: /一键加载示例简历 \+ JD/ }));
+    const importBtns = await screen.findAllByRole('button', { name: /一键带入工作台深度精修/ });
+    await user.click(importBtns[0]);
+
+    // Quota conflict dialog surfaces; document count stays strictly at 2 and original active/last_good stay intact
+    expect(await screen.findByText(/免费版文档库已达上限（2 份）/)).toBeInTheDocument();
+    expect(listResumeDocuments()).toHaveLength(2);
+    expect(loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc.basics.fullName).toBe('赵一');
+    expect(localStorage.getItem(ACTIVE_RESUME_LAST_GOOD_KEY)).toContain('赵一');
+
+    // Choosing "继续现有简历" preserves original resume and navigates to Studio without creating a 3rd doc
+    await user.click(screen.getByRole('button', { name: '继续现有简历' }));
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#/studio');
+    });
+    expect(listResumeDocuments()).toHaveLength(2);
+    expect(await screen.findByRole('heading', { name: '赵一' })).toBeInTheDocument();
+  }, 15000);
+
+  it('[P1-02 & P1-13] flushes pending Studio edits synchronously when navigating away within the 350ms debounce window', async () => {
+    window.location.hash = '#/studio';
+    const user = userEvent.setup();
+    render(<App />);
+
+    const nameInput = await screen.findByDisplayValue('林知远');
+    await user.clear(nameInput);
+    await user.type(nameInput, '极速离开不丢稿');
+
+    // Immediately click BrandWordmark (< 350ms) to leave Studio for Landing
+    await user.click(screen.getByRole('button', { name: '返回官网首页' }));
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#/');
+    });
+
+    // Latest typing must already be persisted to active and last_good slots
+    const stored = loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc;
+    expect(stored.basics.fullName).toBe('极速离开不丢稿');
+    expect(localStorage.getItem(ACTIVE_RESUME_LAST_GOOD_KEY)).toContain('极速离开不丢稿');
+  }, 15000);
+
+  it('[P0-02, P1-08, P2-13] isolates BYOK draft keys across endpoints, aborts stale fetches, and surfaces error when testByokConnection returns ok:false', async () => {
+    const user = userEvent.setup();
+
+    let resolveStaleFetch: ((list: string[]) => void) | null = null;
+    const fetchModelsSpy = vi
+      .spyOn(byokClient, 'fetchAvailableByokModels')
+      .mockImplementation(
+        () =>
+          new Promise<string[]>((resolve) => {
+            resolveStaleFetch = resolve;
+          })
+      );
+    const testConnSpy = vi
+      .spyOn(byokClient, 'testByokConnection')
+      .mockResolvedValue({ ok: false, latencyMs: 18, modelEcho: 'deepseek-v4.1-flash' });
+    const visionProbeSpy = vi.spyOn(byokClient, 'probeVisionCapability');
+
+    const initialConfig: byokClient.ByokConfig = {
+      ...byokClient.DEFAULT_BYOK_CONFIG,
+      presetId: 'deepseek',
+      protocol: 'openai-chat-completions',
+      baseUrl: 'https://api.deepseek.com/v1',
+      apiKey: 'sk-deepseek-secret-1234567890',
+      model: 'deepseek-v4.1-flash',
+    };
+
+    render(
+      <I18nProvider>
+        <ByokSettingsModal
+          isOpen
+          config={initialConfig}
+          onSave={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>
+    );
+
+    const keyInput = screen.getByLabelText('API Key') as HTMLInputElement;
+    expect(keyInput.value).toBe('sk-deepseek-secret-1234567890');
+
+    // 1. False-positive connectivity guard: ok:false must render an error alert and never invoke vision probe
+    await user.click(screen.getByRole('button', { name: '测试连通' }));
+    const alertBox = await screen.findByRole('alert');
+    expect(alertBox).toHaveTextContent('连接测试未通过');
+    expect(screen.queryByText(/连通正常/)).not.toBeInTheDocument();
+    expect(visionProbeSpy).not.toHaveBeenCalled();
+    expect(testConnSpy).toHaveBeenCalledTimes(1);
+
+    // 2. Start a manual model fetch on DeepSeek, then switch protocol to Anthropic Messages
+    await user.click(screen.getByRole('button', { name: '拉取模型' }));
+    expect(fetchModelsSpy).toHaveBeenCalled();
+    const firstSignal = fetchModelsSpy.mock.calls[0]?.[2] as AbortSignal | undefined;
+    expect(firstSignal?.aborted).toBe(false);
+
+    const protocolTrigger = screen.getByRole('button', { name: /接入协议/ });
+    await user.click(protocolTrigger);
+    await user.click(await screen.findByRole('option', { name: /Anthropic Messages API/ }));
+
+    // Draft API key must be atomically cleared on endpoint change and previous manual fetch aborted
+    expect((screen.getByLabelText('API Key') as HTMLInputElement).value).toBe('');
+    expect(firstSignal?.aborted).toBe(true);
+
+    // Stale DeepSeek fetch resolves late -> must be discarded and NOT overwrite model or success message
+    await act(async () => {
+      resolveStaleFetch?.(['stale-deepseek-model']);
+      await Promise.resolve();
+    });
+    expect(screen.queryByText(/已拉取 1 个可用模型/)).not.toBeInTheDocument();
+    expect((screen.getByRole('combobox') as HTMLInputElement).value).not.toBe('stale-deepseek-model');
+
+    // No call ever sent DeepSeek's key to api.anthropic.com
+    for (const call of fetchModelsSpy.mock.calls) {
+      if (call[0]?.baseUrl?.includes('anthropic')) {
+        expect(call[0].apiKey).not.toContain('sk-deepseek-secret');
+      }
+    }
+  }, 15000);
+
+  it('[P1-03, P1-11, P1-12] merges batch JD results by ID without losing mid-run additions, ignores stale callbacks after clear, and passes currentResume', async () => {
+    const user = userEvent.setup();
+    const masterDoc = structuredClone(DEFAULT_RESUME_DOCUMENT);
+    const currentDoc = structuredClone(DEFAULT_RESUME_DOCUMENT);
+    // Remove Kubernetes/Docker from current tailored draft so master has recoverable keywords
+    currentDoc.skills = [{ id: 'sk-min', category: '语言', items: ['TypeScript'] }];
+
+    let resolveDeferredRun: ((items: batchJdQueue.BatchJdItem[]) => void) | null = null;
+    const runSpy = vi
+      .spyOn(batchJdQueue, 'runBatchJdAnalysis')
+      .mockImplementation((_master, _items, options) => {
+        expect(options?.currentResume?.id).toBe(currentDoc.id);
+        return new Promise<batchJdQueue.BatchJdItem[]>((resolve) => {
+          resolveDeferredRun = (override) => resolve(override);
+        });
+      });
+
+    render(
+      <I18nProvider>
+        <BatchJdQueueModal
+          isOpen
+          onOpenChange={vi.fn()}
+          masterResume={masterDoc}
+          currentResume={currentDoc}
+          existingDocCount={1}
+          maxDocs={2}
+          isPro={false}
+          onCreateTailoredDoc={vi.fn(() => 'tailored-new')}
+        />
+      </I18nProvider>
+    );
+
+    // Add initial single JD and start analysis
+    const bulkTextarea = screen.getByLabelText('粘贴多份岗位描述');
+    await user.type(bulkTextarea, '# 岗位：公司A - 前端架构师\n精通 TypeScript、React 与 Vite 工程化。');
+    await user.click(screen.getByRole('button', { name: '加入队列' }));
+    await user.click(screen.getByRole('button', { name: '开始体检' }));
+    expect(runSpy).toHaveBeenCalledTimes(1);
+
+    const startedSnapshot = runSpy.mock.calls[0][1];
+    expect(startedSnapshot).toHaveLength(1);
+
+    // Add a 2nd JD while the 1st run is still in-flight
+    await user.type(bulkTextarea, '# 岗位：公司B - AI 工程师\n负责 RAG 与 Agent 编排。');
+    await user.click(screen.getByRole('button', { name: '加入队列' }));
+    expect(screen.getByText('队列中有 2 个岗位')).toBeInTheDocument();
+
+    // Complete the 1st run -> must merge by ID and KEEP the newly added 2nd JD (total stays 2!)
+    await act(async () => {
+      resolveDeferredRun?.([
+        {
+          ...startedSnapshot[0],
+          status: 'done',
+          result: {
+            overallScore: 88,
+            jdFitScore: 84,
+            matchedKeywords: ['TypeScript'],
+            masterRecoverableKeywords: ['React'],
+            missingKeywords: ['WebGL'],
+            priorityActions: [],
+            recommendedTemplateId: 'ats-standard',
+          },
+        },
+      ]);
+      await Promise.resolve();
+    });
+
+    expect(await screen.findByText('队列中有 2 个岗位')).toBeInTheDocument();
+    expect(screen.getByText('AI 工程师')).toBeInTheDocument();
+    expect(screen.getByText('React')).toBeInTheDocument();
+
+    // Start a 2nd run, then Clear Queue mid-run -> stale completion must NOT resurrect cleared items
+    await user.click(screen.getByRole('button', { name: '开始体检' }));
+    expect(runSpy).toHaveBeenCalledTimes(2);
+    const secondSnapshot = runSpy.mock.calls[1][1];
+
+    await user.click(screen.getByRole('button', { name: '清空队列' }));
+    await user.click(screen.getByRole('button', { name: '确认清空全部？' }));
+    expect(screen.getByText('队列为空，请先粘贴岗位描述。')).toBeInTheDocument();
+
+    await act(async () => {
+      resolveDeferredRun?.(secondSnapshot.map((item) => ({ ...item, status: 'done' as const })));
+      await Promise.resolve();
+    });
+
+    expect(screen.getByText('队列为空，请先粘贴岗位描述。')).toBeInTheDocument();
+    expect(batchJdQueue.loadBatchJdQueue()).toHaveLength(0);
+  }, 15000);
+
+  it('[P1-02] falls back to free ats-standard template on PDF export after Pro downgrade while preserving saved Pro templateId', async () => {
+    const proDoc = {
+      ...structuredClone(DEFAULT_RESUME_DOCUMENT),
+      id: 'downgraded-pro-doc',
+      layout: {
+        ...DEFAULT_RESUME_DOCUMENT.layout,
+        templateId: 'deedy-modern-pro',
+      },
+    };
+    ensureDefaultMasterIndex(proDoc);
+    saveActiveResume(proDoc);
+    // Community tier (downgraded from Pro)
+    localStorage.setItem(
+      'rmp_license_state_v1',
+      JSON.stringify({ tier: 'community', licenseKey: '', sandboxPreviewEnabled: false })
+    );
+
+    let templateIdAtPrintTime: string | null = null;
+    const printSpy = vi
+      .spyOn(printChannel, 'printResumeInIsolatedIframe')
+      .mockImplementation(async () => {
+        templateIdAtPrintTime =
+          document.getElementById('resume-a4-sheet')?.getAttribute('data-template-id') ?? null;
+        return { usedIframe: true, fontTimedOut: false };
+      });
+
+    window.location.hash = '#/studio';
+    const user = userEvent.setup();
+    render(<App />);
+
+    // Saved Pro template is shown in try-on preview state without destroying the user's saved templateId
+    expect(await screen.findByText(/降级后保留布局，导出自动回退免费模板/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '导出 PDF' }));
+
+    await waitFor(() => {
+      expect(printSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(templateIdAtPrintTime).toBe('ats-standard');
+    expect(printSpy.mock.calls[0]?.[0]?.documentTitle).toContain('标准网申');
+    // Saved document still retains its Pro templateId so renewal restores it cleanly
+    expect(loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc.layout.templateId).toBe(
+      'deedy-modern-pro'
+    );
+  }, 15000);
+
+  it('[P1-01, P2-05, P2-09 & inert] supports keyboard arrow nav, English Studio header i18n, non-overlapping Import->BYOK modal restore, and online ticket renewal', async () => {
+    // Verify sliding ticket renewal persists renewedDeviceToken when verifyCurrentDeviceToken returns it
+    const verifyBootSpy = vi
+      .spyOn(licenseService, 'verifyBootLicenseState')
+      .mockImplementation((state) => state);
+    const verifyTokenSpy = vi
+      .spyOn(licenseService, 'verifyCurrentDeviceToken')
+      .mockResolvedValue({ valid: true, renewedDeviceToken: 'renewed.ticket.token' });
+    localStorage.setItem(
+      'rmp_license_state_v1',
+      JSON.stringify({
+        tier: 'pro',
+        plan: 'monthly',
+        licenseKey: 'JJ-PRO-M-TEST-0001',
+        deviceToken: 'initial.ticket.token',
+        sandboxPreviewEnabled: false,
+      })
+    );
+
+    window.location.hash = '#/studio';
+    const user = userEvent.setup();
+    render(<App />);
+
+    await waitFor(() => {
+      expect(verifyTokenSpy).toHaveBeenCalledWith('initial.ticket.token');
+      const stored = JSON.parse(localStorage.getItem('rmp_license_state_v1') || '{}');
+      expect(stored.deviceToken).toBe('renewed.ticket.token');
+    });
+    verifyBootSpy.mockRestore();
+
+    // Workspace mode radio group supports ArrowDown roving navigation
+    const editRadio = screen.getByRole('radio', { name: '内容与改写' });
+    editRadio.focus();
+    await user.keyboard('{ArrowDown}');
+    const clinicRadio = screen.getByRole('radio', { name: /方法论体检/ });
+    expect(clinicRadio).toHaveAttribute('aria-checked', 'true');
+    expect(document.activeElement).toBe(clinicRadio);
+
+    // Import modal -> BYOK modal avoids double inert and restores Import modal on close
+    await user.click(screen.getByRole('button', { name: '导入' }));
+    expect(await screen.findByText('导入老简历并初诊')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '配置模型' }));
+    expect(await screen.findByText(/AI 模型配置/)).toBeInTheDocument();
+    expect(screen.queryByText('导入老简历并初诊')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '关闭模型配置' }));
+    expect(await screen.findByText('导入老简历并初诊')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '关闭导入弹窗' }));
+
+    // Switching Studio UI language to en-US translates header & nav chrome
+    await user.click(screen.getByRole('button', { name: '界面语言（中/EN）' }));
+    expect(await screen.findByRole('button', { name: 'Export PDF' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Import' })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Edit content' })).toBeInTheDocument();
   }, 15000);
 });

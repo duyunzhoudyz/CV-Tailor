@@ -32,6 +32,7 @@ import {
   BRAND_NAME_ZH,
   BRAND_REPO_URL,
   BRAND_SECURITY_EMAIL,
+  BrandLogoMark,
   BrandWordmark,
 } from '@/components/BrandMark';
 import { ProviderLogo, type ProviderLogoId } from '@/byok/providerLogos';
@@ -45,7 +46,11 @@ import { RESUME_TEMPLATES, getTemplateById } from '@/templates/templateCatalog';
 import { cx } from '@/utils/cx';
 
 export interface LandingPageProps {
-  onEnterStudio: (options?: { sampleId?: string }) => void;
+  onEnterStudio: (options?: {
+    sampleId?: string;
+    templateId?: string;
+    accentColor?: string;
+  }) => void;
   onOpenAts: () => void;
   hasExistingLocalData?: boolean;
   isDark?: boolean;
@@ -698,7 +703,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               className="inline-flex shrink-0 cursor-pointer items-center rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring focus-visible:ring-offset-2"
               aria-label={t('common.brand')}
             >
-              <BrandWordmark showChineseBadge={locale === 'zh-CN'} size="md" />
+              <BrandLogoMark className="size-8 shrink-0 sm:hidden" />
+              <BrandWordmark
+                showChineseBadge={locale === 'zh-CN'}
+                size="md"
+                className="hidden sm:inline-flex"
+              />
             </button>
 
             <nav aria-label={copy.navAriaLabel} className="hidden items-center gap-1 lg:flex">
@@ -721,13 +731,21 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </nav>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            <IconButton
+              size="small"
+              icon={RiTranslate2}
+              onClick={toggleLocale}
+              aria-label={t('common.switchLanguage')}
+              className="sm:hidden"
+            />
             <Button
               variant="secondary"
               size="small"
               leadingIcon={RiTranslate2}
               onClick={toggleLocale}
               aria-label={t('common.switchLanguage')}
+              className="hidden sm:inline-flex"
             >
               {locale === 'zh-CN' ? 'EN' : '中文'}
             </Button>
@@ -902,7 +920,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
               {/* Direct sample preset entry */}
               <div className="mt-6">
-                <p className="text-caption-1-medium text-text-tertiary">
+                <p className="text-caption-1-medium text-text-secondary">
                   {copy.heroPresetsLabel}
                 </p>
                 <div className="mt-2 flex flex-wrap gap-2">
@@ -1013,7 +1031,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                             {tpl.tier === 'community' ? copy.tierCommunity : copy.tierPro}
                           </span>
                         </div>
-                        <span className="mt-0.5 truncate text-caption-2-regular text-text-tertiary">
+                        <span className="mt-0.5 truncate text-caption-2-regular text-text-secondary">
                           {locale === 'zh-CN' ? tpl.englishCode : tpl.sourceInspiration}
                         </span>
                       </button>
@@ -1075,7 +1093,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   variant="secondary"
                   size="small"
                   trailingIcon={RiArrowRightLine}
-                  onClick={() => onEnterStudio({ sampleId: SAMPLE_PRESETS[0].id })}
+                  onClick={() =>
+                    onEnterStudio({
+                      templateId: activeTemplateId,
+                      accentColor: activeAccentHex,
+                    })
+                  }
                 >
                   {copy.stageUseTemplate}
                 </Button>
@@ -1120,7 +1143,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       <span className="flex size-10 items-center justify-center rounded-2xl border border-separator-border bg-background-secondary-default text-accent-600">
                         <Icon className="size-5" aria-hidden="true" />
                       </span>
-                      <span className="font-mono text-caption-1-semibold text-text-tertiary tabular-nums">
+                      <span className="font-mono text-caption-1-semibold text-text-secondary tabular-nums">
                         {step.step}
                       </span>
                     </div>
@@ -1569,12 +1592,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <RiArrowRightUpLine className="size-3.5" aria-hidden="true" />
             </a>
             <span>{copy.footerLicense}</span>
-            <span className="text-text-tertiary">
+            <span className="text-text-secondary">
               {copy.footerSecurityNote}:{' '}
               <a
                 href={`mailto:${BRAND_SECURITY_EMAIL}`}
                 dir="ltr"
-                className="font-mono text-text-secondary hover:text-text-primary"
+                className="font-mono text-text-primary underline-offset-2 hover:underline"
               >
                 {BRAND_SECURITY_EMAIL}
               </a>

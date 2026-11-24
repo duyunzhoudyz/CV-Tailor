@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BYOK_PROTOCOL_METADATA,
   ByokClientError,
@@ -10,11 +10,13 @@ import {
   VisionOverrideMode,
   clearStoredApiKey,
   fetchAvailableByokModels,
+  isLocalOrPrivateUrl,
   maskApiKey,
   normalizeByokProtocol,
   probeVisionCapability,
   testByokConnection,
 } from '../byok/byokClient';
+import { translateUi, useOptionalI18n } from '@/core/i18n';
 import { ProviderLogo } from '../byok/providerLogos';
 import {
   RiCheckboxCircleLine,
@@ -118,12 +120,53 @@ function normalizeDraft(config: ByokConfig): ByokConfig {
   };
 }
 
+function resolveEndpointTargetKey(
+  rawBaseUrl: string,
+  rawProtocol: ByokConfig['protocol']
+): string {
+  const protocol = normalizeByokProtocol(rawProtocol);
+  const candidate =
+    rawBaseUrl.trim() ||
+    (protocol === 'gemini-generate-content' ? PROTOCOL_GUIDES[protocol].defaultBaseUrl : '');
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return `invalid::${candidate.toLowerCase()}`;
+    }
+    let normalizedPath = parsed.pathname.replace(/\/+$/, '');
+    if (protocol === 'ollama-chat') {
+      normalizedPath = normalizedPath.replace(/\/v1$/i, '');
+    } else if (protocol === 'gemini-generate-content') {
+      normalizedPath = normalizedPath.replace(/\/v1beta$/i, '');
+    }
+    return `${parsed.origin.toLowerCase()}${normalizedPath.toLowerCase()}`;
+  } catch {
+    return `invalid::${candidate.toLowerCase()}`;
+  }
+}
+
+function createAbortableFetch(signal: AbortSignal): typeof fetch {
+  return (input, init) => {
+    const mergedSignal =
+      init?.signal && typeof AbortSignal.any === 'function'
+        ? AbortSignal.any([init.signal, signal])
+        : init?.signal ?? signal;
+    return fetch(input, { ...init, signal: mergedSignal });
+  };
+}
+
 export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
   isOpen,
   config,
   onSave,
   onClose,
 }) => {
+  const i18n = useOptionalI18n();
+  const t = useCallback(
+    (key: string) => (i18n ? i18n.t(key) : translateUi('zh-CN', key)),
+    [i18n]
+  );
+
   const [draft, setDraft] = useState<ByokConfig>(() => normalizeDraft(config));
   const [showKey, setShowKey] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -136,15 +179,58 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
   }>({ status: 'idle', message: '' });
   const [visionProbe, setVisionProbe] = useState<VisionCapabilityResult | null>(null);
 
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+
+  // In-memory per-endpoint draft key vault (never persisted across modal close; prevents cross-endpoint key leakage)
+  const keyVaultRef = useRef<Map<string, string>>(new Map());
+  const requestEpochRef = useRef(0);
+  const manualFetchSeqRef = useRef(0);
+  const connectivitySeqRef = useRef(0);
+  const autoFetchControllerRef = useRef<AbortController | null>(null);
+  const manualFetchControllerRef = useRef<AbortController | null>(null);
+  const connectivityControllerRef = useRef<AbortController | null>(null);
+
+  const abortAllPendingRequests = useCallback(() => {
+    requestEpochRef.current += 1;
+    autoFetchControllerRef.current?.abort();
+    autoFetchControllerRef.current = null;
+    manualFetchControllerRef.current?.abort();
+    manualFetchControllerRef.current = null;
+    connectivityControllerRef.current?.abort();
+    connectivityControllerRef.current = null;
+    setFetchingModels(false);
+    setTesting(false);
+  }, []);
+
   useEffect(() => {
     if (isOpen) {
-      setDraft(normalizeDraft(config));
+      abortAllPendingRequests();
+      const normalized = normalizeDraft(config);
+      const vault = new Map<string, string>();
+      const initialTargetKey = resolveEndpointTargetKey(normalized.baseUrl, normalized.protocol);
+      if (!initialTargetKey.startsWith('invalid::') && normalized.apiKey) {
+        vault.set(initialTargetKey, normalized.apiKey);
+      }
+      keyVaultRef.current = vault;
+      draftRef.current = normalized;
+      setDraft(normalized);
       setShowKey(false);
       setFetchedModels([]);
       setProbeResult({ status: 'idle', message: '' });
       setVisionProbe(null);
+      return;
     }
-  }, [isOpen, config]);
+    abortAllPendingRequests();
+    keyVaultRef.current.clear();
+  }, [isOpen, config, abortAllPendingRequests]);
+
+  useEffect(() => {
+    return () => {
+      abortAllPendingRequests();
+      keyVaultRef.current.clear();
+    };
+  }, [abortAllPendingRequests]);
 
   const activePreset = useMemo(
     () => PROVIDER_PRESETS.find((p) => p.id === draft.presetId) || PROVIDER_PRESETS[0],
@@ -166,13 +252,37 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
 
   const handleFetchModels = useCallback(
     async (targetConfig: Pick<ByokConfig, 'protocol' | 'baseUrl' | 'apiKey'>) => {
+      manualFetchControllerRef.current?.abort();
+      const controller = new AbortController();
+      manualFetchControllerRef.current = controller;
+      const myEpoch = requestEpochRef.current;
+      const mySeq = ++manualFetchSeqRef.current;
+      const targetProtocol = normalizeByokProtocol(targetConfig.protocol);
+      const targetKey = resolveEndpointTargetKey(targetConfig.baseUrl, targetProtocol);
+
       setFetchingModels(true);
       setProbeResult({ status: 'idle', message: '' });
       try {
-        const list = await fetchAvailableByokModels({
-          ...targetConfig,
-          protocol: normalizeByokProtocol(targetConfig.protocol),
-        });
+        const list = await fetchAvailableByokModels(
+          {
+            ...targetConfig,
+            protocol: targetProtocol,
+          },
+          fetch,
+          controller.signal
+        );
+        const currentKey = resolveEndpointTargetKey(
+          draftRef.current.baseUrl,
+          draftRef.current.protocol
+        );
+        if (
+          controller.signal.aborted ||
+          myEpoch !== requestEpochRef.current ||
+          mySeq !== manualFetchSeqRef.current ||
+          currentKey !== targetKey
+        ) {
+          return;
+        }
         setFetchedModels(list);
         setDraft((prev) => ({
           ...prev,
@@ -183,6 +293,13 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
           message: `已拉取 ${list.length} 个可用模型`,
         });
       } catch (err) {
+        if (
+          controller.signal.aborted ||
+          myEpoch !== requestEpochRef.current ||
+          mySeq !== manualFetchSeqRef.current
+        ) {
+          return;
+        }
         if (err instanceof ByokClientError) {
           setProbeResult({
             status: 'error',
@@ -196,13 +313,16 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
           });
         }
       } finally {
-        setFetchingModels(false);
+        if (manualFetchControllerRef.current === controller) {
+          manualFetchControllerRef.current = null;
+          setFetchingModels(false);
+        }
       }
     },
     []
   );
 
-  // Auto-fetch available models shortly after user finishes entering a valid Base URL + API Key (or Ollama localhost)
+  // Auto-fetch available models shortly after user finishes entering a valid Base URL + API Key (or local Ollama)
   useEffect(() => {
     if (!isOpen) return;
     const base = draft.baseUrl.trim();
@@ -210,9 +330,12 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
     const protocol = normalizeByokProtocol(draft.protocol);
     const canAutoFetch =
       /^https?:\/\/.+/.test(base) &&
-      (key.length >= 12 || protocol === 'ollama-chat' || /localhost|127\.0\.0\.1/.test(base));
+      (key.length >= 12 || protocol === 'ollama-chat' || isLocalOrPrivateUrl(base));
     if (!canAutoFetch) return;
+    const myEpoch = requestEpochRef.current;
+    const myTargetKey = resolveEndpointTargetKey(base, protocol);
     const controller = new AbortController();
+    autoFetchControllerRef.current = controller;
     const timer = setTimeout(() => {
       void fetchAvailableByokModels(
         {
@@ -224,7 +347,16 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
         controller.signal
       )
         .then((list) => {
-          if (!controller.signal.aborted && list.length > 0) {
+          const currentKey = resolveEndpointTargetKey(
+            draftRef.current.baseUrl,
+            draftRef.current.protocol
+          );
+          if (
+            !controller.signal.aborted &&
+            myEpoch === requestEpochRef.current &&
+            currentKey === myTargetKey &&
+            list.length > 0
+          ) {
             setFetchedModels(list);
           }
         })
@@ -235,19 +367,38 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
     return () => {
       clearTimeout(timer);
       controller.abort();
+      if (autoFetchControllerRef.current === controller) {
+        autoFetchControllerRef.current = null;
+      }
     };
   }, [isOpen, draft.protocol, draft.baseUrl, draft.apiKey]);
 
   const handlePresetChange = (presetId: string) => {
     const preset = PROVIDER_PRESETS.find((p) => p.id === presetId);
     if (!preset) return;
-    setDraft((prev) => ({
+    abortAllPendingRequests();
+    const prev = draftRef.current;
+    const prevTargetKey = resolveEndpointTargetKey(prev.baseUrl, prev.protocol);
+    if (!prevTargetKey.startsWith('invalid::')) {
+      keyVaultRef.current.set(prevTargetKey, prev.apiKey);
+    }
+    const nextProtocol = normalizeByokProtocol(preset.protocol);
+    const nextTargetKey = resolveEndpointTargetKey(preset.baseUrl, nextProtocol);
+    const nextApiKey =
+      nextTargetKey === prevTargetKey
+        ? prev.apiKey
+        : keyVaultRef.current.get(nextTargetKey) ?? '';
+
+    const nextDraft: ByokConfig = {
       ...prev,
       presetId: preset.id,
-      protocol: normalizeByokProtocol(preset.protocol),
+      protocol: nextProtocol,
       baseUrl: preset.baseUrl,
+      apiKey: nextApiKey,
       model: preset.defaultModel,
-    }));
+    };
+    draftRef.current = nextDraft;
+    setDraft(nextDraft);
     setFetchedModels([]);
     setProbeResult({ status: 'idle', message: '' });
     setVisionProbe(null);
@@ -255,47 +406,136 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
 
   const handleProtocolChange = (rawProtocol: string) => {
     const nextProtocol = normalizeByokProtocol(rawProtocol);
-    setDraft((prev) => {
-      const prevBase = prev.baseUrl.trim();
-      const matchesAnotherPresetDefault = PROVIDER_PRESETS.some(
-        (preset) => preset.baseUrl === prevBase && preset.protocol !== nextProtocol
-      );
-      const nextBaseUrl =
-        !prevBase || matchesAnotherPresetDefault
-          ? PROTOCOL_GUIDES[nextProtocol].defaultBaseUrl
-          : prev.baseUrl;
-      return {
-        ...prev,
-        protocol: nextProtocol,
-        baseUrl: nextBaseUrl,
-      };
-    });
+    abortAllPendingRequests();
+    const prev = draftRef.current;
+    const prevTargetKey = resolveEndpointTargetKey(prev.baseUrl, prev.protocol);
+    if (!prevTargetKey.startsWith('invalid::')) {
+      keyVaultRef.current.set(prevTargetKey, prev.apiKey);
+    }
+    const prevBase = prev.baseUrl.trim();
+    const matchesAnotherPresetDefault = PROVIDER_PRESETS.some(
+      (preset) => preset.baseUrl === prevBase && preset.protocol !== nextProtocol
+    );
+    const nextBaseUrl =
+      !prevBase || matchesAnotherPresetDefault
+        ? PROTOCOL_GUIDES[nextProtocol].defaultBaseUrl
+        : prev.baseUrl;
+    const nextTargetKey = resolveEndpointTargetKey(nextBaseUrl, nextProtocol);
+    const nextApiKey =
+      nextTargetKey === prevTargetKey
+        ? prev.apiKey
+        : keyVaultRef.current.get(nextTargetKey) ?? '';
+
+    const nextDraft: ByokConfig = {
+      ...prev,
+      protocol: nextProtocol,
+      baseUrl: nextBaseUrl,
+      apiKey: nextApiKey,
+    };
+    draftRef.current = nextDraft;
+    setDraft(nextDraft);
     setFetchedModels([]);
     setProbeResult({ status: 'idle', message: '' });
     setVisionProbe(null);
   };
 
+  const handleBaseUrlChange = (nextBaseUrl: string) => {
+    const prev = draftRef.current;
+    const prevTargetKey = resolveEndpointTargetKey(prev.baseUrl, prev.protocol);
+    const nextTargetKey = resolveEndpointTargetKey(nextBaseUrl, prev.protocol);
+    if (nextTargetKey !== prevTargetKey) {
+      abortAllPendingRequests();
+      if (!prevTargetKey.startsWith('invalid::')) {
+        keyVaultRef.current.set(prevTargetKey, prev.apiKey);
+      }
+      const nextApiKey = !nextTargetKey.startsWith('invalid::')
+        ? keyVaultRef.current.get(nextTargetKey) ?? ''
+        : '';
+      const nextDraft: ByokConfig = {
+        ...prev,
+        baseUrl: nextBaseUrl,
+        apiKey: nextApiKey,
+      };
+      draftRef.current = nextDraft;
+      setDraft(nextDraft);
+      setFetchedModels([]);
+      setProbeResult({ status: 'idle', message: '' });
+      setVisionProbe(null);
+      return;
+    }
+    const nextDraft: ByokConfig = { ...prev, baseUrl: nextBaseUrl };
+    draftRef.current = nextDraft;
+    setDraft(nextDraft);
+  };
+
+  const handleApiKeyChange = (nextKey: string) => {
+    abortAllPendingRequests();
+    const prev = draftRef.current;
+    const targetKey = resolveEndpointTargetKey(prev.baseUrl, prev.protocol);
+    if (!targetKey.startsWith('invalid::')) {
+      keyVaultRef.current.set(targetKey, nextKey);
+    }
+    const nextDraft: ByokConfig = { ...prev, apiKey: nextKey };
+    draftRef.current = nextDraft;
+    setDraft(nextDraft);
+  };
+
   const handleTestConnectivity = async () => {
+    connectivityControllerRef.current?.abort();
+    const controller = new AbortController();
+    connectivityControllerRef.current = controller;
+    const myEpoch = requestEpochRef.current;
+    const mySeq = ++connectivitySeqRef.current;
+
+    const currentDraft = draftRef.current;
+    const targetProtocol = normalizeByokProtocol(currentDraft.protocol, activePreset.protocol);
+    const normalizedConfig: ByokConfig = {
+      ...currentDraft,
+      protocol: targetProtocol,
+    };
+    const targetKey = resolveEndpointTargetKey(normalizedConfig.baseUrl, targetProtocol);
+    const abortableFetch = createAbortableFetch(controller.signal);
+
     setTesting(true);
     setProbeResult({ status: 'idle', message: '' });
     setVisionProbe(null);
-    const normalizedConfig: ByokConfig = {
-      ...draft,
-      protocol: canonicalProtocol,
-    };
+
+    const isStale = () =>
+      controller.signal.aborted ||
+      myEpoch !== requestEpochRef.current ||
+      mySeq !== connectivitySeqRef.current ||
+      resolveEndpointTargetKey(draftRef.current.baseUrl, draftRef.current.protocol) !== targetKey;
+
     try {
-      const res = await testByokConnection(normalizedConfig);
+      const res = await testByokConnection(normalizedConfig, abortableFetch);
+      if (isStale()) return;
+
+      if (!res.ok) {
+        setProbeResult({
+          status: 'error',
+          message: `连接测试未通过${res.modelEcho ? ` · ${res.modelEcho}` : ''}`,
+          fixHint: '上游返回空内容或异常响应，请检查 API Key、模型 ID 与协议配置。',
+        });
+        return;
+      }
+
       setProbeResult({
         status: 'success',
         message: `连通正常 · ${res.modelEcho} · ${res.latencyMs}ms`,
       });
       try {
-        const vision = await probeVisionCapability(normalizedConfig, fetch, { bypassCache: true });
-        setVisionProbe(vision);
+        const vision = await probeVisionCapability(normalizedConfig, abortableFetch, {
+          bypassCache: true,
+          signal: controller.signal,
+        });
+        if (!isStale()) {
+          setVisionProbe(vision);
+        }
       } catch {
         // Vision probe failure must not mask a successful connectivity test
       }
     } catch (err) {
+      if (isStale()) return;
       if (err instanceof ByokClientError) {
         setProbeResult({
           status: 'error',
@@ -309,17 +549,25 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
         });
       }
     } finally {
-      setTesting(false);
+      if (connectivityControllerRef.current === controller) {
+        connectivityControllerRef.current = null;
+        setTesting(false);
+      }
     }
   };
 
   const handleClearKey = () => {
+    abortAllPendingRequests();
     clearStoredApiKey();
-    const updated: ByokConfig = { ...draft, protocol: canonicalProtocol, apiKey: '' };
+    const targetKey = resolveEndpointTargetKey(draftRef.current.baseUrl, draftRef.current.protocol);
+    keyVaultRef.current.delete(targetKey);
+    const updated: ByokConfig = { ...draftRef.current, protocol: canonicalProtocol, apiKey: '' };
+    draftRef.current = updated;
     setDraft(updated);
     onSave(updated);
     setFetchedModels([]);
     setProbeResult({ status: 'idle', message: '已清除密钥' });
+    setVisionProbe(null);
   };
 
   const handleSave = () => {
@@ -375,9 +623,9 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
     >
       <ModalHeader
         icon={RiKey2Line}
-        title="AI 模型配置（BYOK · 5 大标准协议）"
-        description="密钥仅存本机浏览器直连模型；支持 OpenAI / Responses / Anthropic / Ollama / Gemini 原生协议"
-        closeLabel="关闭模型配置"
+        title={t('byok.modal.title')}
+        description={t('byok.modal.description')}
+        closeLabel={t('byok.modal.closeLabel')}
       />
 
       <ModalBody className="space-y-4">
@@ -494,7 +742,7 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
           type="url"
           isRequired
           value={draft.baseUrl}
-          onChange={(val) => setDraft((prev) => ({ ...prev, baseUrl: val }))}
+          onChange={handleBaseUrlChange}
           placeholder={activeProtocolGuide.defaultBaseUrl}
           inputClassName="font-mono text-body-2-regular"
         />
@@ -545,7 +793,7 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
             autoComplete="off"
             spellCheck={false}
             value={draft.apiKey}
-            onChange={(val) => setDraft((prev) => ({ ...prev, apiKey: val }))}
+            onChange={handleApiKeyChange}
             placeholder={
               canonicalProtocol === activePreset.protocol
                 ? activePreset.keyPlaceholder
@@ -594,7 +842,7 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
               })
             }
           >
-            {fetchingModels ? '拉取中' : '拉取模型'}
+            {fetchingModels ? t('byok.modal.fetchingModels') : t('byok.modal.fetchModels')}
           </Button>
         </div>
 
@@ -702,15 +950,15 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
           leadingIcon={testing ? RiLoader4Line : undefined}
           onClick={handleTestConnectivity}
         >
-          {testing ? '测试中…' : '测试连通'}
+          {testing ? t('byok.modal.testing') : t('byok.modal.testConnectivity')}
         </Button>
 
         <div className="flex items-center gap-2">
           <Button variant="secondary" onClick={onClose}>
-            取消
+            {t('common.cancel')}
           </Button>
           <Button variant="primary" onClick={handleSave}>
-            保存
+            {t('common.save')}
           </Button>
         </div>
       </ModalFooter>

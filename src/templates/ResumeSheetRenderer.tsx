@@ -1,4 +1,5 @@
 import React, { useSyncExternalStore } from 'react';
+import { cx } from '@/utils/cx';
 import {
   AvatarShape,
   EducationItem,
@@ -78,6 +79,9 @@ export function useR2FontRuntime(): R2FontRuntimeSnapshot {
 export async function selectR2FontPack(packId: R2FontPackId): Promise<R2FontLoadResult> {
   const baseUrl = getR2FontBaseUrl();
   const seq = ++r2RequestSeq;
+  if (r2RuntimeState.packId && r2RuntimeState.packId !== packId) {
+    unloadAllR2FontPacks();
+  }
   r2RuntimeState = {
     ...r2RuntimeState,
     enabled: true,
@@ -122,22 +126,26 @@ export async function setR2FontEnabled(enabled: boolean): Promise<void> {
 export async function updateR2FontBaseUrl(
   rawBaseUrl: string
 ): Promise<{ ok: boolean; normalized: string }> {
+  const previousBaseUrl = r2RuntimeState.baseUrl;
   const ok = setR2FontBaseUrl(rawBaseUrl);
   const normalized = getR2FontBaseUrl();
   if (!ok) {
     return { ok: false, normalized };
   }
-  if (!normalized) {
+  const baseChanged = normalized !== previousBaseUrl;
+  if (!normalized || baseChanged) {
+    r2RequestSeq += 1;
     unloadAllR2FontPacks();
   }
   r2RuntimeState = {
     ...r2RuntimeState,
     baseUrl: normalized,
-    result: normalized ? r2RuntimeState.result : null,
+    loading: false,
+    result: normalized && !baseChanged ? r2RuntimeState.result : null,
   };
   emitR2Runtime();
 
-  if (r2RuntimeState.enabled && r2RuntimeState.packId) {
+  if (r2RuntimeState.enabled && r2RuntimeState.packId && normalized) {
     await selectR2FontPack(r2RuntimeState.packId);
   }
   return { ok: true, normalized };
@@ -2670,12 +2678,12 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
 
               {!isCenteredHeader && contactItems.length > 0 && (
                 <div
-                  className={`flex max-w-[64%] flex-col items-end gap-y-0.5 text-right tabular-nums ${
-                    isRibbonHeader ? '' : 'text-slate-600'
-                  }`}
+                  className={cx(
+                    'flex max-w-[64%] flex-col items-end gap-y-0.5 text-end tabular-nums'
+                  )}
                   style={{
                     fontSize: 'var(--rs-fs-meta)',
-                    color: isRibbonHeader ? palette.subtleOnAccent : undefined,
+                    color: isRibbonHeader ? palette.subtleOnAccent : 'var(--sheet-muted)',
                   }}
                 >
                   {primaryContactItems.length > 0 ? (

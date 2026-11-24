@@ -7,6 +7,7 @@ import { Popover, PopoverTrigger } from '@/components/base/popover/popover';
 import { Button } from '@/components/base/buttons/button';
 import { IconButton } from '@/components/base/buttons/icon-button';
 import { ChevronDownSmall } from '@/components/foundations/icons/chevrons';
+import { useDirection } from '@/components/foundations/direction/direction';
 import { ScrollFade, useScrollFade } from '@/components/foundations/scroll-fade/scroll-fade';
 import { cx } from '@/utils/cx';
 import type { CascaderOption } from '@/methodology/careerProfiles';
@@ -41,6 +42,7 @@ export const CascaderField: React.FC<CascaderFieldProps> = ({
   className,
   isRequired,
 }) => {
+  const direction = useDirection();
   const [isOpen, setIsOpen] = useState(false);
   const parentFade = useScrollFade();
   const childFade = useScrollFade();
@@ -144,7 +146,13 @@ export const CascaderField: React.FC<CascaderFieldProps> = ({
                           }}
                         >
                           <span className="truncate">{parent.label}</span>
-                          <RiArrowRightSLine className="size-4 shrink-0 text-foreground-icon-tertiary" />
+                          <RiArrowRightSLine
+                            aria-hidden="true"
+                            className={cx(
+                              'size-4 shrink-0 text-foreground-icon-tertiary',
+                              direction === 'rtl' && 'rotate-180'
+                            )}
+                          />
                         </Button>
                       );
                     })}

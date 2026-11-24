@@ -40,6 +40,7 @@ export interface BatchJdQueueModalProps {
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
   masterResume: ResumeDocument;
+  currentResume?: ResumeDocument;
   existingDocCount: number;
   maxDocs: number;
   isPro: boolean;
@@ -105,7 +106,9 @@ interface BatchCopy {
   quotaReached: string;
   upgradeCta: string;
   tabBulk: string;
+  tabBulkShort: string;
   tabSingle: string;
+  tabSingleShort: string;
   fillSamples: string;
   bulkPreviewCount: (count: number) => string;
   companyPlaceholder: string;
@@ -142,7 +145,9 @@ const BATCH_COPY: Record<UiLocale, BatchCopy> = {
     quotaReached: '已达免费上限',
     upgradeCta: '升级 Pro 解锁无限定向版',
     tabBulk: '批量分隔粘贴导入（3–10 岗）',
+    tabBulkShort: '批量粘贴',
     tabSingle: '单条添加岗位',
+    tabSingleShort: '单条添加',
     fillSamples: '填入 3 个真实示例岗位',
     bulkPreviewCount: (count) => `预计识别 ${count} 个岗位 JD`,
     companyPlaceholder: '例如：字节跳动…',
@@ -179,7 +184,9 @@ const BATCH_COPY: Record<UiLocale, BatchCopy> = {
     quotaReached: 'Free limit reached',
     upgradeCta: 'Upgrade to Pro for unlimited roles',
     tabBulk: 'Bulk paste (3–10 roles)',
+    tabBulkShort: 'Bulk paste',
     tabSingle: 'Add single role',
+    tabSingleShort: 'Single role',
     fillSamples: 'Load 3 sample roles',
     bulkPreviewCount: (count) => `Detected ${count} job description(s)`,
     companyPlaceholder: 'e.g. Stripe…',
@@ -220,6 +227,7 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
   isOpen,
   onOpenChange,
   masterResume,
+  currentResume,
   existingDocCount,
   maxDocs,
   isPro,
@@ -244,16 +252,22 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
   const [storageWarning, setStorageWarning] = useState(false);
   const [notice, setNotice] = useState<{ tone: 'info' | 'warn' | 'ok'; text: string } | null>(null);
 
+  const itemsRef = useRef<BatchJdItem[]>(items);
+  itemsRef.current = items;
+  const runIdRef = useRef(0);
   const abortControllerRef = useRef<AbortController | null>(null);
   const queueScrollFade = useScrollFade();
 
   useEffect(() => {
     if (isOpen) {
-      setItems(loadBatchJdQueue());
+      const loaded = loadBatchJdQueue();
+      itemsRef.current = loaded;
+      setItems(loaded);
       setConfirmClearArmed(false);
       setNotice(null);
       return;
     }
+    runIdRef.current += 1;
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
     setIsRunning(false);
@@ -261,14 +275,18 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
 
   useEffect(() => {
     return () => {
+      runIdRef.current += 1;
       abortControllerRef.current?.abort();
     };
   }, []);
 
-  const persistItems = (next: BatchJdItem[]) => {
+  const applyItemsUpdate = (updater: (prev: BatchJdItem[]) => BatchJdItem[]) => {
+    const next = updater(itemsRef.current);
+    itemsRef.current = next;
     setItems(next);
     const saved = saveBatchJdQueue(next);
     setStorageWarning(!saved);
+    return next;
   };
 
   const remainingSlots = isPro ? Number.POSITIVE_INFINITY : Math.max(0, maxDocs - existingDocCount);
@@ -304,7 +322,7 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
   const handleAddBulk = () => {
     const parsed = parseBulkJdInput(bulkInput);
     if (parsed.length === 0) return;
-    persistItems([...parsed, ...items]);
+    applyItemsUpdate((prev) => [...parsed, ...prev]);
     setBulkInput('');
     setNotice(null);
   };
@@ -322,7 +340,7 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
       createdAt: now,
       updatedAt: now,
     };
-    persistItems([nextItem, ...items]);
+    applyItemsUpdate((prev) => [nextItem, ...prev]);
     setSingleCompany('');
     setSingleRole('');
     setSingleJd('');
@@ -330,8 +348,7 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
   };
 
   const handleRemoveItem = (id: string) => {
-    const next = items.filter((item) => item.id !== id);
-    persistItems(next);
+    applyItemsUpdate((prev) => prev.filter((item) => item.id !== id));
     setSelectedIds((prev) => {
       const copySet = new Set(prev);
       copySet.delete(id);
@@ -344,46 +361,79 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
       setConfirmClearArmed(true);
       return;
     }
+    runIdRef.current += 1;
     abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
     setIsRunning(false);
     setSelectedIds(new Set());
     setConfirmClearArmed(false);
     setNotice(null);
-    persistItems([]);
+    applyItemsUpdate(() => []);
   };
 
   const handleRunAnalysis = async () => {
-    if (items.length === 0 || isRunning) return;
+    if (itemsRef.current.length === 0 || isRunning) return;
     const controller = new AbortController();
     abortControllerRef.current = controller;
+    const thisRunId = ++runIdRef.current;
     setIsRunning(true);
     setNotice(null);
-    setProgress({ completed: 0, total: items.length });
 
-    const snapshot = [...items];
+    const snapshot = [...itemsRef.current];
+    setProgress({ completed: 0, total: snapshot.length });
     const finishedIds = new Set<string>();
+
+    const mergeResultIntoRow = (existing: BatchJdItem, incoming: BatchJdItem): BatchJdItem => ({
+      ...existing,
+      status: incoming.status,
+      updatedAt: incoming.updatedAt,
+      result: incoming.result,
+      errorMessage: incoming.errorMessage,
+      tailoredDocId: existing.tailoredDocId ?? incoming.tailoredDocId,
+    });
 
     try {
       const ranked = await runBatchJdAnalysis(masterResume, snapshot, {
         concurrency: 1,
         signal: controller.signal,
+        currentResume: currentResume ?? masterResume,
         onProgress: (updatedItem, _index, total) => {
+          if (runIdRef.current !== thisRunId) return;
           if (updatedItem.status === 'done' || updatedItem.status === 'error') {
             finishedIds.add(updatedItem.id);
           }
           setProgress({ completed: finishedIds.size, total });
-          setItems((prev) =>
-            prev.map((row) => (row.id === updatedItem.id ? updatedItem : row)),
+          const next = itemsRef.current.map((row) =>
+            row.id === updatedItem.id ? mergeResultIntoRow(row, updatedItem) : row,
           );
+          itemsRef.current = next;
+          setItems(next);
         },
       });
-      persistItems(ranked);
+      if (runIdRef.current !== thisRunId) return;
+
+      const rankedById = new Map(ranked.map((row) => [row.id, row]));
+      applyItemsUpdate((latest) =>
+        latest
+          .map((row) => {
+            const updated = rankedById.get(row.id);
+            return updated ? mergeResultIntoRow(row, updated) : row;
+          })
+          .sort((a, b) => {
+            const scoreA = a.result?.jdFitScore ?? -1;
+            const scoreB = b.result?.jdFitScore ?? -1;
+            if (scoreB !== scoreA) return scoreB - scoreA;
+            return b.createdAt.localeCompare(a.createdAt);
+          }),
+      );
       if (controller.signal.aborted) {
         setNotice({ tone: 'info', text: t('batch.status.stopped') });
       }
     } finally {
-      abortControllerRef.current = null;
-      setIsRunning(false);
+      if (runIdRef.current === thisRunId) {
+        abortControllerRef.current = null;
+        setIsRunning(false);
+      }
     }
   };
 
@@ -402,9 +452,10 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
     let createdCount = 0;
     let skippedCount = 0;
     const createdMap = new Map<string, string>();
+    const currentRows = itemsRef.current;
 
     for (const id of targetIds) {
-      const item = items.find((row) => row.id === id);
+      const item = currentRows.find((row) => row.id === id);
       if (!item || item.tailoredDocId) continue;
       if (slotsLeft <= 0) {
         skippedCount += 1;
@@ -426,12 +477,13 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
     }
 
     if (createdMap.size > 0) {
-      const next = items.map((row) =>
-        createdMap.has(row.id)
-          ? { ...row, tailoredDocId: createdMap.get(row.id), updatedAt: new Date().toISOString() }
-          : row,
+      applyItemsUpdate((prev) =>
+        prev.map((row) =>
+          createdMap.has(row.id)
+            ? { ...row, tailoredDocId: createdMap.get(row.id), updatedAt: new Date().toISOString() }
+            : row,
+        ),
       );
-      persistItems(next);
       setSelectedIds((prev) => {
         const nextSet = new Set(prev);
         for (const id of createdMap.keys()) nextSet.delete(id);
@@ -464,7 +516,7 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
         {/* Top Master & Document Quota Status Strip */}
         <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-separator-border bg-background-secondary-default px-3.5 py-2.5">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <span className="text-caption-1-medium text-text-tertiary">{copy.masterLabel}:</span>
+            <span className="text-caption-1-medium text-text-secondary">{copy.masterLabel}:</span>
             <span className="max-w-[240px] truncate text-body-2-medium text-text-primary">
               {masterResume.title}
             </span>
@@ -493,12 +545,24 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
             selectedKey={inputTab}
             onSelectionChange={(key) => setInputTab(String(key) as 'bulk' | 'single')}
           >
-            <TabList aria-label={t('batch.add')}>
-              <Tab id="bulk" icon={RiFileList3Line}>
-                {copy.tabBulk}
+            <TabList aria-label={t('batch.add')} className="grid grid-cols-2 gap-1">
+              <Tab
+                id="bulk"
+                icon={RiFileList3Line}
+                aria-label={copy.tabBulk}
+                className="min-w-0 justify-center px-2 text-center whitespace-normal"
+              >
+                <span className="sm:hidden">{copy.tabBulkShort}</span>
+                <span className="hidden sm:inline">{copy.tabBulk}</span>
               </Tab>
-              <Tab id="single" icon={RiAddLine}>
-                {copy.tabSingle}
+              <Tab
+                id="single"
+                icon={RiAddLine}
+                aria-label={copy.tabSingle}
+                className="min-w-0 justify-center px-2 text-center whitespace-normal"
+              >
+                <span className="sm:hidden">{copy.tabSingleShort}</span>
+                <span className="hidden sm:inline">{copy.tabSingle}</span>
               </Tab>
             </TabList>
 
@@ -629,7 +693,6 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
                       variant="danger"
                       size="small"
                       leadingIcon={RiDeleteBinLine}
-                      disabled={isRunning}
                       onClick={handleClearAll}
                     >
                       {copy.confirmClear}
@@ -637,7 +700,6 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
                     <Button
                       variant="secondary"
                       size="small"
-                      disabled={isRunning}
                       onClick={() => setConfirmClearArmed(false)}
                     >
                       {t('common.cancel')}
@@ -648,7 +710,6 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
                     variant="secondary"
                     size="small"
                     leadingIcon={RiDeleteBinLine}
-                    disabled={isRunning}
                     onClick={handleClearAll}
                   >
                     {copy.clearQueue}
@@ -740,7 +801,7 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
           <div className="relative">
             <div
               onScroll={queueScrollFade.onScroll}
-              className="max-h-[380px] space-y-3 overflow-y-auto pe-1"
+              className="space-y-3 sm:max-h-[380px] sm:overflow-y-auto sm:pe-1"
             >
               {sortedItems.map((item, idx) => {
                 const label = [item.company || copy.unnamedCompany, item.roleTitle || copy.untitledRole]
@@ -778,7 +839,7 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-mono text-caption-1-semibold text-text-tertiary tabular-nums">
+                            <span className="font-mono text-caption-1-semibold text-text-secondary tabular-nums">
                               #{idx + 1}
                             </span>
                             <h3 className="truncate text-body-semibold text-text-primary">
@@ -805,7 +866,7 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
                         {item.result ? (
                           <div className="flex items-center gap-2">
                             <div className="rounded-xl border border-separator-border bg-background-secondary-default px-2.5 py-1 text-center">
-                              <div className="text-caption-2-medium text-text-tertiary">
+                              <div className="text-caption-2-medium text-text-secondary">
                                 {copy.fitScoreLabel}
                               </div>
                               <div
@@ -822,7 +883,7 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
                               </div>
                             </div>
                             <div className="rounded-xl border border-separator-border bg-background-secondary-default px-2.5 py-1 text-center">
-                              <div className="text-caption-2-medium text-text-tertiary">
+                              <div className="text-caption-2-medium text-text-secondary">
                                 {copy.overallScoreLabel}
                               </div>
                               <div className="font-mono text-body-semibold text-text-primary tabular-nums">
@@ -835,7 +896,6 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
                         <IconButton
                           size="small"
                           icon={RiDeleteBinLine}
-                          disabled={isRunning}
                           onClick={() => handleRemoveItem(item.id)}
                           aria-label={copy.removeItemLabel}
                         />
@@ -848,7 +908,7 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
                         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                           {/* Matched */}
                           <div>
-                            <div className="text-caption-2-semibold text-text-tertiary">
+                            <div className="text-caption-2-semibold text-text-secondary">
                               {t('batch.matched')} ({item.result.matchedKeywords.length})
                             </div>
                             <div className="mt-1 flex flex-wrap gap-1">
@@ -858,7 +918,7 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
                                 </Chip>
                               ))}
                               {item.result.matchedKeywords.length === 0 ? (
-                                <span className="text-caption-2-regular text-text-tertiary">—</span>
+                                <span className="text-caption-2-regular text-text-secondary">—</span>
                               ) : null}
                             </div>
                           </div>
@@ -876,11 +936,11 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
                                   </Chip>
                                 ))
                               ) : (
-                                <span className="text-caption-2-regular text-text-tertiary">—</span>
+                                <span className="text-caption-2-regular text-text-secondary">—</span>
                               )}
                             </div>
                             {item.result.masterRecoverableKeywords.length > 0 ? (
-                              <div className="mt-1 text-caption-2-regular text-text-tertiary">
+                              <div className="mt-1 text-caption-2-regular text-text-secondary">
                                 {copy.recoverableHint}
                               </div>
                             ) : null}
@@ -888,7 +948,7 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
 
                           {/* True Missing Gaps */}
                           <div>
-                            <div className="text-caption-2-semibold text-text-tertiary">
+                            <div className="text-caption-2-semibold text-text-secondary">
                               {t('batch.missing')} ({item.result.missingKeywords.length})
                             </div>
                             <div className="mt-1 flex flex-wrap gap-1">
@@ -898,7 +958,7 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
                                 </Chip>
                               ))}
                               {item.result.missingKeywords.length === 0 ? (
-                                <span className="text-caption-2-regular text-text-tertiary">—</span>
+                                <span className="text-caption-2-regular text-text-secondary">—</span>
                               ) : null}
                             </div>
                           </div>
@@ -916,7 +976,7 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
                               </div>
                             ) : null}
                             {tplMeta ? (
-                              <div className="flex flex-wrap items-center gap-1.5 text-caption-2-medium text-text-tertiary">
+                              <div className="flex flex-wrap items-center gap-1.5 text-caption-2-medium text-text-secondary">
                                 <span>{t('batch.template')}:</span>
                                 <Chip color="blue" variant="caption">
                                   {locale === 'zh-CN' ? tplMeta.name : tplMeta.englishCode}
@@ -967,6 +1027,7 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
             <ScrollFade
               progress={queueScrollFade.progress}
               surfaceClassName="from-background-full"
+              className="hidden sm:block"
             />
           </div>
         )}

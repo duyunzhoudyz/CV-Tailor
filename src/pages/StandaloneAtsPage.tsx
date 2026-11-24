@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   RiAlertLine,
   RiArrowLeftLine,
@@ -30,14 +30,14 @@ import {
 import { Tab, TabList, TabPanel, Tabs } from '@/components/base/tabs/tabs';
 import { Textarea } from '@/components/base/textarea/textarea';
 import { ScrollFade, useScrollFade } from '@/components/foundations/scroll-fade/scroll-fade';
-import { BrandWordmark } from '@/components/BrandMark';
+import { BrandLogoMark, BrandWordmark } from '@/components/BrandMark';
 import {
   parseResumeFile,
   parseResumeRawText,
   type ParsedResumeImportPreview,
 } from '@/core/documentParser';
 import { useI18n, type UiLocale } from '@/core/i18n';
-import type { ResumeDocument } from '@/core/resumeSchema';
+import { createStableId, type ResumeDocument } from '@/core/resumeSchema';
 import { DEFAULT_RESUME_DOCUMENT, SAMPLE_PRESETS } from '@/core/sampleResumes';
 import { analyzeJdGapWithMaster, extractJobMetadataFromJd } from '@/methodology/jdGapAnalyzer';
 import {
@@ -52,6 +52,7 @@ import {
 
 export interface StandaloneAtsPageProps {
   onBackLanding: () => void;
+  onOpenStudio: () => void;
   onImportToStudio: (payload: { resume: ResumeDocument; jdText?: string }) => void;
   isDark?: boolean;
   onToggleDark?: () => void;
@@ -68,7 +69,9 @@ interface AtsCopy {
   resumeCardTitle: string;
   resumeCardDesc: string;
   tabUpload: string;
+  tabUploadShort: string;
   tabPaste: string;
+  tabPasteShort: string;
   uploadPromptPrefix: string;
   uploadSelectAction: string;
   uploadSupportedPrefix: string;
@@ -136,7 +139,9 @@ const ATS_COPY: Record<UiLocale, AtsCopy> = {
     resumeCardTitle: '1. 输入你的简历',
     resumeCardDesc: '支持 PDF、Word (.docx)、JSON 或直接粘贴纯文本，文件绝不上传服务器。',
     tabUpload: '上传文件（PDF / DOCX / JSON）',
+    tabUploadShort: '上传文件',
     tabPaste: '粘贴简历文本',
+    tabPasteShort: '粘贴文本',
     uploadPromptPrefix: '拖拽 PDF / DOCX / JSON 到此处，或',
     uploadSelectAction: '点击选择文件',
     uploadSupportedPrefix: '支持格式：',
@@ -206,7 +211,9 @@ const ATS_COPY: Record<UiLocale, AtsCopy> = {
     resumeCardTitle: '1. Provide your résumé',
     resumeCardDesc: 'Drop a PDF, Word (.docx), or JSON file, or paste plain text. Nothing leaves your browser.',
     tabUpload: 'Upload file (PDF / DOCX / JSON)',
+    tabUploadShort: 'Upload file',
     tabPaste: 'Paste résumé text',
+    tabPasteShort: 'Paste text',
     uploadPromptPrefix: 'Drag a PDF, DOCX, or JSON here, or',
     uploadSelectAction: 'choose a file',
     uploadSupportedPrefix: 'Supported formats: ',
@@ -344,6 +351,7 @@ function formatPlainStreamPreview(doc: ResumeDocument): string {
 
 export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
   onBackLanding,
+  onOpenStudio,
   onImportToStudio,
   isDark = false,
   onToggleDark,
@@ -359,7 +367,14 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
   const [preview, setPreview] = useState<ParsedResumeImportPreview | null>(null);
   const [xrayMode, setXrayMode] = useState<'structured' | 'raw'>('structured');
 
+  const parseRequestSeqRef = useRef(0);
   const streamScrollFade = useScrollFade();
+
+  useEffect(() => {
+    return () => {
+      parseRequestSeqRef.current += 1;
+    };
+  }, []);
 
   const inferredJdMeta = useMemo(() => extractJobMetadataFromJd(jdText), [jdText]);
 
@@ -406,6 +421,7 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
   }, [effectiveAudit]);
 
   const handleFileUpload = async (file: File) => {
+    const seq = ++parseRequestSeqRef.current;
     setParsing(true);
     setErrorMsg(null);
     try {
@@ -416,12 +432,16 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
         targetJd: jdText.trim() || undefined,
         targetRole: inferredJdMeta.role || undefined,
       });
+      if (parseRequestSeqRef.current !== seq) return;
       setPreview(result);
       streamScrollFade.reset();
     } catch (error) {
+      if (parseRequestSeqRef.current !== seq) return;
       setErrorMsg(error instanceof Error ? error.message : t('ats.parseError'));
     } finally {
-      setParsing(false);
+      if (parseRequestSeqRef.current === seq) {
+        setParsing(false);
+      }
     }
   };
 
@@ -430,6 +450,7 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
       setErrorMsg(t('ats.empty'));
       return;
     }
+    const seq = ++parseRequestSeqRef.current;
     setParsing(true);
     setErrorMsg(null);
     try {
@@ -440,17 +461,26 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
         targetJd: jdText.trim() || undefined,
         targetRole: inferredJdMeta.role || undefined,
       });
+      if (parseRequestSeqRef.current !== seq) return;
       setPreview(result);
       streamScrollFade.reset();
     } catch (error) {
+      if (parseRequestSeqRef.current !== seq) return;
       setErrorMsg(error instanceof Error ? error.message : t('ats.parseError'));
     } finally {
-      setParsing(false);
+      if (parseRequestSeqRef.current === seq) {
+        setParsing(false);
+      }
     }
   };
 
   const handleLoadSample = () => {
-    const sampleDoc = structuredClone(SAMPLE_PRESETS[0].document);
+    parseRequestSeqRef.current += 1;
+    setParsing(false);
+    const sampleDoc: ResumeDocument = {
+      ...structuredClone(SAMPLE_PRESETS[0].document),
+      id: createStableId('ats-sample'),
+    };
     const sampleJd = sampleDoc.targetJd;
     const rawPreviewText = formatPlainStreamPreview(sampleDoc);
     setErrorMsg(null);
@@ -472,21 +502,17 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
   };
 
   const handleReset = () => {
+    parseRequestSeqRef.current += 1;
+    setParsing(false);
     setPreview(null);
     setErrorMsg(null);
     streamScrollFade.reset();
   };
 
   const handleImportCurrent = () => {
-    if (effectiveDocument) {
-      onImportToStudio({
-        resume: effectiveDocument,
-        jdText: jdText.trim() || undefined,
-      });
-      return;
-    }
+    if (!effectiveDocument) return;
     onImportToStudio({
-      resume: structuredClone(DEFAULT_RESUME_DOCUMENT),
+      resume: structuredClone(effectiveDocument),
       jdText: jdText.trim() || undefined,
     });
   };
@@ -502,14 +528,19 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
       {/* Top Bar */}
       <header className="sticky top-0 z-40 border-b border-separator-border bg-background-full/92 backdrop-blur-md">
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
-          <div className="flex min-w-0 items-center gap-3">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <button
               type="button"
               onClick={onBackLanding}
               className="inline-flex shrink-0 cursor-pointer items-center rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring focus-visible:ring-offset-2"
               aria-label={copy.backHome}
             >
-              <BrandWordmark showChineseBadge={locale === 'zh-CN'} size="sm" />
+              <BrandLogoMark className="size-7 shrink-0 sm:hidden" />
+              <BrandWordmark
+                showChineseBadge={locale === 'zh-CN'}
+                size="sm"
+                className="hidden sm:inline-flex"
+              />
             </button>
             <Button
               variant="secondary"
@@ -522,13 +553,21 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
             </Button>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            <IconButton
+              size="small"
+              icon={RiTranslate2}
+              onClick={toggleLocale}
+              aria-label={t('common.switchLanguage')}
+              className="sm:hidden"
+            />
             <Button
               variant="secondary"
               size="small"
               leadingIcon={RiTranslate2}
               onClick={toggleLocale}
               aria-label={t('common.switchLanguage')}
+              className="hidden sm:inline-flex"
             >
               {locale === 'zh-CN' ? 'EN' : '中文'}
             </Button>
@@ -546,7 +585,7 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
               variant="primary"
               size="small"
               trailingIcon={RiArrowRightLine}
-              onClick={handleImportCurrent}
+              onClick={onOpenStudio}
             >
               {copy.openStudioDirect}
             </Button>
@@ -621,12 +660,24 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
                 selectedKey={inputTab}
                 onSelectionChange={(key) => setInputTab(String(key) as 'upload' | 'paste')}
               >
-                <TabList aria-label={t('ats.upload')}>
-                  <Tab id="upload" icon={RiFileUploadLine}>
-                    {copy.tabUpload}
+                <TabList aria-label={t('ats.upload')} className="grid grid-cols-2 gap-1">
+                  <Tab
+                    id="upload"
+                    icon={RiFileUploadLine}
+                    aria-label={copy.tabUpload}
+                    className="min-w-0 justify-center px-2 text-center whitespace-normal"
+                  >
+                    <span className="sm:hidden">{copy.tabUploadShort}</span>
+                    <span className="hidden sm:inline">{copy.tabUpload}</span>
                   </Tab>
-                  <Tab id="paste" icon={RiFileTextLine}>
-                    {copy.tabPaste}
+                  <Tab
+                    id="paste"
+                    icon={RiFileTextLine}
+                    aria-label={copy.tabPaste}
+                    className="min-w-0 justify-center px-2 text-center whitespace-normal"
+                  >
+                    <span className="sm:hidden">{copy.tabPasteShort}</span>
+                    <span className="hidden sm:inline">{copy.tabPaste}</span>
                   </Tab>
                 </TabList>
 
@@ -852,6 +903,7 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
                   variant="primary"
                   size="medium"
                   trailingIcon={RiArrowRightLine}
+                  disabled={!effectiveDocument}
                   onClick={handleImportCurrent}
                   className="h-11 px-5"
                 >
@@ -1265,6 +1317,7 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
                   variant="primary"
                   size="medium"
                   trailingIcon={RiArrowRightLine}
+                  disabled={!effectiveDocument}
                   onClick={handleImportCurrent}
                 >
                   {copy.importPrimaryCta}

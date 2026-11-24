@@ -583,8 +583,16 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
     }
   };
 
+  const hasValidPhysicalMetrics = Boolean(
+    physicalMetrics &&
+      physicalMetrics.measured !== false &&
+      physicalMetrics.contentHeightPx > 0 &&
+      physicalMetrics.pageHeightPx > 0 &&
+      physicalMetrics.actualPageCount > 0
+  );
+
   const isOverflowingOnePage =
-    Boolean(physicalMetrics) &&
+    hasValidPhysicalMetrics &&
     ((physicalMetrics?.actualPageCount ?? 1) > 1 || (physicalMetrics?.overflowMm ?? 0) > 0.5);
 
   return (
@@ -682,7 +690,7 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-caption-1-semibold text-text-primary">一页纸智能排版</span>
-              {physicalMetrics ? (
+              {hasValidPhysicalMetrics && physicalMetrics ? (
                 <Chip
                   color={isOverflowingOnePage ? 'orange' : 'lime'}
                   variant="caption"
@@ -693,7 +701,7 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
                 </Chip>
               ) : (
                 <Chip color="neutral" variant="caption">
-                  自动测算页高
+                  待测算页高
                 </Chip>
               )}
               {compactLevel > 0 ? (
@@ -1163,7 +1171,7 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
 
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <h4 className="truncate text-body-2-medium text-text-primary">{tpl.name}</h4>
-                  <div className="truncate text-caption-2-regular text-text-tertiary">
+                  <div className="truncate text-caption-2-regular text-text-secondary">
                     {tpl.targetPersonas}
                   </div>
                 </div>

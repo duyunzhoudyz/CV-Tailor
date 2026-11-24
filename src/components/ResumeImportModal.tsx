@@ -18,7 +18,7 @@ import { Button } from '@/components/base/buttons/button';
 import { Chip } from '@/components/base/badges/chip';
 import { ProgressBar } from '@/components/base/progress/progress';
 import { ScrollFade, useScrollFade } from '@/components/foundations/scroll-fade/scroll-fade';
-import type { ByokConfig } from '@/byok/byokClient';
+import { isByokConfigUsable, type ByokConfig } from '@/byok/byokClient';
 import type { ResumeDocument } from '@/core/resumeSchema';
 import {
   parseResumeFile,
@@ -67,7 +67,8 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
   onOpenByokModal,
   onClose,
 }) => {
-  const [useAiRefinement, setUseAiRefinement] = useState(Boolean(byokConfig.apiKey.trim()));
+  const hasKey = isByokConfigUsable(byokConfig);
+  const [useAiRefinement, setUseAiRefinement] = useState(() => hasKey);
   const [pastedText, setPastedText] = useState('');
   const [targetJdText, setTargetJdText] = useState(initialTargetJd);
   const [parsing, setParsing] = useState(false);
@@ -77,11 +78,6 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
   const generalScrollFade = useScrollFade();
   const jdGapScrollFade = useScrollFade();
   const rawScrollFade = useScrollFade();
-
-  const hasKey =
-    Boolean(byokConfig.apiKey.trim()) ||
-    byokConfig.protocol === 'ollama' ||
-    /^https?:\/\/(localhost|127\.0\.0\.1)/i.test(byokConfig.baseUrl);
 
   const inferredJdMeta = useMemo(() => extractJobMetadataFromJd(targetJdText), [targetJdText]);
 
@@ -200,11 +196,20 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
         {!preview ? (
           <div className="space-y-4">
             <Tabs defaultSelectedKey="upload">
-              <TabList aria-label="导入方式">
-                <Tab id="upload" icon={RiUploadCloud2Line}>
-                  上传文件（PDF / Word / JSON）
+              <TabList aria-label="导入方式" className="grid grid-cols-2 gap-1">
+                <Tab
+                  id="upload"
+                  icon={RiUploadCloud2Line}
+                  aria-label="上传文件（PDF / Word / JSON）"
+                  className="min-w-0 justify-center px-2 text-center whitespace-normal"
+                >
+                  上传文件
                 </Tab>
-                <Tab id="paste" icon={RiFileTextLine}>
+                <Tab
+                  id="paste"
+                  icon={RiFileTextLine}
+                  className="min-w-0 justify-center px-2 text-center whitespace-normal"
+                >
                   粘贴文本
                 </Tab>
               </TabList>

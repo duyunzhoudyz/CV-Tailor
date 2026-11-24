@@ -12,7 +12,7 @@ import {
   type ResumeDocument,
   type VerifiedFact,
 } from '@/core/resumeSchema';
-import { ByokClientError, type ByokConfig } from '@/byok/byokClient';
+import { ByokClientError, isByokConfigUsable, type ByokConfig } from '@/byok/byokClient';
 import {
   analyzeJdGapWithMaster,
   buildHighlightedSegments,
@@ -101,12 +101,7 @@ const INTERVIEW_CATEGORY_LABELS: Record<string, { label: string; color: 'blue' |
 };
 
 function hasUsableByok(config?: ByokConfig): boolean {
-  if (!config) return false;
-  return (
-    Boolean(config.apiKey.trim()) ||
-    config.protocol === 'ollama' ||
-    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i.test(config.baseUrl.trim())
-  );
+  return config ? isByokConfigUsable(config) : false;
 }
 
 function adaptEnginePackToSchemaPack(
