@@ -1,6 +1,6 @@
 import React from 'react';
-import { describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from '../App';
 import { AppErrorBoundary } from '../components/ErrorBoundary';
@@ -11,12 +11,30 @@ import {
   SNAPSHOTS_KEY,
   ensureDefaultMasterIndex,
   listCorruptBackups,
+  listResumeDocuments,
   readCorruptBackupRaw,
   saveActiveResume,
   saveResumeDocumentById,
 } from '../core/storageRepository';
 
 describe('resumemaker-pro Web Workspace Integration', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    document.documentElement.classList.remove('dark');
+    window.location.hash = '#/studio';
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    localStorage.clear();
+    sessionStorage.clear();
+    document.documentElement.classList.remove('dark');
+    window.location.hash = '';
+  });
+
   it('renders BoardUI workspace with zero Pressable warnings, unlocks Pro, exports audit report, and imports old resume', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const user = userEvent.setup();
@@ -127,7 +145,6 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     );
     expect(pressableWarns).toHaveLength(0);
     warnSpy.mockRestore();
-    localStorage.clear();
   }, 15000);
 
   it('toggles privacyMask and highlightMetrics in stage toolbar and surfaces corrupt storage recovery banner', async () => {
@@ -149,11 +166,9 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     const metricsBtn = screen.getByRole('button', { name: '指标高亮' });
     await user.click(metricsBtn);
     expect(screen.getByRole('button', { name: '纯文本' })).toHaveAttribute('aria-pressed', 'false');
-    localStorage.clear();
   });
 
   it('preserves corrupt recovery banner under React.StrictMode with single cold backup and avoids overwriting corrupt snapshots on mount', async () => {
-    localStorage.clear();
     const goodDoc = {
       ...DEFAULT_RESUME_DOCUMENT,
       id: 'strict-good-doc',
@@ -184,11 +199,9 @@ describe('resumemaker-pro Web Workspace Integration', () => {
 
     // Mount does not unconditionally overwrite rmp_snapshots_v1
     expect(localStorage.getItem(SNAPSHOTS_KEY)).toBe(brokenSnapshots);
-    localStorage.clear();
   });
 
   it('AppErrorBoundary archives raw active doc and clears both active and last_good slots on reset to prevent crash loops', async () => {
-    localStorage.clear();
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const reloadSpy = vi.fn();
     const originalLocation = window.location;
@@ -231,12 +244,10 @@ describe('resumemaker-pro Web Workspace Integration', () => {
         value: originalLocation,
       });
       errorSpy.mockRestore();
-      localStorage.clear();
     }
   });
 
   it('supports DocumentHubDrawer one-master-many-tailored flow with community cap, EnglishTranslationModal workbench, and new MethodologyClinicPanel tabs', async () => {
-    localStorage.clear();
     const user = userEvent.setup();
     render(<App />);
 
@@ -280,12 +291,9 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     await user.click(glossaryTab);
     expect(await screen.findByText('中英固定译名术语表')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '完成关闭' }));
-
-    localStorage.clear();
   }, 15000);
 
   it('clears Pro try-on preview state when switching documents, disables derive before translation, and opens upgrade modal for community AI sync', async () => {
-    localStorage.clear();
     const user = userEvent.setup();
 
     const docA = {
@@ -334,7 +342,170 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     const syncBtn = screen.getByRole('button', { name: /一键整份英译/ });
     await user.click(syncBtn);
     expect(await screen.findByText(/升级简匠 Pro/)).toBeInTheDocument();
+  }, 15000);
 
-    localStorage.clear();
+  it('routes cleanly across Landing (#/), Standalone ATS (#/ats), and Studio (#/studio) with dark mode persistence', async () => {
+    window.location.hash = '#/';
+    const user = userEvent.setup();
+    render(<App />);
+
+    // Default #/ renders Landing Page
+    expect(await screen.findByText(/5 大标准 BYOK 协议/)).toBeInTheDocument();
+
+    // Navigate from Landing Page to Standalone ATS (#/ats)
+    const atsButtons = screen.getAllByRole('button', { name: /免费 ATS 体检/ });
+    await user.click(atsButtons[0]);
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#/ats');
+    });
+    expect(await screen.findByRole('button', { name: /加载示例简历 \+ JD/ })).toBeInTheDocument();
+
+    // Run sample audit and import directly into Studio (#/studio)
+    await user.click(screen.getByRole('button', { name: /一键加载示例简历 \+ JD/ }));
+    const importToStudioBtns = await screen.findAllByRole('button', { name: /一键带入工作台深度精修/ });
+    await user.click(importToStudioBtns[0]);
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#/studio');
+    });
+    expect(await screen.findByRole('heading', { name: '林知远' })).toBeInTheDocument();
+
+    // Toggle dark mode from Studio header and confirm persistence
+    const darkToggle = screen.getByRole('button', { name: '切换深色模式' });
+    await user.click(darkToggle);
+    expect(document.documentElement.classList.contains('dark')).toBe(true);
+    expect(localStorage.getItem('rmp_ui_theme_v1')).toBe('dark');
+
+    // Click BrandWordmark to return to Landing Page (#/)
+    await user.click(screen.getByRole('button', { name: '返回官网首页' }));
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#/');
+    });
+    expect(await screen.findByText(/5 大标准 BYOK 协议/)).toBeInTheDocument();
+
+    // Re-enter Studio via Landing CTA
+    const studioButtons = screen.getAllByRole('button', { name: /继续编辑本地简历|立即进入工作台/ });
+    await user.click(studioButtons[0]);
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#/studio');
+    });
+    expect(await screen.findByRole('button', { name: '导出 PDF' })).toBeInTheDocument();
+  }, 15000);
+
+  it('automatically downgrades forged Pro localStorage state without deviceToken back to community on mount', async () => {
+    localStorage.setItem(
+      'rmp_license_state_v1',
+      JSON.stringify({
+        tier: 'pro',
+        plan: 'lifetime',
+        licenseKey: 'JJ-PRO-L-FAKE-0000',
+        sandboxPreviewEnabled: false,
+      })
+    );
+    window.location.hash = '#/studio';
+    const user = userEvent.setup();
+    render(<App />);
+
+    // Persisted license state is automatically downgraded to community
+    await waitFor(() => {
+      const stored = JSON.parse(localStorage.getItem('rmp_license_state_v1') || '{}');
+      expect(stored.tier).toBe('community');
+      expect(stored.deviceToken).toBeUndefined();
+    });
+
+    // Pro templates remain locked (17 Pro unlock buttons)
+    await user.click(screen.getByRole('radio', { name: /模板与精排/ }));
+    const unlockButtons = await screen.findAllByRole('button', { name: /解锁 Pro/ });
+    expect(unlockButtons.length).toBe(17);
+  }, 15000);
+
+  it('opens BatchJdQueueModal from top bar, runs queue analysis, and derives a tailored document', async () => {
+    window.location.hash = '#/studio';
+    const user = userEvent.setup();
+    render(<App />);
+
+    // Open Batch JD Queue Modal from top bar
+    await user.click(screen.getByRole('button', { name: /多 JD 队列/ }));
+    expect(await screen.findByText('多岗位批量体检')).toBeInTheDocument();
+
+    // Fill sample JDs, add to queue, run deterministic analysis
+    await user.click(screen.getByRole('button', { name: /填入 3 个真实示例岗位/ }));
+    await user.click(screen.getByRole('button', { name: '加入队列' }));
+    await user.click(screen.getByRole('button', { name: '开始体检' }));
+
+    // Wait for analysis completion and derive one tailored version
+    const createButtons = await screen.findAllByRole('button', { name: '创建定向版' });
+    expect(createButtons.length).toBeGreaterThan(0);
+    await user.click(createButtons[0]);
+
+    // Verify tailored doc was persisted to library and can be opened
+    await waitFor(() => {
+      expect(listResumeDocuments().length).toBe(2);
+    });
+    const openTailoredBtn = await screen.findByRole('button', { name: '打开定向版' });
+    await user.click(openTailoredBtn);
+
+    await waitFor(() => {
+      expect(screen.queryByText('多岗位批量体检')).not.toBeInTheDocument();
+    });
+  }, 15000);
+
+  it('switches across all 5 standard BYOK protocols in ByokSettingsModal and shows endpoint and auth guidance with zero relay leaks', async () => {
+    window.location.hash = '#/studio';
+    const user = userEvent.setup();
+    render(<App />);
+
+    // Open BYOK Settings Modal from top bar
+    await user.click(screen.getByRole('button', { name: /模型配置/ }));
+    expect(await screen.findByText(/AI 模型配置（BYOK · 5 大标准协议）/)).toBeInTheDocument();
+
+    // All 3 preset groups rendered & zero api.1keyapi.com leaks
+    expect(screen.getByText('国内主力')).toBeInTheDocument();
+    expect(screen.getByText('国际原生与兼容网关')).toBeInTheDocument();
+    expect(screen.getByText('本地 Ollama')).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain('api.1keyapi.com');
+
+    // Verify all 5 standard protocols via the protocol selector
+    const protocolChecks = [
+      {
+        option: /OpenAI Chat Completions/,
+        endpoint: '/chat/completions',
+        auth: 'Authorization: Bearer',
+      },
+      {
+        option: /OpenAI Responses API/,
+        endpoint: '/responses',
+        auth: 'Authorization: Bearer',
+      },
+      {
+        option: /Anthropic Messages API/,
+        endpoint: '/messages',
+        auth: 'x-api-key + anthropic-version',
+      },
+      {
+        option: /Ollama Chat/,
+        endpoint: '/api/chat',
+        auth: '本地免鉴权',
+        extra: 'OLLAMA_ORIGINS=*',
+      },
+      {
+        option: /Gemini GenerateContent/,
+        endpoint: '/models/{model}:generateContent',
+        auth: 'x-goog-api-key',
+      },
+    ];
+
+    for (const check of protocolChecks) {
+      const protocolTrigger = screen.getByRole('button', { name: /接入协议/ });
+      await user.click(protocolTrigger);
+      await user.click(await screen.findByRole('option', { name: check.option }));
+
+      const infoCard = document.querySelector<HTMLElement>('[data-protocol-info]');
+      expect(infoCard).not.toBeNull();
+      expect(infoCard?.textContent).toContain(check.endpoint);
+      expect(infoCard?.textContent).toContain(check.auth);
+      if (check.extra) {
+        expect(infoCard?.textContent).toContain(check.extra);
+      }
+    }
   }, 15000);
 });

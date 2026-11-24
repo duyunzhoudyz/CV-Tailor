@@ -16,6 +16,7 @@ import {
   LicenseState,
   getEffectiveCapabilities,
   getEffectiveEdition,
+  isSandboxPreviewAllowed,
 } from './core/editionManager';
 import {
   exportAuditReportToMarkdown,
@@ -41,18 +42,22 @@ import {
   ByokClientError,
   ByokConfig,
   loadByokConfig,
+  normalizeByokProtocol,
   saveByokConfig,
 } from './byok/byokClient';
 import { ProviderLogo } from './byok/providerLogos';
-import { BrandLogoMark, BRAND_NAME_ZH } from './components/BrandMark';
+import { BrandWordmark } from './components/BrandMark';
 import {
   deriveStandaloneEnglishDocument,
   getEnglishTranslationStatus,
   hasEnglishTranslationCoverage,
   translateResumeIncrementalWithByok,
 } from './core/bilingualTranslator';
-import { verifyCurrentDeviceToken } from './core/licenseService';
+import { verifyBootLicenseState, verifyCurrentDeviceToken } from './core/licenseService';
+import { navigateToRoute, useAppRoute } from './core/appRouter';
+import { I18nProvider, useI18n, useOptionalI18n } from './core/i18n';
 import {
+  ACTIVE_RESUME_KEY,
   CorruptBackupRecord,
   LoadActiveResumeResult,
   LoadSnapshotsResult,
@@ -92,9 +97,9 @@ import { ResumeEditorPanel } from './components/ResumeEditorPanel';
 import type { StoredSnapshot } from './components/SnapshotDrawer';
 import type { ParsedResumeImportPreview } from './core/documentParser';
 import {
+  RiAddLine,
   RiArrowGoBackLine,
   RiArrowGoForwardLine,
-  RiAwardLine,
   RiClipboardLine,
   RiContractUpDownLine,
   RiDownloadLine,
@@ -105,22 +110,29 @@ import {
   RiFileCopy2Line,
   RiFileSearchLine,
   RiFileTextLine,
-  RiFileUploadLine,
   RiFileWord2Line,
   RiHistoryLine,
   RiLayoutGridLine,
+  RiMoonLine,
+  RiMore2Line,
   RiPrinterLine,
   RiRestartLine,
   RiSparkling2Line,
+  RiStackLine,
   RiStethoscopeLine,
   RiStopCircleLine,
+  RiSubtractLine,
+  RiSunLine,
   RiTranslate2,
+  RiUploadCloud2Line,
+  RiVipCrownLine,
 } from '@remixicon/react';
-import { Button } from '@/components/base/buttons/button';
+import { Button, buttonStyles } from '@/components/base/buttons/button';
 import { IconButton } from '@/components/base/buttons/icon-button';
 import { Select, SelectItem } from '@/components/base/select/select';
 import {
   Dropdown,
+  DropdownDivider,
   DropdownGroup,
   DropdownItem,
   DropdownPopover,
@@ -134,7 +146,19 @@ import { Slider } from '@/components/base/slider/slider';
 import { Chip } from '@/components/base/badges/chip';
 import { Skeleton } from '@/components/base/skeleton/skeleton';
 import { toast } from '@/components/base/toast/toast';
+import { DirectionProvider } from '@/components/foundations/direction/direction';
+import { ScrollFade, useScrollFade } from '@/components/foundations/scroll-fade/scroll-fade';
 import { cx } from '@/utils/cx';
+
+const LandingPage = lazy(() =>
+  import('./pages/LandingPage').then((m) => ({ default: m.LandingPage }))
+);
+const StandaloneAtsPage = lazy(() =>
+  import('./pages/StandaloneAtsPage').then((m) => ({ default: m.StandaloneAtsPage }))
+);
+const BatchJdQueueModal = lazy(() =>
+  import('./components/BatchJdQueueModal').then((m) => ({ default: m.BatchJdQueueModal }))
+);
 
 const AtsXrayInspector = lazy(() =>
   import('./templates/AtsXrayInspector').then((m) => ({ default: m.AtsXrayInspector }))
@@ -185,30 +209,39 @@ type RightPreviewMode = 'a4-paper' | 'ats-xray';
 
 const STORAGE_LICENSE_KEY = 'rmp_license_state_v1';
 const STORAGE_WORKBENCH_WIDTH_KEY = 'rmp_workbench_width_v1';
+const STORAGE_THEME_KEY = 'rmp_ui_theme_v1';
 const MAX_UNDO_HISTORY = 40;
 const A4_BASE_WIDTH_PX = 794;
-const MIN_ZOOM_PERCENT = 50;
+const MIN_ZOOM_PERCENT = 35;
 const MAX_ZOOM_PERCENT = 160;
 
 function computeDefaultWorkbenchWidth(): number {
   if (typeof window === 'undefined') return 560;
-  const avail = Math.max(960, window.innerWidth - 68);
-  return Math.min(820, Math.max(480, Math.round(avail * 0.42)));
+  const avail = Math.max(320, window.innerWidth - 68);
+  if (window.innerWidth <= 1200) {
+    return Math.min(440, Math.max(380, Math.round(avail * 0.44)));
+  }
+  return Math.min(820, Math.max(460, Math.round(Math.max(960, avail) * 0.42)));
 }
 
 function clampWorkbenchWidth(raw: number): number {
-  if (typeof window === 'undefined') return Math.min(820, Math.max(420, raw));
-  const maxAllowed = Math.max(520, Math.round((window.innerWidth - 68) * 0.6));
+  if (typeof window === 'undefined') return Math.min(820, Math.max(380, raw));
+  const avail = Math.max(320, window.innerWidth - 68);
+  if (window.innerWidth <= 1200) {
+    const maxAllowed = Math.min(450, Math.max(380, Math.round(avail * 0.45)));
+    return Math.min(maxAllowed, Math.max(360, Math.round(raw)));
+  }
+  const maxAllowed = Math.max(520, Math.round(avail * 0.6));
   return Math.min(maxAllowed, Math.max(420, Math.round(raw)));
 }
 
 function computeAutoFitZoomPercent(stageWidth: number): number {
   if (!Number.isFinite(stageWidth) || stageWidth <= 0) return 90;
-  // Leave comfortable horizontal breathing room (64px) and snap to 5% steps
-  const usable = Math.max(320, stageWidth - 64);
+  const paddingAllowance = stageWidth < 520 ? 24 : 56;
+  const usable = Math.max(240, stageWidth - paddingAllowance);
   const rawPct = (usable / A4_BASE_WIDTH_PX) * 100;
-  const snapped = Math.round(rawPct / 5) * 5;
-  return Math.min(145, Math.max(60, snapped));
+  const snapped = Math.floor(rawPct / 5) * 5;
+  return Math.min(145, Math.max(MIN_ZOOM_PERCENT, snapped));
 }
 
 interface DocHistoryState {
@@ -323,7 +356,56 @@ function notifyWarningToast(message: string) {
   toast.error(message);
 }
 
+const StandaloneDirectionBridge: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { locale } = useI18n();
+  return <DirectionProvider locale={locale}>{children}</DirectionProvider>;
+};
+
 export const App: React.FC = () => {
+  const existingI18n = useOptionalI18n();
+  if (!existingI18n) {
+    return (
+      <I18nProvider>
+        <StandaloneDirectionBridge>
+          <AppInner />
+        </StandaloneDirectionBridge>
+      </I18nProvider>
+    );
+  }
+  return <AppInner />;
+};
+
+const AppInner: React.FC = () => {
+  const appRoute = useAppRoute();
+  const { locale: uiLocale, toggleLocale: toggleUiLocale, t } = useI18n();
+  const [isDark, setIsDark] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STORAGE_THEME_KEY) === 'dark';
+    } catch {
+      return false;
+    }
+  });
+  const toggleDark = useCallback(() => {
+    setIsDark((prev) => !prev);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', isDark);
+    try {
+      localStorage.setItem(STORAGE_THEME_KEY, isDark ? 'dark' : 'light');
+    } catch {
+      // ignore storage errors
+    }
+  }, [isDark]);
+
+  const [hasStoredLocalData, setHasStoredLocalData] = useState<boolean>(() => {
+    try {
+      return Boolean(localStorage.getItem(ACTIVE_RESUME_KEY)) || listResumeDocuments().length > 0;
+    } catch {
+      return false;
+    }
+  });
+
   const [initialLoad] = useState<LoadActiveResumeResult>(() =>
     loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false })
   );
@@ -413,12 +495,13 @@ export const App: React.FC = () => {
   const [isAutoFitZoom, setIsAutoFitZoom] = useState(true);
   const [zoomPercent, setZoomPercent] = useState<number>(() => {
     if (typeof window === 'undefined') return 90;
-    if (window.innerWidth < 640) return 55;
-    if (window.innerWidth < 1280) return 80;
+    if (window.innerWidth < 640) return computeAutoFitZoomPercent(window.innerWidth);
     const estStage = window.innerWidth - 68 - computeDefaultWorkbenchWidth();
     return computeAutoFitZoomPercent(estStage);
   });
   const previewViewportRef = useRef<HTMLDivElement | null>(null);
+  const workbenchScrollRef = useRef<HTMLDivElement | null>(null);
+  const workbenchScrollFade = useScrollFade();
   const [focusTarget, setFocusTarget] = useState<AuditTargetRef | null>(null);
   const [previewTemplateId, setPreviewTemplateId] = useState<string | null>(null);
   const [previewAccentColor, setPreviewAccentColor] = useState<string | null>(null);
@@ -435,7 +518,9 @@ export const App: React.FC = () => {
   const [isDocHubOpen, setIsDocHubOpen] = useState(false);
   const [isEnglishModalOpen, setIsEnglishModalOpen] = useState(false);
   const [isQuickApplyOpen, setIsQuickApplyOpen] = useState(false);
+  const [isBatchJdModalOpen, setIsBatchJdModalOpen] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
 
   const [docIndex, setDocIndex] = useState<ResumeDocMeta[]>(() => listResumeDocuments());
 
@@ -445,20 +530,79 @@ export const App: React.FC = () => {
   const [pendingBatchProposal, setPendingBatchProposal] = useState<BatchPolishResult | null>(null);
   const batchAbortControllerRef = useRef<AbortController | null>(null);
   const translationAbortRef = useRef<AbortController | null>(null);
+  const bootLicenseToastSentRef = useRef(false);
 
-  // Heartbeat verify device token on startup so transferred/revoked licenses auto-revert
+  // Close transient menus whenever any Modal or Drawer opens (P1-8 overlay exclusivity)
+  const hasAnyModalOrDrawerOpen =
+    isByokModalOpen ||
+    isEditionModalOpen ||
+    isImportModalOpen ||
+    isSnapshotDrawerOpen ||
+    isDocHubOpen ||
+    isEnglishModalOpen ||
+    isQuickApplyOpen ||
+    isBatchJdModalOpen ||
+    Boolean(pendingBatchProposal);
+
   useEffect(() => {
-    if (!licenseState.deviceToken || licenseState.tier !== 'pro') return;
-    void verifyCurrentDeviceToken(licenseState.deviceToken).then((res) => {
+    if (hasAnyModalOrDrawerOpen) {
+      setExportMenuOpen(false);
+      setMoreMenuOpen(false);
+    }
+  }, [hasAnyModalOrDrawerOpen]);
+
+  // Reset left scroll fade when switching tabs or documents
+  useEffect(() => {
+    if (workbenchScrollRef.current) {
+      workbenchScrollRef.current.scrollTop = 0;
+    }
+    workbenchScrollFade.reset();
+  }, [leftTab, resumeDoc.id, workbenchScrollFade.reset]);
+
+  // Verify boot license state & heartbeat device token on startup; close missing-deviceToken Pro bypass
+  useEffect(() => {
+    const isDevSandbox = isSandboxPreviewAllowed() && licenseState.sandboxPreviewEnabled;
+    if (licenseState.tier !== 'pro' || isDevSandbox) return;
+
+    const verified = verifyBootLicenseState(licenseState);
+    if (verified.tier !== 'pro' || !verified.deviceToken) {
+      setLicenseState(verified);
+      try {
+        localStorage.setItem(STORAGE_LICENSE_KEY, JSON.stringify(verified));
+      } catch {
+        // ignore storage errors
+      }
+      if (!bootLicenseToastSentRef.current) {
+        bootLicenseToastSentRef.current = true;
+        toast.error('本地 Pro 授权凭证缺失或离线验签未通过，已自动切回免费基础版');
+      }
+      return;
+    }
+
+    let cancelled = false;
+    void verifyCurrentDeviceToken(verified.deviceToken).then((res) => {
+      if (cancelled) return;
       if (!res.valid) {
-        setLicenseState((prev) => ({
-          ...prev,
+        const downgraded: LicenseState = {
+          ...verified,
           tier: 'community',
           deviceToken: undefined,
-        }));
-        toast.error(res.message || '授权已在其他设备迁移或已过期，当前已切回免费基础版');
+        };
+        setLicenseState(downgraded);
+        try {
+          localStorage.setItem(STORAGE_LICENSE_KEY, JSON.stringify(downgraded));
+        } catch {
+          // ignore
+        }
+        if (!bootLicenseToastSentRef.current) {
+          bootLicenseToastSentRef.current = true;
+          toast.error(res.message || '授权已在其他设备迁移或已过期，当前已切回免费基础版');
+        }
       }
     });
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -468,9 +612,12 @@ export const App: React.FC = () => {
   const snapshotsDidMountRef = useRef(false);
   const initialSnapshotsRef = useRef(snapshots);
   const snapshotsAlertedRef = useRef(false);
+  const studioBootCommittedRef = useRef(false);
 
-  // Commit deferred cold-backup/healing and register default master index once on mount (StrictMode-safe).
+  // Commit deferred cold-backup/healing and register default master index once Studio is entered (StrictMode-safe).
   useEffect(() => {
+    if (appRoute !== 'studio' || studioBootCommittedRef.current) return;
+    studioBootCommittedRef.current = true;
     const activeRecovery = commitActiveResumeRecovery(initialLoad);
     if (activeRecovery.corruptBackup) {
       setCorruptRecoveryBanner((prev) =>
@@ -495,7 +642,7 @@ export const App: React.FC = () => {
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [appRoute]);
 
   const updateResumeDoc = useCallback((next: ResumeDocument, coalesce = true) => {
     dispatchDoc({ type: 'SET', next, coalesce });
@@ -545,6 +692,7 @@ export const App: React.FC = () => {
     setPreviewTemplateId(null);
     setPreviewAccentColor(null);
     setFocusTarget(null);
+    setPhysicalMetrics(null);
     setPendingBatchProposal(null);
     setBatchStreamStatus(null);
     batchAbortControllerRef.current?.abort();
@@ -593,6 +741,7 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    if (appRoute !== 'studio') return;
     const timer = setTimeout(() => {
       const res = saveActiveResume(resumeDoc);
       if (!res.ok) {
@@ -602,11 +751,12 @@ export const App: React.FC = () => {
             : '本地自动保存失败，请及时导出 JSON 备份'
         );
       } else {
+        setHasStoredLocalData(true);
         setDocIndex(listResumeDocuments());
       }
     }, 350);
     return () => clearTimeout(timer);
-  }, [resumeDoc]);
+  }, [appRoute, resumeDoc]);
 
   // Load persisted portrait avatar for the current document from IndexedDB (revoking Blob URLs on switch/unmount)
   useEffect(() => {
@@ -634,6 +784,7 @@ export const App: React.FC = () => {
 
   // Flush pending edits synchronously before tab closes so zero recent typing is lost
   useEffect(() => {
+    if (appRoute !== 'studio') return;
     const flushNow = () => {
       saveActiveResume(latestResumeDocRef.current);
     };
@@ -643,7 +794,7 @@ export const App: React.FC = () => {
       window.removeEventListener('beforeunload', flushNow);
       window.removeEventListener('pagehide', flushNow);
     };
-  }, []);
+  }, [appRoute]);
 
   useEffect(() => {
     try {
@@ -918,7 +1069,10 @@ export const App: React.FC = () => {
       false
     );
     if (nextLocale !== 'zh-CN' && !hasEnglishTranslationCoverage(resumeDoc)) {
-      if (capabilities.allowAiBilingualTranslate && (byokConfig.apiKey.trim() || byokConfig.protocol === 'ollama')) {
+      if (
+        capabilities.allowAiBilingualTranslate &&
+        (byokConfig.apiKey.trim() || normalizeByokProtocol(byokConfig.protocol) === 'ollama-chat')
+      ) {
         void handleSyncIncrementalTranslation({ forceAll: false, targetLocale: nextLocale });
       } else if (!capabilities.allowAiBilingualTranslate) {
         toast.info('已切换双语/英文版式，升级 Pro 可一键 AI 全篇精译自定义中文内容');
@@ -1049,7 +1203,7 @@ export const App: React.FC = () => {
     }
     const hasByokReady =
       Boolean(byokConfig.apiKey.trim()) ||
-      byokConfig.protocol === 'ollama' ||
+      normalizeByokProtocol(byokConfig.protocol) === 'ollama-chat' ||
       /^https?:\/\/(localhost|127\.0\.0\.1)/i.test(byokConfig.baseUrl);
     if (!hasByokReady) {
       const localBatch = buildLocalBatchPolishProposal(
@@ -1203,7 +1357,7 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (!isAutoFitZoom || previewMode !== 'a4-paper') return;
+    if (appRoute !== 'studio' || !isAutoFitZoom || previewMode !== 'a4-paper') return;
     const viewport = previewViewportRef.current;
     if (!viewport) return;
 
@@ -1219,7 +1373,7 @@ export const App: React.FC = () => {
     const observer = new ResizeObserver(() => syncFit());
     observer.observe(viewport);
     return () => observer.disconnect();
-  }, [isAutoFitZoom, previewMode, workbenchWidth]);
+  }, [appRoute, isAutoFitZoom, mobilePane, previewMode, workbenchWidth]);
 
   const handleStartSplitResize = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1274,6 +1428,164 @@ export const App: React.FC = () => {
     toast.info('已重置一页纸压缩参数');
   }, [resumeDoc, updateResumeDoc]);
 
+  const handlePhysicalMetricsChange = useCallback((next: PhysicalPageMetrics | null) => {
+    if (!next || next.contentHeightPx <= 0 || next.pageHeightPx <= 0) {
+      return;
+    }
+    setPhysicalMetrics(next);
+  }, []);
+
+  const handleEnterStudioFromLanding = useCallback(
+    (options?: { sampleId?: string }) => {
+      if (options?.sampleId) {
+        const preset = SAMPLE_PRESETS.find((p) => p.id === options.sampleId);
+        if (preset) {
+          resetTransientDocState();
+          const tpl = getTemplateById(preset.recommendedTemplate);
+          const allowedTemplateId =
+            tpl.tier === 'pro' && !capabilities.allowProTemplates ? 'ats-standard' : tpl.id;
+          const nextDoc: ResumeDocument = {
+            ...preset.document,
+            layout: {
+              ...preset.document.layout,
+              templateId: allowedTemplateId,
+            },
+          };
+          setActivePresetId(preset.id);
+          setBaselineScore(null);
+          dispatchDoc({ type: 'RESET', next: nextDoc });
+          saveActiveResume(nextDoc);
+          setHasStoredLocalData(true);
+          setDocIndex(ensureDefaultMasterIndex(nextDoc));
+        }
+      }
+      navigateToRoute('studio');
+    },
+    [capabilities.allowProTemplates, resetTransientDocState]
+  );
+
+  const handleImportFromStandaloneAts = useCallback(
+    (payload: { resume: ResumeDocument; jdText?: string }) => {
+      resetTransientDocState();
+      const tpl = getTemplateById(payload.resume.layout.templateId);
+      const safeTplId =
+        tpl.tier === 'pro' && !capabilities.allowProTemplates ? 'ats-standard' : tpl.id;
+      const mergedJd = payload.jdText?.trim() || payload.resume.targetJd || '';
+      const finalDoc: ResumeDocument = normalizeResumeDocument({
+        ...payload.resume,
+        targetJd: mergedJd,
+        updatedAt: new Date().toISOString(),
+        layout: {
+          ...payload.resume.layout,
+          templateId: safeTplId,
+        },
+      });
+      const initialAudit = auditResumeDocument(finalDoc);
+      setActivePresetId('custom-imported');
+      setBaselineScore(initialAudit.overallScore);
+      dispatchDoc({ type: 'RESET', next: finalDoc });
+      saveActiveResume(finalDoc);
+      setHasStoredLocalData(true);
+      setDocIndex(ensureDefaultMasterIndex(finalDoc));
+      setLeftTab('editor');
+      setMobilePane('workbench');
+      navigateToRoute('studio');
+      toast.success(
+        mergedJd
+          ? `已导入解析简历与目标 JD（初诊 ${initialAudit.overallScore} 分）`
+          : `已导入解析简历至工作台（初诊 ${initialAudit.overallScore} 分）`
+      );
+    },
+    [capabilities.allowProTemplates, resetTransientDocState]
+  );
+
+  const handleCreateTailoredFromBatchQueue = useCallback(
+    (
+      tailoredDoc: ResumeDocument,
+      meta: { company: string; roleTitle: string; jdText: string }
+    ): string | null => {
+      const currentDocs = listResumeDocuments();
+      if (currentDocs.length >= capabilities.maxManagedDocuments) {
+        return null;
+      }
+      const sourceMaster = masterDocument || resumeDoc;
+      saveActiveResume(resumeDoc);
+      const tpl = getTemplateById(tailoredDoc.layout.templateId);
+      const safeTplId =
+        tpl.tier === 'pro' && !capabilities.allowProTemplates ? 'ats-standard' : tpl.id;
+      const finalDoc: ResumeDocument = normalizeResumeDocument({
+        ...tailoredDoc,
+        targetRole: meta.roleTitle.trim() || tailoredDoc.targetRole,
+        targetJd: meta.jdText.trim() || tailoredDoc.targetJd,
+        updatedAt: new Date().toISOString(),
+        layout: {
+          ...tailoredDoc.layout,
+          templateId: safeTplId,
+        },
+      });
+      const saveRes = saveResumeDocumentById(finalDoc.id, finalDoc, {
+        role: 'tailored',
+        parentId: sourceMaster.id,
+        title: finalDoc.title,
+        targetJobTitle: finalDoc.targetRole || undefined,
+      });
+      if (!saveRes.ok) {
+        toast.error('派生岗位定制版失败，请检查本地存储空间');
+        return null;
+      }
+      setHasStoredLocalData(true);
+      setDocIndex(listResumeDocuments());
+      cloneAvatarForDerivedDoc(sourceMaster.id, finalDoc);
+      return finalDoc.id;
+    },
+    [
+      capabilities.allowProTemplates,
+      capabilities.maxManagedDocuments,
+      cloneAvatarForDerivedDoc,
+      masterDocument,
+      resumeDoc,
+    ]
+  );
+
+  const handleExportDocx = useCallback(() => {
+    setExportMenuOpen(false);
+    setMoreMenuOpen(false);
+    const targetDoc = resumeDoc;
+    const isMasked = privacyMask;
+    const resolveAvatarDataUrl = async (): Promise<string | null> => {
+      if (isMasked) return null;
+      if (!targetDoc.basics.hasAvatar || targetDoc.layout.showAvatar === false) {
+        return null;
+      }
+      const stored = await loadAvatarBlob(targetDoc.id);
+      if (typeof stored === 'string' && stored.startsWith('data:')) return stored;
+      if (stored instanceof Blob) {
+        return await new Promise<string | null>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () =>
+            resolve(typeof reader.result === 'string' ? reader.result : null);
+          reader.onerror = () => resolve(null);
+          reader.readAsDataURL(stored);
+        });
+      }
+      return null;
+    };
+    void resolveAvatarDataUrl()
+      .then((avatarDataUrl) =>
+        exportToDocxBlob(targetDoc, { avatarDataUrl, privacyMask: isMasked })
+      )
+      .then((blob) => {
+        const baseName = isMasked
+          ? `${maskDocumentForPrivacy(targetDoc).basics.fullName || 'resume'}-脱敏版`
+          : targetDoc.basics.fullName || 'resume';
+        triggerBrowserDownload(`${baseName}.docx`, blob);
+        toast.success(isMasked ? '已导出脱敏版 Word (.docx)' : '已导出 Word (.docx)');
+      })
+      .catch(() => {
+        toast.error('Word 导出失败，请重试');
+      });
+  }, [privacyMask, resumeDoc]);
+
   const syncPaginationBeforePrint = useCallback(() => {
     const sheetEl = sheetRef.current;
     if (!sheetEl) return;
@@ -1298,8 +1610,8 @@ export const App: React.FC = () => {
     }
 
     const nextMetrics = applyDomPaginationPass(sheetEl, pageHeightPx, scale);
-    setPhysicalMetrics(nextMetrics);
-  }, [a4Scale]);
+    handlePhysicalMetricsChange(nextMetrics);
+  }, [a4Scale, handlePhysicalMetricsChange]);
 
   const handleAutoFitOnePage = useCallback(() => {
     const sheetEl = sheetRef.current;
@@ -1398,36 +1710,77 @@ export const App: React.FC = () => {
     updateResumeDoc,
   ]);
 
+  if (appRoute === 'landing') {
+    return (
+      <Suspense
+        fallback={
+          <div className="flex min-h-screen items-center justify-center bg-background-full p-6">
+            <Skeleton className="h-[480px] w-full max-w-5xl rounded-3xl" />
+          </div>
+        }
+      >
+        <LandingPage
+          onEnterStudio={handleEnterStudioFromLanding}
+          onOpenAts={() => navigateToRoute('ats')}
+          hasExistingLocalData={hasStoredLocalData || docIndex.length > 1}
+          isDark={isDark}
+          onToggleDark={toggleDark}
+        />
+      </Suspense>
+    );
+  }
+
+  if (appRoute === 'ats') {
+    return (
+      <Suspense
+        fallback={
+          <div className="flex min-h-screen items-center justify-center bg-background-full p-6">
+            <Skeleton className="h-[480px] w-full max-w-5xl rounded-3xl" />
+          </div>
+        }
+      >
+        <StandaloneAtsPage
+          onBackLanding={() => navigateToRoute('landing')}
+          onImportToStudio={handleImportFromStandaloneAts}
+          isDark={isDark}
+          onToggleDark={toggleDark}
+        />
+      </Suspense>
+    );
+  }
+
   return (
     <div className="app-studio-shell flex h-screen flex-col overflow-hidden bg-background-full text-text-primary">
-      {/* Slim Minimalist Top Bar (52px, Icon-first, Zero Subtitle Clutter) */}
+      {/* Slim Minimalist Top Bar (52px, Aligned 32px Controls, Zero Overlap on 390px / 1024px / 1280px+) */}
       <header className="no-print z-30 flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-separator-border bg-background-primary-default px-3">
-        {/* Left: Brand + Sample Switcher + Bilingual Quick Toggle */}
-        <div className="flex min-w-0 items-center gap-2">
-          <BrandLogoMark className="size-8 shrink-0" />
-          <div className="hidden items-baseline gap-1.5 sm:flex">
-            <span className="text-headline-medium font-bold tracking-tight text-text-primary">
-              {BRAND_NAME_ZH}
-            </span>
-            <span className="text-caption-1-medium text-text-tertiary" translate="no">
-              JianJiang
-            </span>
-          </div>
+        {/* Left: Brand (back to Landing) + Pro + Sample Switcher + Locale + Library / Batch JD / Bilingual */}
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden sm:gap-2">
+          <button
+            type="button"
+            onClick={() => navigateToRoute('landing')}
+            title={t('studio.header.backLanding')}
+            aria-label={t('studio.header.backLanding')}
+            className="inline-flex shrink-0 cursor-pointer items-center whitespace-nowrap rounded-lg px-1 py-0.5 transition-colors hover:bg-background-secondary-hover outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+          >
+            <BrandWordmark size="sm" showChineseBadge />
+          </button>
+
           <IconButton
             size="small"
-            icon={RiAwardLine}
+            icon={RiVipCrownLine}
             aria-label={effectiveTier === 'pro' ? '商业版 Pro 授权' : '免费基础版 / 升级 Pro'}
             title={effectiveTier === 'pro' ? '商业增强版 Pro' : '免费基础版（¥8/月 或 ¥28 买断）'}
             onClick={() => setIsEditionModalOpen(true)}
-            className={effectiveTier === 'pro' ? 'text-status-orange-text' : undefined}
+            className={cx('shrink-0', effectiveTier === 'pro' && 'text-status-orange-text')}
           />
 
-          <div className="hidden h-4 w-px bg-separator-border sm:block" />
+          <div className="hidden h-4 w-px shrink-0 bg-separator-border xl:block" />
 
-          <div className="hidden min-w-0 sm:block sm:w-[196px]">
+          <div className="hidden min-w-0 shrink-0 xl:block xl:w-[144px] 2xl:w-[184px]">
             <Select
               aria-label="切换场景示例"
               size="sm"
+              triggerClassName="h-8"
               selectedKey={
                 SAMPLE_PRESETS.some((p) => p.id === activePresetId) ? activePresetId : null
               }
@@ -1442,22 +1795,23 @@ export const App: React.FC = () => {
             </Select>
           </div>
 
-          <div className="hidden items-center gap-1 md:flex">
+          <div className="hidden shrink-0 items-center xl:flex">
             <SegmentedControl
               aria-label="快速切换简历语言"
+              className="h-8 items-center p-0.5"
               selectedKeys={[resumeDoc.locale]}
               onSelectionChange={(keys) => {
                 const first = Array.from(keys)[0];
                 if (first) handleSwitchLocale(String(first) as ResumeLocale);
               }}
             >
-              <SegmentedControlItem id="zh-CN" className="px-2 py-0.5 text-caption-1-medium">
+              <SegmentedControlItem id="zh-CN" className="h-7 px-2 py-0 text-caption-1-medium">
                 中
               </SegmentedControlItem>
-              <SegmentedControlItem id="en-US" className="px-2 py-0.5 text-caption-1-medium">
+              <SegmentedControlItem id="en-US" className="h-7 px-2 py-0 text-caption-1-medium">
                 EN
               </SegmentedControlItem>
-              <SegmentedControlItem id="bilingual" className="px-2 py-0.5 text-caption-1-medium">
+              <SegmentedControlItem id="bilingual" className="h-7 px-2 py-0 text-caption-1-medium">
                 双语
               </SegmentedControlItem>
             </SegmentedControl>
@@ -1469,12 +1823,25 @@ export const App: React.FC = () => {
             leadingIcon={RiFileCopy2Line}
             onClick={() => setIsDocHubOpen(true)}
             title="一母多投文档库（管理母版与岗位定制版）"
-            className="gap-1.5"
+            className="hidden shrink-0 md:inline-flex"
+            contentClassName="inline-flex items-center gap-1.5"
           >
             <span>简历库</span>
-            <Chip color="neutral" variant="caption">
+            <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-md bg-background-tertiary-default px-1.5 text-caption-2-semibold text-text-secondary tabular-nums">
               {docIndex.length}
-            </Chip>
+            </span>
+          </Button>
+
+          <Button
+            variant="secondary"
+            size="small"
+            leadingIcon={RiStackLine}
+            onClick={() => setIsBatchJdModalOpen(true)}
+            title="多岗位 JD 批量队列初诊与定向派生"
+            className="hidden shrink-0 lg:inline-flex"
+            contentClassName="inline-flex items-center gap-1"
+          >
+            <span>{t('studio.header.batchJd')}</span>
           </Button>
 
           <Button
@@ -1490,19 +1857,20 @@ export const App: React.FC = () => {
                 ? `英译/双语工作台（${pendingTranslationCount} 个区块待同步）`
                 : '打开英译/双语对照精译工作台'
             }
-            className="gap-1.5"
+            className="hidden shrink-0 md:inline-flex"
+            contentClassName="inline-flex items-center gap-1.5"
           >
             <span>{isTranslating ? '同步中…' : '英译/双语'}</span>
             {pendingTranslationCount > 0 ? (
-              <Chip color="yellow" variant="caption">
+              <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-md bg-status-yellow-background px-1.5 text-caption-2-semibold text-status-yellow-text tabular-nums">
                 {pendingTranslationCount}
-              </Chip>
+              </span>
             ) : null}
           </Button>
         </div>
 
-        {/* Right: Icon-first Action Cluster + Primary Export CTA */}
-        <div className="flex shrink-0 items-center gap-1.5">
+        {/* Right: Icon-first Action Cluster + Overflow Menu (<xl) + Primary Export CTA */}
+        <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
           <IconButton
             size="small"
             icon={RiArrowGoBackLine}
@@ -1510,6 +1878,7 @@ export const App: React.FC = () => {
             title="撤销 (Ctrl+Z)"
             disabled={undoStackLength === 0}
             onClick={handleUndo}
+            className="hidden shrink-0 xl:inline-flex"
           />
           <IconButton
             size="small"
@@ -1518,29 +1887,35 @@ export const App: React.FC = () => {
             title="重做 (Ctrl+Shift+Z)"
             disabled={redoStackLength === 0}
             onClick={handleRedo}
+            className="hidden shrink-0 xl:inline-flex"
           />
 
-          <div className="mx-0.5 h-4 w-px bg-separator-border" />
+          <div className="mx-0.5 hidden h-4 w-px shrink-0 bg-separator-border xl:block" />
 
           <Button
             variant="secondary"
             size="small"
-            leadingIcon={RiFileUploadLine}
+            leadingIcon={RiUploadCloud2Line}
+            aria-label="导入"
             onClick={() => setIsImportModalOpen(true)}
             title="导入老简历 (PDF / Word / JSON)"
+            className="shrink-0 max-sm:size-8 max-sm:gap-0 max-sm:p-0"
+            contentClassName="max-sm:hidden"
           >
-            <span className="hidden sm:inline">导入</span>
+            导入
           </Button>
 
           <Button
             variant="secondary"
             size="small"
+            aria-label={`模型配置：${byokConfig.model}`}
             onClick={() => setIsByokModalOpen(true)}
             title={`模型配置：${byokConfig.model}`}
-            className="gap-1.5"
+            className="hidden shrink-0 sm:inline-flex max-[1399px]:size-8 max-[1399px]:p-0"
+            contentClassName="inline-flex items-center gap-1.5 max-[1399px]:px-0"
           >
             <ProviderLogo providerId={byokConfig.presetId} className="size-4 shrink-0" />
-            <span className="hidden max-w-[110px] truncate font-mono text-caption-1-medium md:inline">
+            <span className="hidden max-w-[100px] truncate font-mono text-caption-1-medium min-[1400px]:inline">
               {byokConfig.model}
             </span>
           </Button>
@@ -1551,118 +1926,291 @@ export const App: React.FC = () => {
             aria-label={`版本快照（${snapshots.length}/${capabilities.maxStoredSnapshots}）`}
             title={`版本快照 (${snapshots.length}/${capabilities.maxStoredSnapshots})`}
             onClick={() => setIsSnapshotDrawerOpen(true)}
+            className="hidden shrink-0 lg:inline-flex"
           />
 
-          <Dropdown isOpen={exportMenuOpen} onOpenChange={setExportMenuOpen}>
-            <DropdownTrigger
-              aria-label="导出其他格式"
-              className="inline-flex size-8 items-center justify-center rounded-2lg border border-border-button-default bg-background-primary-default text-foreground-icon-primary shadow-xs hover:border-border-button-hover hover:bg-background-primary-hover"
-            >
-              <RiDownloadLine className="size-4" />
-            </DropdownTrigger>
-            <DropdownPopover aria-label="导出其他格式" placement="bottom end" variant="compact">
-              <DropdownGroup label="导出格式">
-                <DropdownItem
-                  onSelect={() => {
-                    setExportMenuOpen(false);
-                    const targetDoc = resumeDoc;
-                    const isMasked = privacyMask;
-                    const resolveAvatarDataUrl = async (): Promise<string | null> => {
-                      if (isMasked) return null;
-                      if (!targetDoc.basics.hasAvatar || targetDoc.layout.showAvatar === false) {
-                        return null;
-                      }
-                      const stored = await loadAvatarBlob(targetDoc.id);
-                      if (typeof stored === 'string' && stored.startsWith('data:')) return stored;
-                      if (stored instanceof Blob) {
-                        return await new Promise<string | null>((resolve) => {
-                          const reader = new FileReader();
-                          reader.onload = () =>
-                            resolve(typeof reader.result === 'string' ? reader.result : null);
-                          reader.onerror = () => resolve(null);
-                          reader.readAsDataURL(stored);
-                        });
-                      }
-                      return null;
-                    };
-                    void resolveAvatarDataUrl()
-                      .then((avatarDataUrl) =>
-                        exportToDocxBlob(targetDoc, { avatarDataUrl, privacyMask: isMasked })
-                      )
-                      .then((blob) => {
-                        const baseName = isMasked
-                          ? `${maskDocumentForPrivacy(targetDoc).basics.fullName || 'resume'}-脱敏版`
-                          : targetDoc.basics.fullName || 'resume';
-                        triggerBrowserDownload(`${baseName}.docx`, blob);
-                        toast.success(isMasked ? '已导出脱敏版 Word (.docx)' : '已导出 Word (.docx)');
-                      })
-                      .catch(() => {
-                        toast.error('Word 导出失败，请重试');
-                      });
-                  }}
-                >
-                  <RiFileWord2Line className="size-4 text-accent-600" />
-                  <span>Word 文档 (.docx)</span>
-                </DropdownItem>
-                <DropdownItem
-                  onSelect={() => {
-                    setExportMenuOpen(false);
-                    setIsQuickApplyOpen(true);
-                  }}
-                >
-                  <RiClipboardLine className="size-4 text-foreground-icon-secondary" />
-                  <span>网申字段一键复制</span>
-                </DropdownItem>
-                <DropdownItem
-                  onSelect={() => {
-                    triggerBrowserDownload(
-                      `${resumeDoc.basics.fullName || 'resume'}.resumemaker.json`,
-                      JSON.stringify(normalizedDoc, null, 2),
-                      'application/json;charset=utf-8'
-                    );
-                    setExportMenuOpen(false);
-                    toast.success('已导出源码 JSON');
-                  }}
-                >
-                  <RiFileCodeLine className="size-4 text-foreground-icon-secondary" />
-                  <span>源码备份 (.json)</span>
-                </DropdownItem>
-                <DropdownItem
-                  onSelect={() => {
-                    triggerBrowserDownload(
-                      `${resumeDoc.basics.fullName || 'resume'}.jsonresume.json`,
-                      JSON.stringify(exportToJsonResume(resumeDoc), null, 2),
-                      'application/json;charset=utf-8'
-                    );
-                    setExportMenuOpen(false);
-                    toast.success('已导出 JSON Resume');
-                  }}
-                >
-                  <RiFileCodeLine className="size-4 text-foreground-icon-secondary" />
-                  <span>JSON Resume v1</span>
-                </DropdownItem>
-                <DropdownItem
-                  onSelect={() => {
-                    triggerBrowserDownload(
-                      `${resumeDoc.basics.fullName || 'resume'}.md`,
-                      exportToMarkdown(resumeDoc),
-                      'text/markdown;charset=utf-8'
-                    );
-                    setExportMenuOpen(false);
-                    toast.success('已导出 Markdown');
-                  }}
-                >
-                  <RiFileTextLine className="size-4 text-foreground-icon-secondary" />
-                  <span>Markdown (.md)</span>
-                </DropdownItem>
-              </DropdownGroup>
-            </DropdownPopover>
-          </Dropdown>
+          <IconButton
+            size="small"
+            icon={RiFileSearchLine}
+            aria-label={t('studio.header.atsCheck')}
+            title={t('studio.header.atsCheck')}
+            onClick={() => navigateToRoute('ats')}
+            className="hidden shrink-0 xl:inline-flex"
+          />
+
+          <Button
+            variant="secondary"
+            size="small"
+            onClick={toggleUiLocale}
+            aria-label={t('studio.header.uiLanguage')}
+            title={t('common.switchLanguage')}
+            className="hidden shrink-0 px-2 lg:inline-flex"
+            contentClassName="px-0 text-caption-1-semibold"
+          >
+            {uiLocale === 'en-US' ? 'EN/中' : '中/EN'}
+          </Button>
+
+          <IconButton
+            size="small"
+            icon={isDark ? RiSunLine : RiMoonLine}
+            aria-label={isDark ? t('studio.header.toggleLight') : t('studio.header.toggleDark')}
+            title={isDark ? t('studio.header.toggleLight') : t('studio.header.toggleDark')}
+            onClick={toggleDark}
+            className="hidden shrink-0 lg:inline-flex"
+          />
+
+          {/* Compact Overflow Menu for Mobile / Tablet / Narrow Desktop (<1280px) */}
+          <div className="inline-flex shrink-0 xl:hidden">
+            <Dropdown isOpen={moreMenuOpen} onOpenChange={setMoreMenuOpen}>
+              <DropdownTrigger
+                aria-label={t('studio.header.moreActions')}
+                className={cx(
+                  buttonStyles.base,
+                  buttonStyles.size.small,
+                  buttonStyles.variant.secondary,
+                  buttonStyles.iconOnlySize.small,
+                  'shrink-0 rounded-2lg'
+                )}
+              >
+                <RiMore2Line className="size-4" aria-hidden />
+              </DropdownTrigger>
+              <DropdownPopover
+                aria-label={t('studio.header.moreActions')}
+                placement="bottom end"
+                variant="compact"
+              >
+                <DropdownGroup label="工作台工具">
+                  <DropdownItem
+                    onSelect={() => {
+                      setMoreMenuOpen(false);
+                      setIsDocHubOpen(true);
+                    }}
+                  >
+                    <RiFileCopy2Line className="size-4 text-foreground-icon-secondary" />
+                    <span>简历库（{docIndex.length}）</span>
+                  </DropdownItem>
+                  <DropdownItem
+                    onSelect={() => {
+                      setMoreMenuOpen(false);
+                      setIsBatchJdModalOpen(true);
+                    }}
+                  >
+                    <RiStackLine className="size-4 text-foreground-icon-secondary" />
+                    <span>{t('studio.header.batchJd')}</span>
+                  </DropdownItem>
+                  <DropdownItem
+                    onSelect={() => {
+                      setMoreMenuOpen(false);
+                      setIsEnglishModalOpen(true);
+                    }}
+                  >
+                    <RiTranslate2 className="size-4 text-foreground-icon-secondary" />
+                    <span>
+                      英译/双语{pendingTranslationCount > 0 ? `（${pendingTranslationCount}）` : ''}
+                    </span>
+                  </DropdownItem>
+                  <DropdownItem
+                    onSelect={() => {
+                      setMoreMenuOpen(false);
+                      setIsByokModalOpen(true);
+                    }}
+                  >
+                    <ProviderLogo providerId={byokConfig.presetId} className="size-4 shrink-0" />
+                    <span className="truncate">模型配置 · {byokConfig.model}</span>
+                  </DropdownItem>
+                  <DropdownItem
+                    onSelect={() => {
+                      setMoreMenuOpen(false);
+                      setIsSnapshotDrawerOpen(true);
+                    }}
+                  >
+                    <RiHistoryLine className="size-4 text-foreground-icon-secondary" />
+                    <span>
+                      版本快照（{snapshots.length}/{capabilities.maxStoredSnapshots}）
+                    </span>
+                  </DropdownItem>
+                  <DropdownItem
+                    onSelect={() => {
+                      setMoreMenuOpen(false);
+                      handleUndo();
+                    }}
+                  >
+                    <RiArrowGoBackLine className="size-4 text-foreground-icon-secondary" />
+                    <span>撤销{undoStackLength === 0 ? '（无可撤销）' : ''}</span>
+                  </DropdownItem>
+                  <DropdownItem
+                    onSelect={() => {
+                      setMoreMenuOpen(false);
+                      handleRedo();
+                    }}
+                  >
+                    <RiArrowGoForwardLine className="size-4 text-foreground-icon-secondary" />
+                    <span>重做{redoStackLength === 0 ? '（无可重做）' : ''}</span>
+                  </DropdownItem>
+                </DropdownGroup>
+
+                <DropdownDivider />
+
+                <DropdownGroup label="导航与外观">
+                  <DropdownItem
+                    onSelect={() => {
+                      setMoreMenuOpen(false);
+                      navigateToRoute('ats');
+                    }}
+                  >
+                    <RiFileSearchLine className="size-4 text-foreground-icon-secondary" />
+                    <span>{t('studio.header.atsCheck')}</span>
+                  </DropdownItem>
+                  <DropdownItem
+                    onSelect={() => {
+                      setMoreMenuOpen(false);
+                      toggleUiLocale();
+                    }}
+                  >
+                    <RiTranslate2 className="size-4 text-foreground-icon-secondary" />
+                    <span>{t('common.switchLanguage')}</span>
+                  </DropdownItem>
+                  <DropdownItem
+                    onSelect={() => {
+                      setMoreMenuOpen(false);
+                      toggleDark();
+                    }}
+                  >
+                    {isDark ? (
+                      <RiSunLine className="size-4 text-foreground-icon-secondary" />
+                    ) : (
+                      <RiMoonLine className="size-4 text-foreground-icon-secondary" />
+                    )}
+                    <span>{isDark ? t('studio.header.toggleLight') : t('studio.header.toggleDark')}</span>
+                  </DropdownItem>
+                  <DropdownItem
+                    onSelect={() => {
+                      setMoreMenuOpen(false);
+                      navigateToRoute('landing');
+                    }}
+                  >
+                    <RiLayoutGridLine className="size-4 text-foreground-icon-secondary" />
+                    <span>{t('studio.header.backLanding')}</span>
+                  </DropdownItem>
+                </DropdownGroup>
+
+                <div className="sm:hidden">
+                  <DropdownDivider />
+                  <DropdownGroup label="其他导出格式">
+                    <DropdownItem onSelect={handleExportDocx}>
+                      <RiFileWord2Line className="size-4 text-accent-600" />
+                      <span>Word 文档 (.docx)</span>
+                    </DropdownItem>
+                    <DropdownItem
+                      onSelect={() => {
+                        setMoreMenuOpen(false);
+                        setIsQuickApplyOpen(true);
+                      }}
+                    >
+                      <RiClipboardLine className="size-4 text-foreground-icon-secondary" />
+                      <span>网申字段一键复制</span>
+                    </DropdownItem>
+                    <DropdownItem
+                      onSelect={() => {
+                        triggerBrowserDownload(
+                          `${resumeDoc.basics.fullName || 'resume'}.resumemaker.json`,
+                          JSON.stringify(normalizedDoc, null, 2),
+                          'application/json;charset=utf-8'
+                        );
+                        setMoreMenuOpen(false);
+                        toast.success('已导出源码 JSON');
+                      }}
+                    >
+                      <RiFileCodeLine className="size-4 text-foreground-icon-secondary" />
+                      <span>源码备份 (.json)</span>
+                    </DropdownItem>
+                  </DropdownGroup>
+                </div>
+              </DropdownPopover>
+            </Dropdown>
+          </div>
+
+          <div className="hidden shrink-0 sm:inline-flex">
+            <Dropdown isOpen={exportMenuOpen} onOpenChange={setExportMenuOpen}>
+              <DropdownTrigger
+                aria-label="导出其他格式"
+                className={cx(
+                  buttonStyles.base,
+                  buttonStyles.size.small,
+                  buttonStyles.variant.secondary,
+                  buttonStyles.iconOnlySize.small,
+                  'shrink-0 rounded-2lg'
+                )}
+              >
+                <RiDownloadLine className="size-4" aria-hidden />
+              </DropdownTrigger>
+              <DropdownPopover aria-label="导出其他格式" placement="bottom end" variant="compact">
+                <DropdownGroup label="导出格式">
+                  <DropdownItem onSelect={handleExportDocx}>
+                    <RiFileWord2Line className="size-4 text-accent-600" />
+                    <span>Word 文档 (.docx)</span>
+                  </DropdownItem>
+                  <DropdownItem
+                    onSelect={() => {
+                      setExportMenuOpen(false);
+                      setIsQuickApplyOpen(true);
+                    }}
+                  >
+                    <RiClipboardLine className="size-4 text-foreground-icon-secondary" />
+                    <span>网申字段一键复制</span>
+                  </DropdownItem>
+                  <DropdownItem
+                    onSelect={() => {
+                      triggerBrowserDownload(
+                        `${resumeDoc.basics.fullName || 'resume'}.resumemaker.json`,
+                        JSON.stringify(normalizedDoc, null, 2),
+                        'application/json;charset=utf-8'
+                      );
+                      setExportMenuOpen(false);
+                      toast.success('已导出源码 JSON');
+                    }}
+                  >
+                    <RiFileCodeLine className="size-4 text-foreground-icon-secondary" />
+                    <span>源码备份 (.json)</span>
+                  </DropdownItem>
+                  <DropdownItem
+                    onSelect={() => {
+                      triggerBrowserDownload(
+                        `${resumeDoc.basics.fullName || 'resume'}.jsonresume.json`,
+                        JSON.stringify(exportToJsonResume(resumeDoc), null, 2),
+                        'application/json;charset=utf-8'
+                      );
+                      setExportMenuOpen(false);
+                      toast.success('已导出 JSON Resume');
+                    }}
+                  >
+                    <RiFileCodeLine className="size-4 text-foreground-icon-secondary" />
+                    <span>JSON Resume v1</span>
+                  </DropdownItem>
+                  <DropdownItem
+                    onSelect={() => {
+                      triggerBrowserDownload(
+                        `${resumeDoc.basics.fullName || 'resume'}.md`,
+                        exportToMarkdown(resumeDoc),
+                        'text/markdown;charset=utf-8'
+                      );
+                      setExportMenuOpen(false);
+                      toast.success('已导出 Markdown');
+                    }}
+                  >
+                    <RiFileTextLine className="size-4 text-foreground-icon-secondary" />
+                    <span>Markdown (.md)</span>
+                  </DropdownItem>
+                </DropdownGroup>
+              </DropdownPopover>
+            </Dropdown>
+          </div>
 
           <Button
             variant="primary"
             size="small"
             leadingIcon={RiPrinterLine}
+            className="shrink-0"
             onClick={() => {
               const effectiveExportTemplate = activePreviewTemplateId
                 ? getTemplateById(resumeDoc.layout.templateId)
@@ -1740,7 +2288,7 @@ export const App: React.FC = () => {
         {/* Zone 1: Slim Icon Navigation Rail */}
         <nav
           aria-label="工作台模式"
-          className="no-print flex shrink-0 items-center justify-around gap-1 border-b border-separator-border bg-background-primary-default px-2 py-1.5 lg:w-[68px] lg:flex-col lg:justify-start lg:gap-2 lg:border-r lg:border-b-0 lg:py-3"
+          className="no-print flex shrink-0 items-center justify-around gap-1 border-b border-separator-border bg-background-primary-default px-2 py-1.5 lg:w-[68px] lg:flex-col lg:justify-start lg:gap-2 lg:border-e lg:border-b-0 lg:py-3"
         >
           <div
             role="radiogroup"
@@ -1790,16 +2338,17 @@ export const App: React.FC = () => {
                       mobilePane === 'preview' &&
                       'max-lg:bg-none max-lg:before:hidden max-lg:bg-transparent max-lg:text-text-secondary max-lg:shadow-none max-lg:hover:bg-background-secondary-hover max-lg:hover:text-text-primary max-lg:active:bg-background-secondary-active'
                   )}
+                  contentClassName="flex flex-col items-center justify-center gap-0.5 px-0"
                 >
                   <Icon className="size-[18px] shrink-0" aria-hidden />
-                  <span className="text-[11px] leading-none font-medium">{item.label}</span>
+                  <span className="text-caption-2-medium leading-none">{item.label}</span>
                   {item.badge ? (
                     <span
                       className={cx(
-                        'absolute top-1 end-1 rounded-full px-1 text-[9px] font-mono leading-tight',
+                        'absolute top-1 end-1 rounded-full px-1 font-mono text-caption-2-semibold leading-none tabular-nums',
                         active
                           ? cx(
-                              'bg-white/25 text-text-white',
+                              'bg-background-primary-default/20 text-text-white',
                               mobilePane === 'preview' &&
                                 'max-lg:bg-background-tertiary-default max-lg:text-text-secondary'
                             )
@@ -1825,21 +2374,27 @@ export const App: React.FC = () => {
               mobilePane !== 'preview' &&
                 'bg-transparent text-text-secondary hover:bg-background-secondary-hover hover:text-text-primary active:bg-background-secondary-active'
             )}
+            contentClassName="flex flex-col items-center justify-center gap-0.5 px-0"
           >
             <RiEyeLine className="size-[18px] shrink-0" aria-hidden />
-            <span className="text-[11px] leading-none font-medium">预览</span>
+            <span className="text-caption-2-medium leading-none">预览</span>
           </Button>
         </nav>
 
-        {/* Zone 2: Independently Scrollable Focused Workbench Column (Adaptive + User Resizable) */}
+        {/* Zone 2: Independently Scrollable Focused Workbench Column (Adaptive + User Resizable + ScrollFade) */}
         <aside
           style={{ '--workbench-w': `${workbenchWidth}px` } as React.CSSProperties}
           className={cx(
-            'no-print min-h-0 flex-1 flex-col overflow-y-auto border-b border-separator-border bg-background-secondary-default/40 p-3.5 lg:flex lg:w-[var(--workbench-w)] lg:flex-none lg:border-r-0 lg:border-b-0',
+            'no-print relative min-h-0 flex-1 flex-col overflow-hidden border-b border-separator-border bg-background-secondary-default/40 lg:flex lg:w-[var(--workbench-w)] lg:flex-none lg:border-e-0 lg:border-b-0',
             mobilePane === 'workbench' ? 'flex' : 'hidden'
           )}
         >
-          {leftTab === 'editor' ? (
+          <div
+            ref={workbenchScrollRef}
+            onScroll={workbenchScrollFade.onScroll}
+            className="min-h-0 flex-1 overflow-y-auto p-3.5"
+          >
+            {leftTab === 'editor' ? (
             <ResumeEditorPanel
               document={resumeDoc}
               audit={auditReport}
@@ -2008,6 +2563,11 @@ export const App: React.FC = () => {
               />
             ) : null}
           </Suspense>
+          </div>
+          <ScrollFade
+            progress={workbenchScrollFade.progress}
+            surfaceClassName="from-background-secondary-default"
+          />
         </aside>
 
         {/* Interactive Split Resizer Handle (Desktop lg+) */}
@@ -2054,10 +2614,13 @@ export const App: React.FC = () => {
             mobilePane === 'preview' ? 'flex' : 'hidden'
           )}
         >
-          {/* Compact Stage Toolbar */}
-          <div className="no-print flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-separator-border bg-background-primary-default/90 px-4 py-2 backdrop-blur-xs">
-            <div className="flex min-w-0 items-center gap-2">
-              <span className="truncate text-body-2-medium text-text-primary">
+          {/* Compact Stage Toolbar (Single-row on 1280px+ even with One-Page Fit CTA) */}
+          <div className="no-print flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-separator-border bg-background-primary-default/90 px-2.5 py-1.5 backdrop-blur-xs sm:px-3.5">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span
+                title={currentTemplate.name}
+                className="max-w-[96px] truncate text-body-2-medium text-text-primary xl:max-w-[144px]"
+              >
                 {currentTemplate.name}
               </span>
               {activePreviewTemplateId ? (
@@ -2078,6 +2641,7 @@ export const App: React.FC = () => {
                       : 'orange'
                 }
                 variant="caption"
+                className="shrink-0"
               >
                 {physicalMetrics && physicalMetrics.contentHeightPx > 0
                   ? `${physicalMetrics.actualFillPercent}% · ${physicalMetrics.actualPageCount} 页`
@@ -2085,13 +2649,14 @@ export const App: React.FC = () => {
               </Chip>
               {previewMode === 'a4-paper' &&
               ((physicalMetrics && physicalMetrics.actualPageCount > 1) || currentCompactLevel > 0) ? (
-                <div className="flex items-center gap-1">
+                <div className="flex shrink-0 items-center gap-1">
                   {physicalMetrics && physicalMetrics.actualPageCount > 1 ? (
                     <Button
                       variant="primary"
                       size="xs"
                       leadingIcon={RiContractUpDownLine}
                       onClick={handleAutoFitOnePage}
+                      className="shrink-0"
                     >
                       一键压至一页
                     </Button>
@@ -2102,6 +2667,7 @@ export const App: React.FC = () => {
                       size="xs"
                       leadingIcon={RiRestartLine}
                       onClick={handleResetCompactLevel}
+                      className="shrink-0"
                     >
                       重置压缩
                     </Button>
@@ -2110,7 +2676,7 @@ export const App: React.FC = () => {
               ) : null}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               {previewMode === 'a4-paper' ? (
                 <>
                   <Button
@@ -2119,6 +2685,7 @@ export const App: React.FC = () => {
                     leadingIcon={privacyMask ? RiEyeOffLine : RiEyeLine}
                     aria-pressed={privacyMask}
                     onClick={() => setPrivacyMask((v) => !v)}
+                    className="shrink-0"
                   >
                     {privacyMask ? '已脱敏' : '脱敏'}
                   </Button>
@@ -2128,11 +2695,12 @@ export const App: React.FC = () => {
                     leadingIcon={RiSparkling2Line}
                     aria-pressed={highlightMetrics}
                     onClick={() => setHighlightMetrics((v) => !v)}
+                    className="shrink-0"
                   >
                     {highlightMetrics ? '指标高亮' : '纯文本'}
                   </Button>
-                  <div className="flex items-center gap-1.5">
-                    <div className="flex w-[112px] items-center gap-1.5">
+                  <div className="flex shrink-0 items-center gap-1">
+                    <div className="hidden w-[72px] items-center min-[1360px]:flex 2xl:w-[96px]">
                       <Slider
                         aria-label="A4 画布缩放比例"
                         thumbLabel="A4 画布缩放比例"
@@ -2146,16 +2714,43 @@ export const App: React.FC = () => {
                           setZoomPercent(val);
                         }}
                       />
-                      <span className="w-10 shrink-0 text-end font-mono text-caption-1-medium text-text-secondary tabular-nums">
-                        {zoomPercent}%
-                      </span>
                     </div>
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      iconOnly
+                      leadingIcon={RiSubtractLine}
+                      aria-label="缩小画布"
+                      disabled={zoomPercent <= MIN_ZOOM_PERCENT}
+                      onClick={() => {
+                        setIsAutoFitZoom(false);
+                        setZoomPercent((prev) => Math.max(MIN_ZOOM_PERCENT, prev - 5));
+                      }}
+                      className="hidden shrink-0 sm:inline-flex min-[1360px]:hidden"
+                    />
+                    <span className="w-9 shrink-0 text-center font-mono text-caption-1-medium text-text-secondary tabular-nums">
+                      {zoomPercent}%
+                    </span>
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      iconOnly
+                      leadingIcon={RiAddLine}
+                      aria-label="放大画布"
+                      disabled={zoomPercent >= MAX_ZOOM_PERCENT}
+                      onClick={() => {
+                        setIsAutoFitZoom(false);
+                        setZoomPercent((prev) => Math.min(MAX_ZOOM_PERCENT, prev + 5));
+                      }}
+                      className="hidden shrink-0 sm:inline-flex min-[1360px]:hidden"
+                    />
                     <Button
                       variant={isAutoFitZoom ? 'primary' : 'secondary'}
                       size="xs"
                       aria-pressed={isAutoFitZoom}
                       onClick={handleFitPreviewToStage}
                       title="自动缩放 A4 纸张铺满当前预览区"
+                      className="shrink-0"
                     >
                       适屏
                     </Button>
@@ -2165,17 +2760,18 @@ export const App: React.FC = () => {
 
               <SegmentedControl
                 aria-label="右侧预览视图切换"
+                className="shrink-0"
                 selectedKeys={[previewMode]}
                 onSelectionChange={(keys) => {
                   const first = Array.from(keys)[0];
                   if (first) setPreviewMode(String(first) as RightPreviewMode);
                 }}
               >
-                <SegmentedControlItem id="a4-paper" className="gap-1 px-2">
+                <SegmentedControlItem id="a4-paper" className="gap-1 px-2 py-0.5 text-caption-1-medium">
                   <RiEyeLine className="size-3.5" />
                   <span>实景</span>
                 </SegmentedControlItem>
-                <SegmentedControlItem id="ats-xray" className="gap-1 px-2">
+                <SegmentedControlItem id="ats-xray" className="gap-1 px-2 py-0.5 text-caption-1-medium">
                   <RiFileSearchLine className="size-3.5" />
                   <span>ATS 解析透视</span>
                 </SegmentedControlItem>
@@ -2214,7 +2810,7 @@ export const App: React.FC = () => {
           {/* Independently Scrollable Centered Paper Viewport */}
           <div
             ref={previewViewportRef}
-            className="print-sheet-scroll-container flex min-h-0 flex-1 overflow-auto p-6"
+            className="print-sheet-scroll-container flex min-h-0 flex-1 overflow-auto p-2.5 sm:p-6"
           >
             {previewMode === 'a4-paper' ? (
               <div
@@ -2243,7 +2839,7 @@ export const App: React.FC = () => {
                       setMobilePane('workbench');
                       setFocusTarget({ section: target.section, itemId: target.itemId });
                     }}
-                    onPhysicalMetricsChange={setPhysicalMetrics}
+                    onPhysicalMetricsChange={handlePhysicalMetricsChange}
                   />
                 </div>
               </div>
@@ -2331,6 +2927,26 @@ export const App: React.FC = () => {
             isOpen={isQuickApplyOpen}
             document={resumeDoc}
             onClose={() => setIsQuickApplyOpen(false)}
+          />
+        ) : null}
+
+        {isBatchJdModalOpen ? (
+          <BatchJdQueueModal
+            isOpen={isBatchJdModalOpen}
+            onOpenChange={setIsBatchJdModalOpen}
+            masterResume={masterDocument || resumeDoc}
+            existingDocCount={docIndex.length}
+            maxDocs={capabilities.maxManagedDocuments}
+            isPro={effectiveTier === 'pro'}
+            onCreateTailoredDoc={handleCreateTailoredFromBatchQueue}
+            onOpenDocument={(docId) => {
+              setIsBatchJdModalOpen(false);
+              handleSwitchDocument(docId);
+            }}
+            onOpenUpgrade={() => {
+              setIsBatchJdModalOpen(false);
+              setIsEditionModalOpen(true);
+            }}
           />
         ) : null}
 

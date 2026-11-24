@@ -1,14 +1,17 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  BYOK_PROTOCOL_METADATA,
   ByokClientError,
   ByokConfig,
+  CanonicalByokProtocol,
   PROVIDER_PRESETS,
-  ProviderProtocol,
+  ProviderPreset,
   VisionCapabilityResult,
   VisionOverrideMode,
   clearStoredApiKey,
   fetchAvailableByokModels,
   maskApiKey,
+  normalizeByokProtocol,
   probeVisionCapability,
   testByokConnection,
 } from '../byok/byokClient';
@@ -19,6 +22,7 @@ import {
   RiErrorWarningLine,
   RiEyeLine,
   RiEyeOffLine,
+  RiInformationLine,
   RiKey2Line,
   RiLoader4Line,
   RiRefreshLine,
@@ -46,13 +50,81 @@ interface ByokSettingsModalProps {
   onClose: () => void;
 }
 
+const PROTOCOL_ORDER: readonly CanonicalByokProtocol[] = [
+  'openai-chat-completions',
+  'openai-responses',
+  'anthropic-messages',
+  'ollama-chat',
+  'gemini-generate-content',
+];
+
+const PROTOCOL_GUIDES: Record<
+  CanonicalByokProtocol,
+  {
+    defaultBaseUrl: string;
+    keyPlaceholder: string;
+    hint: string;
+    badge: string;
+  }
+> = {
+  'openai-chat-completions': {
+    defaultBaseUrl: 'https://api.deepseek.com/v1',
+    keyPlaceholder: 'sk-…',
+    badge: '最通用',
+    hint: '兼容 DeepSeek / 通义千问 / Kimi / 智谱 GLM / MiniMax / 硅基流动 / OpenAI 及标准 /v1 兼容网关，Base URL 填至 /v1 即可。',
+  },
+  'openai-responses': {
+    defaultBaseUrl: 'https://api.openai.com/v1',
+    keyPlaceholder: 'sk-…',
+    badge: 'OpenAI 新版',
+    hint: 'OpenAI 官方 Responses 协议（默认端点 https://api.openai.com/v1，自动拼接 /responses），支持 GPT-4.1 / o-series 多模态与结构化 JSON 输出。',
+  },
+  'anthropic-messages': {
+    defaultBaseUrl: 'https://api.anthropic.com/v1',
+    keyPlaceholder: 'sk-ant-…',
+    badge: 'Claude 原生',
+    hint: 'Anthropic 官方 Messages 协议（默认端点 https://api.anthropic.com/v1，请求自动携带 x-api-key 与 anthropic-version: 2023-06-01），支持浏览器直连或兼容网关。',
+  },
+  'ollama-chat': {
+    defaultBaseUrl: 'http://localhost:11434',
+    keyPlaceholder: '本地免密可留空',
+    badge: '本地离线',
+    hint: '本地 Ollama 原生 /api/chat 接口（默认 http://localhost:11434，免 API Key，零云端出站）。首次浏览器直连请配置环境变量 OLLAMA_ORIGINS=*（或指定本站来源）后重启 Ollama。',
+  },
+  'gemini-generate-content': {
+    defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    keyPlaceholder: '填入 Gemini API Key…',
+    badge: 'Gemini 原生',
+    hint: 'Google Gemini 原生协议（默认端点 https://generativelanguage.googleapis.com/v1beta，请求落至 /models/{model}:generateContent，使用 x-goog-api-key 鉴权）。',
+  },
+};
+
+const PRESET_GROUPS: ReadonlyArray<{
+  key: ProviderPreset['vendorGroup'];
+  label: string;
+  description: string;
+}> = [
+  { key: 'domestic', label: '国内主力', description: '低延迟直连' },
+  { key: 'gateway', label: '国际原生与兼容网关', description: 'OpenAI / Claude / Gemini / 自定义网关' },
+  { key: 'local', label: '本地 Ollama', description: '离线私有化推理' },
+];
+
+function normalizeDraft(config: ByokConfig): ByokConfig {
+  const matchedPreset = PROVIDER_PRESETS.find((p) => p.id === config.presetId);
+  return {
+    ...config,
+    protocol: normalizeByokProtocol(config.protocol, matchedPreset?.protocol ?? 'openai-chat-completions'),
+    visionOverride: config.visionOverride ?? 'auto',
+  };
+}
+
 export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
   isOpen,
   config,
   onSave,
   onClose,
 }) => {
-  const [draft, setDraft] = useState<ByokConfig>(config);
+  const [draft, setDraft] = useState<ByokConfig>(() => normalizeDraft(config));
   const [showKey, setShowKey] = useState(false);
   const [testing, setTesting] = useState(false);
   const [fetchingModels, setFetchingModels] = useState(false);
@@ -66,7 +138,7 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      setDraft({ ...config, visionOverride: config.visionOverride ?? 'auto' });
+      setDraft(normalizeDraft(config));
       setShowKey(false);
       setFetchedModels([]);
       setProbeResult({ status: 'idle', message: '' });
@@ -74,14 +146,33 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
     }
   }, [isOpen, config]);
 
-  const activePreset = PROVIDER_PRESETS.find((p) => p.id === draft.presetId) || PROVIDER_PRESETS[0];
+  const activePreset = useMemo(
+    () => PROVIDER_PRESETS.find((p) => p.id === draft.presetId) || PROVIDER_PRESETS[0],
+    [draft.presetId]
+  );
+
+  const canonicalProtocol = normalizeByokProtocol(draft.protocol, activePreset.protocol);
+  const activeProtocolMeta = BYOK_PROTOCOL_METADATA[canonicalProtocol];
+  const activeProtocolGuide = PROTOCOL_GUIDES[canonicalProtocol];
+
+  const groupedPresets = useMemo(
+    () =>
+      PRESET_GROUPS.map((group) => ({
+        ...group,
+        presets: PROVIDER_PRESETS.filter((preset) => preset.vendorGroup === group.key),
+      })),
+    []
+  );
 
   const handleFetchModels = useCallback(
     async (targetConfig: Pick<ByokConfig, 'protocol' | 'baseUrl' | 'apiKey'>) => {
       setFetchingModels(true);
       setProbeResult({ status: 'idle', message: '' });
       try {
-        const list = await fetchAvailableByokModels(targetConfig);
+        const list = await fetchAvailableByokModels({
+          ...targetConfig,
+          protocol: normalizeByokProtocol(targetConfig.protocol),
+        });
         setFetchedModels(list);
         setDraft((prev) => ({
           ...prev,
@@ -116,15 +207,16 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
     if (!isOpen) return;
     const base = draft.baseUrl.trim();
     const key = draft.apiKey.trim();
+    const protocol = normalizeByokProtocol(draft.protocol);
     const canAutoFetch =
       /^https?:\/\/.+/.test(base) &&
-      (key.length >= 12 || draft.protocol === 'ollama' || /localhost|127\.0\.0\.1/.test(base));
+      (key.length >= 12 || protocol === 'ollama-chat' || /localhost|127\.0\.0\.1/.test(base));
     if (!canAutoFetch) return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
       void fetchAvailableByokModels(
         {
-          protocol: draft.protocol,
+          protocol,
           baseUrl: base,
           apiKey: key,
         },
@@ -152,10 +244,32 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
     setDraft((prev) => ({
       ...prev,
       presetId: preset.id,
-      protocol: preset.protocol,
+      protocol: normalizeByokProtocol(preset.protocol),
       baseUrl: preset.baseUrl,
       model: preset.defaultModel,
     }));
+    setFetchedModels([]);
+    setProbeResult({ status: 'idle', message: '' });
+    setVisionProbe(null);
+  };
+
+  const handleProtocolChange = (rawProtocol: string) => {
+    const nextProtocol = normalizeByokProtocol(rawProtocol);
+    setDraft((prev) => {
+      const prevBase = prev.baseUrl.trim();
+      const matchesAnotherPresetDefault = PROVIDER_PRESETS.some(
+        (preset) => preset.baseUrl === prevBase && preset.protocol !== nextProtocol
+      );
+      const nextBaseUrl =
+        !prevBase || matchesAnotherPresetDefault
+          ? PROTOCOL_GUIDES[nextProtocol].defaultBaseUrl
+          : prev.baseUrl;
+      return {
+        ...prev,
+        protocol: nextProtocol,
+        baseUrl: nextBaseUrl,
+      };
+    });
     setFetchedModels([]);
     setProbeResult({ status: 'idle', message: '' });
     setVisionProbe(null);
@@ -165,14 +279,18 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
     setTesting(true);
     setProbeResult({ status: 'idle', message: '' });
     setVisionProbe(null);
+    const normalizedConfig: ByokConfig = {
+      ...draft,
+      protocol: canonicalProtocol,
+    };
     try {
-      const res = await testByokConnection(draft);
+      const res = await testByokConnection(normalizedConfig);
       setProbeResult({
         status: 'success',
         message: `连通正常 · ${res.modelEcho} · ${res.latencyMs}ms`,
       });
       try {
-        const vision = await probeVisionCapability(draft, fetch, { bypassCache: true });
+        const vision = await probeVisionCapability(normalizedConfig, fetch, { bypassCache: true });
         setVisionProbe(vision);
       } catch {
         // Vision probe failure must not mask a successful connectivity test
@@ -197,7 +315,7 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
 
   const handleClearKey = () => {
     clearStoredApiKey();
-    const updated = { ...draft, apiKey: '' };
+    const updated: ByokConfig = { ...draft, protocol: canonicalProtocol, apiKey: '' };
     setDraft(updated);
     onSave(updated);
     setFetchedModels([]);
@@ -205,7 +323,9 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
   };
 
   const handleSave = () => {
-    const cleanUrl = draft.baseUrl.trim();
+    const cleanUrl =
+      draft.baseUrl.trim() ||
+      (canonicalProtocol === 'gemini-generate-content' ? activeProtocolGuide.defaultBaseUrl : '');
     const cleanModel = draft.model.trim();
     try {
       const parsed = new URL(cleanUrl);
@@ -216,7 +336,7 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
       setProbeResult({
         status: 'error',
         message: 'API Base URL 格式无效',
-        fixHint: '请填写完整的 http:// 或 https:// 端点地址（例如 https://api.deepseek.com/v1）。',
+        fixHint: `请填写完整的 http:// 或 https:// 端点地址（例如 ${activeProtocolGuide.defaultBaseUrl}）。`,
       });
       return;
     }
@@ -227,13 +347,23 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
       });
       return;
     }
-    onSave({ ...draft, baseUrl: cleanUrl, model: cleanModel });
+    onSave({
+      ...draft,
+      protocol: canonicalProtocol,
+      baseUrl: cleanUrl,
+      model: cleanModel,
+    });
     onClose();
   };
 
-  const modelChoices = Array.from(
-    new Set([...fetchedModels, ...activePreset.modelSuggestions])
-  );
+  const modelChoices = useMemo(() => {
+    const protocolPresetSuggestions = PROVIDER_PRESETS.filter(
+      (preset) => preset.protocol === canonicalProtocol
+    ).flatMap((preset) => preset.modelSuggestions);
+    return Array.from(
+      new Set([...fetchedModels, ...activePreset.modelSuggestions, ...protocolPresetSuggestions])
+    );
+  }, [fetchedModels, activePreset.modelSuggestions, canonicalProtocol]);
 
   return (
     <Modal
@@ -245,44 +375,118 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
     >
       <ModalHeader
         icon={RiKey2Line}
-        title="AI 模型配置"
-        description="密钥仅存本机直连模型，填完后自动拉取可用模型"
+        title="AI 模型配置（BYOK · 5 大标准协议）"
+        description="密钥仅存本机浏览器直连模型；支持 OpenAI / Responses / Anthropic / Ollama / Gemini 原生协议"
         closeLabel="关闭模型配置"
       />
 
       <ModalBody className="space-y-4">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        {/* Grouped Vendor Preset Panel */}
+        <div className="space-y-2.5 rounded-2xl border border-separator-border bg-background-secondary-default/60 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Label>一键厂商预设</Label>
+            <span className="text-caption-1-regular text-text-tertiary">
+              {activePreset.docsHint}
+            </span>
+          </div>
+          <div className="space-y-2.5">
+            {groupedPresets.map((group) => (
+              <div key={group.key} className="space-y-1.5">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-caption-1-semibold text-text-secondary">
+                    {group.label}
+                  </span>
+                  <span className="text-caption-2-regular text-text-tertiary">
+                    · {group.description}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {group.presets.map((preset) => {
+                    const selected = draft.presetId === preset.id;
+                    return (
+                      <Button
+                        key={preset.id}
+                        variant={selected ? 'primary' : 'secondary'}
+                        size="xs"
+                        aria-pressed={selected}
+                        onClick={() => handlePresetChange(preset.id)}
+                        className="h-7 rounded-lg px-2"
+                        contentClassName="inline-flex items-center gap-1.5 px-0"
+                      >
+                        <ProviderLogo providerId={preset.id} className="size-3.5 shrink-0" />
+                        <span>{preset.name}</span>
+                      </Button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Standard 5-Protocol Selector + Metadata Guidance */}
+        <div className="space-y-2">
           <Select
-            label="模型厂商"
-            selectedKey={draft.presetId}
-            onSelectionChange={(k) => handlePresetChange(String(k))}
+            label="接入协议"
+            selectedKey={canonicalProtocol}
+            onSelectionChange={(k) => handleProtocolChange(String(k))}
             renderValue={() => (
-              <span className="flex items-center gap-2 truncate">
-                <ProviderLogo providerId={activePreset.id} className="size-4 shrink-0" />
-                <span className="truncate">{activePreset.name}</span>
+              <span className="flex min-w-0 items-center gap-2 truncate">
+                <span className="truncate font-medium">{activeProtocolMeta.name}</span>
+                <span className="hidden truncate font-mono text-caption-1-regular text-text-tertiary sm:inline">
+                  {activeProtocolMeta.endpoint}
+                </span>
               </span>
             )}
           >
-            {PROVIDER_PRESETS.map((preset) => (
-              <SelectItem key={preset.id} id={preset.id} textValue={preset.name}>
-                <span className="flex items-center gap-2">
-                  <ProviderLogo providerId={preset.id} className="size-4 shrink-0" />
-                  <span className="truncate">{preset.name}</span>
-                </span>
-              </SelectItem>
-            ))}
+            {PROTOCOL_ORDER.map((protocolId) => {
+              const meta = BYOK_PROTOCOL_METADATA[protocolId];
+              return (
+                <SelectItem
+                  key={protocolId}
+                  id={protocolId}
+                  textValue={`${meta.name} ${meta.endpoint} ${meta.auth}`}
+                >
+                  <div className="flex min-w-0 flex-col gap-0.5 py-0.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-body-2-medium text-text-primary">
+                        {meta.name}
+                      </span>
+                      <span className="shrink-0 font-mono text-caption-2-medium text-text-tertiary">
+                        {meta.endpoint}
+                      </span>
+                    </div>
+                    <span className="truncate font-mono text-caption-2-regular text-text-tertiary">
+                      {meta.auth}
+                    </span>
+                  </div>
+                </SelectItem>
+              );
+            })}
           </Select>
 
-          <Select
-            label="接入协议"
-            selectedKey={draft.protocol}
-            onSelectionChange={(k) =>
-              setDraft((prev) => ({ ...prev, protocol: String(k) as ProviderProtocol }))
-            }
+          <div
+            data-protocol-info={canonicalProtocol}
+            className="rounded-xl border border-separator-border bg-background-secondary-default/70 p-2.5"
           >
-            <SelectItem id="openai-compatible">OpenAI 兼容网关</SelectItem>
-            <SelectItem id="ollama">Ollama 本地模型</SelectItem>
-          </Select>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <RiInformationLine className="size-4 shrink-0 text-accent-600" aria-hidden />
+              <Chip color="blue" variant="caption">
+                {activeProtocolGuide.badge}
+              </Chip>
+              <span className="inline-flex items-center gap-1 rounded-md bg-background-primary-default px-1.5 py-0.5 font-mono text-caption-2-medium text-text-primary">
+                <span>端点：</span>
+                <span>{activeProtocolMeta.endpoint}</span>
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-md bg-background-primary-default px-1.5 py-0.5 font-mono text-caption-2-medium text-text-secondary">
+                <span>鉴权：</span>
+                <span>{activeProtocolMeta.auth}</span>
+              </span>
+            </div>
+            <p className="mt-1.5 text-caption-1-regular text-text-secondary">
+              {activeProtocolGuide.hint}
+            </p>
+          </div>
         </div>
 
         <Input
@@ -291,7 +495,7 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
           isRequired
           value={draft.baseUrl}
           onChange={(val) => setDraft((prev) => ({ ...prev, baseUrl: val }))}
-          placeholder="https://api.deepseek.com/v1"
+          placeholder={activeProtocolGuide.defaultBaseUrl}
           inputClassName="font-mono text-body-2-regular"
         />
 
@@ -299,8 +503,21 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Label>API Key</Label>
-              <Chip color={draft.apiKey ? 'lime' : 'neutral'} variant="caption">
-                {maskApiKey(draft.apiKey)}
+              <Chip
+                color={
+                  draft.apiKey
+                    ? 'lime'
+                    : canonicalProtocol === 'ollama-chat'
+                      ? 'blue'
+                      : 'neutral'
+                }
+                variant="caption"
+              >
+                {draft.apiKey
+                  ? maskApiKey(draft.apiKey)
+                  : canonicalProtocol === 'ollama-chat'
+                    ? '本地免鉴权'
+                    : maskApiKey(draft.apiKey)}
               </Chip>
             </div>
             <div className="flex items-center gap-1">
@@ -329,7 +546,11 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
             spellCheck={false}
             value={draft.apiKey}
             onChange={(val) => setDraft((prev) => ({ ...prev, apiKey: val }))}
-            placeholder={activePreset.keyPlaceholder}
+            placeholder={
+              canonicalProtocol === activePreset.protocol
+                ? activePreset.keyPlaceholder
+                : activeProtocolGuide.keyPlaceholder
+            }
             inputClassName="font-mono text-body-2-regular"
           />
         </div>
@@ -367,7 +588,7 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
             leadingIcon={fetchingModels ? RiLoader4Line : RiRefreshLine}
             onClick={() =>
               handleFetchModels({
-                protocol: draft.protocol,
+                protocol: canonicalProtocol,
                 baseUrl: draft.baseUrl,
                 apiKey: draft.apiKey,
               })
