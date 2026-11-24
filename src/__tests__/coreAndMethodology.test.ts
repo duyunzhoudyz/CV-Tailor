@@ -177,6 +177,7 @@ describe('resumemaker-pro Core Determinism, BYOK & Methodology Suite', () => {
         protocol: 'openai-compatible',
         baseUrl: 'https://gateway.example/v1',
         apiKey: 'sk-test-proxy',
+        allowCloudProxyFallback: true,
       },
       corsProxyMock as unknown as typeof fetch
     );
@@ -244,6 +245,7 @@ describe('resumemaker-pro Core Determinism, BYOK & Methodology Suite', () => {
         model: 'deepseek-flash',
         choices: [
           {
+            finish_reason: 'stop',
             message: {
               content: `\`\`\`json
 {
@@ -472,6 +474,7 @@ describe('resumemaker-pro Core Determinism, BYOK & Methodology Suite', () => {
                 ],
               }),
             },
+            finish_reason: 'stop',
           },
         ],
       }),
@@ -590,6 +593,7 @@ describe('resumemaker-pro Core Determinism, BYOK & Methodology Suite', () => {
                 unmappedNotes: '',
               }),
             },
+            finish_reason: 'stop',
           },
         ],
       }),
@@ -857,6 +861,7 @@ describe('resumemaker-pro Core Determinism, BYOK & Methodology Suite', () => {
         protocol: 'openai-compatible',
         baseUrl: 'https://gateway.example/v1',
         apiKey: 'sk-opaque-test',
+        allowCloudProxyFallback: true,
       },
       opaqueFallbackMock as unknown as typeof fetch
     );
@@ -871,6 +876,7 @@ describe('resumemaker-pro Core Determinism, BYOK & Methodology Suite', () => {
         model: 'deepseek-v4.1-flash',
         choices: [
           {
+            finish_reason: 'stop',
             message: {
               content: JSON.stringify({
                 basics: {

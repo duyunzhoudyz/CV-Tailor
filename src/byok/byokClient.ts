@@ -50,6 +50,7 @@ export interface ByokConfig {
   model: string;
   persistenceMode: StoragePersistenceMode;
   visionOverride?: VisionOverrideMode;
+  allowCloudProxyFallback?: boolean;
 }
 
 export const PROVIDER_PRESETS: ProviderPreset[] = [
@@ -199,11 +200,12 @@ export const DEFAULT_BYOK_CONFIG: ByokConfig = {
   model: 'deepseek-v4.1-flash',
   persistenceMode: 'session-only',
   visionOverride: 'auto',
+  allowCloudProxyFallback: false,
 };
 
 const STORAGE_KEY_META = 'rmp_byok_meta_v1';
 const STORAGE_KEY_SECRET = 'rmp_byok_secret_v1';
-const STORAGE_KEY_VISION_CACHE = 'rmp_byok_vision_probe_v1';
+const STORAGE_KEY_VISION_CACHE = 'rmp_byok_vision_probe_v2';
 const VISION_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const TINY_TRANSPARENT_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
@@ -213,31 +215,68 @@ function normalizeVisionOverride(raw: unknown): VisionOverrideMode {
   return 'auto';
 }
 
+function parseByokBaseUrl(baseUrl: string): URL | null {
+  const raw = baseUrl.trim();
+  if (!/^https?:\/\/[^/]/i.test(raw) || /[\s\\?#]/.test(raw) || /^https?:\/\/[^/]*@/i.test(raw)) return null;
+  try {
+    const url = new URL(raw);
+    return url.username || url.password ? null : url;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeByokBasePath(pathname: string): string {
+  return pathname.replace(/\/+/g, '/').replace(/\/$/, '');
+}
+
+export function buildByokTargetIdentity(protocol: ProviderProtocol, baseUrl: string): string {
+  const url = parseByokBaseUrl(baseUrl);
+  return url ? `${normalizeByokProtocol(protocol)}::${url.origin.toLowerCase()}${normalizeByokBasePath(url.pathname)}` : '';
+}
+
+export function isVerifiedOfficialPublicPresetEndpoint(protocol: ProviderProtocol, baseUrl: string): boolean {
+  const target = buildByokTargetIdentity(protocol, baseUrl);
+  if (!target) return false;
+  return PROVIDER_PRESETS.some((preset) => {
+    if (preset.vendorGroup === 'local' || preset.id === 'openai-gateway' || !preset.baseUrl.startsWith('https://')) return false;
+    const official = buildByokTargetIdentity(preset.protocol, preset.baseUrl);
+    return target === official || target.startsWith(`${official}/`);
+  });
+}
+
+function readBoundApiKey(raw: string | null, currentTarget: string): string {
+  if (!raw || !currentTarget) return '';
+  try {
+    const secret = JSON.parse(raw) as { v?: unknown; target?: unknown; apiKey?: unknown } | null;
+    if (secret?.v === 1 && secret.target === currentTarget && typeof secret.apiKey === 'string') return secret.apiKey;
+  } catch {
+    // A legacy bare key cannot prove which target was selected in this tab.
+  }
+  return '';
+}
+
 export function loadByokConfig(): ByokConfig {
   try {
     const rawMeta = localStorage.getItem(STORAGE_KEY_META);
-    const meta = rawMeta ? (JSON.parse(rawMeta) as Partial<ByokConfig>) : {};
+    const meta = rawMeta ? (JSON.parse(rawMeta) as Partial<ByokConfig> & { cloudProxyFallbackTarget?: unknown }) : {};
     const mode: StoragePersistenceMode =
       meta.persistenceMode === 'local-persistent' ? 'local-persistent' : 'session-only';
-    const secret =
-      mode === 'local-persistent'
-        ? localStorage.getItem(STORAGE_KEY_SECRET) || ''
-        : sessionStorage.getItem(STORAGE_KEY_SECRET) || '';
-
+    const storage = mode === 'local-persistent' ? localStorage : sessionStorage;
     const preset = PROVIDER_PRESETS.find((p) => p.id === meta.presetId) ?? PROVIDER_PRESETS[0];
-    const normalizedProtocol = normalizeByokProtocol(meta.protocol, preset.protocol);
-    const migrated = {
+    const protocol = normalizeByokProtocol(meta.protocol, preset.protocol);
+    const baseUrl = typeof meta.baseUrl === 'string' ? meta.baseUrl : preset.baseUrl;
+    const currentTarget = buildByokTargetIdentity(protocol, baseUrl);
+    return {
       presetId: preset.id,
-      protocol: normalizedProtocol,
-      baseUrl: typeof meta.baseUrl === 'string' ? meta.baseUrl : preset.baseUrl,
+      protocol,
+      baseUrl,
       model: typeof meta.model === 'string' && meta.model.trim() ? meta.model.trim() : preset.defaultModel,
       persistenceMode: mode,
       visionOverride: normalizeVisionOverride(meta.visionOverride),
+      allowCloudProxyFallback: Boolean(currentTarget && meta.allowCloudProxyFallback === true && meta.cloudProxyFallbackTarget === currentTarget),
+      apiKey: readBoundApiKey(storage.getItem(STORAGE_KEY_SECRET), currentTarget),
     };
-    if (meta.protocol === 'ollama' || meta.protocol === 'openai-compatible') {
-      try { localStorage.setItem(STORAGE_KEY_META, JSON.stringify(migrated)); } catch { /* Read-only storage. */ }
-    }
-    return { ...migrated, apiKey: secret };
   } catch {
     return DEFAULT_BYOK_CONFIG;
   }
@@ -249,22 +288,21 @@ export function saveByokConfig(config: ByokConfig): void {
     ...restMeta,
     protocol: normalizeByokProtocol(restMeta.protocol),
     visionOverride: normalizeVisionOverride(restMeta.visionOverride),
+    allowCloudProxyFallback: restMeta.allowCloudProxyFallback === true,
   };
-  localStorage.setItem(STORAGE_KEY_META, JSON.stringify(meta));
-  if (config.persistenceMode === 'local-persistent') {
-    sessionStorage.removeItem(STORAGE_KEY_SECRET);
-    if (apiKey) {
-      localStorage.setItem(STORAGE_KEY_SECRET, apiKey);
-    } else {
-      localStorage.removeItem(STORAGE_KEY_SECRET);
-    }
+  const target = buildByokTargetIdentity(meta.protocol, meta.baseUrl);
+  localStorage.setItem(STORAGE_KEY_META, JSON.stringify({
+    ...meta,
+    cloudProxyFallbackTarget: meta.allowCloudProxyFallback && target ? target : undefined,
+  }));
+  const persistent = config.persistenceMode === 'local-persistent';
+  const storage = persistent ? localStorage : sessionStorage;
+  const otherStorage = persistent ? sessionStorage : localStorage;
+  otherStorage.removeItem(STORAGE_KEY_SECRET);
+  if (apiKey && target) {
+    storage.setItem(STORAGE_KEY_SECRET, JSON.stringify({ v: 1, target, apiKey }));
   } else {
-    localStorage.removeItem(STORAGE_KEY_SECRET);
-    if (apiKey) {
-      sessionStorage.setItem(STORAGE_KEY_SECRET, apiKey);
-    } else {
-      sessionStorage.removeItem(STORAGE_KEY_SECRET);
-    }
+    storage.removeItem(STORAGE_KEY_SECRET);
   }
 }
 
@@ -327,9 +365,8 @@ interface VisionCacheEntry {
 }
 
 function buildVisionCacheKey(config: Pick<ByokConfig, 'baseUrl' | 'model' | 'protocol'>): string {
-  const normalizedBase = config.baseUrl.trim().replace(/\/+$/, '').toLowerCase();
-  const normalizedModel = config.model.trim().toLowerCase();
-  return `${normalizeByokProtocol(config.protocol)}::${normalizedBase}::${normalizedModel}`;
+  const target = buildByokTargetIdentity(config.protocol, config.baseUrl);
+  return target ? `${target}::${config.model.trim()}` : '';
 }
 
 function readVisionCacheEntry(cacheKey: string, nowMs: number): VisionCacheEntry | null {
@@ -417,7 +454,7 @@ export async function probeVisionCapability(
   }
 
   const cacheKey = buildVisionCacheKey(config);
-  if (!options?.bypassCache) {
+  if (cacheKey && !options?.bypassCache) {
     const cached = readVisionCacheEntry(cacheKey, nowMs);
     if (cached) {
       return {
@@ -441,12 +478,12 @@ export async function probeVisionCapability(
 
     if (response.ok) {
       const reason = '实测 1x1 PNG 探测通过，模型支持视觉多模态';
-      writeVisionCacheEntry(cacheKey, { supported: true, checkedAt: nowMs, reason });
+      if (cacheKey) writeVisionCacheEntry(cacheKey, { supported: true, checkedAt: nowMs, reason });
       return {
         supported: true,
         source: 'live-probe',
         checkedAt: nowMs,
-        cached: true,
+        cached: Boolean(cacheKey),
         reason,
       };
     }
@@ -460,12 +497,12 @@ export async function probeVisionCapability(
       }
       if (VISION_UNSUPPORTED_ERROR_PATTERN.test(detail)) {
         const reason = `实测返回 HTTP ${response.status} 且提示不支持图片/多模态输入`;
-        writeVisionCacheEntry(cacheKey, { supported: false, checkedAt: nowMs, reason });
+        if (cacheKey) writeVisionCacheEntry(cacheKey, { supported: false, checkedAt: nowMs, reason });
         return {
           supported: false,
           source: 'live-probe',
           checkedAt: nowMs,
-          cached: true,
+          cached: Boolean(cacheKey),
           reason,
         };
       }
@@ -559,8 +596,11 @@ interface ByokTarget {
   protocol: CanonicalByokProtocol;
   baseUrl: string;
   directOnly: boolean;
+  allowCloudProxyFallback: boolean;
   auth: Record<string, string>;
 }
+
+type ByokConnectionConfig = Pick<ByokConfig, 'protocol' | 'baseUrl' | 'apiKey' | 'allowCloudProxyFallback'>;
 
 export function isLocalOrPrivateUrl(rawUrl: string): boolean {
   try {
@@ -588,16 +628,11 @@ export function isByokConfigUsable(config: ByokConfig): boolean {
   }
 }
 
-function prepareTarget(config: Pick<ByokConfig, 'protocol' | 'baseUrl' | 'apiKey'>): ByokTarget {
+function prepareTarget(config: ByokConnectionConfig): ByokTarget {
   const protocol = normalizeByokProtocol(config.protocol);
   const raw = config.baseUrl.trim() || (protocol === 'gemini-generate-content' ? GEMINI_BASE : '');
-  let url: URL;
-  try {
-    url = new URL(raw);
-    if (!/^https?:\/\/[^/]/i.test(raw) || /[\s\\?#]/.test(raw) || /\/\/[^/]*@/.test(raw) || url.username || url.password) {
-      throw new Error('Invalid URL');
-    }
-  } catch {
+  const url = parseByokBaseUrl(raw);
+  if (!url) {
     throw new ByokClientError('CORS_OR_NETWORK', 'API Base URL 无效', '请填写不带凭据、查询参数或锚点的 HTTP(S) 地址。');
   }
   const directOnly = protocol === 'ollama-chat' || isLocalOrPrivateUrl(url.href);
@@ -605,8 +640,10 @@ function prepareTarget(config: Pick<ByokConfig, 'protocol' | 'baseUrl' | 'apiKey
   if (!key && !directOnly) {
     throw new ByokClientError('MISSING_KEY', '尚未填写模型 API Key', '请在模型配置中填入 API Key，或选择本地 Ollama。');
   }
-  let baseUrl = url.href.replace(/\/+$/, '');
-  if (protocol === 'ollama-chat') baseUrl = baseUrl.replace(/\/v1$/i, '');
+  const allowCloudProxyFallback = !directOnly &&
+    (config.allowCloudProxyFallback === true || isVerifiedOfficialPublicPresetEndpoint(protocol, raw));
+  let baseUrl = `${url.origin}${normalizeByokBasePath(url.pathname)}`;
+  if (protocol === 'ollama-chat') baseUrl = baseUrl.replace(/\/v1$/, '');
   if (protocol === 'gemini-generate-content') baseUrl = baseUrl.replace(/\/v1beta$/, '');
 
   const auth: Record<string, string> = {};
@@ -618,7 +655,7 @@ function prepareTarget(config: Pick<ByokConfig, 'protocol' | 'baseUrl' | 'apiKey
   } else if (key) {
     auth.authorization = `Bearer ${key}`;
   }
-  return { protocol, baseUrl, directOnly, auth };
+  return { protocol, baseUrl, directOnly, allowCloudProxyFallback, auth };
 }
 
 async function fetchWithCorsProxyFallback(
@@ -640,12 +677,16 @@ async function fetchWithCorsProxyFallback(
       body: payload === undefined ? undefined : JSON.stringify(payload),
     });
     if (direct.type !== 'opaque' && direct.status !== 0) return direct;
-    if (target.directOnly) throw networkError(target);
   } catch (err) {
-    if (signal?.aborted || (err instanceof Error && err.name === 'AbortError') || target.directOnly) throw err;
+    if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) throw err;
   }
   signal?.throwIfAborted();
+  if (target.directOnly) throw networkError(target);
   if (target.baseUrl.startsWith('http:')) throw httpsRequiredError();
+  if (!target.allowCloudProxyFallback) {
+    throw new ByokClientError('CORS_OR_NETWORK', '无法直连自定义端点，云中继未启用。',
+      '请检查 Base URL、网络及跨域设置；确认信任该端点后，可显式开启云中继。');
+  }
   return fetchImpl('/api/byok-proxy', {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...accept }, signal,
     body: JSON.stringify({ baseUrl: target.baseUrl, path, method, headers: target.auth, payload, stream }),
@@ -692,7 +733,7 @@ async function throwMappedHttpError(response: Response, target: ByokTarget): Pro
 }
 
 export async function fetchAvailableByokModels(
-  config: Pick<ByokConfig, 'protocol' | 'baseUrl' | 'apiKey'>,
+  config: ByokConnectionConfig,
   fetchImpl: typeof fetch = fetch,
   externalSignal?: AbortSignal,
 ): Promise<string[]> {
@@ -805,6 +846,7 @@ async function readModelReply(
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw providerStreamError('invalid_reply');
     const reply = getModelReply(protocol, data, event, streaming);
     if (reply.failed) throw providerStreamError(reply.incompleteReason, reply.blockedReason);
+    if (!streaming && !reply.done) throw providerStreamError('missing_terminal');
     if (reply.model) modelUsed = reply.model;
     let content = reply.text;
     if (protocol === 'openai-responses' && reply.done && rawText && content) {

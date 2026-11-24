@@ -1,12 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import proxyHandler, { validateProxyTarget } from '../../api/byok-proxy';
 import {
-  BYOK_PROTOCOL_METADATA, fetchAvailableByokModels, invokeByokModel, invokeByokModelStream,
-  isByokConfigUsable, isLocalOrPrivateUrl, loadByokConfig, normalizeByokProtocol, probeVisionCapability, saveByokConfig,
+  BYOK_PROTOCOL_METADATA, buildByokTargetIdentity, fetchAvailableByokModels, invokeByokModel, invokeByokModelStream,
+  isByokConfigUsable, isLocalOrPrivateUrl, isVerifiedOfficialPublicPresetEndpoint,
+  loadByokConfig, normalizeByokProtocol, probeVisionCapability, saveByokConfig,
   type ByokConfig, type CanonicalByokProtocol, type StructuredLlmRequest,
 } from '../byok/byokClient';
 
 const relayRoot = 'https://gateway.example';
+const metaKey = 'rmp_byok_meta_v1';
+const secretKey = 'rmp_byok_secret_v1';
 const dataUrl = 'data:image/png;base64,YWJj';
 const request: StructuredLlmRequest = {
   systemPrompt: 'system', userPrompt: 'user', deterministicSeedInput: 'fixture', jsonMode: true,
@@ -47,7 +50,7 @@ const protocols: Array<{
     output: { model: 'provider-model', status: 'completed', output: [{ content: [{ type: 'output_text', text: '你好' }, { type: 'output_text', text: '世界' }] }] },
     streamBody: sse({ type: 'response.output_text.delta', delta: '你好' }) +
       sse({ type: 'response.output_text.delta', delta: '世界' }) +
-      sse({ type: 'response.completed', response: { model: 'provider-model', output_text: '你好世界' } }),
+      sse({ type: 'response.completed', response: { model: 'provider-model', status: 'completed', output_text: '你好世界' } }),
     modelList: { data: [{ id: 'fixture-model' }] }, modelEndpoint: `${relayRoot}/v1/models`,
   },
   {
@@ -179,10 +182,40 @@ describe('BYOK protocol compatibility edges', () => {
   });
 
   it.each([
+    ['openai-chat-completions', { choices: [{ message: { content: 'partial' } }] }],
+    ['openai-responses', { type: 'response.completed', output_text: 'partial' }],
+    ['anthropic-messages', { type: 'message_stop', content: [{ type: 'text', text: 'partial' }] }],
+    ['gemini-generate-content', { candidates: [{ content: { parts: [{ text: 'partial' }] } }] }],
+  ] as const)('rejects %s JSON without a valid terminal marker, including a JSON fallback from streaming', async (protocol, payload) => {
+    const config = configFor(protocols.find((item) => item.protocol === protocol)!);
+    const mock = vi.fn<typeof fetch>().mockImplementation(async () => Response.json(payload));
+    const onToken = vi.fn();
+    const error = { code: 'INCOMPLETE_RESPONSE', details: { incompleteReason: 'missing_terminal' } };
+    await expect(invokeByokModel(config, request, mock)).rejects.toMatchObject(error);
+    await expect(invokeByokModelStream(config, request, { onToken }, mock)).rejects.toMatchObject(error);
+    expect(onToken).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['openai-chat-completions', { choices: [{ message: { content: 'finished' }, finish_reason: 'tool_calls' }] }],
+    ['openai-chat-completions', { choices: [{ message: { content: 'finished' }, finish_reason: 'function_call' }] }],
+    ['anthropic-messages', { content: [{ type: 'text', text: 'finished' }], stop_reason: 'tool_use' }],
+    ['anthropic-messages', { content: [{ type: 'text', text: 'finished' }], stop_reason: 'stop_sequence' }],
+  ] as const)('accepts alternate %s successful JSON terminal marker %#', async (protocol, payload) => {
+    const config = configFor(protocols.find((item) => item.protocol === protocol)!);
+    const mock = vi.fn<typeof fetch>().mockResolvedValue(Response.json(payload));
+    await expect(invokeByokModel(config, request, mock)).resolves.toMatchObject({ rawText: 'finished' });
+  });
+
+  it.each([
     ['openai-chat-completions', { choices: [{ message: { content: 'partial' }, finish_reason: 'content_filter' }] }, 'CONTENT_BLOCKED', 'content_filter'],
+    ['openai-chat-completions', { choices: [{ message: { content: 'partial' }, finish_reason: 'length' }] }, 'INCOMPLETE_RESPONSE', 'length'],
+    ['openai-chat-completions', { choices: [{ message: { content: 'partial' }, finish_reason: 'unknown' }] }, 'INCOMPLETE_RESPONSE', 'unknown'],
     ['openai-responses', { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, output_text: 'partial' }, 'INCOMPLETE_RESPONSE', 'max_output_tokens'],
     ['openai-responses', { status: 'failed', output_text: 'partial' }, 'INCOMPLETE_RESPONSE', 'failed'],
+    ['openai-responses', { status: 'in_progress', output_text: 'partial' }, 'INCOMPLETE_RESPONSE', 'in_progress'],
     ['anthropic-messages', { stop_reason: 'max_tokens', content: [{ type: 'text', text: 'partial' }] }, 'INCOMPLETE_RESPONSE', 'max_tokens'],
+    ['anthropic-messages', { stop_reason: 'refusal', content: [{ type: 'text', text: 'partial' }] }, 'CONTENT_BLOCKED', 'refusal'],
     ['gemini-generate-content', { promptFeedback: { blockReason: 'SAFETY' } }, 'CONTENT_BLOCKED', 'SAFETY'],
     ['gemini-generate-content', { candidates: [{ finishReason: 'RECITATION' }] }, 'CONTENT_BLOCKED', 'RECITATION'],
     ['ollama-chat', { done: false, message: { content: 'partial' } }, 'INCOMPLETE_RESPONSE', 'missing_done'],
@@ -203,29 +236,81 @@ describe('BYOK protocol compatibility edges', () => {
     expect(onToken).toHaveBeenCalledExactlyOnceWith('partial', 'partial');
   });
 
-  it.each(['openai-compatible', 'ollama'] as const)('migrates storage alias %s without touching the secret', (legacy) => {
+  it.each(['openai-compatible', 'ollama'] as const)('normalizes legacy protocol %s without trusting its unbound key', (legacy) => {
     const protocol = normalizeByokProtocol(legacy);
     const meta = { presetId: 'ollama', baseUrl: 'http://localhost:11434/v1', model: 'legacy-model', protocol: legacy };
-    localStorage.setItem('rmp_byok_meta_v1', JSON.stringify(meta));
-    sessionStorage.setItem('rmp_byok_secret_v1', 'existing-secret');
-    expect(loadByokConfig()).toMatchObject({ ...meta, protocol, apiKey: 'existing-secret' });
-    expect(JSON.parse(localStorage.getItem('rmp_byok_meta_v1') ?? '')).toMatchObject({ protocol });
-    expect(localStorage.getItem('rmp_byok_meta_v1')).not.toContain('existing-secret');
+    localStorage.setItem(metaKey, JSON.stringify(meta));
+    sessionStorage.setItem(secretKey, 'existing-secret');
+    expect(loadByokConfig()).toMatchObject({ ...meta, protocol, apiKey: '', allowCloudProxyFallback: false });
+    saveByokConfig({ ...loadByokConfig(), apiKey: 'newly-entered-key' });
+    expect(loadByokConfig()).toMatchObject({ ...meta, protocol, apiKey: 'newly-entered-key' });
+    expect(JSON.parse(localStorage.getItem(metaKey) ?? '')).toMatchObject({ protocol });
+    expect(localStorage.getItem(metaKey)).not.toContain('newly-entered-key');
   });
 
-  it('round trips all canonical protocols with unchanged key storage', () => {
+  it('round trips all canonical protocols with target-bound key storage', () => {
     expect(Object.keys(BYOK_PROTOCOL_METADATA)).toHaveLength(5);
     for (const entry of protocols) {
-      const config = { ...configFor(entry), persistenceMode: 'local-persistent' as const };
+      const config = { ...configFor(entry), baseUrl: entry.baseUrl || 'https://generativelanguage.googleapis.com/v1beta', persistenceMode: 'local-persistent' as const };
       saveByokConfig(config);
       expect(loadByokConfig()).toMatchObject({ protocol: config.protocol, apiKey: config.apiKey, baseUrl: config.baseUrl });
+      if (config.apiKey) expect(JSON.parse(localStorage.getItem(secretKey) ?? '')).toEqual({
+        v: 1, target: buildByokTargetIdentity(config.protocol, config.baseUrl), apiKey: config.apiKey,
+      });
     }
+  });
+
+  it.each(['bound', 'legacy'])('rejects a different tab’s %s session key after the shared endpoint changes origin', (format) => {
+    const config = configFor(protocols[0]);
+    const tabA = { ...config, baseUrl: 'https://tab-a.example/v1', apiKey: 'key-a' };
+    const tabB = { ...config, baseUrl: 'https://tab-b.example/v1', apiKey: 'key-b' };
+    saveByokConfig(tabA);
+    expect(loadByokConfig().apiKey).toBe('key-a');
+    const tabASession = format === 'bound' ? sessionStorage.getItem(secretKey)! : tabA.apiKey;
+    saveByokConfig(tabB);
+    expect(loadByokConfig()).toMatchObject({ baseUrl: tabB.baseUrl, apiKey: 'key-b' });
+    // Return to tab A: the session slot is tab-local; metadata retains tab B's last write.
+    sessionStorage.setItem(secretKey, tabASession);
+    expect(loadByokConfig()).toMatchObject({ baseUrl: tabB.baseUrl, apiKey: '' });
+  });
+
+  it.each(['session-only', 'local-persistent'] as const)('keeps case-sensitive endpoint paths separate in %s mode', (persistenceMode) => {
+    const protocol = 'openai-chat-completions';
+    const baseUrl = 'HTTPS://GATEWAY.example:443//Case/v1///';
+    const target = buildByokTargetIdentity('openai-compatible', baseUrl);
+    expect(target).toBe(buildByokTargetIdentity(protocol, 'https://gateway.example/Case/v1'));
+    for (const other of ['https://gateway.example/case/v1', 'https://gateway.example:8443/Case/v1']) {
+      expect(buildByokTargetIdentity(protocol, other)).not.toBe(target);
+    }
+    expect(buildByokTargetIdentity('openai-responses', baseUrl)).not.toBe(target);
+    for (const invalid of ['', '/v1', 'ftp://gateway.example/v1', 'https://user@gateway.example/v1', 'https://gateway.example/v1?x=1']) {
+      expect(buildByokTargetIdentity(protocol, invalid)).toBe('');
+    }
+    saveByokConfig({ ...configFor(protocols[0]), baseUrl, persistenceMode, allowCloudProxyFallback: true });
+    expect(loadByokConfig()).toMatchObject({ apiKey: 'fixture', allowCloudProxyFallback: true });
+    const meta = JSON.parse(localStorage.getItem(metaKey) ?? '');
+    localStorage.setItem(metaKey, JSON.stringify({ ...meta, baseUrl: 'https://gateway.example/case/v1' }));
+    expect(loadByokConfig()).toMatchObject({ apiKey: '', allowCloudProxyFallback: false });
+  });
+
+  it('does not reuse a vision result across case-sensitive paths', async () => {
+    const config = { ...configFor(protocols[0]), baseUrl: 'https://gateway.example//Case/v1/' };
+    const mock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(protocols[0].output))
+      .mockResolvedValueOnce(new Response('image input is unsupported', { status: 400 }));
+    await expect(probeVisionCapability(config, mock)).resolves.toMatchObject({ supported: true, source: 'live-probe' });
+    await expect(probeVisionCapability(config, mock)).resolves.toMatchObject({ supported: true, source: 'cache' });
+    await expect(probeVisionCapability({ ...config, baseUrl: 'https://gateway.example/case/v1' }, mock))
+      .resolves.toMatchObject({ supported: false, source: 'live-probe' });
+    expect(mock.mock.calls.map(([url]) => url)).toEqual([
+      'https://gateway.example/Case/v1/chat/completions', 'https://gateway.example/case/v1/chat/completions',
+    ]);
   });
 
   it.each([false, true])('retries Responses 400 without JSON format (stream=%s)', async (stream) => {
     const entry = protocols.find((x) => x.protocol === 'openai-responses')!;
     const mock = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({}, { status: 400 }))
-      .mockResolvedValueOnce(Response.json({ output_text: 'compatible response' }));
+      .mockResolvedValueOnce(Response.json({ status: 'completed', output_text: 'compatible response' }));
     const output = stream
       ? await invokeByokModelStream(configFor(entry), request, { onToken: vi.fn() }, mock)
       : await invokeByokModel(configFor(entry), request, mock);
@@ -255,7 +340,7 @@ describe('BYOK protocol compatibility edges', () => {
 
   it('relays Anthropic only on CORS failure and falls back to recommendations for unsupported /models', async () => {
     const entry = protocols.find((x) => x.protocol === 'anthropic-messages')!;
-    const config = configFor(entry);
+    const config = { ...configFor(entry), baseUrl: 'https://api.anthropic.com/v1' };
     const mock = vi.fn<typeof fetch>().mockRejectedValueOnce(new TypeError('CORS')).mockResolvedValueOnce(Response.json(entry.output));
     expect((await invokeByokModel(config, request, mock)).rawText).toBe('你好世界');
     const [, relayed] = mock.mock.calls;
@@ -272,7 +357,7 @@ describe('BYOK protocol compatibility edges', () => {
   it('keeps local Ollama local and gives explicit CORS repair guidance', async () => {
     const entry = protocols.find((x) => x.protocol === 'ollama-chat')!;
     const mock = vi.fn<typeof fetch>().mockRejectedValue(new TypeError('CORS'));
-    await expect(fetchAvailableByokModels(configFor(entry), mock)).rejects.toMatchObject({ actionableFix: expect.stringContaining('OLLAMA_ORIGINS=*') });
+    await expect(fetchAvailableByokModels({ ...configFor(entry), allowCloudProxyFallback: true }, mock)).rejects.toMatchObject({ actionableFix: expect.stringContaining('OLLAMA_ORIGINS=*') });
     expect(mock).toHaveBeenCalledTimes(1);
   });
 
@@ -298,15 +383,47 @@ describe('BYOK protocol compatibility edges', () => {
 
   it('does not relay private endpoints on other protocols', async () => {
     const mock = vi.fn<typeof fetch>().mockRejectedValue(new TypeError('CORS'));
-    await expect(invokeByokModel({ ...configFor(protocols[0]), baseUrl: 'https://192.168.1.10/v1' }, request, mock))
+    await expect(invokeByokModel({ ...configFor(protocols[0]), baseUrl: 'https://192.168.1.10/v1', allowCloudProxyFallback: true }, request, mock))
       .rejects.toMatchObject({ code: 'CORS_OR_NETWORK', actionableFix: expect.stringContaining('CORS') });
     expect(mock).toHaveBeenCalledTimes(1);
+  });
+
+  it('recognizes an official endpoint only on the matching HTTPS origin, protocol and path segment', () => {
+    const protocol = 'openai-compatible';
+    expect(isVerifiedOfficialPublicPresetEndpoint(protocol, 'https://API.OPENAI.COM:443/v1/')).toBe(true);
+    expect(isVerifiedOfficialPublicPresetEndpoint(protocol, 'https://api.openai.com/v1/child')).toBe(true);
+    for (const url of ['http://api.openai.com/v1', 'https://api.openai.com:8443/v1', 'https://api.openai.com/v10',
+      'https://api.openai.com/V1', 'https://api.openai.com.example/v1', 'https://api.anthropic.com/v1']) {
+      expect(isVerifiedOfficialPublicPresetEndpoint(protocol, url), url).toBe(false);
+    }
+  });
+
+  it.each([undefined, true])('uses cloud relay for a custom corporate DNS name only with explicit consent (%s)', async (allowCloudProxyFallback) => {
+    const entry = protocols[0];
+    const baseUrl = 'https://llm.corp.example/Case/v1';
+    const config = { ...configFor(entry), baseUrl, allowCloudProxyFallback };
+    saveByokConfig(config);
+    const loaded = loadByokConfig();
+    expect(loaded.allowCloudProxyFallback).toBe(allowCloudProxyFallback === true);
+    const mock = vi.fn<typeof fetch>().mockRejectedValueOnce(new TypeError('CORS')).mockResolvedValueOnce(Response.json(entry.output));
+    const reply = invokeByokModel(loaded, request, mock);
+    if (allowCloudProxyFallback) {
+      await expect(reply).resolves.toMatchObject({ rawText: '你好世界' });
+      expect(mock).toHaveBeenCalledTimes(2);
+      expect(mock.mock.calls[1][0]).toBe('/api/byok-proxy');
+      expect(JSON.parse(String(mock.mock.calls[1][1]?.body))).toMatchObject({ baseUrl, path: '/chat/completions' });
+    } else {
+      await expect(reply).rejects.toMatchObject({ code: 'CORS_OR_NETWORK', actionableFix: expect.stringContaining('显式开启云中继') });
+      expect(mock).toHaveBeenCalledTimes(1);
+    }
+    expect(mock.mock.calls[0][0]).toBe(`${baseUrl}/chat/completions`);
   });
 
   it('maps HTTPS_REQUIRED to a safety diagnostic without retrying the 400', async () => {
     const mock = vi.fn<typeof fetch>().mockRejectedValueOnce(new TypeError('CORS'))
       .mockResolvedValueOnce(Response.json({ code: 'HTTPS_REQUIRED' }, { status: 400 }));
-    await expect(invokeByokModel(configFor(protocols[0]), request, mock)).rejects.toMatchObject({ code: 'HTTPS_REQUIRED', actionableFix: expect.stringContaining('HTTPS') });
+    const config = { ...configFor(protocols[0]), allowCloudProxyFallback: true };
+    await expect(invokeByokModel(config, request, mock)).rejects.toMatchObject({ code: 'HTTPS_REQUIRED', actionableFix: expect.stringContaining('HTTPS') });
     expect(mock).toHaveBeenCalledTimes(2);
   });
 

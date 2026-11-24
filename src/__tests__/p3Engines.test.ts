@@ -81,18 +81,22 @@ describe('release and documentation gates', () => {
   it('requires the PDF.js-compatible Node minimum in package and deployment instructions', () => {
     const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
     expect(pkg.engines.node).toBe('>=22.13.0');
+    const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'));
+    expect(lock.packages[''].engines.node).toBe(pkg.engines.node);
     for (const file of ['README.md', 'README.en.md', 'CONTRIBUTING.md', 'docs/DEPLOYMENT.md', 'docs/BYOK_PROVIDERS.md']) {
       expect(readFileSync(file, 'utf8'), file).toContain('>=22.13.0');
     }
   });
 
-  it('rejects zero presets, a missing screenshot, and an empty screenshot', () => {
+  it('rejects a stale lockfile engine, zero presets, a missing screenshot, and an empty screenshot', () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'tailorcv-docs-gate-'));
     try {
       for (const rel of ['scripts/docs-check.mjs', 'src/byok/byokProtocols.ts', 'docs/BYOK_PROVIDERS.md']) {
         mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
         copyFileSync(rel, path.join(root, rel));
       }
+      writeFileSync(path.join(root, 'package.json'), JSON.stringify({ engines: { node: '>=22.13.0' } }));
+      writeFileSync(path.join(root, 'package-lock.json'), JSON.stringify({ packages: { '': { engines: { node: '>=20.0.0' } } } }));
       writeFileSync(path.join(root, 'src/byok/byokClient.ts'), 'export const PROVIDER_PRESETS = [];\nexport const DEFAULT_BYOK_CONFIG = {};');
       mkdirSync(path.join(root, 'docs/assets'));
       for (const [id, contents] of [['studio-workspace', 'fixture'], ['landing-hero', 'fixture'], ['ats-standalone', '']]) {
@@ -100,6 +104,7 @@ describe('release and documentation gates', () => {
       }
       const result = spawnSync(process.execPath, [path.join(root, 'scripts/docs-check.mjs')], { encoding: 'utf8', windowsHide: true });
       expect(result.status).toBe(1);
+      expect(result.stderr).toContain('Node engine mismatch: package.json is >=22.13.0, package-lock.json root is >=20.0.0');
       expect(result.stderr).toContain('Could not parse any BYOK preset IDs');
       expect(result.stderr).toContain('Missing or empty README screenshots: docs/assets/ats-standalone.png, docs/assets/batch-jd-queue.png');
     } finally {
@@ -114,6 +119,17 @@ describe('batch JD queue', () => {
     ['AI 工程师', 'RAG、PyTorch、推理部署，论文加分', 'ai-algorithm', 'ai-architect-pro'],
     ['研发架构师', 'Kubernetes、分布式系统、高并发', 'backend', 'silicon-architect'],
     ['博士后研究员', 'PhD，主导实验室课题及发表论文', 'frontend', 'academic-research-pro'],
+    ['产品经理（论文检索平台路线图与商业转化）', '负责论文检索平台路线图与商业转化，推动学术平台交付。', 'product', 'product-growth-pro'],
+    ['高级前端架构师（AI 工作台）', '为博士用户开发论文检索和课题协作工作台。', 'frontend', 'deedy-modern-pro'],
+    ['AI 研究员 / 博士后', '负责 CCF-A 论文发表与课题研究。', 'frontend', 'academic-research-pro'],
+    ['增长运营', '负责学术平台拉新，博士资源优先。', 'operations', 'product-growth-pro'],
+    ['UI 设计师', '设计科研项目和论文阅读界面。', 'design', 'swiss-minimal'],
+    ['投行分析师', '协作科研机构并解读论文。', 'general-function', 'finance-consulting-pro'],
+    ['校招管培生', '面向学术平台，支持论文业务。', 'general-function', 'campus-honors-pro'],
+    ['事业部总监', '管理科研客户和论文业务。', 'management', 'executive-slate-pro'],
+    ['平台工程师', '维护学术平台及论文系统。', 'backend', 'silicon-architect'],
+    ['项目专员', '处理论文内容。', 'frontend', 'ats-standard'],
+    ['项目专员', '负责 SCI 论文发表和实验室课题。', 'frontend', 'academic-research-pro'],
   ] as const)('classifies %s consistently for scoring, template choice and derivation', async (roleTitle, jdText, category, template) => {
     const master: ResumeDocument = { ...masterResume, targetProfile: { ...masterResume.targetProfile, roleCategory: 'frontend' } };
     const current: ResumeDocument = { ...master, targetProfile: { ...master.targetProfile, roleCategory: 'design' } };

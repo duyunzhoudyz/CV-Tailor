@@ -119,15 +119,15 @@ export function getModelReply(protocol: CanonicalByokProtocol, data: ProviderRep
       text = message?.content ?? '';
       reasoning = message?.reasoning_content;
       const reason = choice?.finish_reason;
+      done = reason === 'stop' || reason === 'tool_calls' || reason === 'function_call';
       if (reason === 'content_filter' || message?.refusal) blockedReason = reason === 'content_filter' ? reason : 'refusal';
-      else if (reason && reason !== 'stop') incompleteReason = reason;
-      done = reason === 'stop';
+      else if (reason && !done) incompleteReason = reason;
       break;
     }
     case 'openai-responses': {
-      done = type === 'response.completed';
-      const response = data.response ?? data;
+      const response = streaming ? data.response ?? data : data;
       const status = response.status;
+      done = streaming ? type === 'response.completed' : status === 'completed';
       if (type === 'response.incomplete' || status === 'incomplete' || response.incomplete_details) {
         const reason = response.incomplete_details?.reason ?? 'incomplete';
         if (reason === 'content_filter') blockedReason = reason;
@@ -142,17 +142,18 @@ export function getModelReply(protocol: CanonicalByokProtocol, data: ProviderRep
       }
       if (type === 'response.output_text.delta') text = typeof data.delta === 'string' ? data.delta : '';
       else if (type === 'response.reasoning_summary_text.delta' && typeof data.delta === 'string') reasoning = data.delta;
-      else if (done || !streaming) text = response.output_text || output.map((item) => partsText(item.content)).join('');
+      else if (done) text = response.output_text || output.map((item) => partsText(item.content)).join('');
       break;
     }
     case 'anthropic-messages': {
       const delta = typeof data.delta === 'object' ? data.delta : undefined;
-      const reason = type === 'message_delta' ? delta?.stop_reason : data.stop_reason;
+      const reason = streaming && type === 'message_delta' ? delta?.stop_reason : data.stop_reason;
+      const successful = reason === 'end_turn' || reason === 'stop_sequence' || reason === 'tool_use';
       if (reason === 'refusal') blockedReason = reason;
-      else if (reason && reason !== 'end_turn' && reason !== 'stop_sequence') incompleteReason = reason;
+      else if (reason && !successful) incompleteReason = reason;
       text = delta?.type === 'text_delta' ? delta.text ?? '' : partsText(data.content);
       if (delta?.type === 'thinking_delta') reasoning = delta.thinking;
-      done = type === 'message_stop';
+      done = streaming ? type === 'message_stop' : successful;
       break;
     }
     case 'ollama-chat':
@@ -167,7 +168,7 @@ export function getModelReply(protocol: CanonicalByokProtocol, data: ProviderRep
       const parts = candidate?.content?.parts;
       const block = data.promptFeedback?.blockReason;
       const finish = candidate?.finishReason;
-      if (block && block !== 'BLOCK_REASON_UNSPECIFIED') blockedReason = block;
+      if (block) blockedReason = block;
       if (finish && GEMINI_BLOCKED.has(finish)) blockedReason ??= finish;
       else if (finish && finish !== 'STOP' && finish !== 'FINISH_REASON_UNSPECIFIED') incompleteReason = finish;
       text = partsText(parts);
@@ -177,5 +178,5 @@ export function getModelReply(protocol: CanonicalByokProtocol, data: ProviderRep
     }
   }
   const failed = Boolean(data.error || data.response?.error || type === 'error' || incompleteReason || blockedReason);
-  return { text: typeof text === 'string' ? text : '', reasoning, model, done: !failed && (done || !streaming), failed, incompleteReason, blockedReason };
+  return { text: typeof text === 'string' ? text : '', reasoning, model, done: !failed && done, failed, incompleteReason, blockedReason };
 }

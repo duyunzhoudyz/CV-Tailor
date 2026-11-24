@@ -10,9 +10,8 @@ export function verifyLicenseKey(rawKey: string): boolean {
   return PRO_KEY_PATTERN.test(rawKey.trim());
 }
 
-function allowLocalDemo(): boolean {
-  if (import.meta.env.PROD) return false;
-  return import.meta.env.DEV || import.meta.env.MODE === 'test';
+export function isLocalDemoAllowed(): boolean {
+  return typeof __TAILORCV_ALLOW_LOCAL_DEMO__ !== 'undefined' && __TAILORCV_ALLOW_LOCAL_DEMO__ === true;
 }
 
 /**
@@ -63,7 +62,7 @@ export async function redeemSingleUseLicense(
 ): Promise<RedeemLicenseResponse> {
   const deviceId = getOrCreateDeviceId();
   const normalizedKey = params.licenseKey.trim().toUpperCase();
-  if (normalizedKey === DEMO_KEY && !allowLocalDemo()) {
+  if (normalizedKey === DEMO_KEY && !isLocalDemoAllowed()) {
     return { ok: false, code: 'UNISSUED_KEY', message: '此环境不允许使用演示码。' };
   }
 
@@ -81,7 +80,7 @@ export async function redeemSingleUseLicense(
     const contentType = res.headers.get('content-type') || '';
     if (contentType.includes('application/json')) {
       const result = (await res.json()) as RedeemLicenseResponse;
-      if (result.ok && normalizedKey === DEMO_KEY && allowLocalDemo()) {
+      if (result.ok && normalizedKey === DEMO_KEY && isLocalDemoAllowed()) {
         return { ...result, deviceToken: `local.${DEMO_KEY}.${deviceId}` };
       }
       return result;
@@ -91,7 +90,7 @@ export async function redeemSingleUseLicense(
   }
 
   // Only allow offline demo key in local dev/test; production builds always require server-side redemption.
-  if (allowLocalDemo() && normalizedKey === DEMO_KEY) {
+  if (isLocalDemoAllowed() && normalizedKey === DEMO_KEY) {
     return {
       ok: true,
       plan: 'lifetime',
@@ -275,17 +274,24 @@ export function parseTicketExpiry(deviceToken: string): number | null {
   return parseTicketPayload(deviceToken)?.exp ?? null;
 }
 
+/** A scheduling hint from the ticket claims, not proof of authorization. */
+export function getDeviceTokenExpiryMs(deviceToken: string): number | null {
+  const exp = parseTicketExpiry(deviceToken);
+  return exp !== null && Number.isSafeInteger(exp * 1000) ? exp * 1000 : null;
+}
+
 export interface DeviceVerification {
   valid: boolean;
   reason?: string;
   message?: string;
   renewedDeviceToken?: string;
+  preserveTokenForOnlineRecovery?: boolean;
 }
 
 function verifyLocalDeviceToken(deviceToken: string, options?: VerifyDeviceTokenOptions): DeviceVerification {
   if (!deviceToken) return { valid: false, reason: 'MISSING_TOKEN', message: '缺少设备凭证。' };
   if (deviceToken.startsWith('local.')) {
-    return allowLocalDemo() && deviceToken === `local.${DEMO_KEY}.${getOrCreateDeviceId()}`
+    return isLocalDemoAllowed() && deviceToken === `local.${DEMO_KEY}.${getOrCreateDeviceId()}`
       ? { valid: true }
       : { valid: false, reason: 'LOCAL_TOKEN_REJECTED', message: '本机演示凭证无效。' };
   }
@@ -296,7 +302,7 @@ function verifyLocalDeviceToken(deviceToken: string, options?: VerifyDeviceToken
       payload.exp - payload.iat > OFFLINE_TICKET_MAX_TTL_SEC) {
     return { valid: false, reason: 'INVALID_OFFLINE_TICKET', message: '离线授权凭证无效，请重新激活。' };
   }
-  if (payload.code.toUpperCase() === DEMO_KEY && !allowLocalDemo()) {
+  if (payload.code.toUpperCase() === DEMO_KEY && !isLocalDemoAllowed()) {
     return { valid: false, reason: 'LOCAL_TOKEN_REJECTED', message: '此环境不允许使用演示凭证。' };
   }
   if (payload.deviceId !== getOrCreateDeviceId()) {
@@ -347,7 +353,9 @@ export async function verifyCurrentDeviceToken(
 ): Promise<DeviceVerification> {
   const opts = typeof nowSecOrOptions === 'number' ? { nowSec: nowSecOrOptions } : nowSecOrOptions;
   const local = verifyLocalDeviceToken(deviceToken, opts);
-  if ((!local.valid && local.reason !== 'TICKET_EXPIRED') || deviceToken.startsWith('local.')) return local;
+  if ((!local.valid && local.reason !== 'TICKET_EXPIRED') || deviceToken.startsWith('local.')) {
+    return local.valid ? local : { ...local, preserveTokenForOnlineRecovery: false };
+  }
 
   try {
     const res = await fetchImpl('/api/license', {
@@ -363,24 +371,24 @@ export async function verifyCurrentDeviceToken(
       if (isJson) {
         try { json = await res.json() as DeviceVerification; } catch { /* This status is authoritative even without a body. */ }
       }
-      return { valid: false, reason: json?.reason || `SERVER_REJECTED_${res.status}`, message: json?.message };
+      return { valid: false, reason: json?.reason || `SERVER_REJECTED_${res.status}`, message: json?.message, preserveTokenForOnlineRecovery: false };
     }
     if (res.ok && isJson) {
-      const json = (await res.json()) as DeviceVerification;
-      if (json.valid !== true) return { valid: false, reason: json.reason, message: json.message };
-      const replacement = json.renewedDeviceToken;
+      const json = (await res.json()) as DeviceVerification | null;
+      if (json?.valid === false) return { valid: false, reason: json.reason, message: json.message, preserveTokenForOnlineRecovery: false };
+      const replacement = json?.valid === true ? json.renewedDeviceToken : undefined;
       if (typeof replacement === 'string' && !replacement.startsWith('local.') &&
           parseTicketPayload(replacement)?.code === parseTicketPayload(deviceToken)?.code &&
           verifyLocalDeviceToken(replacement, opts).valid) {
         return { valid: true, renewedDeviceToken: replacement };
       }
-      // A legacy response without a usable replacement cannot extend an expired ticket.
-      return verifyLocalDeviceToken(deviceToken, opts);
     }
   } catch {
     // Network failure cannot grant privileges that the local Ed25519 verification did not prove.
   }
-  return verifyLocalDeviceToken(deviceToken, opts);
+  // Recheck after the request: an outage or old server cannot extend the offline ticket.
+  const current = verifyLocalDeviceToken(deviceToken, opts);
+  return current.valid ? current : { ...current, preserveTokenForOnlineRecovery: current.reason === 'TICKET_EXPIRED' };
 }
 
 // The SPA reads this key during its first render. Repair it before the UI mounts without changing the storage key.

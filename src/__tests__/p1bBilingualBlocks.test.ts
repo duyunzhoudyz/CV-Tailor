@@ -105,7 +105,7 @@ function createJsonFetchMock(responseObj: unknown) {
     status: 200,
     json: async () => ({
       model: TEST_BYOK_CONFIG.model,
-      choices: [{ message: { content: JSON.stringify(responseObj) } }],
+      choices: [{ message: { content: JSON.stringify(responseObj) }, finish_reason: 'stop' }],
     }),
   });
 }

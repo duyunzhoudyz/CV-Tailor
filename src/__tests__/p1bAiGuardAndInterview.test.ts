@@ -226,7 +226,7 @@ describe('P1-B3a Post-LLM Risk Guard, Vision 3-Tier Probe, SSE Stream & Intervie
 
       // Tier 3 -> Tier 2: live 200 probe writes 7-day cache
       const liveOkFetch = vi.fn().mockResolvedValue(
-        new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), {
+        new Response(JSON.stringify({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] }), {
           status: 200,
           headers: { 'content-type': 'application/json' },
         })
@@ -289,7 +289,7 @@ describe('P1-B3a Post-LLM Risk Guard, Vision 3-Tier Probe, SSE Stream & Intervie
           })
         )
         .mockResolvedValueOnce(
-          new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), {
+          new Response(JSON.stringify({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] }), {
             status: 200,
             headers: { 'content-type': 'application/json' },
           })
@@ -466,7 +466,7 @@ describe('P1-B3a Post-LLM Risk Guard, Vision 3-Tier Probe, SSE Stream & Intervie
         new Response(
           JSON.stringify({
             model: 'gateway-json-only',
-            choices: [{ message: { content: '普通JSON回退内容' } }],
+            choices: [{ message: { content: '普通JSON回退内容' }, finish_reason: 'stop' }],
           }),
           { status: 200, headers: { 'content-type': 'application/json' } }
         )
@@ -608,6 +608,7 @@ describe('P1-B3a Post-LLM Risk Guard, Vision 3-Tier Probe, SSE Stream & Intervie
             model: 'deepseek-v4.1-flash',
             choices: [
               {
+                finish_reason: 'stop',
                 message: {
                   content: JSON.stringify({
                     rewrittenText: `主导核心链路优化第 ${callCount} 版，确保系统稳定运行。`,
@@ -761,6 +762,7 @@ describe('P1-B3a Post-LLM Risk Guard, Vision 3-Tier Probe, SSE Stream & Intervie
             model: 'deepseek-v4.1-flash',
             choices: [
               {
+                finish_reason: 'stop',
                 message: {
                   content: JSON.stringify({
                     diagnosisSummary: '当前履历具备扎实工程交付基础，但高并发指标与跨团队影响力偏薄。',
@@ -822,6 +824,7 @@ describe('P1-B3a Post-LLM Risk Guard, Vision 3-Tier Probe, SSE Stream & Intervie
             model: 'deepseek-v4.1-flash',
             choices: [
               {
+                finish_reason: 'stop',
                 message: {
                   content: JSON.stringify({
                     pitch1Min:

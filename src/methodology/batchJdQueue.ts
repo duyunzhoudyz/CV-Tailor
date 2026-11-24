@@ -118,24 +118,34 @@ export function parseBulkJdInput(rawText: string): BatchJdItem[] {
   });
 }
 
-const roleTitlePatterns: ReadonlyArray<readonly [RoleCategory, RegExp]> = [
+type TitleCategory = RoleCategory | 'academic' | 'finance' | 'campus';
+
+const roleTitlePatterns: ReadonlyArray<readonly [TitleCategory, RegExp]> = [
+  ['product', /产品(?:经理|负责人|总监|专员|专家|岗)|商业化|商业经理|\b(?:product (?:manager|lead|owner|director)|head of product)\b/i],
   ['frontend', /前端|客户端|全栈|\b(?:front[ -]?end|full[ -]?stack|web (?:developer|engineer|architect))\b/i],
-  ['ai-algorithm', /算法|机器学习|人工智能|大模型|\b(?:machine learning|data scientist|ai|ml|llm)\b/i],
-  ['product', /产品经理|产品负责人|\bproduct (?:manager|lead|owner)\b/i],
-  ['design', /设计师|交互设计|视觉设计|\b(?:designer|ux researcher)\b/i],
+  ['design', /设计师|交互设计|视觉设计|\b(?:designer|ux)\b/i],
   ['operations', /运营|增长营销|\b(?:marketing|operations)\b/i],
-  ['backend', /后端|服务端|基础架构|研发|软件工程|\b(?:back[ -]?end|devops|sre|r\s*&\s*d|software (?:engineer|developer|architect))\b/i],
-  ['management', /总监|副总裁|首席|高管|\b(?:director|vp|cto|ceo)\b/i],
-  ['general-function', /财务|会计|人力资源|\b(?:accountant|recruiter|finance|human resources)\b/i],
+  ['ai-algorithm', /(?:算法|机器学习|人工智能|大模型|\b(?:ai|ml|llm))\s*(?:工程|架构|开发|专家|岗)|\b(?:(?:ai|ml|llm|machine learning) (?:engineer|architect|developer)|data scientist)\b/i],
+  ['backend', /后端|服务端|架构师|基础架构|研发(?:工程|架构|岗|$)|软件工程|工程师|\b(?:back[ -]?end|devops|sre|engineer|developer|architect)\b/i],
+  ['finance', /投行|投资银行|金融|咨询|投研|财务|会计|\b(?:investment bank(?:ing|er)?|finance|financial|consultant|consulting|accountant)\b/i],
+  ['campus', /管培|校招|应届生|\b(?:management trainee|campus recruit(?:ment)?|graduate trainee)\b/i],
+  ['management', /管理岗|总监|副总裁|首席(?!科学家|研究员)|高管|负责人|\b(?:director|vp|cto|ceo)\b/i],
+  ['academic', /研究员|科学家|科研(?:岗|人员|助理)?|学术研究|博士|教职|教授|\b(?:researcher|research scientist|ph\.?\s*d\.?|doctorate|post[ -]?doc(?:toral)?|professor|faculty)\b/i],
+  ['general-function', /人力资源|\b(?:recruiter|human resources)\b/i],
 ];
-const academicSignal = /博士|论文|期刊|科研院所|教职|教授|实验室研究员|\b(?:ph\.?\s*d\.?|doctorate|post[ -]?doc(?:toral)?|professor|faculty|peer[ -]reviewed|(?:academic|research) (?:papers?|journals?|institute)|lab(?:oratory)? researcher)\b/i;
-const engineeringTitle = /工程师|架构师|研发|\b(?:engineer|architect|developer|r\s*&\s*d)\b/i;
+const researchOutput = /论文|发表|\b(?:SCI|CCF|papers?|publications?|publish(?:ed|ing)?)\b/i;
+const researchContext = /期刊|学术|课题|实验室|科研|\b(?:journals?|academic|research|lab(?:orator(?:y|ies))?)\b/i;
 
-function resolveRoleCategory(item: BatchJdItem, fallback: RoleCategory): RoleCategory {
-  const titleMatch = roleTitlePatterns.find(([, pattern]) => pattern.test(item.roleTitle));
-  if (titleMatch) return titleMatch[0];
+function classifyRoleTitle(roleTitle: string): TitleCategory | undefined {
+  const title = roleTitle.replace(/\([^)]*\)|（[^）]*）/g, ' ');
+  return roleTitlePatterns.find(([, pattern]) => pattern.test(title))?.[0];
+}
 
-  const keywords = new Set(extractJdKeywords(item.jdText).map((keyword) => keyword.toLowerCase()));
+function resolveRoleCategory(jdText: string, fallback: RoleCategory, titleCategory?: TitleCategory): RoleCategory {
+  if (titleCategory === 'finance' || titleCategory === 'campus') return 'general-function';
+  if (titleCategory && titleCategory !== 'academic') return titleCategory;
+
+  const keywords = new Set(extractJdKeywords(jdText).map((keyword) => keyword.toLowerCase()));
   let best = fallback;
   let bestScore = 0;
   for (const profile of Object.values(ROLE_CATEGORY_PROFILES)) {
@@ -149,10 +159,12 @@ function resolveRoleCategory(item: BatchJdItem, fallback: RoleCategory): RoleCat
   return best;
 }
 
-function recommendTemplate(role: RoleCategory, item: BatchJdItem): string {
-  if (academicSignal.test(item.roleTitle) || (!engineeringTitle.test(item.roleTitle) && academicSignal.test(item.jdText))) {
+function recommendTemplate(role: RoleCategory, titleCategory: TitleCategory | undefined, item: BatchJdItem): string {
+  if (titleCategory === 'academic' || (!titleCategory && researchOutput.test(item.jdText) && researchContext.test(item.jdText))) {
     return 'academic-research-pro';
   }
+  if (titleCategory === 'finance') return 'finance-consulting-pro';
+  if (titleCategory === 'campus') return 'campus-honors-pro';
   if (role === 'ai-algorithm') return 'ai-architect-pro';
   if (role === 'frontend' && /架构|\barchitect(?:ure)?\b/i.test(item.roleTitle)) return 'deedy-modern-pro';
   return getRoleCategoryProfile(role).recommendedTemplateId;
@@ -163,7 +175,8 @@ const severityRank = { high: 0, medium: 1, low: 2 };
 function analyzeItem(masterResume: ResumeDocument, currentResume: ResumeDocument, item: BatchJdItem): BatchJdAnalysisResult {
   if (!item.jdText.trim()) throw new Error('JD is empty.');
   const targetProfile = currentResume.targetProfile ?? DEFAULT_TARGET_PROFILE;
-  const roleCategory = resolveRoleCategory(item, (masterResume.targetProfile ?? DEFAULT_TARGET_PROFILE).roleCategory);
+  const titleCategory = classifyRoleTitle(item.roleTitle);
+  const roleCategory = resolveRoleCategory(item.jdText, (masterResume.targetProfile ?? DEFAULT_TARGET_PROFILE).roleCategory, titleCategory);
   const currentDoc: ResumeDocument = {
     ...currentResume,
     targetJd: item.jdText,
@@ -182,7 +195,7 @@ function analyzeItem(masterResume: ResumeDocument, currentResume: ResumeDocument
     priorityActions: [...audit.actionableChecklist]
       .sort((a, b) => severityRank[a.severity] - severityRank[b.severity])
       .slice(0, 3),
-    recommendedTemplateId: recommendTemplate(roleCategory, item),
+    recommendedTemplateId: recommendTemplate(roleCategory, titleCategory, item),
   };
 }
 
@@ -274,7 +287,7 @@ export function buildTailoredDocumentFromJd(masterResume: ResumeDocument, item: 
   const doc = structuredClone(masterResume);
   const title = [item.company, item.roleTitle].filter(Boolean).join(' · ') || masterResume.title;
   const profile = doc.targetProfile ?? DEFAULT_TARGET_PROFILE;
-  const roleCategory = resolveRoleCategory(item, profile.roleCategory);
+  const roleCategory = resolveRoleCategory(item.jdText, profile.roleCategory, classifyRoleTitle(item.roleTitle));
   Object.assign(doc, {
     id: createStableId('tailored'),
     title,

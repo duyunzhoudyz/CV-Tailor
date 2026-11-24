@@ -27,6 +27,7 @@ import proxyHandler, {
   validateProxyTarget,
 } from '../../api/byok-proxy';
 import {
+  getDeviceTokenExpiryMs,
   getOrCreateDeviceId,
   isProStateStructurallyValid,
   parseTicketExpiry,
@@ -142,9 +143,8 @@ describe('P0-1 Security Redline Suite', () => {
           const configFile = path.resolve('vite.config.ts');
           process.chdir(process.argv[1]);
           const { config } = await loadConfigFromFile({ command: 'serve', mode: 'development' }, configFile);
-          const [clientKey] = Object.keys(config.define);
-          assert.deepEqual(Object.keys(config.define), ['import.meta.env.VITE_LICENSE_ED25519_PUBLIC_KEY']);
-          assert.match(config.define[clientKey], /BEGIN PUBLIC KEY/);
+          assert.deepEqual(Object.keys(config.define), ['import.meta.env.VITE_LICENSE_ED25519_PUBLIC_KEY', '__TAILORCV_ALLOW_LOCAL_DEMO__']);
+          assert.match(config.define['import.meta.env.VITE_LICENSE_ED25519_PUBLIC_KEY'], /BEGIN PUBLIC KEY/);
           assert.equal(process.env.UPSTASH_REDIS_REST_TOKEN, undefined);
           let middleware;
           config.plugins.find((plugin) => plugin.name === 'jianjiang-local-api-relay')
@@ -179,6 +179,34 @@ describe('P0-1 Security Redline Suite', () => {
         unlinkSync(file);
         rmdirSync(root);
       }
+    }, 12_000);
+
+    it('resolves Vite client demo permission by command, never by build mode or a development NODE_ENV', () => {
+      execFileSync(process.execPath, ['--input-type=module', '--eval', String.raw`
+        import assert from 'node:assert/strict';
+        import { resolveConfig } from 'vite';
+        const matrix = [
+          { command: 'serve', expected: 'true' },
+          { command: 'serve', ci: 'true', expected: 'false' },
+          { command: 'serve', vercel: '1', expected: 'false' },
+          { command: 'serve', nodeEnv: 'production', expected: 'false' },
+          { command: 'serve', preview: true, expected: 'false' },
+          { command: 'build', expected: 'false' },
+          { command: 'build', ci: 'true', expected: 'false' },
+          { command: 'build', vercel: '1', expected: 'false' },
+          { command: 'build', ci: 'true', vercel: '1', expected: 'false' },
+          { command: 'build', mode: 'test', expected: 'false' },
+        ];
+        for (const row of matrix) {
+          const { command, mode = command === 'build' ? 'production' : 'development',
+            nodeEnv = 'development', ci, vercel, preview, expected } = row;
+          process.env.NODE_ENV = nodeEnv;
+          if (ci) process.env.CI = ci; else delete process.env.CI;
+          if (vercel) process.env.VERCEL = vercel; else delete process.env.VERCEL;
+          const config = await resolveConfig({ mode }, command, mode, command === 'build' ? 'production' : 'development', preview);
+          assert.equal(config.define.__TAILORCV_ALLOW_LOCAL_DEMO__, expected, JSON.stringify(row));
+        }
+      `], { timeout: 10_000, windowsHide: true });
     }, 12_000);
 
     it('allows demo redemption only in local development, even with an explicit opt-in and stored record', async () => {
@@ -224,9 +252,11 @@ describe('P0-1 Security Redline Suite', () => {
       expect(payload.deviceToken).toEqual(expect.any(String));
       const fetchImpl = vi.fn<typeof fetch>();
       vi.stubEnv('VITE_LICENSE_ED25519_PUBLIC_KEY', publicKeyPem);
-      vi.stubEnv('PROD', true);
+      vi.stubGlobal('__TAILORCV_ALLOW_LOCAL_DEMO__', false);
+      vi.stubEnv('PROD', false);
+      vi.stubEnv('DEV', true);
       vi.stubEnv('MODE', 'test');
-      expect(isSandboxPreviewAllowed({ DEV: true, MODE: 'test' })).toBe(false);
+      expect(isSandboxPreviewAllowed()).toBe(false);
       expect(getEffectiveEdition({ tier: 'community', licenseKey, sandboxPreviewEnabled: true }, { allowSandbox: true })).toBe('community');
       for (const deviceToken of [String(payload.deviceToken), `local.${licenseKey}.${deviceId}`]) {
         expect((await verifyCurrentDeviceToken(deviceToken, fetchImpl)).reason).toBe('LOCAL_TOKEN_REJECTED');
@@ -643,7 +673,45 @@ describe('P0-1 Security Redline Suite', () => {
       expect(online).toHaveBeenCalledTimes(2);
     });
 
-    it('does not send expired tickets with an invalid signature or already-ended purchase', async () => {
+    it.each(['network', '503', 'unrecognized JSON'])('preserves an expired signed monthly ticket solely for online recovery on %s failure', async (failure) => {
+      const { store } = createMemStore();
+      const { privateKeyPem, publicKeyPem } = generateEd25519KeyPairPem();
+      const issuedAt = 1_760_100_000;
+      const secret = 'recovery-fixture';
+      const licenseKey = generateSignedShopKey('monthly', undefined, secret);
+      const { payload } = await processLicenseAction({ action: 'redeem', licenseKey, deviceId: getOrCreateDeviceId(), ownerAccount: 'owner@example.com' },
+        store, { secret, nowSec: issuedAt, ed25519PrivateKey: privateKeyPem });
+      const deviceToken = String(payload.deviceToken);
+      const nowSec = issuedAt + DEVICE_TOKEN_TTL_SEC;
+      expect(getDeviceTokenExpiryMs(deviceToken)).toBe(nowSec * 1000);
+      expect(getDeviceTokenExpiryMs('local.demo.device')).toBeNull();
+      expect(getDeviceTokenExpiryMs('not-a-ticket')).toBeNull();
+      expect(Date.parse(String(payload.expiresAt))).toBeGreaterThan(nowSec * 1000);
+      const options = { nowSec, ed25519PublicKeyPem: publicKeyPem };
+      const fetchImpl = vi.fn<typeof fetch>();
+      if (failure === 'network') fetchImpl.mockRejectedValueOnce(new TypeError('offline'));
+      else if (failure === '503') fetchImpl.mockResolvedValueOnce(Response.json({ valid: false }, { status: 503 }));
+      else fetchImpl.mockResolvedValueOnce(Response.json({ unavailable: true }));
+      expect(isProStateStructurallyValid({ tier: 'pro', licenseKey, deviceToken, sandboxPreviewEnabled: false }, options)).toBe(false);
+      await expect(verifyCurrentDeviceToken(deviceToken, fetchImpl, options)).resolves.toMatchObject({
+        valid: false, reason: 'TICKET_EXPIRED', preserveTokenForOnlineRecovery: true, message: expect.any(String),
+      });
+      fetchImpl.mockImplementationOnce(async (_url, init) => {
+        const result = await processLicenseAction(JSON.parse(String(init?.body)), store, {
+          secret, nowSec, ed25519PrivateKey: privateKeyPem, ed25519PublicKey: publicKeyPem,
+        });
+        return Response.json(result.payload, { status: result.status });
+      });
+      await expect(verifyCurrentDeviceToken(deviceToken, fetchImpl, options)).resolves.toMatchObject({
+        valid: true, renewedDeviceToken: expect.any(String),
+      });
+      fetchImpl.mockResolvedValueOnce(Response.json({ valid: false, reason: 'REVOKED', preserveTokenForOnlineRecovery: true }));
+      await expect(verifyCurrentDeviceToken(deviceToken, fetchImpl, options)).resolves.toMatchObject({
+        valid: false, reason: 'REVOKED', preserveTokenForOnlineRecovery: false,
+      });
+    });
+
+    it('does not send expired tickets with an invalid signature, another device or already-ended purchase', async () => {
       const { store } = createMemStore();
       const { privateKeyPem, publicKeyPem } = generateEd25519KeyPairPem();
       const secret = 'renewal-fixture';
@@ -655,13 +723,18 @@ describe('P0-1 Security Redline Suite', () => {
       const [claims] = deviceToken.split('.');
       const opts = { nowSec: issuedAt + 31 * 86400, ed25519PublicKeyPem: publicKeyPem };
       const online = vi.fn<typeof fetch>();
-      await expect(verifyCurrentDeviceToken(deviceToken, online, opts)).resolves.toMatchObject({ valid: false, reason: 'EXPIRED' });
+      await expect(verifyCurrentDeviceToken(deviceToken, online, opts)).resolves.toMatchObject({ valid: false, reason: 'EXPIRED', preserveTokenForOnlineRecovery: false });
       await expect(verifyCurrentDeviceToken(`${claims}.AAAAAAAA`, online, { ...opts, nowSec: issuedAt + 8 * 86400 }))
-        .resolves.toMatchObject({ valid: false, reason: 'INVALID_OFFLINE_SIGNATURE' });
+        .resolves.toMatchObject({ valid: false, reason: 'INVALID_OFFLINE_SIGNATURE', preserveTokenForOnlineRecovery: false });
+      const issuedDevice = getOrCreateDeviceId();
+      localStorage.setItem('jj_device_fingerprint_v1', 'another-fixture-device');
+      await expect(verifyCurrentDeviceToken(deviceToken, online, { ...opts, nowSec: issuedAt + 8 * 86400 }))
+        .resolves.toMatchObject({ valid: false, reason: 'DEVICE_MISMATCH', preserveTokenForOnlineRecovery: false });
       expect(online).not.toHaveBeenCalled();
+      localStorage.setItem('jj_device_fingerprint_v1', issuedDevice);
       online.mockResolvedValueOnce(Response.json({ valid: true }));
       await expect(verifyCurrentDeviceToken(deviceToken, online, { ...opts, nowSec: issuedAt + 8 * 86400 }))
-        .resolves.toMatchObject({ valid: false, reason: 'TICKET_EXPIRED' });
+        .resolves.toMatchObject({ valid: false, reason: 'TICKET_EXPIRED', preserveTokenForOnlineRecovery: true });
     });
 
     it('repairs missing-token Pro at startup and never enables fake, expired or mismatched tickets', async () => {
@@ -736,9 +809,9 @@ describe('P0-1 Security Redline Suite', () => {
         const rejected = await verifyCurrentDeviceToken(
           token,
           rejectFetch as unknown as typeof fetch,
-          issuedAt + 100
+          issuedAt + DEVICE_TOKEN_TTL_SEC
         );
-        expect(rejected.valid).toBe(false);
+        expect(rejected).toMatchObject({ valid: false, reason: 'REVOKED', preserveTokenForOnlineRecovery: false });
       }
 
       const expiredOffline = await verifyCurrentDeviceToken(
@@ -897,16 +970,19 @@ describe('P0-1 Security Redline Suite', () => {
       expect(hsRejected.reason).toBe('INVALID_OFFLINE_SIGNATURE');
     });
 
-    it('disables sandboxPreviewEnabled in production environment', () => {
-      expect(isSandboxPreviewAllowed({ DEV: true, MODE: 'development' })).toBe(true);
-      expect(isSandboxPreviewAllowed({ DEV: false, MODE: 'test' })).toBe(true);
-      expect(isSandboxPreviewAllowed({ DEV: false, MODE: 'production' })).toBe(false);
-
+    it('does not allow callers or Vite runtime flags to override a missing demo constant', () => {
       const tamperedLocalStorageState = {
         tier: 'community' as const,
         licenseKey: '',
         sandboxPreviewEnabled: true,
       };
+      vi.stubEnv('DEV', true);
+      vi.stubEnv('MODE', 'test');
+      vi.stubGlobal('__TAILORCV_ALLOW_LOCAL_DEMO__', undefined);
+      expect(isSandboxPreviewAllowed()).toBe(false);
+      expect(getEffectiveEdition(tamperedLocalStorageState, { allowSandbox: true })).toBe('community');
+      vi.stubGlobal('__TAILORCV_ALLOW_LOCAL_DEMO__', true);
+      expect(isSandboxPreviewAllowed()).toBe(true);
       expect(getEffectiveEdition(tamperedLocalStorageState, { allowSandbox: false })).toBe(
         'community'
       );
@@ -1284,6 +1360,7 @@ describe('P0-1 Security Redline Suite', () => {
             model: 'deepseek-v4.1-flash',
             choices: [
               {
+                finish_reason: 'stop',
                 message: {
                   content: JSON.stringify({
                     polishedSummary: '精修后的个人总结内容，覆盖核心架构能力与可量化业务成果。',

@@ -56,6 +56,16 @@ if (missingRequired.length > 0) {
   summary.push(`required-docs: ${REQUIRED_DOCS.length}/${REQUIRED_DOCS.length} present`);
 }
 
+const manifest = JSON.parse(readUtf8('package.json'));
+const lockfile = JSON.parse(readUtf8('package-lock.json'));
+const requiredNode = manifest.engines?.node;
+const lockedNode = lockfile.packages?.['']?.engines?.node;
+if (!requiredNode || requiredNode !== lockedNode) {
+  fail(`Node engine mismatch: package.json is ${requiredNode ?? 'missing'}, package-lock.json root is ${lockedNode ?? 'missing'}`);
+} else {
+  summary.push(`Node engine: ${requiredNode} synced`);
+}
+
 // 2. Verify templateCatalog.ts <-> docs/TEMPLATES_AND_METHODOLOGY.md exact template ID set
 if (existsSync('src/templates/templateCatalog.ts') && existsSync('docs/TEMPLATES_AND_METHODOLOGY.md')) {
   const catalogSrc = readUtf8('src/templates/templateCatalog.ts');

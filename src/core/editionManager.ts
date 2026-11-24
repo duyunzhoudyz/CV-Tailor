@@ -1,4 +1,4 @@
-import { isProStateStructurallyValid } from './licenseService';
+import { isLocalDemoAllowed, isProStateStructurallyValid } from './licenseService';
 export { verifyLicenseKey } from './licenseService';
 
 export type EditionTier = 'community' | 'pro';
@@ -86,21 +86,15 @@ export const EDITION_CATALOG: Record<EditionTier, EditionFeatureMatrix> = {
   },
 };
 
-export function isSandboxPreviewAllowed(envOverride?: {
-  DEV?: boolean;
-  MODE?: string;
-}): boolean {
-  if (import.meta.env.PROD) return false;
-  const dev = envOverride ? Boolean(envOverride.DEV) : Boolean(import.meta.env.DEV);
-  const mode = envOverride ? envOverride.MODE : import.meta.env.MODE;
-  return dev || mode === 'test';
+export function isSandboxPreviewAllowed(): boolean {
+  return isLocalDemoAllowed();
 }
 
 export function getEffectiveEdition(
   state: LicenseState,
   options?: { allowSandbox?: boolean }
 ): EditionTier {
-  const sandboxAllowed = !import.meta.env.PROD && (options?.allowSandbox ?? isSandboxPreviewAllowed());
+  const sandboxAllowed = isSandboxPreviewAllowed() && options?.allowSandbox !== false;
   return (sandboxAllowed && state.sandboxPreviewEnabled) || isProStateStructurallyValid(state)
     ? 'pro'
     : 'community';

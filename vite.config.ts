@@ -115,15 +115,20 @@ function pdfjsAssetsPlugin(): Plugin {
 
 // Why relative base by default: allows zero-config static deployment under both
 // Vercel root domain ('/') and GitHub Pages repository subpaths ('/<repo>/').
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ command, mode, isPreview }) => {
   const fileEnv = loadEnv(mode, process.cwd(), '');
   const env = { ...process.env };
   for (const name of LOCAL_API_ENV_KEYS) env[name] ??= fileEnv[name];
   env.VITE_LICENSE_ED25519_PUBLIC_KEY ??= fileEnv.VITE_LICENSE_ED25519_PUBLIC_KEY;
+  const allowLocalDemo = command === 'serve' && !isPreview && process.env.CI !== 'true' &&
+    process.env.VERCEL !== '1' && process.env.NODE_ENV !== 'production';
 
   return {
     base: process.env.VERCEL ? '/' : './',
-    define: clientLicensePublicKey(env),
+    define: {
+      ...clientLicensePublicKey(env),
+      __TAILORCV_ALLOW_LOCAL_DEMO__: JSON.stringify(allowLocalDemo),
+    },
     plugins: [react(), tailwindcss(), pdfjsAssetsPlugin(), localApiRelayPlugin(env)],
     resolve: {
       alias: {
@@ -159,6 +164,8 @@ export default defineConfig(({ mode }) => {
       environment: 'jsdom',
       setupFiles: ['./src/__tests__/setup.ts'],
       include: ['src/__tests__/**/*.test.{ts,tsx}'],
+      // Only Vitest opts the suite into testing the sandbox on CI.
+      projects: [{ extends: true, define: { __TAILORCV_ALLOW_LOCAL_DEMO__: 'true' } }],
     },
   };
 });
