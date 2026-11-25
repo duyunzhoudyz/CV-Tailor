@@ -12,6 +12,7 @@ import {
   type ResumeDocument,
   type VerifiedFact,
 } from '@/core/resumeSchema';
+import { useOptionalI18n, type UiLocale } from '@/core/i18n';
 import { ByokClientError, isByokConfigUsable, type ByokConfig } from '@/byok/byokClient';
 import {
   analyzeJdGapWithMaster,
@@ -38,6 +39,7 @@ import {
   RiCompass3Line,
   RiDeleteBinLine,
   RiDownloadLine,
+  RiFocus3Line,
   RiLockLine,
   RiMagicLine,
   RiMessage3Line,
@@ -58,7 +60,11 @@ import { Select, SelectItem } from '@/components/base/select/select';
 import { ScrollFade, useScrollFade } from '@/components/foundations/scroll-fade/scroll-fade';
 import { cx } from '@/utils/cx';
 
-interface MethodologyClinicPanelProps {
+// Persist consult reports & skipped questions per resumeDoc.id across left-tab unmount/remount cycles
+const advisoryResultCache = new Map<string, AdvisoryConsultResult>();
+const skippedQuestionsCache = new Map<string, string[]>();
+
+export interface MethodologyClinicPanelProps {
   document: ResumeDocument;
   audit: ResumeAuditReport;
   baselineScore?: number | null;
@@ -72,7 +78,7 @@ interface MethodologyClinicPanelProps {
   onInsertCoachedBullet: (
     target: { section: 'experience' | 'projects'; id: string },
     bulletText: string,
-    tag: 'XYZ' | 'STAR' | 'CAR'
+    tag: 'XYZ' | 'STAR' | 'CAR',
   ) => void;
   masterDocument?: ResumeDocument | null;
   byokConfig?: ByokConfig;
@@ -85,28 +91,146 @@ interface MethodologyClinicPanelProps {
 
 type ClinicTabKey = 'audit' | 'coach' | 'advisory' | 'interview';
 
-const COACH_TAB_LABELS: Record<MethodologyFramework, string> = {
-  XYZ: 'XYZ 量化',
-  STAR: 'STAR 行为',
-  CAR: 'CAR 排障',
-  ATS: 'ATS 匹配',
+const COACH_TAB_LABELS: Record<UiLocale, Record<MethodologyFramework, string>> = {
+  'zh-CN': {
+    XYZ: 'XYZ 量化',
+    STAR: 'STAR 行为',
+    CAR: 'CAR 排障',
+    ATS: 'ATS 匹配',
+  },
+  'en-US': {
+    XYZ: 'XYZ Metrics',
+    STAR: 'STAR Story',
+    CAR: 'CAR Impact',
+    ATS: 'ATS Fit',
+  },
 };
 
-const INTERVIEW_CATEGORY_LABELS: Record<string, { label: string; color: 'blue' | 'orange' | 'rose' | 'purple' | 'cyan' }> = {
-  'resume-change': { label: '履历改动深挖', color: 'blue' },
-  weakness: { label: '薄弱项拷打', color: 'orange' },
-  'forced-keyword': { label: '强插词验真', color: 'rose' },
-  'architecture-depth': { label: '架构与取舍', color: 'purple' },
-  behavioral: { label: '行为与协作', color: 'cyan' },
+const INTERVIEW_CATEGORY_LABELS: Record<
+  string,
+  { zh: string; en: string; color: 'blue' | 'orange' | 'rose' | 'purple' | 'cyan' }
+> = {
+  'resume-change': { zh: '履历改动深挖', en: 'Résumé Change Probe', color: 'blue' },
+  weakness: { zh: '薄弱项拷打', en: 'Weakness Probe', color: 'orange' },
+  'forced-keyword': { zh: '强插词验真', en: 'Keyword Verification', color: 'rose' },
+  'architecture-depth': { zh: '架构与取舍', en: 'Architecture & Trade-offs', color: 'purple' },
+  behavioral: { zh: '行为与协作', en: 'Behavioral & Teamwork', color: 'cyan' },
 };
 
 function hasUsableByok(config?: ByokConfig): boolean {
   return config ? isByokConfigUsable(config) : false;
 }
 
+function resolveFactTargetRef(
+  targetRefStr: string | undefined,
+  doc: ResumeDocument,
+): AuditTargetRef | null {
+  if (!targetRefStr || !targetRefStr.trim()) return null;
+  const parts = targetRefStr.split(':').filter(Boolean);
+  const sectionCandidate = parts[0] as AuditTargetRef['section'] | undefined;
+  const validSections: ReadonlyArray<AuditTargetRef['section']> = [
+    'target',
+    'basics',
+    'experience',
+    'projects',
+    'skills',
+    'education',
+    'layout',
+  ];
+  if (!sectionCandidate || !validSections.includes(sectionCandidate)) {
+    return null;
+  }
+
+  if (parts.length === 1) {
+    return { section: sectionCandidate };
+  }
+
+  if (parts.length >= 3) {
+    return {
+      section: sectionCandidate,
+      itemId: parts[1],
+      bulletId: parts[2],
+    };
+  }
+
+  const second = parts[1];
+  if (sectionCandidate === 'experience') {
+    const owner = doc.experience.find(
+      (e) => e.id === second || e.bullets.some((b) => b.id === second),
+    );
+    if (owner) {
+      const isBullet = owner.bullets.some((b) => b.id === second);
+      return isBullet
+        ? { section: 'experience', itemId: owner.id, bulletId: second }
+        : { section: 'experience', itemId: owner.id };
+    }
+    return { section: 'experience', bulletId: second };
+  }
+
+  if (sectionCandidate === 'projects') {
+    const owner = doc.projects.find(
+      (p) => p.id === second || p.bullets.some((b) => b.id === second),
+    );
+    if (owner) {
+      const isBullet = owner.bullets.some((b) => b.id === second);
+      return isBullet
+        ? { section: 'projects', itemId: owner.id, bulletId: second }
+        : { section: 'projects', itemId: owner.id };
+    }
+    return { section: 'projects', bulletId: second };
+  }
+
+  return { section: sectionCandidate, itemId: second };
+}
+
+function resolveAdvisoryPriorityTarget(
+  targetText: string,
+  directionText: string,
+  doc: ResumeDocument,
+): AuditTargetRef {
+  const combined = `${targetText} ${directionText}`.toLowerCase();
+
+  for (const exp of doc.experience) {
+    if (
+      (exp.company && combined.includes(exp.company.toLowerCase())) ||
+      (exp.role && combined.includes(exp.role.toLowerCase()))
+    ) {
+      return { section: 'experience', itemId: exp.id };
+    }
+  }
+  for (const proj of doc.projects) {
+    if (proj.name && combined.includes(proj.name.toLowerCase())) {
+      return { section: 'projects', itemId: proj.id };
+    }
+  }
+
+  if (/总结|优势|摘要|头衔|基本|基础|summary|headline|basics/i.test(combined)) {
+    return { section: 'basics' };
+  }
+  if (/技能|技术栈|skill/i.test(combined)) {
+    return { section: 'skills' };
+  }
+  if (/教育|学历|学校|education/i.test(combined)) {
+    return { section: 'education' };
+  }
+  if (/jd|定位|目标岗位|target/i.test(combined)) {
+    return { section: 'target' };
+  }
+  if (/排版|模板|版面|layout|template/i.test(combined)) {
+    return { section: 'layout' };
+  }
+  if (/项目|project/i.test(combined) && doc.projects[0]) {
+    return { section: 'projects', itemId: doc.projects[0].id };
+  }
+  if (doc.experience[0]) {
+    return { section: 'experience', itemId: doc.experience[0].id };
+  }
+  return { section: 'basics' };
+}
+
 function adaptEnginePackToSchemaPack(
   enginePack: EngineInterviewPrepPack,
-  targetRole: string
+  targetRole: string,
 ): InterviewPrepPack {
   return {
     generatedAt: new Date().toISOString(),
@@ -133,7 +257,7 @@ function adaptEnginePackToSchemaPack(
       };
     }),
     forcedKeywordNotes: enginePack.keywordDefenseNotes.map(
-      (n) => `[${n.riskLevel === 'high' ? '高风险' : '中风险'}] ${n.keyword}：${n.talkingPoint}`
+      (n) => `[${n.riskLevel === 'high' ? '高风险' : '中风险'}] ${n.keyword}：${n.talkingPoint}`,
     ),
   };
 }
@@ -157,7 +281,7 @@ function buildInterviewPrepMarkdown(pack: InterviewPrepPack, candidateName: stri
   ];
 
   pack.questions.forEach((q, idx) => {
-    const cat = INTERVIEW_CATEGORY_LABELS[q.category]?.label || q.category;
+    const cat = INTERVIEW_CATEGORY_LABELS[q.category]?.zh || q.category;
     lines.push(`### ${idx + 1}. [${cat}] ${q.question}`);
     if (q.relatedKeyword) {
       lines.push(`- **关联来源**：${q.relatedKeyword}`);
@@ -217,36 +341,45 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
   onUpdateInterviewPrep,
   onOpenByokModal,
 }) => {
+  const uiLocale: UiLocale = useOptionalI18n()?.locale ?? 'zh-CN';
+  const isEn = uiLocale === 'en-US';
+  const coachTabLabels = COACH_TAB_LABELS[uiLocale];
+
   const [clinicView, setClinicView] = useState<ClinicTabKey>('audit');
   const [showExamples, setShowExamples] = useState(false);
   const [selectedFramework, setSelectedFramework] = useState<MethodologyFramework>(
-    audit.recommendedMethodology || 'XYZ'
+    audit.recommendedMethodology || 'XYZ',
   );
   const [coachInputs, setCoachInputs] = useState<Record<string, string>>({});
   const [insertedToast, setInsertedToast] = useState<string>('');
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Tab 1: JD gap highlighter & 3-question fact elicitation state
+  // Tab 1: JD gap highlighter & 3-question fact elicitation state (restored from doc-scoped cache!)
   const [jdGapExpanded, setJdGapExpanded] = useState(true);
   const [adoptedKeywords, setAdoptedKeywords] = useState<string[]>([]);
   const [followUpAnswers, setFollowUpAnswers] = useState<Record<string, string>>({});
-  const [skippedQuestionIds, setSkippedQuestionIds] = useState<string[]>([]);
+  const [skippedQuestionIds, setSkippedQuestionIds] = useState<string[]>(
+    () => skippedQuestionsCache.get(doc.id) ?? [],
+  );
+  const [lastSavedFactId, setLastSavedFactId] = useState<string | null>(null);
   const [localVerifiedFacts, setLocalVerifiedFacts] = useState<VerifiedFact[]>(
-    () => doc.verifiedFacts || []
+    () => doc.verifiedFacts || [],
   );
   const jdHighlightFade = useScrollFade();
   const evidencePreviewFade = useScrollFade();
 
-  // Tab 3: Read-only advisory consult state
+  // Tab 3: Read-only advisory consult state (restored from doc-scoped cache across tab switches!)
   const [advisoryQuestion, setAdvisoryQuestion] = useState('');
   const [advisoryLoading, setAdvisoryLoading] = useState(false);
   const [advisoryError, setAdvisoryError] = useState<string | null>(null);
-  const [advisoryResult, setAdvisoryResult] = useState<AdvisoryConsultResult | null>(null);
+  const [advisoryResult, setAdvisoryResult] = useState<AdvisoryConsultResult | null>(
+    () => advisoryResultCache.get(doc.id) ?? null,
+  );
   const advisoryAbortRef = useRef<AbortController | null>(null);
 
   // Tab 4: Interview prep pack state
   const [localInterviewPack, setLocalInterviewPack] = useState<InterviewPrepPack | null>(
-    () => doc.interviewPrep || null
+    () => doc.interviewPrep || null,
   );
   const [interviewLoading, setInterviewLoading] = useState(false);
   const [interviewError, setInterviewError] = useState<string | null>(null);
@@ -259,6 +392,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
     setSelectedFramework(audit.recommendedMethodology || 'XYZ');
   }, [audit.recommendedMethodology]);
 
+  // Restore doc-specific cached state when switching documents instead of wiping cached consults
   useEffect(() => {
     advisoryAbortRef.current?.abort();
     advisoryAbortRef.current = null;
@@ -268,10 +402,11 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
     setInterviewLoading(false);
     setAdoptedKeywords([]);
     setFollowUpAnswers({});
-    setSkippedQuestionIds([]);
+    setLastSavedFactId(null);
+    setSkippedQuestionIds(skippedQuestionsCache.get(doc.id) ?? []);
     setLocalVerifiedFacts(doc.verifiedFacts || []);
     setLocalInterviewPack(doc.interviewPrep || null);
-    setAdvisoryResult(null);
+    setAdvisoryResult(advisoryResultCache.get(doc.id) ?? null);
     setAdvisoryError(null);
     setInterviewError(null);
     setInterviewSourceTag(null);
@@ -290,20 +425,24 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
         key: `experience:${e.id}`,
         section: 'experience' as const,
         id: e.id,
-        label: `工作经历 #${i + 1} · ${e.company || '未命名公司'}`,
+        label: isEn
+          ? `Experience #${i + 1} · ${e.company || 'Untitled Company'}`
+          : `工作经历 #${i + 1} · ${e.company || '未命名公司'}`,
       })),
       ...doc.projects.map((p, i) => ({
         key: `projects:${p.id}`,
         section: 'projects' as const,
         id: p.id,
-        label: `项目经历 #${i + 1} · ${p.name || '未命名项目'}`,
+        label: isEn
+          ? `Project #${i + 1} · ${p.name || 'Untitled Project'}`
+          : `项目经历 #${i + 1} · ${p.name || '未命名项目'}`,
       })),
     ],
-    [doc.experience, doc.projects]
+    [doc.experience, doc.projects, isEn],
   );
 
   const [selectedTargetKey, setSelectedTargetKey] = useState<string>(
-    () => targetChoices[0]?.key || ''
+    () => targetChoices[0]?.key || '',
   );
 
   useEffect(() => {
@@ -330,7 +469,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
     return buildHighlightedSegments(
       jdGapReport.targetJd,
       jdGapReport.matchedKeywords,
-      jdGapReport.injectableFromMaster
+      jdGapReport.injectableFromMaster,
     );
   }, [jdGapReport]);
 
@@ -351,14 +490,14 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
 
   const followUpQuestions = useMemo(
     () => buildContextualFollowUpQuestions(doc, audit),
-    [doc, audit]
+    [doc, audit],
   );
 
   const visibleFollowUpQuestions = useMemo(() => {
     const savedQuestionSet = new Set(verifiedFacts.map((f) => f.question));
     const skippedSet = new Set(skippedQuestionIds);
     return followUpQuestions.filter(
-      (q) => !skippedSet.has(q.id) && !savedQuestionSet.has(q.question)
+      (q) => !skippedSet.has(q.id) && !savedQuestionSet.has(q.question),
     );
   }, [followUpQuestions, skippedQuestionIds, verifiedFacts]);
 
@@ -372,7 +511,11 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
       selectedFramework === 'ATS' ? 'XYZ' : selectedFramework;
     onInsertCoachedBullet({ section: target.section, id: target.id }, liveDraft, tag);
     setCoachInputs({});
-    setInsertedToast(`已追加至「${target.label}」末尾，可前往编辑微调。`);
+    setInsertedToast(
+      isEn
+        ? `Added to "${target.label}". Open Editor to fine-tune.`
+        : `已追加至「${target.label}」末尾，可前往编辑微调。`,
+    );
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => setInsertedToast(''), 3500);
   };
@@ -380,6 +523,15 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
   const commitVerifiedFacts = (nextFacts: VerifiedFact[]) => {
     setLocalVerifiedFacts(nextFacts);
     onUpdateVerifiedFacts?.(nextFacts);
+  };
+
+  const handleSkipFollowUpQuestion = (questionId: string) => {
+    setSkippedQuestionIds((prev) => {
+      if (prev.includes(questionId)) return prev;
+      const next = [...prev, questionId];
+      skippedQuestionsCache.set(doc.id, next);
+      return next;
+    });
   };
 
   const handleSaveFollowUpFact = (questionId: string, questionText: string, refStr: string) => {
@@ -393,6 +545,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
       createdAt: new Date().toISOString(),
     };
     commitVerifiedFacts([...verifiedFacts, nextFact]);
+    setLastSavedFactId(nextFact.id);
     setFollowUpAnswers((prev) => {
       const next = { ...prev };
       delete next[questionId];
@@ -401,6 +554,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
   };
 
   const handleDeleteVerifiedFact = (factId: string) => {
+    if (lastSavedFactId === factId) setLastSavedFactId(null);
     commitVerifiedFacts(verifiedFacts.filter((f) => f.id !== factId));
   };
 
@@ -412,7 +566,11 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
   const handleRunAdvisoryConsult = async (customPrompt?: string) => {
     const query = (customPrompt ?? advisoryQuestion).trim();
     if (!hasUsableByok(byokConfig)) {
-      setAdvisoryError('尚未配置可用的 BYOK 模型 Key，请先打开模型配置后再发起只读咨询。');
+      setAdvisoryError(
+        isEn
+          ? 'No usable BYOK model key configured. Configure a model key before running read-only advisory.'
+          : '尚未配置可用的 BYOK 模型 Key，请先打开模型配置后再发起只读咨询。',
+      );
       return;
     }
     advisoryAbortRef.current?.abort();
@@ -432,17 +590,24 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
       if (controller.signal.aborted || activeDocIdRef.current !== startDocId) {
         return;
       }
+      advisoryResultCache.set(startDocId, result);
       setAdvisoryResult(result);
     } catch (err) {
       if (activeDocIdRef.current !== startDocId) {
         return;
       }
       if (controller.signal.aborted) {
-        setAdvisoryError('已中止本次只读咨询请求。');
+        setAdvisoryError(isEn ? 'Read-only advisory request aborted.' : '已中止本次只读咨询请求。');
       } else if (err instanceof ByokClientError) {
         setAdvisoryError(`${err.message} ${err.actionableFix}`);
       } else {
-        setAdvisoryError(err instanceof Error ? err.message : '只读咨询调用失败，请稍后重试。');
+        setAdvisoryError(
+          err instanceof Error
+            ? err.message
+            : isEn
+              ? 'Read-only advisory request failed. Please try again.'
+              : '只读咨询调用失败，请稍后重试。',
+        );
       }
     } finally {
       if (advisoryAbortRef.current === controller) {
@@ -467,10 +632,10 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
   const handleGenerateOfflineInterviewPack = () => {
     setInterviewError(null);
     const forcedList = Array.from(
-      new Set([...adoptedKeywords, ...(jdGapReport?.buriedKeywords.slice(0, 3) || [])])
+      new Set([...adoptedKeywords, ...(jdGapReport?.buriedKeywords.slice(0, 3) || [])]),
     );
     const enginePack = buildLocalInterviewPrepPack(doc, audit, forcedList);
-    const targetRole = doc.targetRole.trim() || doc.basics.headline.trim() || '目标岗位';
+    const targetRole = doc.targetRole.trim() || doc.basics.headline.trim() || (isEn ? 'Target Role' : '目标岗位');
     commitInterviewPack(adaptEnginePackToSchemaPack(enginePack, targetRole), 'local');
   };
 
@@ -491,7 +656,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
     setInterviewError(null);
     try {
       const forcedList = Array.from(
-        new Set([...adoptedKeywords, ...(jdGapReport?.buriedKeywords.slice(0, 4) || [])])
+        new Set([...adoptedKeywords, ...(jdGapReport?.buriedKeywords.slice(0, 4) || [])]),
       );
       const enginePack = await generateInterviewPrepPackWithByok({
         config: byokConfig!,
@@ -504,18 +669,24 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
       if (controller.signal.aborted || activeDocIdRef.current !== startDocId) {
         return;
       }
-      const targetRole = doc.targetRole.trim() || doc.basics.headline.trim() || '目标岗位';
+      const targetRole = doc.targetRole.trim() || doc.basics.headline.trim() || (isEn ? 'Target Role' : '目标岗位');
       commitInterviewPack(adaptEnginePackToSchemaPack(enginePack, targetRole), 'byok');
     } catch (err) {
       if (activeDocIdRef.current !== startDocId) {
         return;
       }
       if (controller.signal.aborted) {
-        setInterviewError('已中止面试弹药库生成请求。');
+        setInterviewError(isEn ? 'Interview prep generation aborted.' : '已中止面试弹药库生成请求。');
       } else if (err instanceof ByokClientError) {
         setInterviewError(`${err.message} ${err.actionableFix}`);
       } else {
-        setInterviewError(err instanceof Error ? err.message : '面试弹药库生成失败，请稍后重试。');
+        setInterviewError(
+          err instanceof Error
+            ? err.message
+            : isEn
+              ? 'Interview prep generation failed. Please try again.'
+              : '面试弹药库生成失败，请稍后重试。',
+        );
       }
     } finally {
       if (interviewAbortRef.current === controller) {
@@ -539,12 +710,12 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
       'h-8 rounded-xl px-2',
       active
         ? 'bg-background-primary-default text-text-primary shadow-xs ring-1 ring-border-button-default hover:bg-background-primary-default active:bg-background-primary-default'
-        : 'bg-transparent text-text-secondary hover:bg-background-primary-default/60 hover:text-text-primary active:bg-background-primary-default/80'
+        : 'bg-transparent text-text-secondary hover:bg-background-primary-default/60 hover:text-text-primary active:bg-background-primary-default/80',
     );
 
   return (
     <div className="space-y-3">
-      {/* Top 4-Tab Navigation: 6D Audit / Methodology Coach / Read-only Advisory / Pro Interview Prep */}
+      {/* Top 4-Tab Navigation: 6D Audit / Methodology Coach / Read-only Advisory / Interview Prep */}
       <div className="grid grid-cols-2 gap-1 rounded-2xl border border-separator-border bg-background-tertiary-default/65 p-1 sm:grid-cols-4">
         <Button
           variant="ghost"
@@ -554,7 +725,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
           onClick={() => setClinicView('audit')}
           className={tabButtonClass(clinicView === 'audit')}
         >
-          6 维体检（{audit.overallScore}）
+          {isEn ? `6D Audit (${audit.overallScore})` : `6 维体检（${audit.overallScore}）`}
         </Button>
         <Button
           variant="ghost"
@@ -564,7 +735,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
           onClick={() => setClinicView('coach')}
           className={tabButtonClass(clinicView === 'coach')}
         >
-          造句工坊
+          {isEn ? 'Bullet Coach' : '造句工坊'}
         </Button>
         <Button
           variant="ghost"
@@ -574,7 +745,13 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
           onClick={() => setClinicView('advisory')}
           className={tabButtonClass(clinicView === 'advisory')}
         >
-          只读咨询
+          {isEn
+            ? advisoryResult
+              ? 'Advisory · Ready'
+              : 'Advisory'
+            : advisoryResult
+              ? '只读咨询 · 已存'
+              : '只读咨询'}
         </Button>
         <Button
           variant="ghost"
@@ -584,7 +761,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
           onClick={() => setClinicView('interview')}
           className={tabButtonClass(clinicView === 'interview')}
         >
-          面试弹药库
+          {isEn ? 'Interview Prep' : '面试弹药库'}
         </Button>
       </div>
 
@@ -600,7 +777,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                       ? 'bg-status-lime-background text-status-lime-text'
                       : audit.overallScore >= 72
                         ? 'bg-status-blue-background text-status-blue-text'
-                        : 'bg-status-orange-background text-status-orange-text'
+                        : 'bg-status-orange-background text-status-orange-text',
                   )}
                 >
                   {audit.overallScore}
@@ -608,14 +785,16 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                 <div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <h3 className="text-body-medium text-text-primary">
-                      简历体检（{audit.grade} 级）
+                      {isEn ? `Résumé Audit (Grade ${audit.grade})` : `简历体检（${audit.grade} 级）`}
                     </h3>
                     {scoreDelta !== null ? (
                       <Chip
                         color={scoreDelta >= 0 ? 'lime' : 'orange'}
                         variant="caption"
                       >
-                        较基线 {baselineScore} 分 {scoreDelta >= 0 ? `+${scoreDelta}` : scoreDelta}
+                        {isEn
+                          ? `vs baseline ${baselineScore} (${scoreDelta >= 0 ? `+${scoreDelta}` : scoreDelta})`
+                          : `较基线 ${baselineScore} 分 ${scoreDelta >= 0 ? `+${scoreDelta}` : scoreDelta}`}
                       </Chip>
                     ) : null}
                   </div>
@@ -635,7 +814,13 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                     else onOpenUpgradeModal();
                   }}
                 >
-                  {canExportAuditReport ? '导出报告' : '报告 Pro'}
+                  {canExportAuditReport
+                    ? isEn
+                      ? 'Export report'
+                      : '导出报告'
+                    : isEn
+                      ? 'Report Pro'
+                      : '报告 Pro'}
                 </Button>
                 {canUseBatchRewrite ? (
                   <Button
@@ -645,7 +830,13 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                     leadingIcon={RiSparkling2Line}
                     onClick={() => onRunBatchRewrite('full')}
                   >
-                    {isBatchRunning ? '精修中…' : '全篇精修'}
+                    {isBatchRunning
+                      ? isEn
+                        ? 'Polishing…'
+                        : '精修中…'
+                      : isEn
+                        ? 'Batch Polish'
+                        : '全篇精修'}
                   </Button>
                 ) : (
                   <>
@@ -656,7 +847,13 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                       leadingIcon={RiSparkling2Line}
                       onClick={() => onRunBatchRewrite('low-score-trial')}
                     >
-                      {isBatchRunning ? '精修中…' : '试修 3 条'}
+                      {isBatchRunning
+                        ? isEn
+                          ? 'Polishing…'
+                          : '精修中…'
+                        : isEn
+                          ? 'Try 3 bullets'
+                          : '试修 3 条'}
                     </Button>
                     <Button
                       variant="secondary"
@@ -664,46 +861,64 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                       leadingIcon={RiVipCrownLine}
                       onClick={onOpenUpgradeModal}
                     >
-                      升级 Pro
+                      {isEn ? 'Upgrade Pro' : '升级 Pro'}
                     </Button>
                   </>
                 )}
               </div>
             </div>
 
-            {/* 6 Dimension Compact Meters */}
+            {/* 6 Dimension Compact Meters (unify JD alignment meter with jdGapReport.matchRate) */}
             <div className="mt-3.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {audit.dimensions.map((dim) => (
-                <div
-                  key={dim.key}
-                  title={dim.summary}
-                  className="rounded-xl border border-separator-border bg-background-secondary-default/70 px-3 py-2.5"
-                >
-                  <Meter
-                    label={dim.label}
-                    value={dim.score}
-                    minValue={0}
-                    maxValue={100}
-                    valueLabel={`${dim.score}`}
-                    size="sm"
-                    tone={
-                      dim.score >= 85
-                        ? 'success'
-                        : dim.score >= 70
-                          ? 'accent'
-                          : 'warning'
-                    }
-                    description={dim.score < 85 ? dim.summary : undefined}
-                  />
-                </div>
-              ))}
+              {audit.dimensions.map((dim) => {
+                const useUnifiedJdMatchRate =
+                  dim.key === 'jdAlignment' && Boolean(jdGapReport?.hasTargetJd);
+                const displayScore = useUnifiedJdMatchRate
+                  ? jdGapReport!.matchRate
+                  : dim.score;
+                const displayValueLabel = useUnifiedJdMatchRate
+                  ? `${jdGapReport!.matchRate}%`
+                  : `${dim.score}`;
+                const displaySummary = useUnifiedJdMatchRate
+                  ? isEn
+                    ? `Matched ${jdGapReport!.matchedKeywords.length}/${jdGapReport!.extractedKeywords.length} JD keywords (${jdGapReport!.provenKeywords.length} proven)`
+                    : `命中 ${jdGapReport!.matchedKeywords.length}/${jdGapReport!.extractedKeywords.length} 词（经历实证 ${jdGapReport!.provenKeywords.length} 项）`
+                  : dim.summary;
+
+                return (
+                  <div
+                    key={dim.key}
+                    title={displaySummary}
+                    className="rounded-xl border border-separator-border bg-background-secondary-default/70 px-3 py-2.5"
+                  >
+                    <Meter
+                      label={dim.label}
+                      value={displayScore}
+                      minValue={0}
+                      maxValue={100}
+                      valueLabel={displayValueLabel}
+                      size="sm"
+                      tone={
+                        displayScore >= 85
+                          ? 'success'
+                          : displayScore >= 70
+                            ? 'accent'
+                            : 'warning'
+                      }
+                      description={displayScore < 85 ? displaySummary : undefined}
+                    />
+                  </div>
+                );
+              })}
             </div>
 
             {/* Clickable Actionable Checklist with Direct Navigation */}
             {audit.actionableChecklist.length > 0 ? (
               <div className="mt-4 space-y-2">
                 <h4 className="text-caption-1-semibold text-text-tertiary">
-                  待优化项（{audit.actionableChecklist.length}）
+                  {isEn
+                    ? `Actionable Fixes (${audit.actionableChecklist.length})`
+                    : `待优化项（${audit.actionableChecklist.length}）`}
                 </h4>
                 {audit.actionableChecklist.map((item) => (
                   <div
@@ -719,7 +934,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                               ? 'text-status-rose-text'
                               : item.severity === 'medium'
                                 ? 'text-status-orange-text'
-                                : 'text-text-tertiary'
+                                : 'text-text-tertiary',
                           )}
                         />
                         <Chip
@@ -748,7 +963,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                         trailingIcon={RiArrowRightUpLine}
                         onClick={() => onLocateIssue(item.targetRef!)}
                       >
-                        定位修复
+                        {isEn ? 'Locate fix' : '定位修复'}
                       </Button>
                     ) : null}
                   </div>
@@ -757,25 +972,35 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
             ) : (
               <div className="mt-4 flex items-center gap-2 rounded-2xl border border-status-lime-text/25 bg-status-lime-background/50 p-3 text-body-2-medium text-status-lime-text">
                 <RiCheckboxCircleLine className="size-4 shrink-0" />
-                当前简历结构与表达健康度极佳，可直接导出投递。
+                {isEn
+                  ? 'Strong structure and phrasing across all dimensions — ready to export.'
+                  : '当前简历结构与表达健康度极佳，可直接导出投递。'}
               </div>
             )}
           </section>
 
-          {/* JD Side-by-Side Bidirectional Highlight & Master Keyword Backfill */}
+          {/* JD Side-by-Side Bidirectional Highlight & Master Keyword Backfill (never evaporates when empty!) */}
           {jdGapReport && jdGapReport.hasTargetJd ? (
             <section className="rounded-2xl border border-border-button-default bg-background-primary-default p-4 shadow-2xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <h4 className="text-body-medium text-text-primary">
-                    JD 并排双向高亮与母版补词
+                    {isEn
+                      ? 'JD Highlight & Master Evidence Recall'
+                      : 'JD 并排双向高亮与母版补词'}
                   </h4>
-                  <Chip color={jdGapReport.matchRate >= 70 ? 'lime' : 'orange'} variant="caption">
-                    匹配度 {jdGapReport.matchRate}%
+                  <Chip
+                    color={jdGapReport.matchRate >= 70 ? 'lime' : 'orange'}
+                    variant="caption"
+                    className="tabular-nums"
+                  >
+                    {isEn ? `Match ${jdGapReport.matchRate}%` : `匹配度 ${jdGapReport.matchRate}%`}
                   </Chip>
                   {jdGapReport.injectableFromMaster.length > 0 ? (
-                    <Chip color="blue" variant="caption">
-                      母版补回可达 {jdGapReport.potentialMatchRate}%
+                    <Chip color="blue" variant="caption" className="tabular-nums">
+                      {isEn
+                        ? `Up to ${jdGapReport.potentialMatchRate}% from master`
+                        : `母版补回可达 ${jdGapReport.potentialMatchRate}%`}
                     </Chip>
                   ) : null}
                 </div>
@@ -785,7 +1010,13 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                   trailingIcon={jdGapExpanded ? RiArrowUpSLine : RiArrowDownSLine}
                   onClick={() => setJdGapExpanded((prev) => !prev)}
                 >
-                  {jdGapExpanded ? '收起详情' : '展开详情'}
+                  {jdGapExpanded
+                    ? isEn
+                      ? 'Collapse'
+                      : '收起详情'
+                    : isEn
+                      ? 'Expand'
+                      : '展开详情'}
                 </Button>
               </div>
 
@@ -795,7 +1026,9 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     <div className="space-y-1.5 rounded-xl border border-separator-border bg-background-secondary-default/70 p-2.5">
                       <div className="text-caption-1-semibold text-status-lime-text">
-                        已实证（{jdGapReport.provenKeywords.length}）
+                        {isEn
+                          ? `Proven in experience (${jdGapReport.provenKeywords.length})`
+                          : `已实证（${jdGapReport.provenKeywords.length}）`}
                       </div>
                       <div className="flex flex-wrap gap-1">
                         {jdGapReport.provenKeywords.length > 0 ? (
@@ -805,14 +1038,18 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                             </Chip>
                           ))
                         ) : (
-                          <span className="text-caption-1-regular text-text-tertiary">暂无</span>
+                          <span className="text-caption-1-regular text-text-tertiary">
+                            {isEn ? 'None' : '暂无'}
+                          </span>
                         )}
                       </div>
                     </div>
 
                     <div className="space-y-1.5 rounded-xl border border-separator-border bg-background-secondary-default/70 p-2.5">
                       <div className="text-caption-1-semibold text-status-orange-text">
-                        仅技能栏未实证（{jdGapReport.buriedKeywords.length}）
+                        {isEn
+                          ? `Skills only (${jdGapReport.buriedKeywords.length})`
+                          : `仅技能栏未实证（${jdGapReport.buriedKeywords.length}）`}
                       </div>
                       <div className="flex flex-wrap gap-1">
                         {jdGapReport.buriedKeywords.length > 0 ? (
@@ -822,14 +1059,18 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                             </Chip>
                           ))
                         ) : (
-                          <span className="text-caption-1-regular text-text-tertiary">暂无</span>
+                          <span className="text-caption-1-regular text-text-tertiary">
+                            {isEn ? 'None' : '暂无'}
+                          </span>
                         )}
                       </div>
                     </div>
 
                     <div className="space-y-1.5 rounded-xl border border-separator-border bg-background-secondary-default/70 p-2.5">
                       <div className="text-caption-1-semibold text-status-blue-text">
-                        母版已有可零编造补回（{jdGapReport.injectableFromMaster.length}）
+                        {isEn
+                          ? `Recoverable from master (${jdGapReport.injectableFromMaster.length})`
+                          : `母版已有可零编造补回（${jdGapReport.injectableFromMaster.length}）`}
                       </div>
                       <div className="flex flex-wrap gap-1.5">
                         {jdGapReport.injectableFromMaster.length > 0 ? (
@@ -849,14 +1090,26 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                                   onClick={() => handleAdoptMasterKeyword(kw)}
                                   className="h-5 px-1 text-caption-1-medium text-status-blue-text"
                                 >
-                                  {isAdopted ? '已补回' : '+补回'}
+                                  {isAdopted
+                                    ? isEn
+                                      ? 'Added'
+                                      : '已补回'
+                                    : isEn
+                                      ? '+Add'
+                                      : '+补回'}
                                 </Button>
                               </span>
                             );
                           })
                         ) : (
                           <span className="text-caption-1-regular text-text-tertiary">
-                            {masterDocument ? '当前版已覆盖母版相关词' : '未关联母版简历'}
+                            {masterDocument
+                              ? isEn
+                                ? 'All master matches already covered'
+                                : '当前版已覆盖母版相关词'
+                              : isEn
+                                ? 'No master résumé linked'
+                                : '未关联母版简历'}
                           </span>
                         )}
                       </div>
@@ -864,7 +1117,9 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
 
                     <div className="space-y-1.5 rounded-xl border border-separator-border bg-background-secondary-default/70 p-2.5">
                       <div className="text-caption-1-semibold text-status-rose-text">
-                        真缺失词（{jdGapReport.trueMissingKeywords.length}）
+                        {isEn
+                          ? `True missing (${jdGapReport.trueMissingKeywords.length})`
+                          : `真缺失词（${jdGapReport.trueMissingKeywords.length}）`}
                       </div>
                       <div className="flex flex-wrap gap-1">
                         {jdGapReport.trueMissingKeywords.length > 0 ? (
@@ -874,7 +1129,9 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                             </Chip>
                           ))
                         ) : (
-                          <span className="text-caption-1-regular text-text-tertiary">无真缺口</span>
+                          <span className="text-caption-1-regular text-text-tertiary">
+                            {isEn ? 'No gaps' : '无真缺口'}
+                          </span>
                         )}
                       </div>
                     </div>
@@ -884,7 +1141,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     <div className="flex flex-col gap-1 rounded-xl border border-separator-border bg-background-secondary-default/50 p-3">
                       <div className="shrink-0 text-caption-1-semibold text-text-secondary">
-                        目标 JD 关键词高亮
+                        {isEn ? 'Target JD highlights' : '目标 JD 关键词高亮'}
                       </div>
                       <div className="relative">
                         <p
@@ -898,7 +1155,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                                 seg.kind === 'matched' &&
                                   'rounded-sm bg-status-lime-background px-0.5 text-status-lime-text',
                                 seg.kind === 'forced' &&
-                                  'rounded-sm bg-status-blue-background px-0.5 text-status-blue-text'
+                                  'rounded-sm bg-status-blue-background px-0.5 text-status-blue-text',
                               )}
                             >
                               {seg.text}
@@ -914,7 +1171,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
 
                     <div className="flex flex-col gap-1 rounded-xl border border-separator-border bg-background-secondary-default/50 p-3">
                       <div className="shrink-0 text-caption-1-semibold text-text-secondary">
-                        当前简历实证双向呼应
+                        {isEn ? 'Résumé evidence echo' : '当前简历实证双向呼应'}
                       </div>
                       <div className="relative">
                         <p
@@ -927,14 +1184,16 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                                 key={idx}
                                 className={cx(
                                   seg.kind === 'matched' &&
-                                    'rounded-sm bg-status-lime-background px-0.5 text-status-lime-text'
+                                    'rounded-sm bg-status-lime-background px-0.5 text-status-lime-text',
                                 )}
                               >
                                 {seg.text}
                               </span>
                             ))
                           ) : (
-                            <span className="text-text-tertiary">暂无经历正文可供对照。</span>
+                            <span className="text-text-tertiary">
+                              {isEn ? 'No experience prose to compare yet.' : '暂无经历正文可供对照。'}
+                            </span>
                           )}
                         </p>
                         <ScrollFade
@@ -947,7 +1206,46 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                 </div>
               ) : null}
             </section>
-          ) : null}
+          ) : (
+            <section
+              aria-label={isEn ? 'Target JD gap teaser' : '目标 JD 诊断空态预告'}
+              className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-dashed border-border-button-default bg-background-secondary-default/65 p-4"
+            >
+              <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                <span className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-status-blue-background text-status-blue-text">
+                  <RiFocus3Line className="size-4" aria-hidden />
+                </span>
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <h4 className="text-body-2-semibold text-text-primary">
+                      {isEn
+                        ? 'JD Highlight & Zero-Fabrication Master Recall'
+                        : 'JD 双向高亮与母版零编造实证召回'}
+                    </h4>
+                    <Chip color="neutral" variant="caption">
+                      {isEn ? 'No JD pasted yet' : '未粘贴目标 JD'}
+                    </Chip>
+                  </div>
+                  <p className="text-caption-1-regular text-text-secondary">
+                    {isEn
+                      ? 'Paste a target job description to unlock side-by-side keyword highlighting and zero-fabrication evidence recall from your master résumé.'
+                      : '粘贴目标 JD 后即可开启双向高亮 + 母版零编造实证召回，快速定位经历实证词、仅技能栏提及词与真实能力缺口。'}
+                  </p>
+                </div>
+              </div>
+              {onLocateIssue ? (
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  trailingIcon={RiArrowRightUpLine}
+                  onClick={() => onLocateIssue({ section: 'target' })}
+                  className="shrink-0"
+                >
+                  {isEn ? 'Go to Target JD' : '前往定位栏粘贴 JD'}
+                </Button>
+              ) : null}
+            </section>
+          )}
 
           {/* 3-Question Contextual Fact Elicitation Card */}
           <section className="rounded-2xl border border-border-button-default bg-background-primary-default p-4 shadow-2xs">
@@ -955,16 +1253,22 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
               <div className="flex items-center gap-2">
                 <RiQuestionAnswerLine className="size-4 text-accent-600" aria-hidden />
                 <h4 className="text-body-medium text-text-primary">
-                  3 问情景深挖（补全真实事实，消除编造）
+                  {isEn
+                    ? '3-Question Fact Elicitation (Ground Real Outcomes)'
+                    : '3 问情景深挖（补全真实事实，消除编造）'}
                 </h4>
               </div>
               <Chip color="blue" variant="caption">
-                已核实事实 {verifiedFacts.length} 条
+                {isEn
+                  ? `${verifiedFacts.length} verified fact(s)`
+                  : `已核实事实 ${verifiedFacts.length} 条`}
               </Chip>
             </div>
 
             <p className="mt-2 text-caption-1-regular text-text-secondary">
-              用口语补充真实量化变化与个人主导边界，保存后将自动注入 AI 单条改写与全篇精修的已核实事实池，避免模型凭空造数。
+              {isEn
+                ? 'Jot down real numbers and personal ownership in plain words. Saved facts feed into AI rewrites so models never invent metrics.'
+                : '用口语补充真实量化变化与个人主导边界，保存后将自动注入 AI 单条改写与全篇精修的已核实事实池，避免模型凭空造数。'}
             </p>
 
             {visibleFollowUpQuestions.length > 0 ? (
@@ -973,7 +1277,9 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                   const draft = followUpAnswers[q.id] || '';
                   const refString = q.targetRef.bulletId
                     ? `${q.targetRef.section}:${q.targetRef.bulletId}`
-                    : q.targetRef.section;
+                    : q.targetRef.itemId
+                      ? `${q.targetRef.section}:${q.targetRef.itemId}`
+                      : q.targetRef.section;
                   return (
                     <div
                       key={q.id}
@@ -987,17 +1293,13 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                           variant="ghost"
                           size="xs"
                           className="shrink-0 whitespace-nowrap"
-                          onClick={() =>
-                            setSkippedQuestionIds((prev) =>
-                              prev.includes(q.id) ? prev : [...prev, q.id]
-                            )
-                          }
+                          onClick={() => handleSkipFollowUpQuestion(q.id)}
                         >
-                          跳过
+                          {isEn ? 'Skip' : '跳过'}
                         </Button>
                       </div>
                       <Textarea
-                        aria-label={`追问回答 ${index + 1}`}
+                        aria-label={isEn ? `Follow-up answer ${index + 1}` : `追问回答 ${index + 1}`}
                         rows={2}
                         autoResize
                         value={draft}
@@ -1015,7 +1317,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                           leadingIcon={RiShieldCheckLine}
                           onClick={() => handleSaveFollowUpFact(q.id, q.question, refString)}
                         >
-                          保存为已核实事实
+                          {isEn ? 'Save as verified fact' : '保存为已核实事实'}
                         </Button>
                       </div>
                     </div>
@@ -1024,36 +1326,64 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
               </div>
             ) : (
               <div className="mt-3 rounded-xl border border-dashed border-border-button-default px-3 py-2.5 text-caption-1-regular text-text-tertiary">
-                当前待深挖追问已全部处理。后续修改经历后会自动生成新的高价值追问。
+                {isEn
+                  ? 'All current follow-up prompts handled. Editing bullets will surface fresh prompts automatically.'
+                  : '当前待深挖追问已全部处理。后续修改经历后会自动生成新的高价值追问。'}
               </div>
             )}
 
             {verifiedFacts.length > 0 ? (
               <div className="mt-3 space-y-2 border-t border-separator-border pt-3">
                 <div className="text-caption-1-semibold text-text-tertiary">
-                  已保存的真实事实（AI 改写与精修将自动引用）
+                  {isEn
+                    ? 'Saved verified facts (auto-referenced by AI rewrites)'
+                    : '已保存的真实事实（AI 改写与精修将自动引用）'}
                 </div>
-                {verifiedFacts.map((fact) => (
-                  <div
-                    key={fact.id}
-                    className="flex items-start justify-between gap-2 rounded-xl border border-separator-border bg-background-secondary-default px-3 py-2"
-                  >
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <p className="text-caption-1-regular text-text-tertiary">{fact.question}</p>
-                      <p className="text-body-2-medium text-text-primary">{fact.answer}</p>
-                    </div>
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      aria-label="删除已核实事实"
-                      leadingIcon={RiDeleteBinLine}
-                      className="shrink-0 whitespace-nowrap"
-                      onClick={() => handleDeleteVerifiedFact(fact.id)}
+                {verifiedFacts.map((fact) => {
+                  const resolvedRef = resolveFactTargetRef(fact.targetRef, doc);
+                  const isRecentlySaved = fact.id === lastSavedFactId;
+
+                  return (
+                    <div
+                      key={fact.id}
+                      className={cx(
+                        'space-y-2 rounded-xl border px-3 py-2.5 transition-colors',
+                        isRecentlySaved
+                          ? 'border-status-lime-text/35 bg-status-lime-background/30'
+                          : 'border-separator-border bg-background-secondary-default',
+                      )}
                     >
-                      删除
-                    </Button>
-                  </div>
-                ))}
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <p className="text-caption-1-regular text-text-tertiary">{fact.question}</p>
+                          <p className="text-body-2-medium text-text-primary">{fact.answer}</p>
+                        </div>
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          aria-label={isEn ? 'Delete verified fact' : '删除已核实事实'}
+                          leadingIcon={RiDeleteBinLine}
+                          className="shrink-0 whitespace-nowrap"
+                          onClick={() => handleDeleteVerifiedFact(fact.id)}
+                        >
+                          {isEn ? 'Delete' : '删除'}
+                        </Button>
+                      </div>
+
+                      {resolvedRef && onLocateIssue ? (
+                        <div className="flex items-center justify-end border-t border-separator-border/70 pt-1.5">
+                          <Button
+                            variant={isRecentlySaved ? 'primary' : 'secondary'}
+                            size="xs"
+                            onClick={() => onLocateIssue(resolvedRef)}
+                          >
+                            {isEn ? 'Rewrite this bullet now →' : '前往对应要点立即改写 →'}
+                          </Button>
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
               </div>
             ) : null}
           </section>
@@ -1063,14 +1393,22 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
           <div className="flex items-center justify-between gap-2 border-b border-separator-border pb-2.5">
             <div className="flex items-center gap-2">
               <RiCompass3Line className="size-4 text-accent-600" />
-              <h3 className="text-body-medium text-text-primary">方法论造句工坊</h3>
+              <h3 className="text-body-medium text-text-primary">
+                {isEn ? 'Methodology Bullet Coach' : '方法论造句工坊'}
+              </h3>
             </div>
             <Button
               variant="secondary"
               size="xs"
               onClick={() => setShowExamples((s) => !s)}
             >
-              {showExamples ? '收起示范' : '看示范'}
+              {showExamples
+                ? isEn
+                  ? 'Hide examples'
+                  : '收起示范'
+                : isEn
+                  ? 'Examples'
+                  : '看示范'}
             </Button>
           </div>
 
@@ -1082,14 +1420,10 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
             }}
             className="mt-3"
           >
-            <TabList aria-label="简历方法论选择" className="grid grid-cols-4 gap-0">
+            <TabList aria-label={isEn ? 'Select coaching framework' : '简历方法论选择'} className="grid grid-cols-4 gap-0">
               {(Object.keys(METHODOLOGY_SPECS) as MethodologyFramework[]).map((key) => (
-                <Tab
-                  key={key}
-                  id={key}
-                  className="justify-center px-1.5"
-                >
-                  {COACH_TAB_LABELS[key]}
+                <Tab key={key} id={key} className="justify-center px-1.5">
+                  {coachTabLabels[key]}
                 </Tab>
               ))}
             </TabList>
@@ -1105,13 +1439,17 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                   {showExamples ? (
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                       <div className="rounded-xl border border-status-rose-text/20 bg-background-secondary-default p-2.5">
-                        <span className="text-caption-1-semibold text-status-rose-text">反例</span>
+                        <span className="text-caption-1-semibold text-status-rose-text">
+                          {isEn ? 'Before' : '反例'}
+                        </span>
                         <p className="mt-1 text-caption-1-regular text-text-secondary">
                           {currentSpec.beforeExample}
                         </p>
                       </div>
                       <div className="rounded-xl border border-status-lime-text/20 bg-background-secondary-default p-2.5">
-                        <span className="text-caption-1-semibold text-status-lime-text">重构示范</span>
+                        <span className="text-caption-1-semibold text-status-lime-text">
+                          {isEn ? 'After' : '重构示范'}
+                        </span>
                         <p className="mt-1 text-caption-1-regular text-text-primary">
                           {currentSpec.afterExample}
                         </p>
@@ -1135,17 +1473,25 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                     ))}
 
                     <div className="space-y-2.5 rounded-2xl border border-separator-border bg-background-secondary-default p-3.5">
-                      <div className="text-caption-1-semibold text-text-tertiary">实时预览</div>
+                      <div className="text-caption-1-semibold text-text-tertiary">
+                        {isEn ? 'Live preview' : '实时预览'}
+                      </div>
                       <p className="text-body-medium text-text-primary">{liveDraft}</p>
 
                       <div className="flex flex-wrap items-end justify-between gap-2 pt-1">
                         <div className="min-w-[200px] flex-1">
                           <Select
-                            label="写入位置"
+                            label={isEn ? 'Insert into' : '写入位置'}
                             size="sm"
                             triggerClassName="h-8"
                             placeholder={
-                              targetChoices.length > 0 ? '选择经历或项目' : '请先新增经历'
+                              targetChoices.length > 0
+                                ? isEn
+                                  ? 'Select role or project'
+                                  : '选择经历或项目'
+                                : isEn
+                                  ? 'Add an experience first'
+                                  : '请先新增经历'
                             }
                             isDisabled={targetChoices.length === 0}
                             selectedKey={selectedTargetKey || null}
@@ -1166,7 +1512,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                           disabled={targetChoices.length === 0 || !hasAnyCoachInput}
                           onClick={handleInsertDraft}
                         >
-                          写入简历
+                          {isEn ? 'Insert bullet' : '写入简历'}
                         </Button>
                       </div>
 
@@ -1188,24 +1534,36 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-separator-border pb-3">
             <div className="flex items-center gap-2">
               <RiMessage3Line className="size-4 text-accent-600" aria-hidden />
-              <h3 className="text-body-medium text-text-primary">只读战略咨询顾问</h3>
+              <h3 className="text-body-medium text-text-primary">
+                {isEn ? 'Read-Only Strategic Advisor' : '只读战略咨询顾问'}
+              </h3>
             </div>
             <Chip color="cyan" variant="caption">
-              只读模式 · 不修改简历 / 不进撤销栈
+              {isEn ? 'Read-only · never edits résumé' : '只读模式 · 不修改简历 / 不进撤销栈'}
             </Chip>
           </div>
 
           <p className="text-caption-1-regular text-text-secondary">
-            咨询与编辑严格分离：你可以围绕当前简历、目标 JD 与目标职级自由发问，模型仅输出诊断与改写策略，绝不触碰简历正文。
+            {isEn
+              ? 'Advice and editing stay cleanly separated: ask about JD gaps or seniority positioning and keep the report saved even while switching back to the editor.'
+              : '咨询与编辑严格分离：你可以围绕当前简历、目标 JD 与目标职级自由发问，模型仅输出诊断与改写策略；切回编辑区修改时报告会自动保留不丢失。'}
           </p>
 
           <Textarea
-            label="输入咨询问题（可选，留空将自动分析 JD 差距与职级策略）"
+            label={
+              isEn
+                ? 'Question (optional — leave blank for full JD gap & level strategy)'
+                : '输入咨询问题（可选，留空将自动分析 JD 差距与职级策略）'
+            }
             rows={3}
             autoResize
             value={advisoryQuestion}
             onChange={setAdvisoryQuestion}
-            placeholder="例如：我想冲刺大厂高级/资深岗，目前经历里哪些最该前置，JD 缺失项怎么在不造假的前提下弥补？"
+            placeholder={
+              isEn
+                ? 'e.g. Which experience should lead for a Staff role, and how do I close JD gaps honestly?'
+                : '例如：我想冲刺大厂高级/资深岗，目前经历里哪些最该前置，JD 缺失项怎么在不造假的前提下弥补？'
+            }
           />
 
           <div className="flex flex-wrap items-center gap-2">
@@ -1216,17 +1574,27 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
               leadingIcon={RiSparkling2Line}
               onClick={() => handleRunAdvisoryConsult()}
             >
-              {advisoryLoading ? '正在分析…' : '发起只读咨询'}
+              {advisoryLoading
+                ? isEn
+                  ? 'Analyzing…'
+                  : '正在分析…'
+                : isEn
+                  ? 'Run read-only advisory'
+                  : '发起只读咨询'}
             </Button>
             <Button
               variant="secondary"
               size="xs"
               disabled={advisoryLoading}
               onClick={() =>
-                handleRunAdvisoryConsult('请结合当前简历与目标 JD，系统分析核心差距与职级升维策略。')
+                handleRunAdvisoryConsult(
+                  isEn
+                    ? 'Analyze the core JD gaps and level-up strategy for my current résumé.'
+                    : '请结合当前简历与目标 JD，系统分析核心差距与职级升维策略。',
+                )
               }
             >
-              分析当前 JD 差距与职级策略
+              {isEn ? 'Analyze JD gaps & seniority' : '分析当前 JD 差距与职级策略'}
             </Button>
             {advisoryLoading ? (
               <Button
@@ -1235,12 +1603,12 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                 leadingIcon={RiStopCircleLine}
                 onClick={handleAbortAdvisory}
               >
-                中止请求
+                {isEn ? 'Abort' : '中止请求'}
               </Button>
             ) : null}
             {!hasUsableByok(byokConfig) && onOpenByokModal ? (
               <Button variant="ghost" size="xs" onClick={onOpenByokModal}>
-                配置 BYOK 模型
+                {isEn ? 'Configure BYOK' : '配置 BYOK 模型'}
               </Button>
             ) : null}
           </div>
@@ -1259,7 +1627,9 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
             <div className="space-y-3 border-t border-separator-border pt-3">
               <div className="space-y-1 rounded-2xl border border-separator-border bg-background-secondary-default p-3">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-caption-1-semibold text-text-tertiary">核心短板诊断</span>
+                  <span className="text-caption-1-semibold text-text-tertiary">
+                    {isEn ? 'Core Diagnosis' : '核心短板诊断'}
+                  </span>
                   <Chip color="neutral" variant="caption">
                     {advisoryResult.modelUsed} · {advisoryResult.latencyMs}ms
                   </Chip>
@@ -1276,7 +1646,9 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
 
               {advisoryResult.jdGapBreakdown.length > 0 ? (
                 <div className="space-y-2">
-                  <h4 className="text-caption-1-semibold text-text-tertiary">JD 能力缺口拆解</h4>
+                  <h4 className="text-caption-1-semibold text-text-tertiary">
+                    {isEn ? 'JD Capability Gaps' : 'JD 能力缺口拆解'}
+                  </h4>
                   {advisoryResult.jdGapBreakdown.map((item, idx) => (
                     <div
                       key={`${item.gap}-${idx}`}
@@ -1294,10 +1666,16 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                           variant="caption"
                         >
                           {item.severity === 'high'
-                            ? '高优先'
+                            ? isEn
+                              ? 'High'
+                              : '高优先'
                             : item.severity === 'medium'
-                              ? '中优先'
-                              : '补充项'}
+                              ? isEn
+                                ? 'Medium'
+                                : '中优先'
+                              : isEn
+                                ? 'Optional'
+                                : '补充项'}
                         </Chip>
                         <span className="text-body-2-medium text-text-primary">{item.gap}</span>
                       </div>
@@ -1310,7 +1688,9 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
               ) : null}
 
               <div className="space-y-1.5 rounded-2xl border border-separator-border bg-background-secondary-default/70 p-3">
-                <h4 className="text-caption-1-semibold text-text-tertiary">职级升维策略</h4>
+                <h4 className="text-caption-1-semibold text-text-tertiary">
+                  {isEn ? 'Seniority Upgrade Strategy' : '职级升维策略'}
+                </h4>
                 <ul className="space-y-1 text-body-2-regular text-text-primary">
                   {advisoryResult.roleLevelUpgradeStrategy.map((tip, idx) => (
                     <li key={idx} className="flex items-start gap-1.5">
@@ -1326,23 +1706,47 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
 
               {advisoryResult.rewritePriorities.length > 0 ? (
                 <div className="space-y-2">
-                  <h4 className="text-caption-1-semibold text-text-tertiary">优先级行动清单</h4>
-                  {advisoryResult.rewritePriorities.map((prio, idx) => (
-                    <div
-                      key={`${prio.target}-${idx}`}
-                      className="space-y-1 rounded-xl border border-separator-border bg-background-secondary-default/70 p-3"
-                    >
-                      <div className="text-body-2-medium text-text-primary">
-                        {idx + 1}. {prio.target}
+                  <h4 className="text-caption-1-semibold text-text-tertiary">
+                    {isEn ? 'Priority Action Checklist' : '优先级行动清单'}
+                  </h4>
+                  {advisoryResult.rewritePriorities.map((prio, idx) => {
+                    const targetRef = resolveAdvisoryPriorityTarget(
+                      prio.target,
+                      prio.direction,
+                      doc,
+                    );
+                    return (
+                      <div
+                        key={`${prio.target}-${idx}`}
+                        className="flex flex-wrap items-start justify-between gap-2 rounded-xl border border-separator-border bg-background-secondary-default/70 p-3"
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="text-body-2-medium text-text-primary">
+                            {idx + 1}. {prio.target}
+                          </div>
+                          <p className="text-caption-1-regular text-text-secondary">
+                            {isEn ? 'Why: ' : '原因：'}
+                            {prio.why}
+                          </p>
+                          <p className="text-caption-1-regular text-text-primary">
+                            {isEn ? 'Direction: ' : '方向：'}
+                            {prio.direction}
+                          </p>
+                        </div>
+                        {onLocateIssue ? (
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            trailingIcon={RiArrowRightUpLine}
+                            onClick={() => onLocateIssue(targetRef)}
+                            className="shrink-0"
+                          >
+                            {isEn ? 'Locate & edit' : '定位修改'}
+                          </Button>
+                        ) : null}
                       </div>
-                      <p className="text-caption-1-regular text-text-secondary">
-                        原因：{prio.why}
-                      </p>
-                      <p className="text-caption-1-regular text-text-primary">
-                        方向：{prio.direction}
-                      </p>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : null}
             </div>
@@ -1351,15 +1755,23 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
       ) : (
         <section className="space-y-3.5 rounded-2xl border border-border-button-default bg-background-primary-default p-4 shadow-2xs">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-separator-border pb-3">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <RiUserVoiceLine className="size-4 text-accent-600" aria-hidden />
-              <h3 className="text-body-medium text-text-primary">面试弹药库</h3>
-              <Chip color={canUseInterviewPrep ? 'purple' : 'orange'} variant="caption">
-                {canUseInterviewPrep ? 'Pro 已解锁' : 'Pro 专属'}
+              <h3 className="text-body-medium text-text-primary">
+                {isEn ? 'Interview Prep Pack' : '面试弹药库'}
+              </h3>
+              <Chip color="lime" variant="caption">
+                {isEn ? 'Free offline outline' : '离线提纲永久免费'}
               </Chip>
               {interviewSourceTag ? (
-                <Chip color={interviewSourceTag === 'byok' ? 'lime' : 'neutral'} variant="caption">
-                  {interviewSourceTag === 'byok' ? 'BYOK 深度定制' : '离线基础提纲'}
+                <Chip color={interviewSourceTag === 'byok' ? 'purple' : 'blue'} variant="caption">
+                  {interviewSourceTag === 'byok'
+                    ? isEn
+                      ? 'BYOK Deep Script'
+                      : 'BYOK 深度定制'
+                    : isEn
+                      ? 'Offline Basic Outline'
+                      : '离线基础提纲'}
                 </Chip>
               ) : null}
             </div>
@@ -1372,85 +1784,148 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                 onClick={() =>
                   downloadMarkdownFile(
                     `${doc.basics.fullName || 'resume'}-interview-prep.md`,
-                    buildInterviewPrepMarkdown(activeInterviewPack, doc.basics.fullName)
+                    buildInterviewPrepMarkdown(activeInterviewPack, doc.basics.fullName),
                   )
                 }
               >
-                导出 Markdown
+                {isEn ? 'Export Markdown' : '导出 Markdown'}
               </Button>
             ) : null}
           </div>
 
-          {!canUseInterviewPrep ? (
-            <div className="space-y-2.5 rounded-2xl border border-border-button-default bg-background-secondary-default p-3.5">
-              <div className="flex items-start gap-2">
-                <RiLockLine className="mt-0.5 size-4 shrink-0 text-accent-600" aria-hidden />
-                <div className="space-y-1">
-                  <p className="text-body-2-medium text-text-primary">
-                    升级 Pro 解锁 BYOK 定制「面试弹药库」
-                  </p>
-                  <p className="text-caption-1-regular text-text-secondary">
-                    基于你的履历改动点、薄弱项、已核实事实与强插 JD 关键词，自动生成 1 分钟 / 3 分钟自我介绍、分类 STAR 压力追问逐字稿与防露馅防御策略。
-                  </p>
+          {/* 1. Primary Unlocked FREE Card: Offline Basic Interview Outline */}
+          <div className="space-y-2.5 rounded-2xl border border-status-lime-text/30 bg-background-secondary-default p-3.5">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-body-2-semibold text-text-primary">
+                    {isEn
+                      ? 'Free Offline Basic Interview Outline (Exportable Markdown)'
+                      : '基于本人经历生成离线基础面试提纲（可导出 Markdown）'}
+                  </span>
+                  <Chip color="lime" variant="caption">
+                    {isEn ? 'Free · 0-Key' : '免费 · 无需密钥'}
+                  </Chip>
                 </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  variant="primary"
-                  size="xs"
-                  leadingIcon={RiVipCrownLine}
-                  onClick={onOpenUpgradeModal}
-                >
-                  升级 Pro 解锁
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="xs"
-                  leadingIcon={RiSparkling2Line}
-                  onClick={handleGenerateOfflineInterviewPack}
-                >
-                  生成离线基础提纲
-                </Button>
+                <p className="text-caption-1-regular text-text-secondary">
+                  {isEn
+                    ? 'Works immediately in your browser with zero API key: builds 1-min / 3-min pitches, weakness probes, and STAR skeletons grounded in your résumé.'
+                    : '零密钥纯本地秒出：基于你的真实经历、薄弱项与已核实事实，一键生成 1 分钟 / 3 分钟自我介绍、压力追问提纲与 STAR 答题骨架，并支持免费导出 Markdown。'}
+                </p>
               </div>
             </div>
-          ) : (
             <div className="flex flex-wrap items-center gap-2">
               <Button
                 variant="primary"
                 size="xs"
                 disabled={interviewLoading}
                 leadingIcon={RiSparkling2Line}
-                onClick={handleGenerateByokInterviewPack}
-              >
-                {interviewLoading
-                  ? '正在生成弹药库…'
-                  : hasUsableByok(byokConfig)
-                    ? 'BYOK 生成专属面试弹药库'
-                    : '生成本地面试弹药库（未配 Key 兜底）'}
-              </Button>
-              <Button
-                variant="secondary"
-                size="xs"
-                disabled={interviewLoading}
                 onClick={handleGenerateOfflineInterviewPack}
               >
-                离线快速生成
+                {isEn ? 'Generate free offline outline' : '生成离线基础面试提纲'}
               </Button>
-              {interviewLoading ? (
+              {activeInterviewPack ? (
                 <Button
                   variant="secondary"
                   size="xs"
-                  leadingIcon={RiStopCircleLine}
-                  onClick={handleAbortInterview}
+                  leadingIcon={RiDownloadLine}
+                  onClick={() =>
+                    downloadMarkdownFile(
+                      `${doc.basics.fullName || 'resume'}-interview-prep.md`,
+                      buildInterviewPrepMarkdown(activeInterviewPack, doc.basics.fullName),
+                    )
+                  }
                 >
-                  中止生成
+                  {isEn ? 'Download .md' : '下载 Markdown 提纲'}
                 </Button>
               ) : null}
-              {!hasUsableByok(byokConfig) && onOpenByokModal ? (
-                <Button variant="ghost" size="xs" onClick={onOpenByokModal}>
-                  配置 BYOK 解锁深度版
+            </div>
+          </div>
+
+          {/* 2. Secondary Card: Pro + BYOK Deep Follow-Up & Reference Talking Points */}
+          {!canUseInterviewPrep ? (
+            <div className="space-y-2.5 rounded-2xl border border-border-button-default bg-background-secondary-default/70 p-3.5">
+              <div className="flex items-start gap-2">
+                <RiLockLine className="mt-0.5 size-4 shrink-0 text-status-purple-text" aria-hidden />
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <p className="text-body-2-medium text-text-primary">
+                      {isEn
+                        ? 'Upgrade to Pro for BYOK AI Deep Follow-Up & Reference Scripts'
+                        : '升级 Pro 解锁 BYOK 定制「面试弹药库」'}
+                    </p>
+                    <Chip color="purple" variant="caption">
+                      {isEn ? 'Pro + BYOK Enhanced' : 'Pro + 自备密钥增强'}
+                    </Chip>
+                  </div>
+                  <p className="text-caption-1-regular text-text-secondary">
+                    {isEn
+                      ? 'Adds BYOK AI deep follow-up questioning, customized reference talking points, and keyword-defense rehearsals tailored to your target JD.'
+                      : '结合自备模型密钥（BYOK）生成深度追问、定制化参考话术与强插关键词防露馅演练。'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 ps-6">
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  leadingIcon={RiVipCrownLine}
+                  onClick={onOpenUpgradeModal}
+                >
+                  {isEn ? 'Upgrade to Pro' : '升级 Pro 解锁'}
                 </Button>
-              ) : null}
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2 rounded-2xl border border-separator-border bg-background-secondary-default/70 p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-body-2-medium text-text-primary">
+                    {isEn
+                      ? 'BYOK AI Deep Follow-Up & Reference Scripts'
+                      : 'BYOK AI 深度追问与参考话术'}
+                  </span>
+                  <Chip color="purple" variant="caption">
+                    {isEn ? 'Pro + BYOK Enhanced' : 'Pro + 自备密钥增强'}
+                  </Chip>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  disabled={interviewLoading}
+                  leadingIcon={RiSparkling2Line}
+                  onClick={handleGenerateByokInterviewPack}
+                >
+                  {interviewLoading
+                    ? isEn
+                      ? 'Generating deep script…'
+                      : '正在生成深度话术…'
+                    : hasUsableByok(byokConfig)
+                      ? isEn
+                        ? 'Generate BYOK deep prep pack'
+                        : 'BYOK 生成深度追问与参考话术'
+                      : isEn
+                        ? 'Generate offline outline (no key yet)'
+                        : '生成本地提纲（未配 Key 兜底）'}
+                </Button>
+                {interviewLoading ? (
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    leadingIcon={RiStopCircleLine}
+                    onClick={handleAbortInterview}
+                  >
+                    {isEn ? 'Abort' : '中止生成'}
+                  </Button>
+                ) : null}
+                {!hasUsableByok(byokConfig) && onOpenByokModal ? (
+                  <Button variant="ghost" size="xs" onClick={onOpenByokModal}>
+                    {isEn ? 'Configure BYOK key' : '配置 BYOK 解锁深度版'}
+                  </Button>
+                ) : null}
+              </div>
             </div>
           )}
 
@@ -1471,10 +1946,10 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                 <div className="space-y-1.5 rounded-2xl border border-separator-border bg-background-secondary-default p-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-caption-1-semibold text-accent-600">
-                      1 分钟电梯自我介绍
+                      {isEn ? '1-Min Elevator Pitch' : '1 分钟电梯自我介绍'}
                     </span>
                     <Chip color="blue" variant="caption">
-                      速览版
+                      {isEn ? 'Quick' : '速览版'}
                     </Chip>
                   </div>
                   <p className="whitespace-pre-wrap text-body-2-regular leading-relaxed text-text-primary">
@@ -1485,10 +1960,10 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                 <div className="space-y-1.5 rounded-2xl border border-separator-border bg-background-secondary-default p-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-caption-1-semibold text-accent-600">
-                      3 分钟深度自我介绍
+                      {isEn ? '3-Min Deep Pitch' : '3 分钟深度自我介绍'}
                     </span>
                     <Chip color="purple" variant="caption">
-                      深度版
+                      {isEn ? 'Deep' : '深度版'}
                     </Chip>
                   </div>
                   <p className="whitespace-pre-wrap text-body-2-regular leading-relaxed text-text-primary">
@@ -1501,7 +1976,9 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
               {activeInterviewPack.forcedKeywordNotes.length > 0 ? (
                 <div className="space-y-1.5 rounded-2xl border border-status-orange-text/25 bg-status-orange-background/35 p-3">
                   <div className="text-caption-1-semibold text-status-orange-text">
-                    强插关键词防御提示（防止深挖露馅）
+                    {isEn
+                      ? 'Keyword Defense Notes (Stay Grounded Under Probing)'
+                      : '强插关键词防御提示（防止深挖露馅）'}
                   </div>
                   <ul className="space-y-1 text-caption-1-regular text-text-primary">
                     {activeInterviewPack.forcedKeywordNotes.map((note, idx) => (
@@ -1520,11 +1997,14 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
               {/* Categorized STAR Pressure Questions */}
               <div className="space-y-2.5">
                 <h4 className="text-caption-1-semibold text-text-tertiary">
-                  分类 STAR 压力追问题（{activeInterviewPack.questions.length} 道）
+                  {isEn
+                    ? `Categorized STAR Pressure Questions (${activeInterviewPack.questions.length})`
+                    : `分类 STAR 压力追问题（${activeInterviewPack.questions.length} 道）`}
                 </h4>
                 {activeInterviewPack.questions.map((q, idx) => {
                   const meta = INTERVIEW_CATEGORY_LABELS[q.category] || {
-                    label: q.category,
+                    zh: q.category,
+                    en: q.category,
                     color: 'neutral' as const,
                   };
                   return (
@@ -1535,7 +2015,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Chip color={meta.color} variant="caption">
-                            {meta.label}
+                            {isEn ? meta.en : meta.zh}
                           </Chip>
                           {q.relatedKeyword ? (
                             <Chip color="soft" variant="caption">
@@ -1551,7 +2031,8 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                       <p className="text-body-medium text-text-primary">{q.question}</p>
 
                       <p className="text-caption-1-regular text-text-secondary">
-                        考察意图：{q.intent}
+                        {isEn ? 'Interviewer intent: ' : '考察意图：'}
+                        {q.intent}
                       </p>
 
                       <div className="whitespace-pre-wrap rounded-xl bg-background-primary-default p-3 text-caption-1-regular leading-relaxed text-text-primary">
@@ -1561,7 +2042,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                       {q.followUps.length > 0 ? (
                         <div className="space-y-1 pt-0.5">
                           <div className="text-caption-1-semibold text-text-tertiary">
-                            连环追问方向
+                            {isEn ? 'Follow-up probes' : '连环追问方向'}
                           </div>
                           <ul className="space-y-0.5 text-caption-1-regular text-text-secondary">
                             {q.followUps.map((f, fIdx) => (

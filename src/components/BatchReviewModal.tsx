@@ -1,32 +1,199 @@
 import React, { useEffect, useState } from 'react';
-import { RiAlertLine, RiCheckLine, RiShieldFlashLine, RiSparkling2Line } from '@remixicon/react';
+import {
+  RiAlertLine,
+  RiCheckLine,
+  RiCheckboxCircleLine,
+  RiEdit2Line,
+  RiEyeLine,
+  RiShieldCheckLine,
+  RiShieldFlashLine,
+  RiSparkling2Line,
+} from '@remixicon/react';
 import { Modal, ModalBody, ModalFooter, ModalHeader } from '@/components/base/modal/modal';
 import { Button } from '@/components/base/buttons/button';
 import { Checkbox } from '@/components/base/checkbox/checkbox';
 import { Chip } from '@/components/base/badges/chip';
+import { Textarea } from '@/components/base/textarea/textarea';
+import { ScrollFade, useScrollFade } from '@/components/foundations/scroll-fade/scroll-fade';
+import { useOptionalI18n, type UiLocale } from '@/core/i18n';
+import { verifyEditedCandidate, type BulletRiskAuditResult } from '@/methodology/aiRiskGuard';
+import {
+  computeReadableDiff,
+  type BatchPolishResult,
+  type DiffToken,
+} from '@/methodology/resumeOptimizer';
 import { cx } from '@/utils/cx';
-import type { BatchPolishResult } from '@/methodology/resumeOptimizer';
 
-interface BatchReviewModalProps {
+export interface BatchReviewSelection {
+  applySummary: boolean;
+  selectedBulletIds: string[];
+  editedSummary?: string;
+  editedBullets?: Record<string, string>;
+}
+
+export interface BatchReviewModalProps {
   proposal: BatchPolishResult | null;
-  onApplySelected: (selection: {
-    applySummary: boolean;
-    selectedBulletIds: string[];
-  }) => void;
+  verifiedFacts?: string[];
+  onApplySelected: (selection: BatchReviewSelection) => void;
   onClose: () => void;
+}
+
+type CardViewMode = 'diff' | 'preview';
+
+interface ReviewCopy {
+  title: string;
+  description: (count: number) => string;
+  closeLabel: string;
+  riskCleanBanner: string;
+  riskCleanSub: string;
+  riskAlertTitle: (count: number) => string;
+  riskAlertSub: string;
+  summaryTitle: string;
+  summaryChip: string;
+  riskChip: string;
+  verifiedEditedChip: string;
+  diffMode: string;
+  previewMode: string;
+  fixInlineCta: string;
+  cancelEdit: string;
+  resetEdit: string;
+  confirmFixAndSelect: string;
+  confirmFixOnly: string;
+  originalRefLabel: string;
+  inlineEditorLabel: string;
+  livePassedBadge: string;
+  liveBlockedBadge: (count: number) => string;
+  unverifiedNumsPrefix: (nums: string[]) => string;
+  rationalePrefix: string;
+  emptyBullets: string;
+  discardAll: string;
+  adoptSelected: (count: number) => string;
+}
+
+const REVIEW_COPY: Record<UiLocale, ReviewCopy> = {
+  'zh-CN': {
+    title: '全篇精修审阅',
+    description: (count) => `勾选需要采纳的改写项（1 条优势 + ${count} 条要点）`,
+    closeLabel: '关闭批改审阅弹窗',
+    riskCleanBanner: 'Risk Guard 已核验 · 0 处未核实数字与职责夸大',
+    riskCleanSub: '所有精修项均严格忠于原文与已核实事实，可直接勾选采纳。',
+    riskAlertTitle: (count) =>
+      `Risk Guard 已拦截 ${count} 处疑似新增未核实数字或职责夸大，已自动设为默认不勾选`,
+    riskAlertSub: '可点击卡片内「就地修正数字/措辞」改回真实数据并实时复验，通过后即可绿灯采纳。',
+    summaryTitle: '个人优势',
+    summaryChip: '摘要',
+    riskChip: 'Risk Guard · 拦截待核实',
+    verifiedEditedChip: '就地复验通过',
+    diffMode: '对比 Diff',
+    previewMode: '成句预览',
+    fixInlineCta: '就地修正数字/措辞',
+    cancelEdit: '取消',
+    resetEdit: '恢复原改写',
+    confirmFixAndSelect: '保存修正并勾选采纳',
+    confirmFixOnly: '仅保存文本',
+    originalRefLabel: '原句参考：',
+    inlineEditorLabel: '就地修正改写文本（实时复验）',
+    livePassedBadge: 'Risk Guard 实时复验通过 · 已绿灯放行',
+    liveBlockedBadge: (count) => `仍有 ${count} 项风险待修正`,
+    unverifiedNumsPrefix: (nums) =>
+      `Risk Guard：检测到原文及已核实事实中未出现的新数字：${nums.join('、')}，默认不勾选，可就地修正或人工核实后再采纳`,
+    rationalePrefix: '优化说明：',
+    emptyBullets:
+      '本次未匹配到需改写的经历要点（当前要点已达标，或模型返回的条目 ID 未对齐，可重试或单条精修）。',
+    discardAll: '全部放弃',
+    adoptSelected: (count) => `采纳已选 (${count})`,
+  },
+  'en-US': {
+    title: 'Batch Polish Review',
+    description: (count) => `Select rewrites to apply (1 summary + ${count} bullets)`,
+    closeLabel: 'Close batch review dialog',
+    riskCleanBanner: 'Risk Guard verified · 0 unverified figures or ownership inflation',
+    riskCleanSub: 'Every rewrite stays grounded in your original text and verified facts.',
+    riskAlertTitle: (count) =>
+      `Risk Guard flagged ${count} item(s) with unverified numbers or ownership escalation (unchecked by default)`,
+    riskAlertSub:
+      'Use "Fix figures / wording" on any flagged card to adjust in place and re-verify in real time.',
+    summaryTitle: 'Executive Summary',
+    summaryChip: 'Summary',
+    riskChip: 'Risk Guard · Flagged',
+    verifiedEditedChip: 'Re-verified',
+    diffMode: 'Diff view',
+    previewMode: 'Clean preview',
+    fixInlineCta: 'Fix figures / wording',
+    cancelEdit: 'Cancel',
+    resetEdit: 'Restore draft',
+    confirmFixAndSelect: 'Save fix & select',
+    confirmFixOnly: 'Save text',
+    originalRefLabel: 'Original: ',
+    inlineEditorLabel: 'Edit rewrite in place (live verification)',
+    livePassedBadge: 'Risk Guard live check passed · cleared to adopt',
+    liveBlockedBadge: (count) => `${count} issue(s) remaining`,
+    unverifiedNumsPrefix: (nums) =>
+      `Risk Guard detected new figure(s) not present in original text or verified facts: ${nums.join(', ')}. Fix in place or verify before adopting.`,
+    rationalePrefix: 'Rationale: ',
+    emptyBullets:
+      'No experience bullets needed rewrites in this batch (already strong, or try single-bullet coaching).',
+    discardAll: 'Discard all',
+    adoptSelected: (count) => `Apply selected (${count})`,
+  },
+};
+
+function renderReadableDiffTokens(tokens: DiffToken[]) {
+  return tokens.map((tok, i) => {
+    if (tok.type === 'removed') {
+      return (
+        <del
+          key={i}
+          className="mx-0.5 inline rounded-sm bg-status-rose-background px-1 py-px text-status-rose-text line-through"
+        >
+          {tok.value}
+        </del>
+      );
+    }
+    if (tok.type === 'added') {
+      return (
+        <ins
+          key={i}
+          className="mx-0.5 inline rounded-sm bg-status-lime-background px-1 py-px font-medium text-status-lime-text no-underline"
+        >
+          {tok.value}
+        </ins>
+      );
+    }
+    return (
+      <span key={i} className="text-text-primary">
+        {tok.value}
+      </span>
+    );
+  });
 }
 
 /**
  * Replaces the old blind one-click batch banner with an item-by-item Diff review modal
- * where the user can inspect every word change and selectively adopt or skip each bullet.
+ * supporting positive Risk Guard verification badges, clean sentence preview, and
+ * in-place candidate correction with real-time verifyEditedCandidate checks.
  */
 export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
   proposal,
+  verifiedFacts,
   onApplySelected,
   onClose,
 }) => {
+  const uiLocale: UiLocale = useOptionalI18n()?.locale ?? 'zh-CN';
+  const copy = REVIEW_COPY[uiLocale];
+
   const [applySummary, setApplySummary] = useState(true);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [viewModes, setViewModes] = useState<Record<string, CardViewMode>>({});
+
+  // In-place editing & live Risk Guard verification state
+  const [editingKey, setEditingKey] = useState<string | null>(null);
+  const [draftText, setDraftText] = useState<string>('');
+  const [editedSummary, setEditedSummary] = useState<string | undefined>(undefined);
+  const [editedBullets, setEditedBullets] = useState<Record<string, string>>({});
+  const [verifiedAudits, setVerifiedAudits] = useState<Record<string, BulletRiskAuditResult>>({});
+
+  const listScrollFade = useScrollFade();
 
   useEffect(() => {
     if (proposal) {
@@ -35,24 +202,70 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
         new Set(
           proposal.detailedUpdates
             .filter((u) => u.defaultChecked !== false)
-            .map((u) => u.bulletId)
-        )
+            .map((u) => u.bulletId),
+        ),
       );
+      setViewModes({});
+      setEditingKey(null);
+      setDraftText('');
+      setEditedSummary(undefined);
+      setEditedBullets({});
+      setVerifiedAudits({});
+      listScrollFade.reset();
     }
-  }, [proposal]);
+  }, [proposal, listScrollFade.reset]);
 
   if (!proposal) return null;
 
-  const flaggedBulletCount = proposal.detailedUpdates.filter(
-    (u) =>
-      u.defaultChecked === false ||
-      (u.unverifiedNumbers && u.unverifiedNumbers.length > 0) ||
-      (u.riskWarnings && u.riskWarnings.length > 0)
-  ).length;
-  const summaryHasRisk =
+  const summaryAuditOverride = verifiedAudits['__summary__'];
+  const summaryInitialRisk =
     proposal.summaryDefaultChecked === false ||
     Boolean(proposal.summaryUnverifiedNumbers && proposal.summaryUnverifiedNumbers.length > 0) ||
     Boolean(proposal.summaryRiskWarnings && proposal.summaryRiskWarnings.length > 0);
+  const summaryHasRisk = summaryAuditOverride ? !summaryAuditOverride.passed : summaryInitialRisk;
+  const summaryUnverifiedNums = summaryAuditOverride
+    ? summaryAuditOverride.unverifiedNumbers
+    : proposal.summaryUnverifiedNumbers ?? [];
+  const summaryWarnings = summaryAuditOverride
+    ? summaryAuditOverride.warnings.map((w) => w.message)
+    : proposal.summaryRiskWarnings ?? [];
+  const effectiveSummaryText = editedSummary ?? proposal.polishedSummary;
+  const summaryDiffTokens =
+    editedSummary !== undefined
+      ? computeReadableDiff(proposal.originalSummary, editedSummary)
+      : proposal.summaryDiffTokens;
+  const summaryViewMode: CardViewMode = viewModes['__summary__'] ?? 'diff';
+
+  const bulletStates = proposal.detailedUpdates.map((item) => {
+    const auditOverride = verifiedAudits[item.bulletId];
+    const initialHasRisk =
+      item.defaultChecked === false ||
+      Boolean(item.unverifiedNumbers && item.unverifiedNumbers.length > 0) ||
+      Boolean(item.riskWarnings && item.riskWarnings.length > 0);
+    const hasRisk = auditOverride ? !auditOverride.passed : initialHasRisk;
+    const unverifiedNumbers = auditOverride
+      ? auditOverride.unverifiedNumbers
+      : item.unverifiedNumbers ?? [];
+    const riskWarnings = auditOverride
+      ? auditOverride.warnings.map((w) => w.message)
+      : item.riskWarnings ?? [];
+    const effectiveText = editedBullets[item.bulletId] ?? item.rewrittenText;
+    const diffTokens =
+      editedBullets[item.bulletId] !== undefined
+        ? computeReadableDiff(item.originalText, effectiveText)
+        : item.diffTokens;
+    return {
+      item,
+      auditOverride,
+      hasRisk,
+      unverifiedNumbers,
+      riskWarnings,
+      effectiveText,
+      diffTokens,
+    };
+  });
+
+  const flaggedBulletCount = bulletStates.filter((entry) => entry.hasRisk).length;
   const totalRiskCount = flaggedBulletCount + (summaryHasRisk ? 1 : 0);
 
   const toggleBullet = (id: string, checked: boolean) => {
@@ -62,6 +275,183 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
       else next.delete(id);
       return next;
     });
+  };
+
+  const setCardMode = (key: string, mode: CardViewMode) => {
+    setViewModes((prev) => ({ ...prev, [key]: mode }));
+  };
+
+  const startEditing = (key: string, currentValue: string) => {
+    setEditingKey(key);
+    setDraftText(currentValue);
+  };
+
+  const cancelEditing = () => {
+    setEditingKey(null);
+    setDraftText('');
+  };
+
+  const commitInlineEdit = (
+    key: string,
+    originalText: string,
+    autoSelectIfClean: boolean,
+  ) => {
+    const trimmed = draftText.trim();
+    if (!trimmed) return;
+    const check = verifyEditedCandidate(originalText, trimmed, verifiedFacts);
+    setVerifiedAudits((prev) => ({ ...prev, [key]: check }));
+    if (key === '__summary__') {
+      setEditedSummary(trimmed);
+      if (autoSelectIfClean && check.passed) {
+        setApplySummary(true);
+      }
+    } else {
+      setEditedBullets((prev) => ({ ...prev, [key]: trimmed }));
+      if (autoSelectIfClean && check.passed) {
+        toggleBullet(key, true);
+      }
+    }
+    setEditingKey(null);
+    setDraftText('');
+  };
+
+  const resetInlineEdit = (key: string) => {
+    setVerifiedAudits((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    if (key === '__summary__') {
+      setEditedSummary(undefined);
+    } else {
+      setEditedBullets((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    }
+    if (editingKey === key) {
+      setEditingKey(null);
+      setDraftText('');
+    }
+  };
+
+  const renderModeToggle = (key: string, mode: CardViewMode) => (
+    <div
+      role="group"
+      aria-label={copy.diffMode}
+      className="inline-flex items-center rounded-lg border border-separator-border bg-background-primary-default p-0.5"
+    >
+      <button
+        type="button"
+        aria-pressed={mode === 'diff'}
+        onClick={() => setCardMode(key, 'diff')}
+        className={cx(
+          'cursor-pointer rounded-md px-2 py-0.5 text-caption-2-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
+          mode === 'diff'
+            ? 'bg-background-tertiary-default text-text-primary'
+            : 'text-text-tertiary hover:text-text-secondary',
+        )}
+      >
+        {copy.diffMode}
+      </button>
+      <button
+        type="button"
+        aria-pressed={mode === 'preview'}
+        onClick={() => setCardMode(key, 'preview')}
+        className={cx(
+          'inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-caption-2-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
+          mode === 'preview'
+            ? 'bg-background-tertiary-default text-text-primary'
+            : 'text-text-tertiary hover:text-text-secondary',
+        )}
+      >
+        <RiEyeLine className="size-3" aria-hidden />
+        {copy.previewMode}
+      </button>
+    </div>
+  );
+
+  const renderInlineEditor = (key: string, originalText: string, hasCustomEdit: boolean) => {
+    const liveAudit = verifyEditedCandidate(originalText, draftText.trim(), verifiedFacts);
+    const canConfirmClean = draftText.trim().length > 0 && liveAudit.passed;
+
+    return (
+      <div className="space-y-2.5 rounded-xl border border-accent-500/40 bg-background-primary-default p-3">
+        <div className="rounded-lg bg-background-secondary-default px-2.5 py-1.5 text-caption-1-regular text-text-secondary">
+          <span className="text-caption-1-semibold text-text-primary">{copy.originalRefLabel}</span>
+          <span>{originalText}</span>
+        </div>
+
+        <Textarea
+          label={copy.inlineEditorLabel}
+          size="small"
+          rows={3}
+          autoResize
+          value={draftText}
+          onChange={setDraftText}
+        />
+
+        <div className="space-y-1.5">
+          {draftText.trim().length > 0 && liveAudit.passed ? (
+            <div
+              role="status"
+              className="flex items-center gap-1.5 rounded-lg border border-status-lime-text/30 bg-status-lime-background/50 px-2.5 py-1.5 text-caption-1-medium text-status-lime-text"
+            >
+              <RiCheckboxCircleLine className="size-4 shrink-0" aria-hidden />
+              <span>{copy.livePassedBadge}</span>
+            </div>
+          ) : (
+            <div
+              role="status"
+              className="space-y-1 rounded-lg border border-status-rose-text/25 bg-status-rose-background/40 px-2.5 py-1.5 text-caption-1-regular text-status-rose-text"
+            >
+              <div className="flex items-center gap-1.5 text-caption-1-semibold">
+                <RiAlertLine className="size-3.5 shrink-0" aria-hidden />
+                <span>{copy.liveBlockedBadge(liveAudit.warnings.length || 1)}</span>
+              </div>
+              {liveAudit.warnings.map((w, idx) => (
+                <p key={idx} className="text-caption-2-regular text-status-rose-text">
+                  · {w.message}
+                </p>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-end gap-1.5">
+          {hasCustomEdit ? (
+            <Button variant="ghost" size="xs" onClick={() => resetInlineEdit(key)}>
+              {copy.resetEdit}
+            </Button>
+          ) : null}
+          <Button variant="secondary" size="xs" onClick={cancelEditing}>
+            {copy.cancelEdit}
+          </Button>
+          <Button
+            variant={canConfirmClean ? 'primary' : 'secondary'}
+            size="xs"
+            disabled={!draftText.trim()}
+            leadingIcon={canConfirmClean ? RiCheckLine : undefined}
+            onClick={() => commitInlineEdit(key, originalText, true)}
+          >
+            {canConfirmClean ? copy.confirmFixAndSelect : copy.confirmFixOnly}
+          </Button>
+        </div>
+      </div>
+    );
+  };
+
+  const selectedCount = (applySummary ? 1 : 0) + selectedIds.size;
+
+  const handleSubmitSelection = () => {
+    const payload: BatchReviewSelection = {
+      applySummary,
+      selectedBulletIds: Array.from(selectedIds),
+      ...(editedSummary !== undefined ? { editedSummary } : {}),
+      ...(Object.keys(editedBullets).length > 0 ? { editedBullets } : {}),
+    };
+    onApplySelected(payload);
   };
 
   return (
@@ -74,13 +464,25 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
     >
       <ModalHeader
         icon={RiSparkling2Line}
-        title="全篇精修审阅"
-        description={`勾选需要采纳的改写项（1 条优势 + ${proposal.detailedUpdates.length} 条要点）`}
-        closeLabel="关闭批改审阅弹窗"
+        title={copy.title}
+        description={copy.description(proposal.detailedUpdates.length)}
+        closeLabel={copy.closeLabel}
       />
 
       <ModalBody className="space-y-4">
-        {totalRiskCount > 0 ? (
+        {/* Risk Guard Trust / Interception Header Banner */}
+        {totalRiskCount === 0 ? (
+          <div
+            role="status"
+            className="flex items-start gap-2.5 rounded-2xl border border-status-lime-text/30 bg-status-lime-background/50 p-3 text-status-lime-text"
+          >
+            <RiShieldCheckLine className="mt-0.5 size-4 shrink-0" aria-hidden />
+            <div className="space-y-0.5">
+              <p className="text-body-2-semibold text-status-lime-text">{copy.riskCleanBanner}</p>
+              <p className="text-caption-1-regular text-text-secondary">{copy.riskCleanSub}</p>
+            </div>
+          </div>
+        ) : (
           <div
             role="alert"
             className="flex items-start gap-2.5 rounded-2xl border border-status-rose-text/30 bg-status-rose-background/40 p-3 text-caption-1-regular text-status-rose-text"
@@ -88,171 +490,243 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
             <RiShieldFlashLine className="mt-0.5 size-4 shrink-0" aria-hidden />
             <div className="space-y-0.5">
               <p className="text-body-2-medium text-status-rose-text">
-                Risk Guard 已拦截 {totalRiskCount} 处疑似新增未核实数字，已自动设为默认不勾选
+                {copy.riskAlertTitle(totalRiskCount)}
               </p>
-              <p className="text-caption-1-regular text-text-secondary">
-                请对照原文与已核实事实确认无虚构数据后，再手动勾选采纳。
-              </p>
+              <p className="text-caption-1-regular text-text-secondary">{copy.riskAlertSub}</p>
             </div>
           </div>
-        ) : null}
+        )}
 
-        {/* Summary Diff Card */}
-        <div
-          className={cx(
-            'space-y-2 rounded-2xl border bg-background-secondary-default p-3.5',
-            summaryHasRisk ? 'border-status-rose-text/40' : 'border-border-button-default'
-          )}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <Checkbox isSelected={applySummary} onChange={setApplySummary}>
-              <span className="text-body-medium text-text-primary">个人优势</span>
-            </Checkbox>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {summaryHasRisk ? (
-                <Chip color="rose" variant="caption">
-                  Risk Guard · 未核实数字
-                </Chip>
-              ) : null}
-              <Chip color="purple" variant="caption">
-                摘要
-              </Chip>
-            </div>
-          </div>
-          {summaryHasRisk ? (
-            <div className="flex items-start gap-1.5 rounded-xl border border-status-orange-text/25 bg-status-orange-background/40 px-2.5 py-2 text-caption-1-regular text-status-orange-text">
-              <RiAlertLine className="mt-0.5 size-4 shrink-0" aria-hidden />
-              <span>
-                {proposal.summaryUnverifiedNumbers && proposal.summaryUnverifiedNumbers.length > 0
-                  ? `Risk Guard：检测到原文及已核实事实中未出现的新数字：${proposal.summaryUnverifiedNumbers.join('、')}，默认不勾选，请人工核实后再采纳`
-                  : proposal.summaryRiskWarnings?.join('；')}
-              </span>
-            </div>
-          ) : null}
-          <div className="rounded-xl bg-background-primary-default p-3 text-body-2-regular leading-relaxed">
-            {proposal.summaryDiffTokens.map((tok, i) => (
-              <span
-                key={i}
-                className={
-                  tok.type === 'removed'
-                    ? 'bg-status-rose-background text-status-rose-text line-through'
-                    : tok.type === 'added'
-                      ? 'bg-status-lime-background font-medium text-status-lime-text'
-                      : 'text-text-primary'
-                }
-              >
-                {tok.value}
-              </span>
-            ))}
-          </div>
-          <p className="text-caption-1-regular text-text-secondary">
-            优化说明：{proposal.summaryRationale}
-          </p>
-        </div>
-
-        {/* Per-Bullet Diff Cards */}
-        <div className="space-y-3">
-          {proposal.detailedUpdates.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-border-button-default p-4 text-center text-body-2-regular text-text-tertiary">
-              本次未匹配到需改写的经历要点（当前要点已达标，或模型返回的条目 ID 未对齐，可重试或单条精修）。
-            </div>
-          ) : null}
-          {proposal.detailedUpdates.map((item) => {
-            const checked = selectedIds.has(item.bulletId);
-            const hasUnverifiedNums = Boolean(
-              item.unverifiedNumbers && item.unverifiedNumbers.length > 0
-            );
-            const hasWarnings = Boolean(item.riskWarnings && item.riskWarnings.length > 0);
-            const hasRisk = item.defaultChecked === false || hasUnverifiedNums || hasWarnings;
-            return (
-              <div
-                key={item.bulletId}
-                className={cx(
-                  'space-y-2 rounded-2xl border bg-background-secondary-default p-3.5',
-                  hasRisk ? 'border-status-rose-text/40' : 'border-border-button-default'
-                )}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <Checkbox
-                    isSelected={checked}
-                    onChange={(next) => toggleBullet(item.bulletId, next)}
-                  >
-                    <span className="text-body-2-medium text-text-primary">
-                      {item.contextTitle}
-                    </span>
-                  </Checkbox>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {hasRisk ? (
-                      <Chip color="rose" variant="caption">
-                        Risk Guard · 未核实数字
-                      </Chip>
-                    ) : null}
-                    <Chip color="blue" variant="caption">
-                      {item.frameworkApplied}
+        {/* Scrollable Diff Cards Container with BoardUI ScrollFade */}
+        <div className="relative">
+          <div
+            onScroll={listScrollFade.onScroll}
+            className="max-h-[60vh] space-y-3.5 overflow-y-auto overscroll-contain pe-1"
+          >
+            {/* Summary Diff Card */}
+            <div
+              className={cx(
+                'space-y-2.5 rounded-2xl border bg-background-secondary-default p-3.5',
+                summaryHasRisk ? 'border-status-rose-text/40' : 'border-border-button-default',
+              )}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Checkbox isSelected={applySummary} onChange={setApplySummary}>
+                  <span className="text-body-medium text-text-primary">{copy.summaryTitle}</span>
+                </Checkbox>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {summaryHasRisk ? (
+                    <Chip color="rose" variant="caption">
+                      {copy.riskChip}
                     </Chip>
-                  </div>
+                  ) : summaryAuditOverride?.passed ? (
+                    <Chip color="lime" variant="caption">
+                      {copy.verifiedEditedChip}
+                    </Chip>
+                  ) : null}
+                  <Chip color="purple" variant="caption">
+                    {copy.summaryChip}
+                  </Chip>
+                  {renderModeToggle('__summary__', summaryViewMode)}
                 </div>
-
-                {hasRisk ? (
-                  <div className="flex items-start gap-1.5 rounded-xl border border-status-rose-text/25 bg-status-rose-background/40 px-2.5 py-2 text-caption-1-regular text-status-rose-text">
-                    <RiAlertLine className="mt-0.5 size-4 shrink-0" aria-hidden />
-                    <div className="space-y-0.5">
-                      <p>
-                        {hasUnverifiedNums
-                          ? `Risk Guard：检测到原文及已核实事实中未出现的新数字：${item.unverifiedNumbers!.join('、')}，默认不勾选，请人工核实后再采纳`
-                          : item.riskWarnings?.join('；')}
-                      </p>
-                      {hasUnverifiedNums && hasWarnings ? (
-                        <p className="text-text-secondary">
-                          {item.riskWarnings!.join('；')}
-                        </p>
-                      ) : null}
-                    </div>
-                  </div>
-                ) : null}
-
-                <div className="rounded-xl bg-background-primary-default p-3 text-body-2-regular leading-relaxed">
-                  {item.diffTokens.map((tok, i) => (
-                    <span
-                      key={i}
-                      className={
-                        tok.type === 'removed'
-                          ? 'bg-status-rose-background text-status-rose-text line-through'
-                          : tok.type === 'added'
-                            ? 'bg-status-lime-background font-medium text-status-lime-text'
-                            : 'text-text-primary'
-                      }
-                    >
-                      {tok.value}
-                    </span>
-                  ))}
-                </div>
-
-                <p className="text-caption-1-regular text-text-secondary">
-                  优化说明：{item.rationale}
-                </p>
               </div>
-            );
-          })}
+
+              {summaryHasRisk ? (
+                <div className="flex flex-wrap items-start justify-between gap-2 rounded-xl border border-status-orange-text/25 bg-status-orange-background/40 px-2.5 py-2 text-caption-1-regular text-status-orange-text">
+                  <div className="flex min-w-0 flex-1 items-start gap-1.5">
+                    <RiAlertLine className="mt-0.5 size-4 shrink-0" aria-hidden />
+                    <span>
+                      {summaryUnverifiedNums.length > 0
+                        ? copy.unverifiedNumsPrefix(summaryUnverifiedNums)
+                        : summaryWarnings.join('；')}
+                    </span>
+                  </div>
+                  {editingKey !== '__summary__' ? (
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      leadingIcon={RiEdit2Line}
+                      onClick={() => startEditing('__summary__', effectiveSummaryText)}
+                      className="shrink-0"
+                    >
+                      {copy.fixInlineCta}
+                    </Button>
+                  ) : null}
+                </div>
+              ) : editedSummary !== undefined && editingKey !== '__summary__' ? (
+                <div className="flex items-center justify-end">
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    leadingIcon={RiEdit2Line}
+                    onClick={() => startEditing('__summary__', effectiveSummaryText)}
+                  >
+                    {copy.fixInlineCta}
+                  </Button>
+                </div>
+              ) : null}
+
+              {editingKey === '__summary__' ? (
+                renderInlineEditor(
+                  '__summary__',
+                  proposal.originalSummary,
+                  editedSummary !== undefined,
+                )
+              ) : (
+                <div className="rounded-xl bg-background-primary-default p-3 text-body-2-regular leading-relaxed">
+                  {summaryViewMode === 'preview' ? (
+                    <p className="text-text-primary">{effectiveSummaryText}</p>
+                  ) : (
+                    <div>{renderReadableDiffTokens(summaryDiffTokens)}</div>
+                  )}
+                </div>
+              )}
+
+              <p className="text-caption-1-regular text-text-secondary">
+                {copy.rationalePrefix}
+                {proposal.summaryRationale}
+              </p>
+            </div>
+
+            {/* Per-Bullet Diff Cards */}
+            <div className="space-y-3">
+              {bulletStates.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-border-button-default p-4 text-center text-body-2-regular text-text-tertiary">
+                  {copy.emptyBullets}
+                </div>
+              ) : null}
+
+              {bulletStates.map(
+                ({
+                  item,
+                  auditOverride,
+                  hasRisk,
+                  unverifiedNumbers,
+                  riskWarnings,
+                  effectiveText,
+                  diffTokens,
+                }) => {
+                  const checked = selectedIds.has(item.bulletId);
+                  const mode: CardViewMode = viewModes[item.bulletId] ?? 'diff';
+                  const hasUnverifiedNums = unverifiedNumbers.length > 0;
+                  const hasWarnings = riskWarnings.length > 0;
+                  const isEditingThis = editingKey === item.bulletId;
+                  const hasCustomEdit = editedBullets[item.bulletId] !== undefined;
+
+                  return (
+                    <div
+                      key={item.bulletId}
+                      className={cx(
+                        'space-y-2.5 rounded-2xl border bg-background-secondary-default p-3.5',
+                        hasRisk ? 'border-status-rose-text/40' : 'border-border-button-default',
+                      )}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <Checkbox
+                          isSelected={checked}
+                          onChange={(next) => toggleBullet(item.bulletId, next)}
+                        >
+                          <span className="text-body-2-medium text-text-primary">
+                            {item.contextTitle}
+                          </span>
+                        </Checkbox>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {hasRisk ? (
+                            <Chip color="rose" variant="caption">
+                              {copy.riskChip}
+                            </Chip>
+                          ) : auditOverride?.passed ? (
+                            <Chip color="lime" variant="caption">
+                              {copy.verifiedEditedChip}
+                            </Chip>
+                          ) : null}
+                          <Chip color="blue" variant="caption">
+                            {item.frameworkApplied}
+                          </Chip>
+                          {renderModeToggle(item.bulletId, mode)}
+                        </div>
+                      </div>
+
+                      {hasRisk ? (
+                        <div className="flex flex-wrap items-start justify-between gap-2 rounded-xl border border-status-rose-text/25 bg-status-rose-background/40 px-2.5 py-2 text-caption-1-regular text-status-rose-text">
+                          <div className="flex min-w-0 flex-1 items-start gap-1.5">
+                            <RiAlertLine className="mt-0.5 size-4 shrink-0" aria-hidden />
+                            <div className="space-y-0.5">
+                              <p>
+                                {hasUnverifiedNums
+                                  ? copy.unverifiedNumsPrefix(unverifiedNumbers)
+                                  : riskWarnings.join('；')}
+                              </p>
+                              {hasUnverifiedNums && hasWarnings ? (
+                                <p className="text-text-secondary">{riskWarnings.join('；')}</p>
+                              ) : null}
+                            </div>
+                          </div>
+                          {!isEditingThis ? (
+                            <Button
+                              variant="secondary"
+                              size="xs"
+                              leadingIcon={RiEdit2Line}
+                              onClick={() => startEditing(item.bulletId, effectiveText)}
+                              className="shrink-0"
+                            >
+                              {copy.fixInlineCta}
+                            </Button>
+                          ) : null}
+                        </div>
+                      ) : hasCustomEdit && !isEditingThis ? (
+                        <div className="flex items-center justify-end">
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            leadingIcon={RiEdit2Line}
+                            onClick={() => startEditing(item.bulletId, effectiveText)}
+                          >
+                            {copy.fixInlineCta}
+                          </Button>
+                        </div>
+                      ) : null}
+
+                      {isEditingThis ? (
+                        renderInlineEditor(item.bulletId, item.originalText, hasCustomEdit)
+                      ) : (
+                        <div className="rounded-xl bg-background-primary-default p-3 text-body-2-regular leading-relaxed">
+                          {mode === 'preview' ? (
+                            <p className="text-text-primary">{effectiveText}</p>
+                          ) : (
+                            <div>{renderReadableDiffTokens(diffTokens)}</div>
+                          )}
+                        </div>
+                      )}
+
+                      <p className="text-caption-1-regular text-text-secondary">
+                        {copy.rationalePrefix}
+                        {item.rationale}
+                      </p>
+                    </div>
+                  );
+                },
+              )}
+            </div>
+          </div>
+          <ScrollFade
+            progress={listScrollFade.progress}
+            surfaceClassName="from-background-full"
+          />
         </div>
       </ModalBody>
 
       <ModalFooter>
         <Button variant="secondary" onClick={onClose}>
-          全部放弃
+          {copy.discardAll}
         </Button>
         <Button
           variant="primary"
           leadingIcon={RiCheckLine}
           disabled={!applySummary && selectedIds.size === 0}
-          onClick={() =>
-            onApplySelected({
-              applySummary,
-              selectedBulletIds: Array.from(selectedIds),
-            })
-          }
+          onClick={handleSubmitSelection}
         >
-          采纳已选 ({(applySummary ? 1 : 0) + selectedIds.size})
+          {copy.adoptSelected(selectedCount)}
         </Button>
       </ModalFooter>
     </Modal>
