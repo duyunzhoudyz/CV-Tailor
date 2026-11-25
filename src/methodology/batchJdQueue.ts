@@ -121,8 +121,10 @@ export function parseBulkJdInput(rawText: string): BatchJdItem[] {
 
 type TitleCategory = RoleCategory | 'academic' | 'finance' | 'campus';
 
+const academicTitle = /研究员|科研|学术研究|博士后|教职|教授|讲师|课题组|\b(?:researcher|research\s+scientist|ph\.?\s*d\.?|post[ -]?doc(?:toral)?|professor|faculty)\b/i;
+const productTitle = /产品(?:主管|负责人|专家|总监|经理)|\b(?:pm|product (?:manager|lead|owner|director)|head of product)\b/i;
 const roleTitlePatterns: ReadonlyArray<readonly [TitleCategory, RegExp]> = [
-  ['product', /产品(?:主管|负责人|专家|总监|经理|运营|专员|岗)|(?:商业|策略|增长)产品|商业化|商业经理|\b(?:product (?:manager|lead|owner|director)|head of product)\b/i],
+  ['product', /产品(?:运营|专员|岗)|(?:商业|策略|增长)产品|商业化|商业经理/i],
   ['frontend', /前端|客户端|全栈|\b(?:front[ -]?end|full[ -]?stack|web (?:developer|engineer|architect))\b/i],
   ['design', /设计|\b(?:designer|ux)\b/i],
   ['operations', /增长|运营|市场|品牌|\b(?:growth|marketing|operations)\b/i],
@@ -132,13 +134,16 @@ const roleTitlePatterns: ReadonlyArray<readonly [TitleCategory, RegExp]> = [
   ['general-function', /法务|人力|\b(?:hr|legal|recruiter|human resources)\b/i],
   ['campus', /管培|校招|应届生|\b(?:management trainee|campus recruit(?:ment)?|graduate trainee)\b/i],
   ['management', /管理岗|总监|副总裁|首席(?!科学家|研究员)|高管|负责人|\b(?:director|vp|cto|ceo)\b/i],
-  ['academic', /研究员|科学家|科研(?:岗|人员|助理)?|学术研究|博士|教职|教授|\b(?:researcher|research scientist|ph\.?\s*d\.?|doctorate|post[ -]?doc(?:toral)?|professor|faculty)\b/i],
+  ['academic', /科学家|博士|\bdoctorate\b/i],
 ];
 const researchOutput = /论文|发表|\b(?:SCI|CCF|papers?|publications?|publish(?:ed|ing)?)\b/i;
 const researchContext = /期刊|学术|课题|实验室|科研|\b(?:journals?|academic|research|lab(?:orator(?:y|ies))?)\b/i;
 
 function classifyRoleTitle(roleTitle: string): TitleCategory | undefined {
   const title = roleTitle.replace(/\([^)]*\)|（[^）]*）/g, ' ');
+  const isExplicitProduct = productTitle.test(title);
+  if (!isExplicitProduct && academicTitle.test(title)) return 'academic';
+  if (isExplicitProduct) return 'product';
   return roleTitlePatterns.find(([, pattern]) => pattern.test(title))?.[0];
 }
 

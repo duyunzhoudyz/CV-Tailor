@@ -1099,6 +1099,42 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     expect(listResumeDocuments()).toEqual([]);
   });
 
+  it('[R4] requires quota confirmation for a Studio JSON backup with an existing resume ID', async () => {
+    const { a, b } = seedFullLibrary();
+    const user = userEvent.setup();
+    render(<App />);
+    const keys = [DOC_INDEX_KEY, DOC_ITEM_PREFIX + a.id, ACTIVE_RESUME_KEY, ACTIVE_RESUME_LAST_GOOD_KEY];
+    const before = keys.map((key) => localStorage.getItem(key));
+    const old = fixtureResume(a.id, '旧简历备份', '吴旧稿');
+    const json = JSON.stringify(old);
+    const file = new File([json], 'old-resume.json', { type: 'application/json' });
+    Object.defineProperty(file, 'text', { value: async () => json }); // jsdom Blob lacks text()
+
+    const importBackup = async () => {
+      await user.click(screen.getByRole('button', { name: '导入' }));
+      await user.upload(await screen.findByLabelText('选择要上传的简历文件'), file);
+      await user.click(await screen.findByRole('button', { name: '确认导入并体检' }));
+    };
+    await importBackup();
+
+    const conflict = within(await screen.findByRole('dialog', { name: '免费版文档库已达上限（2 份）' }));
+    expect(conflict.getByText(`替换将覆盖已登记简历「${a.title}」，不会新增文档槽位。`)).toBeVisible();
+    expect(listResumeDocuments().map(({ id }) => id)).toEqual([a.id, b.id]);
+    expect(keys.map((key) => localStorage.getItem(key))).toEqual(before);
+
+    await user.click(conflict.getByRole('button', { name: '继续现有简历' }));
+    await user.click(screen.getByRole('button', { name: /简历库/ }));
+    await user.click(await screen.findByRole('button', { name: `删除简历 ${b.title}` }));
+    await user.click(await screen.findByRole('button', { name: '确认删除' }));
+    await user.click(screen.getByRole('button', { name: '关闭文档库抽屉' }));
+    await importBackup();
+    const imported = loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc;
+    expect(imported.id).not.toBe(a.id);
+    expect(imported).toMatchObject({ title: old.title, basics: { fullName: old.basics.fullName } });
+    expect(listResumeDocuments().map(({ id }) => id)).toEqual([a.id, imported.id]);
+    expect(localStorage.getItem(DOC_ITEM_PREFIX + a.id)).toBe(before[1]);
+  }, 15000);
+
   it('[R3 P1-R3-02] commits the Studio baseline only after a successful explicit replacement at quota', async () => {
     const user = userEvent.setup();
     const { a, b } = seedFullLibrary();
@@ -1477,6 +1513,65 @@ describe('resumemaker-pro Web Workspace Integration', () => {
       fonts.resolve();
       if (oldFonts) Object.defineProperty(document, 'fonts', oldFonts);
       else Reflect.deleteProperty(document, 'fonts');
+    }
+  }, 15000);
+
+  it('[R4] keeps the original on switch failure and cannot delete a document still in the persisted active slot', async () => {
+    const { a, b } = seedFullLibrary();
+    const user = userEvent.setup();
+    const errorToast = vi.spyOn(toast, 'error');
+    const infoToast = vi.spyOn(toast, 'info');
+    const view = render(<App />);
+    const keys = [ACTIVE_RESUME_KEY, ACTIVE_RESUME_LAST_GOOD_KEY, DOC_INDEX_KEY, DOC_ITEM_PREFIX + a.id];
+    const readState = () => keys.map((key) => localStorage.getItem(key));
+    const beforeSwitch = readState();
+    const setItem = Storage.prototype.setItem;
+    let failingSlot: string | null = null;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      if (key === failingSlot && JSON.parse(value).data?.id === b.id) {
+        throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      }
+      setItem.call(this, key, value);
+    });
+
+    await user.click(screen.getByRole('button', { name: /简历库/ }));
+    for (const slot of [ACTIVE_RESUME_KEY, ACTIVE_RESUME_LAST_GOOD_KEY]) {
+      failingSlot = slot;
+      errorToast.mockClear();
+      await user.click(await screen.findByRole('button', { name: '切换编辑' }));
+      expect(errorToast).toHaveBeenLastCalledWith('本地存储空间已满，未切换简历');
+      expect(document.getElementById('resume-a4-sheet')).toHaveAttribute('data-doc-id', a.id);
+      expect(readState()).toEqual(beforeSwitch);
+    }
+
+    failingSlot = null;
+    await user.click(screen.getByRole('button', { name: '切换编辑' }));
+    expect(document.getElementById('resume-a4-sheet')).toHaveAttribute('data-doc-id', b.id);
+    expect(JSON.parse(localStorage.getItem(ACTIVE_RESUME_LAST_GOOD_KEY)!).data.id).toBe(b.id);
+    // Recreate the old split: B in the editor and last_good, A still in active.
+    localStorage.setItem(ACTIVE_RESUME_KEY, beforeSwitch[0]!);
+    const beforeDelete = readState();
+    await user.click(screen.getByRole('button', { name: /简历库/ }));
+    const confirmDelete = async () => {
+      await user.click(await screen.findByRole('button', { name: `删除简历 ${a.title}` }));
+      await user.click(await screen.findByRole('button', { name: '确认删除' }));
+    };
+    failingSlot = ACTIVE_RESUME_KEY;
+    await confirmDelete();
+    expect(errorToast).toHaveBeenLastCalledWith('本地存储空间已满，未删除原简历');
+    expect(infoToast).not.toHaveBeenCalledWith('已删除该简历版本');
+    expect(readState()).toEqual(beforeDelete);
+
+    failingSlot = null;
+    await confirmDelete();
+    expect(infoToast).toHaveBeenCalledExactlyOnceWith('已删除该简历版本');
+    view.unmount();
+    render(<App />);
+    expect(await screen.findByRole('heading', { name: b.basics.fullName })).toBeInTheDocument();
+    expect(listResumeDocuments().map(({ id }) => id)).toEqual([b.id]);
+    expect(loadResumeDocumentById(a.id)).toBeNull();
+    for (const key of [ACTIVE_RESUME_KEY, ACTIVE_RESUME_LAST_GOOD_KEY]) {
+      expect(JSON.parse(localStorage.getItem(key)!).data.id).toBe(b.id);
     }
   }, 15000);
 

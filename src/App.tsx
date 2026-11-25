@@ -1329,14 +1329,24 @@ const AppInner: React.FC = () => {
       setDocIndex(listResumeDocuments());
       return;
     }
+    if (unindexedRecoveryDrafts(listResumeDocuments()).some(({ id }) => id !== target.id)) {
+      toast.error('检测到未入库本地原稿，未切换简历，请先导出备份或释放文档槽位');
+      return;
+    }
+    const result = saveActiveResume(target, { lastGood: 'required' });
+    if (!result.ok) {
+      toast.error(result.error === 'QUOTA_EXCEEDED'
+        ? '本地存储空间已满，未切换简历'
+        : '写入目标简历失败，未切换简历');
+      return;
+    }
     deletedDocIdsRef.current.delete(target.id);
+    markActiveDocCommitted(target);
     resetTransientDocState();
-    commitActiveDocNow(target);
     dispatchDoc({ type: 'RESET', next: target });
     const matchedPreset = SAMPLE_PRESETS.find((p) => p.document.id === target.id);
     setActivePresetId(matchedPreset ? matchedPreset.id : 'custom-imported');
     setBaselineScore(null);
-    setDocIndex(listResumeDocuments());
     setIsDocHubOpen(false);
     toast.success(`已切换至「${target.title}」`);
   };
@@ -1415,16 +1425,18 @@ const AppInner: React.FC = () => {
     const index = listResumeDocuments();
     if (index.length <= 1 || !index.some(({ id }) => id === docId)) return;
     const deletingActive = docId === resumeDoc.id;
-    const backup = readRecoverableResumeSlots().find(({ source }) => source === 'last_good');
-    const replacesBackup = backup?.doc.id === docId;
+    const slots = readRecoverableResumeSlots();
+    const mustReplaceSlots = deletingActive || slots.some(({ doc }) => doc.id === docId);
     const nextActive = deletingActive
       ? index.filter(({ id }) => id !== docId).map(({ id }) => loadResumeDocumentById(id)).find(Boolean)
-      : replacesBackup ? resumeDoc : null;
-    if ((deletingActive || replacesBackup) && !nextActive) {
+      : mustReplaceSlots ? resumeDoc : null;
+    if (mustReplaceSlots && !nextActive) {
       toast.error('未找到可切换的简历，已取消删除');
       return;
     }
-    if (deletingActive && backup && !replacesBackup && !index.some(({ id }) => id === backup.doc.id)) {
+    if (nextActive && slots.some(({ doc }) =>
+      doc.id !== docId && doc.id !== nextActive.id && !index.some(({ id }) => id === doc.id)
+    )) {
       toast.error(t('studio.quota.protectUnindexed'));
       return;
     }
@@ -1891,6 +1903,10 @@ const AppInner: React.FC = () => {
       const currentIndex = listResumeDocuments();
       const maxDocs = getEffectiveCapabilities(licenseStateRef.current).maxManagedDocuments;
       const originals = unindexedRecoveryDrafts(currentIndex);
+      const occupiedIds = new Set([...currentIndex, ...originals, latestResumeDocRef.current].map(({ id }) => id.trim()));
+      let importId = params.doc.id.trim();
+      while (!importId || occupiedIds.has(importId)) importId = createStableId('resume-import');
+      if (importId !== params.doc.id) params = { ...params, doc: { ...params.doc, id: importId } };
       if (originals.length > 0 && currentIndex.length + originals.length > maxDocs) {
         setDocIndex(currentIndex);
         setQuotaReplaceTargetId('');
@@ -1915,8 +1931,7 @@ const AppInner: React.FC = () => {
         setHasStoredLocalData(true);
       }
 
-      const existing = currentIndex.find(({ id }) => id === params.doc.id);
-      if (!existing && existingDocs.length >= maxDocs) {
+      if (existingDocs.length >= maxDocs) {
         const activeInIndex = currentIndex.find((d) => d.id === latestResumeDocRef.current.id);
         const defaultTarget =
           activeInIndex ??
@@ -1932,8 +1947,8 @@ const AppInner: React.FC = () => {
       if (flushRes && !flushRes.ok) return;
       const parentMaster = existingDocs.find((d) => d.role === 'master');
       commitImportedDocument(params, params.doc, {
-        role: existing?.role ?? (parentMaster ? 'tailored' : 'master'),
-        parentId: existing ? existing.parentId : parentMaster?.id,
+        role: parentMaster ? 'tailored' : 'master',
+        parentId: parentMaster?.id,
         title: params.doc.title,
         targetJobTitle: params.doc.targetRole || undefined,
       });
