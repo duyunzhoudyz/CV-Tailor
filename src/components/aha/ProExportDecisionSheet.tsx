@@ -57,6 +57,15 @@ const CRAFT_HIGHLIGHT_MAP: Record<string, { zh: string; en: string }> = {
   },
 };
 
+export function resolveFreeExportAccentColor(
+  baseDoc: ResumeDocument,
+  fallbackTemplate: ResumeTemplateMeta,
+): string {
+  return fallbackTemplate.id === baseDoc.layout.templateId
+    ? baseDoc.layout.accentColor || fallbackTemplate.defaultAccent
+    : fallbackTemplate.defaultAccent;
+}
+
 export function getProTemplateCraftHighlight(
   template: ResumeTemplateMeta,
   locale: UiLocale = 'zh-CN'
@@ -159,10 +168,7 @@ export const ProExportDecisionSheet: React.FC<ProExportDecisionSheetProps> = ({
   const craftHighlight = getProTemplateCraftHighlight(previewTemplate, locale);
 
   const proAccent = previewAccentColor || previewTemplate.defaultAccent;
-  const freeAccent =
-    fallbackTemplate.id === baseDoc.layout.templateId
-      ? baseDoc.layout.accentColor || fallbackTemplate.defaultAccent
-      : fallbackTemplate.defaultAccent;
+  const freeAccent = resolveFreeExportAccentColor(baseDoc, fallbackTemplate);
 
   return (
     <Modal

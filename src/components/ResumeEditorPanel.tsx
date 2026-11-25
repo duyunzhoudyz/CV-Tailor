@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   RiArrowRightLine,
   RiBriefcase4Line,
@@ -29,13 +29,16 @@ export type EditorSectionKey =
   | 'skills'
   | 'education';
 
+export type FocusTargetEvent = AuditTargetRef & { seq?: number };
+
 export interface ResumeEditorPanelProps {
   document: ResumeDocument;
   audit: ResumeAuditReport;
   byokConfig: ByokConfig;
   avatarUrl?: string | null;
   onAvatarChange?: (nextUrl: string | null) => void;
-  focusTarget?: AuditTargetRef | null;
+  focusTarget?: FocusTargetEvent | null;
+  onConsumeFocusTarget?: () => void;
   onChangeDocument: (next: ResumeDocument) => void;
   onApplyStageStrategy: (stage: CareerStage, roleCategory: RoleCategory) => void;
   onRequestOpenByok: () => void;
@@ -61,6 +64,7 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
   avatarUrl,
   onAvatarChange,
   focusTarget,
+  onConsumeFocusTarget,
   onChangeDocument,
   onApplyStageStrategy,
   onRequestOpenByok,
@@ -77,9 +81,32 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
   const [uncontrolledSection, setUncontrolledSection] = useState<EditorSectionKey>(
     initialSection ?? 'basics'
   );
+  const [activeHighlight, setActiveHighlight] = useState<{
+    bulletId?: string;
+    itemId?: string;
+  } | null>(null);
+  const lastHandledFocusRef = useRef<FocusTargetEvent | null>(null);
+  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onSectionChangeRef = useRef(onSectionChange);
+  onSectionChangeRef.current = onSectionChange;
+  const onConsumeFocusTargetRef = useRef(onConsumeFocusTarget);
+  onConsumeFocusTargetRef.current = onConsumeFocusTarget;
+  const controlledSectionRef = useRef(controlledSection);
+  controlledSectionRef.current = controlledSection;
+
   const activeSection: EditorSectionKey = controlledSection ?? uncontrolledSection;
 
+  const cancelPendingFocusScroll = () => {
+    if (scrollTimerRef.current !== null) {
+      clearTimeout(scrollTimerRef.current);
+      scrollTimerRef.current = null;
+    }
+  };
+
   const selectSection = (next: EditorSectionKey) => {
+    cancelPendingFocusScroll();
+    setActiveHighlight(null);
+    onConsumeFocusTargetRef.current?.();
     if (controlledSection === undefined) {
       setUncontrolledSection(next);
     }
@@ -87,14 +114,28 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
   };
 
   useEffect(() => {
-    if (!focusTarget) return;
+    return () => cancelPendingFocusScroll();
+  }, []);
+
+  // One-shot consumption of focusTarget: switches section & scrolls only once per incoming target event,
+  // never snapping back when the user manually chooses another section afterwards.
+  useEffect(() => {
+    if (!focusTarget || lastHandledFocusRef.current === focusTarget) return;
+    lastHandledFocusRef.current = focusTarget;
     if (focusTarget.section !== 'layout') {
       const sec = focusTarget.section as EditorSectionKey;
-      if (controlledSection === undefined) {
+      if (controlledSectionRef.current === undefined) {
         setUncontrolledSection(sec);
       }
-      onSectionChange?.(sec);
-      const timer = setTimeout(() => {
+      onSectionChangeRef.current?.(sec);
+      setActiveHighlight(
+        focusTarget.bulletId || focusTarget.itemId
+          ? { bulletId: focusTarget.bulletId, itemId: focusTarget.itemId }
+          : null
+      );
+      cancelPendingFocusScroll();
+      scrollTimerRef.current = setTimeout(() => {
+        scrollTimerRef.current = null;
         const elId = focusTarget.bulletId
           ? `bullet-row-${focusTarget.bulletId}`
           : focusTarget.itemId
@@ -103,9 +144,9 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
         const el = document.getElementById(elId);
         el?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
       }, 140);
-      return () => clearTimeout(timer);
     }
-  }, [focusTarget, controlledSection, onSectionChange]);
+    onConsumeFocusTargetRef.current?.();
+  }, [focusTarget]);
 
   const sections: Array<{
     id: EditorSectionKey;
@@ -181,6 +222,7 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
                 size="xs"
                 variant="primary"
                 leadingIcon={RiMagicLine}
+                title="纯本地确定性规则试修 3 条低分要点，零联网不调用模型"
                 onClick={onQuickBatchTry}
               >
                 0 秒离线试修 3 条
@@ -262,8 +304,8 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
             audit={audit}
             byokConfig={byokConfig}
             hasUsableByok={hasUsableByok}
-            highlightedBulletId={focusTarget?.bulletId}
-            highlightedItemId={focusTarget?.itemId}
+            highlightedBulletId={activeHighlight?.bulletId}
+            highlightedItemId={activeHighlight?.itemId}
             onChangeDocument={onChangeDocument}
             onOpenByokModal={onRequestOpenByok}
           />
@@ -276,8 +318,8 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
             audit={audit}
             byokConfig={byokConfig}
             hasUsableByok={hasUsableByok}
-            highlightedBulletId={focusTarget?.bulletId}
-            highlightedItemId={focusTarget?.itemId}
+            highlightedBulletId={activeHighlight?.bulletId}
+            highlightedItemId={activeHighlight?.itemId}
             onChangeDocument={onChangeDocument}
             onOpenByokModal={onRequestOpenByok}
           />

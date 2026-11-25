@@ -36,12 +36,23 @@ import { Switch } from '@/components/base/switch/switch';
 import { Chip } from '@/components/base/badges/chip';
 import { cx } from '@/utils/cx';
 
+export interface ActivationLayoutCommitResult {
+  ok: boolean;
+  storageFailed?: boolean;
+  docMismatch?: boolean;
+  committedTemplateName?: string;
+}
+
 export interface EditionPricingModalProps {
   isOpen: boolean;
   licenseState: LicenseState;
   upgradeContext?: UpgradeContext | null;
   previewDocument?: ResumeDocument;
+  prefilledLicenseKey?: string;
+  officialSiteUrl?: string;
   onUpdateLicense: (next: LicenseState) => void;
+  onCommitActivationLayout?: (context?: UpgradeContext | null) => ActivationLayoutCommitResult | void;
+  onConsumePrefilledKey?: () => void;
   onActivationSuccess?: (context?: UpgradeContext | null) => void;
   onClose: () => void;
 }
@@ -143,11 +154,32 @@ function getResumeButtonLabel(context?: UpgradeContext | null): string {
   }
 }
 
-function isStaticMirrorHost(): boolean {
-  if (typeof window === 'undefined') return false;
-  return /\.github\.io$/i.test(window.location.hostname);
+function readOptionalEnvFlag(key: string): string {
+  const envMap = import.meta.env as Record<string, string | undefined>;
+  return String(envMap[key] ?? '').trim();
 }
 
+function isStaticMirrorDeployment(): boolean {
+  const staticFlag = (
+    readOptionalEnvFlag('VITE_STATIC_MIRROR') ||
+    readOptionalEnvFlag('VITE_DISABLE_LICENSE_API')
+  ).toLowerCase();
+  if (staticFlag === 'true' || staticFlag === '1') return true;
+  if (
+    typeof globalThis !== 'undefined' &&
+    (globalThis as { __TAILORCV_STATIC_MIRROR__?: boolean }).__TAILORCV_STATIC_MIRROR__ === true
+  ) {
+    return true;
+  }
+  if (typeof document !== 'undefined') {
+    const meta = document.querySelector('meta[name="tailorcv-static-mirror"]');
+    if (meta?.getAttribute('content')?.trim().toLowerCase() === 'true') return true;
+  }
+  if (typeof window === 'undefined') return false;
+  return /\.(?:github\.io|gitlab\.io|surge\.sh)$/i.test(window.location.hostname);
+}
+
+const DEFAULT_OFFICIAL_ACTIVATION_URL = 'https://tailorcv.vercel.app/#/studio';
 const CONTEXT_MINI_WIDTH_PX = 794;
 
 export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
@@ -155,11 +187,15 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
   licenseState,
   upgradeContext,
   previewDocument,
+  prefilledLicenseKey,
+  officialSiteUrl,
   onUpdateLicense,
+  onCommitActivationLayout,
+  onConsumePrefilledKey,
   onActivationSuccess,
   onClose,
 }) => {
-  const [keyInput, setKeyInput] = useState(licenseState.licenseKey || '');
+  const [keyInput, setKeyInput] = useState(prefilledLicenseKey || licenseState.licenseKey || '');
   const [ownerInput, setOwnerInput] = useState('');
   const [recoveryInput, setRecoveryInput] = useState('');
   const [selectedPlanHint, setSelectedPlanHint] = useState<'monthly' | 'lifetime'>('lifetime');
@@ -167,13 +203,19 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [issuedRecoveryCode, setIssuedRecoveryCode] = useState<string | null>(null);
   const [justActivated, setJustActivated] = useState(false);
+  const [layoutSaveFailed, setLayoutSaveFailed] = useState(false);
   const [recoveryCopied, setRecoveryCopied] = useState(false);
-  const [serverUnreachableDetected, setServerUnreachableDetected] = useState(false);
+  const [staticEndpointDetected, setStaticEndpointDetected] = useState(false);
+  const [networkTempError, setNetworkTempError] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const keySectionRef = useRef<HTMLDivElement | null>(null);
 
   const isDevOrTest = import.meta.env.DEV || import.meta.env.MODE === 'test';
-  const isStaticMirror = isStaticMirrorHost();
+  const isStaticMirror = isStaticMirrorDeployment() || staticEndpointDetected;
+  const resolvedOfficialUrl =
+    officialSiteUrl?.trim() ||
+    readOptionalEnvFlag('VITE_OFFICIAL_SITE_URL') ||
+    DEFAULT_OFFICIAL_ACTIVATION_URL;
   const storeBaseUrl = (import.meta.env.VITE_STORE_16688_URL as string | undefined)?.trim() || '';
   const activeStoreUrl =
     (selectedPlanHint === 'monthly'
@@ -198,15 +240,17 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
         // Ignore URL parsing issues in restricted environments.
       }
     }
-    setKeyInput(urlKey || licenseState.licenseKey || '');
+    setKeyInput(urlKey || prefilledLicenseKey || licenseState.licenseKey || '');
     setShowTransferDrawer(false);
     setFeedback(null);
     setIssuedRecoveryCode(null);
     setJustActivated(false);
+    setLayoutSaveFailed(false);
     setRecoveryCopied(false);
-    setServerUnreachableDetected(false);
+    setStaticEndpointDetected(false);
+    setNetworkTempError(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen]);
+  }, [isOpen, prefilledLicenseKey]);
 
   const effectiveTier = getEffectiveEdition(licenseState);
   const contextualCopy = useMemo(() => getContextualResonance(upgradeContext), [upgradeContext]);
@@ -215,13 +259,27 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
     [upgradeContext?.templateId]
   );
 
+  const openOfficialActivationSite = () => {
+    if (typeof window !== 'undefined') {
+      window.open(resolvedOfficialUrl, '_blank', 'noopener,noreferrer');
+    }
+  };
+
   const focusRedeemConsole = (plan: 'monthly' | 'lifetime') => {
     setSelectedPlanHint(plan);
+    if (isStaticMirror) {
+      openOfficialActivationSite();
+      return;
+    }
     setShowTransferDrawer(false);
     keySectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
   };
 
   const handleCopyStoreKeyword = async () => {
+    if (isStaticMirror) {
+      openOfficialActivationSite();
+      return;
+    }
     const keyword =
       selectedPlanHint === 'monthly'
         ? 'TailorCV 简匠 Pro 月卡'
@@ -254,7 +312,31 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
     }
   };
 
+  const finalizeActivation = (nextLicense: LicenseState, message: string, recoveryCode?: string) => {
+    onUpdateLicense(nextLicense);
+    onConsumePrefilledKey?.();
+    const commitRes = onCommitActivationLayout?.(upgradeContext);
+    const failedSave = Boolean(commitRes && commitRes.ok === false && commitRes.storageFailed);
+    setLayoutSaveFailed(failedSave);
+    if (recoveryCode) {
+      setIssuedRecoveryCode(recoveryCode);
+    }
+    setJustActivated(true);
+    setStaticEndpointDetected(false);
+    setNetworkTempError(false);
+    setFeedback({
+      type: failedSave ? 'err' : 'ok',
+      text: failedSave
+        ? '授权已激活，但本地存储空间不足，未能保存所选版式；请先导出 JSON 备份后再试。'
+        : message,
+    });
+  };
+
   const handleActivateKey = async () => {
+    if (isStaticMirror) {
+      openOfficialActivationSite();
+      return;
+    }
     const trimmedKey = keyInput.trim().toUpperCase();
     const owner =
       ownerInput.trim() ||
@@ -268,33 +350,41 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
     }
     setSubmitting(true);
     setFeedback(null);
+    setNetworkTempError(false);
     try {
       const res = await redeemSingleUseLicense({
         licenseKey: trimmedKey,
         ownerAccount: owner,
       });
       if (res.ok) {
-        onUpdateLicense({
-          tier: 'pro',
-          plan: res.plan || 'lifetime',
-          licenseKey: trimmedKey,
-          ownerMasked: res.ownerMasked,
-          deviceToken: res.deviceToken,
-          expiresAt: res.expiresAt ?? null,
-          sandboxPreviewEnabled: false,
-          activatedAt: new Date().toISOString(),
-        });
-        if (res.recoveryCode) {
-          setIssuedRecoveryCode(res.recoveryCode);
-        }
-        setJustActivated(true);
-        setServerUnreachableDetected(false);
-        setFeedback({ type: 'ok', text: res.message });
+        finalizeActivation(
+          {
+            tier: 'pro',
+            plan: res.plan || 'lifetime',
+            licenseKey: trimmedKey,
+            ownerMasked: res.ownerMasked,
+            deviceToken: res.deviceToken,
+            expiresAt: res.expiresAt ?? null,
+            sandboxPreviewEnabled: false,
+            activatedAt: new Date().toISOString(),
+          },
+          res.message,
+          res.recoveryCode
+        );
       } else {
-        if (res.code === 'SERVER_UNREACHABLE') {
-          setServerUnreachableDetected(true);
+        if (res.code === 'STATIC_MIRROR' || res.code === 'API_NOT_FOUND') {
+          setStaticEndpointDetected(true);
+          setNetworkTempError(false);
+        } else if (res.code === 'SERVER_UNREACHABLE') {
+          setNetworkTempError(true);
         }
-        setFeedback({ type: 'err', text: res.message });
+        setFeedback({
+          type: 'err',
+          text:
+            res.code === 'SERVER_UNREACHABLE'
+              ? '核销服务暂时不可达，请稍后重试（卡密不会被消耗）。'
+              : res.message,
+        });
       }
     } finally {
       setSubmitting(false);
@@ -302,12 +392,17 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
   };
 
   const handleTransferDevice = async () => {
+    if (isStaticMirror) {
+      openOfficialActivationSite();
+      return;
+    }
     if (!keyInput.trim() || !ownerInput.trim() || !recoveryInput.trim()) {
       setFeedback({ type: 'err', text: '请完整填写原授权码、绑定账号与恢复口令。' });
       return;
     }
     setSubmitting(true);
     setFeedback(null);
+    setNetworkTempError(false);
     try {
       const res = await transferLicenseToCurrentDevice({
         licenseKey: keyInput,
@@ -315,18 +410,19 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
         recoveryCode: recoveryInput,
       });
       if (res.ok) {
-        onUpdateLicense({
-          tier: 'pro',
-          plan: res.plan || 'lifetime',
-          licenseKey: keyInput.trim().toUpperCase(),
-          ownerMasked: res.ownerMasked,
-          deviceToken: res.deviceToken,
-          expiresAt: res.expiresAt ?? null,
-          sandboxPreviewEnabled: false,
-          activatedAt: new Date().toISOString(),
-        });
-        setJustActivated(true);
-        setFeedback({ type: 'ok', text: res.message });
+        finalizeActivation(
+          {
+            tier: 'pro',
+            plan: res.plan || 'lifetime',
+            licenseKey: keyInput.trim().toUpperCase(),
+            ownerMasked: res.ownerMasked,
+            deviceToken: res.deviceToken,
+            expiresAt: res.expiresAt ?? null,
+            sandboxPreviewEnabled: false,
+            activatedAt: new Date().toISOString(),
+          },
+          res.message
+        );
       } else {
         setFeedback({ type: 'err', text: res.message });
       }
@@ -434,25 +530,43 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
                     Pro 权益已解锁生效
                   </div>
                   <div className="text-caption-1-regular text-text-secondary">
-                    全部 21 套模板、无 Key 岗位投递包与无限岗位定向均已就绪。
+                    {layoutSaveFailed
+                      ? '授权已解锁，但因本地存储空间不足未能保存版式，请先导出备份释放空间。'
+                      : '全部 21 套模板、无 Key 岗位投递包与无限岗位定向均已就绪。'}
                   </div>
                 </div>
               </div>
-              <Button
-                variant="primary"
-                size="small"
-                trailingIcon={RiArrowRightLine}
-                onClick={() => {
-                  if (onActivationSuccess) {
-                    onActivationSuccess(upgradeContext);
-                  } else {
-                    onClose();
-                  }
-                }}
-              >
-                {getResumeButtonLabel(upgradeContext)}
-              </Button>
+              {layoutSaveFailed ? (
+                <Button variant="secondary" size="small" onClick={onClose}>
+                  返回工作台清理存储
+                </Button>
+              ) : (
+                <Button
+                  variant="primary"
+                  size="small"
+                  trailingIcon={RiArrowRightLine}
+                  onClick={() => {
+                    if (onActivationSuccess) {
+                      onActivationSuccess(upgradeContext);
+                    } else {
+                      onClose();
+                    }
+                  }}
+                >
+                  {getResumeButtonLabel(upgradeContext)}
+                </Button>
+              )}
             </div>
+
+            {layoutSaveFailed ? (
+              <div
+                role="alert"
+                data-testid="pricing-layout-save-failed"
+                className="rounded-2xl border border-border-error-default bg-status-rose-background/60 px-3.5 py-2.5 text-caption-1-medium text-status-rose-text"
+              >
+                存储空间不足，未能保存版式。已阻止自动续办以避免导出旧版式，请先导出 JSON 备份或清理浏览器存储后重新应用。
+              </div>
+            ) : null}
 
             {issuedRecoveryCode ? (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-status-orange-text/25 bg-background-primary-default px-3.5 py-2.5 text-caption-1-medium text-text-secondary">
@@ -516,11 +630,14 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
               variant="secondary"
               size="small"
               className="mt-4 w-full"
+              leadingIcon={isStaticMirror ? RiExternalLinkLine : undefined}
               onClick={() => focusRedeemConsole('monthly')}
             >
               {licenseState.plan === 'monthly' && effectiveTier === 'pro'
                 ? '月卡生效中'
-                : '获取月卡授权码 · ¥8'}
+                : isStaticMirror
+                  ? '前往官方托管站激活 Pro'
+                  : '获取月卡授权码 · ¥8'}
             </Button>
           </div>
 
@@ -562,11 +679,14 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
               variant="primary"
               size="small"
               className="mt-4 w-full"
+              leadingIcon={isStaticMirror ? RiExternalLinkLine : undefined}
               onClick={() => focusRedeemConsole('lifetime')}
             >
               {licenseState.plan === 'lifetime' && effectiveTier === 'pro'
                 ? '买断已生效'
-                : '立即买断永久版 · ¥28'}
+                : isStaticMirror
+                  ? '前往官方托管站激活 Pro'
+                  : '立即买断永久版 · ¥28'}
             </Button>
           </div>
         </div>
@@ -618,17 +738,40 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
           </div>
         </div>
 
-        {/* Static Mirror Honest Notice */}
-        {isStaticMirror || serverUnreachableDetected ? (
+        {/* Static Mirror Honest Notice vs Transient Official-Host Network Error */}
+        {isStaticMirror ? (
           <div
             role="status"
             data-testid="pricing-static-mirror-notice"
-            className="flex items-start gap-2 rounded-2xl border border-status-yellow-text/25 bg-status-yellow-background/50 px-3.5 py-2.5 text-caption-1-regular text-text-secondary"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-status-yellow-text/25 bg-status-yellow-background/50 px-3.5 py-2.5 text-caption-1-regular text-text-secondary"
           >
-            <RiInformationLine className="mt-0.5 size-4 shrink-0 text-status-yellow-text" aria-hidden />
+            <div className="flex min-w-0 flex-1 items-start gap-2">
+              <RiInformationLine className="mt-0.5 size-4 shrink-0 text-status-yellow-text" aria-hidden />
+              <p className="min-w-0 flex-1">
+                <span className="font-medium text-text-primary">静态镜像部署提示：</span>
+                当前站点为开源纯静态镜像（无线上 <code className="font-mono">/api/license</code> 核销服务），不支持在此购买或核销 Pro 授权码。请前往官方托管站完成购买与激活，避免误购无法核销。
+              </p>
+            </div>
+            <Button
+              variant="primary"
+              size="xs"
+              leadingIcon={RiExternalLinkLine}
+              onClick={openOfficialActivationSite}
+              className="shrink-0"
+            >
+              前往官方托管站激活 Pro
+            </Button>
+          </div>
+        ) : networkTempError ? (
+          <div
+            role="alert"
+            data-testid="pricing-network-error-notice"
+            className="flex items-start gap-2 rounded-2xl border border-status-orange-text/25 bg-status-orange-background/45 px-3.5 py-2.5 text-caption-1-regular text-status-orange-text"
+          >
+            <RiInformationLine className="mt-0.5 size-4 shrink-0" aria-hidden />
             <p className="min-w-0 flex-1">
-              <span className="font-medium text-text-primary">静态镜像部署提示：</span>
-              当前站点为开源纯静态镜像（无线上 <code className="font-mono">/api/license</code> 核销服务），暂不支持在此完成正式 Pro 核销。如需激活正式授权码，请前往官方托管站操作，避免误购无法核销。
+              <span className="font-medium">核销服务暂时不可达，请稍后重试：</span>
+              当前无法连接授权核销接口（可能为临时网络波动）。你的授权码不会被消耗，请检查网络连接后再次点击「校验并激活授权」。
             </p>
           </div>
         ) : null}
@@ -642,7 +785,7 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
             <div className="flex items-center gap-2">
               <RiKey2Line className="size-4 text-accent-600" aria-hidden />
               <span className="text-body-2-semibold text-text-primary">
-                2 步完成授权激活
+                {isStaticMirror ? '当前镜像仅支持本地免费功能' : '2 步完成授权激活'}
               </span>
               <Chip color="blue" variant="caption">
                 已选：{selectedPlanHint === 'monthly' ? '¥8 月卡' : '¥28 永久买断'}
@@ -681,101 +824,126 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-[240px_1fr]">
-            {/* Step 1: Acquire License Key */}
-            <div className="flex flex-col justify-between gap-2.5 rounded-2xl border border-separator-border bg-background-primary-default p-3">
+          {isStaticMirror ? (
+            <div
+              data-testid="pricing-static-mirror-cta"
+              className="flex flex-col items-start justify-between gap-3 rounded-2xl border border-separator-border bg-background-primary-default p-4 sm:flex-row sm:items-center"
+            >
               <div className="space-y-1">
-                <div className="flex items-center gap-1.5 text-caption-1-semibold text-text-primary">
-                  <span className="inline-flex size-5 items-center justify-center rounded-full bg-accent-600 font-mono text-caption-2-semibold text-text-white">
-                    1
-                  </span>
-                  <span>获取单次授权码</span>
-                </div>
+                <p className="text-body-2-semibold text-text-primary">
+                  请前往官方托管站完成 Pro 购买与卡密核销
+                </p>
                 <p className="text-caption-1-regular text-text-secondary">
-                  下单「TailorCV 简匠 Pro {selectedPlanHint === 'monthly' ? '月卡 ¥8' : '永久买断 ¥28'}」，自动发放卡密{' '}
-                  <code className="font-mono text-text-primary">
-                    JJ-PRO-{selectedPlanHint === 'monthly' ? 'M' : 'L'}-…
-                  </code>
+                  为防止在纯静态站点购卡后无法核销，本镜像已暂停购买与卡密校验入口；全部免费基础排版与无水印导出功能仍可照常使用。
                 </p>
               </div>
-              {activeStoreUrl ? (
-                <Button
-                  variant="secondary"
-                  size="small"
-                  leadingIcon={RiExternalLinkLine}
-                  onClick={() => window.open(activeStoreUrl, '_blank', 'noopener,noreferrer')}
-                  className="w-full"
-                >
-                  前往 16688 下单
-                </Button>
-              ) : (
-                <Button
-                  variant="secondary"
-                  size="small"
-                  leadingIcon={RiStore2Line}
-                  onClick={() => void handleCopyStoreKeyword()}
-                  className="w-full"
-                >
-                  复制 16688 商品名
-                </Button>
-              )}
+              <a
+                href={resolvedOfficialUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-8 w-full shrink-0 items-center justify-center gap-1.5 rounded-lg bg-button-primary px-3 text-body-2-medium text-text-white shadow-xs transition-opacity hover:opacity-92 outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring sm:w-auto"
+              >
+                <RiExternalLinkLine className="size-4 shrink-0" aria-hidden />
+                <span>前往官方托管站激活 Pro</span>
+              </a>
             </div>
-
-            {/* Step 2: Single-Row Activation Input */}
-            <div className="flex flex-col justify-between gap-2.5 rounded-2xl border border-separator-border bg-background-primary-default p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-caption-1-semibold text-text-primary">
-                  <span className="inline-flex size-5 items-center justify-center rounded-full bg-accent-600 font-mono text-caption-2-semibold text-text-white">
-                    2
-                  </span>
-                  <span>输入授权码立即解锁</span>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 lg:grid-cols-[240px_1fr]">
+              {/* Step 1: Acquire License Key */}
+              <div className="flex flex-col justify-between gap-2.5 rounded-2xl border border-separator-border bg-background-primary-default p-3">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-1.5 text-caption-1-semibold text-text-primary">
+                    <span className="inline-flex size-5 items-center justify-center rounded-full bg-accent-600 font-mono text-caption-2-semibold text-text-white">
+                      1
+                    </span>
+                    <span>获取单次授权码</span>
+                  </div>
+                  <p className="text-caption-1-regular text-text-secondary">
+                    下单「TailorCV 简匠 Pro {selectedPlanHint === 'monthly' ? '月卡 ¥8' : '永久买断 ¥28'}」，自动发放卡密{' '}
+                    <code className="font-mono text-text-primary">
+                      JJ-PRO-{selectedPlanHint === 'monthly' ? 'M' : 'L'}-…
+                    </code>
+                  </p>
                 </div>
-                {isDevOrTest ? (
+                {activeStoreUrl ? (
                   <Button
-                    variant="ghost"
-                    size="xs"
-                    leadingIcon={RiSparkling2Line}
-                    onClick={() => {
-                      setKeyInput('RMP-PRO-2026-OPEN');
-                      setOwnerInput('reviewer@jianjiang.app');
-                    }}
+                    variant="secondary"
+                    size="small"
+                    leadingIcon={RiExternalLinkLine}
+                    onClick={() => window.open(activeStoreUrl, '_blank', 'noopener,noreferrer')}
+                    className="w-full"
                   >
-                    填入演示码
+                    前往 16688 下单
                   </Button>
-                ) : null}
+                ) : (
+                  <Button
+                    variant="secondary"
+                    size="small"
+                    leadingIcon={RiStore2Line}
+                    onClick={() => void handleCopyStoreKeyword()}
+                    className="w-full"
+                  >
+                    复制 16688 商品名
+                  </Button>
+                )}
               </div>
 
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
-                <Input
-                  label="商业版授权码"
-                  size="small"
-                  spellCheck={false}
-                  value={keyInput}
-                  onChange={setKeyInput}
-                  placeholder="JJ-PRO-L-XXXX-XXXX…"
-                  inputClassName="font-mono text-body-2-regular"
-                />
-                <Input
-                  label="绑定手机号 / 邮箱"
-                  size="small"
-                  spellCheck={false}
-                  value={ownerInput}
-                  onChange={setOwnerInput}
-                  placeholder="用于换机核验…"
-                />
-                <Button
-                  variant="primary"
-                  size="small"
-                  disabled={submitting}
-                  leadingIcon={RiLockUnlockLine}
-                  onClick={() => void handleActivateKey()}
-                  className="w-full sm:w-auto"
-                >
-                  {submitting ? '核销中…' : '校验并激活授权'}
-                </Button>
+              {/* Step 2: Single-Row Activation Input */}
+              <div className="flex flex-col justify-between gap-2.5 rounded-2xl border border-separator-border bg-background-primary-default p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-caption-1-semibold text-text-primary">
+                    <span className="inline-flex size-5 items-center justify-center rounded-full bg-accent-600 font-mono text-caption-2-semibold text-text-white">
+                      2
+                    </span>
+                    <span>输入授权码立即解锁</span>
+                  </div>
+                  {isDevOrTest ? (
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      leadingIcon={RiSparkling2Line}
+                      onClick={() => {
+                        setKeyInput('RMP-PRO-2026-OPEN');
+                        setOwnerInput('reviewer@jianjiang.app');
+                      }}
+                    >
+                      填入演示码
+                    </Button>
+                  ) : null}
+                </div>
+
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+                  <Input
+                    label="商业版授权码"
+                    size="small"
+                    spellCheck={false}
+                    value={keyInput}
+                    onChange={setKeyInput}
+                    placeholder="JJ-PRO-L-XXXX-XXXX…"
+                    inputClassName="font-mono text-body-2-regular"
+                  />
+                  <Input
+                    label="绑定手机号 / 邮箱"
+                    size="small"
+                    spellCheck={false}
+                    value={ownerInput}
+                    onChange={setOwnerInput}
+                    placeholder="用于换机核验…"
+                  />
+                  <Button
+                    variant="primary"
+                    size="small"
+                    disabled={submitting}
+                    leadingIcon={RiLockUnlockLine}
+                    onClick={() => void handleActivateKey()}
+                    className="w-full sm:w-auto"
+                  >
+                    {submitting ? '核销中…' : '校验并激活授权'}
+                  </Button>
+                </div>
               </div>
             </div>
-          </div>
+          )}
 
           {feedback ? (
             <p
@@ -790,70 +958,72 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
             </p>
           ) : null}
 
-          {/* Low-Frequency Device Transfer Disclosure */}
-          <div className="border-t border-separator-border pt-2">
-            <button
-              type="button"
-              aria-expanded={showTransferDrawer}
-              onClick={() => setShowTransferDrawer((prev) => !prev)}
-              className="inline-flex cursor-pointer items-center gap-1.5 text-caption-1-medium text-text-secondary transition-colors hover:text-text-primary outline-none focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-border-focus-ring"
-            >
-              <RiDeviceRecoverLine className="size-3.5" aria-hidden />
-              <span>更换电脑了？展开换机迁移</span>
-              {showTransferDrawer ? (
-                <RiArrowUpSLine className="size-4" aria-hidden />
-              ) : (
-                <RiArrowDownSLine className="size-4" aria-hidden />
-              )}
-            </button>
+          {/* Low-Frequency Device Transfer Disclosure (hidden on static mirrors without /api/license) */}
+          {!isStaticMirror ? (
+            <div className="border-t border-separator-border pt-2">
+              <button
+                type="button"
+                aria-expanded={showTransferDrawer}
+                onClick={() => setShowTransferDrawer((prev) => !prev)}
+                className="inline-flex cursor-pointer items-center gap-1.5 text-caption-1-medium text-text-secondary transition-colors hover:text-text-primary outline-none focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+              >
+                <RiDeviceRecoverLine className="size-3.5" aria-hidden />
+                <span>更换电脑了？展开换机迁移</span>
+                {showTransferDrawer ? (
+                  <RiArrowUpSLine className="size-4" aria-hidden />
+                ) : (
+                  <RiArrowDownSLine className="size-4" aria-hidden />
+                )}
+              </button>
 
-            {showTransferDrawer ? (
-              <div className="mt-2.5 space-y-2.5 rounded-2xl border border-separator-border bg-background-primary-default p-3">
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                  <Input
-                    label="原授权码"
-                    size="small"
-                    spellCheck={false}
-                    value={keyInput}
-                    onChange={setKeyInput}
-                    placeholder="JJ-PRO-L-XXXX-XXXX…"
-                    inputClassName="font-mono text-body-2-regular"
-                  />
-                  <Input
-                    label="原绑定手机号 / 邮箱"
-                    size="small"
-                    spellCheck={false}
-                    value={ownerInput}
-                    onChange={setOwnerInput}
-                    placeholder="与首次激活一致…"
-                  />
-                  <Input
-                    label="恢复口令"
-                    size="small"
-                    spellCheck={false}
-                    value={recoveryInput}
-                    onChange={setRecoveryInput}
-                    placeholder="如 RCV-A1B2C3…"
-                    inputClassName="font-mono text-body-2-regular"
-                  />
+              {showTransferDrawer ? (
+                <div className="mt-2.5 space-y-2.5 rounded-2xl border border-separator-border bg-background-primary-default p-3">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <Input
+                      label="原授权码"
+                      size="small"
+                      spellCheck={false}
+                      value={keyInput}
+                      onChange={setKeyInput}
+                      placeholder="JJ-PRO-L-XXXX-XXXX…"
+                      inputClassName="font-mono text-body-2-regular"
+                    />
+                    <Input
+                      label="原绑定手机号 / 邮箱"
+                      size="small"
+                      spellCheck={false}
+                      value={ownerInput}
+                      onChange={setOwnerInput}
+                      placeholder="与首次激活一致…"
+                    />
+                    <Input
+                      label="恢复口令"
+                      size="small"
+                      spellCheck={false}
+                      value={recoveryInput}
+                      onChange={setRecoveryInput}
+                      placeholder="如 RCV-A1B2C3…"
+                      inputClassName="font-mono text-body-2-regular"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-caption-1-regular text-text-tertiary">
+                      迁移成功后旧电脑凭证立即失效（30 天内最多迁移 2 次）
+                    </span>
+                    <Button
+                      variant="secondary"
+                      size="small"
+                      disabled={submitting}
+                      leadingIcon={RiDeviceRecoverLine}
+                      onClick={() => void handleTransferDevice()}
+                    >
+                      {submitting ? '迁移中…' : '迁移至当前设备'}
+                    </Button>
+                  </div>
                 </div>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-caption-1-regular text-text-tertiary">
-                    迁移成功后旧电脑凭证立即失效（30 天内最多迁移 2 次）
-                  </span>
-                  <Button
-                    variant="secondary"
-                    size="small"
-                    disabled={submitting}
-                    leadingIcon={RiDeviceRecoverLine}
-                    onClick={() => void handleTransferDevice()}
-                  >
-                    {submitting ? '迁移中…' : '迁移至当前设备'}
-                  </Button>
-                </div>
-              </div>
-            ) : null}
-          </div>
+              ) : null}
+            </div>
+          ) : null}
         </div>
 
         {/* Single Restrained Trust Footnote (Zero Fork Self-Sabotage) */}

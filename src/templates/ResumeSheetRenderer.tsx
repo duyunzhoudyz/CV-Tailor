@@ -10,6 +10,7 @@ import {
   ResumeSectionKey,
   SkillGroup,
 } from '../core/resumeSchema';
+import { createResumePrivacyRedactor } from '../core/importExport';
 import { getTemplateById } from './templateCatalog';
 import {
   resolveFontStack,
@@ -224,29 +225,115 @@ function cleanText(raw: string): string {
 function maskPrivateName(name: string, locale: ResumeLocale): string {
   const clean = cleanText(name).trim();
   if (!clean) return locale === 'en-US' ? 'Candidate A' : '某同学';
+  if (/^\*\*\*|^[\u4e00-\u9fa5]\*\*$|^Candidate A$|^某同学$/.test(clean)) return clean;
   if (/^[\u4e00-\u9fa5]/.test(clean)) return `${clean[0]}**`;
   const parts = clean.split(/\s+/);
   return `${parts[0][0]}. ${parts.length > 1 ? '***' : ''}`.trim();
 }
 
 function maskPrivatePhone(phone: string): string {
-  const clean = cleanText(phone);
-  if (!clean.trim()) return '';
-  return clean.replace(/(\d{3})\D?(\d{4})\D?(\d{4})/, '$1-****-$3');
+  const clean = cleanText(phone).trim();
+  if (!clean) return '';
+  if (clean.includes('****') || clean === '***') return clean;
+  if (/(\d{3})\D?(\d{4})\D?(\d{4})/.test(clean)) {
+    return clean.replace(/(\d{3})\D?(\d{4})\D?(\d{4})/, '$1-****-$3');
+  }
+  const masked = clean.replace(/(\d{3})\d+(\d{4})/, '$1-****-$2');
+  return masked === clean ? '***' : masked;
 }
 
 function maskPrivateEmail(email: string): string {
   const clean = cleanText(email).trim();
   if (!clean.includes('@')) return clean;
   const [u, d] = clean.split('@');
+  if (u.endsWith('***')) return clean;
   return `${u.slice(0, 2)}***@${d}`;
 }
 
 function maskCompanyName(company: string, idx: number, locale: ResumeLocale): string {
-  if (!company.trim()) return company;
+  const trimmed = company.trim();
+  if (!trimmed) return company;
+  if (/^(?:某知名互联网企业|某科技企业|Tech Company|Company)\s+[A-Z0-9]+$/.test(trimmed)) {
+    return trimmed;
+  }
   return locale === 'en-US'
     ? `Tech Company ${String.fromCharCode(65 + idx)}`
     : `某科技企业 ${String.fromCharCode(65 + idx)}`;
+}
+
+/**
+ * Normalizes full-width/Unicode variants and redacts identity, contact, employer, and location
+ * spans inside body prose (summary, bullets, projects, custom sections, translations) when
+ * privacyMask is enabled, seamlessly complementing maskDocumentForPrivacy.
+ */
+function buildSheetPrivacyRedactor(doc: ResumeDocument): (raw: string) => string {
+  const baseRedactor = createResumePrivacyRedactor(doc);
+  const escapeRe = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const rawTokens = [
+    doc.basics.fullName,
+    doc.enTranslation?.basics?.fullName,
+    doc.basics.email,
+    doc.basics.website,
+    doc.basics.github,
+    doc.basics.location,
+    doc.enTranslation?.basics?.location,
+    ...doc.experience.flatMap((exp) => [
+      exp.company,
+      exp.location,
+      doc.enTranslation?.experience?.[exp.id]?.company,
+      doc.enTranslation?.experience?.[exp.id]?.location,
+    ]),
+    ...doc.education.flatMap((edu) => [
+      edu.location,
+      doc.enTranslation?.education?.[edu.id]?.location,
+    ]),
+  ]
+    .map((v) => (v || '').normalize('NFKC').trim())
+    .filter(
+      (v) =>
+        v.length >= 2 &&
+        !/^(?:某知名互联网企业|某科技企业|Tech Company|Company)\s+[A-Z0-9]+$/i.test(v) &&
+        !/^\*+$|^[\u4e00-\u9fa5]\*\*$|^Candidate A$|^某同学$/.test(v)
+    );
+  const uniqueTokens = [...new Set(rawTokens)].sort((a, b) => b.length - a.length);
+  const tokenPatterns = uniqueTokens.map((token) => {
+    const pattern = token.split(/\s+/).map(escapeRe).join('\\s+');
+    return /^[a-z]+$/i.test(token) ? `(?<![a-z])${pattern}(?![a-z])` : pattern;
+  });
+
+  const phoneDigits = (doc.basics.phone || '').normalize('NFKC').replace(/\D/g, '');
+  const phonePatterns: string[] = [];
+  if (phoneDigits.length >= 7) {
+    const variants = new Set<string>([phoneDigits]);
+    // Strip 1-3 digit international country prefix and also match optional trunk leading '0'
+    for (let ccLen = 1; ccLen <= 3; ccLen++) {
+      if (phoneDigits.length - ccLen >= 7) {
+        const local = phoneDigits.slice(ccLen);
+        variants.add(local);
+        if (!local.startsWith('0')) variants.add(`0${local}`);
+      }
+    }
+    if (phoneDigits.startsWith('0') && phoneDigits.length >= 8) {
+      variants.add(phoneDigits.slice(1));
+    }
+    for (const digits of variants) {
+      phonePatterns.push(`(?<!\\d)\\+?${digits.split('').join('[\\s().–—-]*')}(?!\\d)`);
+    }
+  }
+
+  const allPatterns = [...phonePatterns, ...tokenPatterns];
+  const combinedRegex = allPatterns.length > 0 ? new RegExp(allPatterns.join('|'), 'gi') : null;
+  const emailRegex = /[\w.%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+/gi;
+
+  return (raw: string): string => {
+    if (!raw) return raw;
+    const nfkc = raw.normalize('NFKC');
+    let next = baseRedactor(nfkc).replace(emailRegex, '[已脱敏]');
+    if (combinedRegex) {
+      next = next.replace(combinedRegex, '[已脱敏]');
+    }
+    return next;
+  };
 }
 
 function formatDisplayDate(raw: string, locale: ResumeLocale): string {
@@ -356,6 +443,7 @@ interface RenderContext {
   paletteTokens: ResolvedPaletteTokens;
   highlightMetrics: boolean;
   privacyMask: boolean;
+  redactText: (raw: string) => string;
   avatarUrl: string | null;
   avatarShape: AvatarShape;
   metricBadgeTone: 'plain' | 'editorial';
@@ -543,8 +631,8 @@ const LocalizedParagraph: React.FC<{
   enText?: string;
   ctx: RenderContext;
 }> = ({ zh, enText, ctx }) => {
-  const cleanZh = cleanText(zh || '').trim();
-  const cleanEn = cleanText(enText || '').trim();
+  const cleanZh = ctx.redactText(cleanText(zh || '').trim());
+  const cleanEn = ctx.redactText(cleanText(enText || '').trim());
   const bodySize = 'var(--rs-fs)';
   const metaSize = 'var(--rs-fs-meta)';
 
@@ -586,8 +674,8 @@ const LocalizedBulletContent: React.FC<{
   enText?: string;
   ctx: RenderContext;
 }> = ({ zh, enText, ctx }) => {
-  const cleanZh = cleanText(zh || '').trim();
-  const cleanEn = cleanText(enText || '').trim();
+  const cleanZh = ctx.redactText(cleanText(zh || '').trim());
+  const cleanEn = ctx.redactText(cleanText(enText || '').trim());
   if (ctx.locale === 'en-US') {
     return (
       <>
@@ -933,9 +1021,11 @@ const ExperienceSectionBody: React.FC<{ items: ExperienceItem[]; ctx: RenderCont
         const enExp = en?.experience?.[exp.id];
         const rawComp = pickInlineText(exp.company, enExp?.company, ctx.locale);
         const comp = ctx.privacyMask ? maskCompanyName(rawComp, expIndex, ctx.locale) : rawComp;
-        const role = pickInlineText(exp.role, enExp?.role, ctx.locale);
-        const dept = pickInlineText(exp.department || '', enExp?.department, ctx.locale);
-        const loc = pickInlineText(exp.location || '', enExp?.location, ctx.locale);
+        const role = ctx.redactText(pickInlineText(exp.role, enExp?.role, ctx.locale));
+        const dept = ctx.redactText(pickInlineText(exp.department || '', enExp?.department, ctx.locale));
+        const loc = ctx.privacyMask
+          ? ''
+          : pickInlineText(exp.location || '', enExp?.location, ctx.locale);
         const stack = pickStack(exp.techStack, enExp?.techStack, ctx.locale);
         const isSplittable = exp.bullets.length >= 4;
         const clickProps = getCanvasClickProps(ctx, 'experience', exp.id);
@@ -1011,9 +1101,9 @@ const ProjectsSectionBody: React.FC<{ items: ProjectItem[]; ctx: RenderContext }
     <div className="flex flex-col" style={{ gap: 'var(--rs-gap-item)' }}>
       {items.map((proj) => {
         const enProj = en?.projects?.[proj.id];
-        const pName = pickInlineText(proj.name, enProj?.name, ctx.locale);
-        const pRole = pickInlineText(proj.role, enProj?.role, ctx.locale);
-        const pSummary = pickInlineText(proj.summary || '', enProj?.summary, ctx.locale);
+        const pName = ctx.redactText(pickInlineText(proj.name, enProj?.name, ctx.locale));
+        const pRole = ctx.redactText(pickInlineText(proj.role, enProj?.role, ctx.locale));
+        const pSummary = ctx.redactText(pickInlineText(proj.summary || '', enProj?.summary, ctx.locale));
         const stack = pickStack(proj.techStack, enProj?.techStack, ctx.locale);
         const isSplittable = proj.bullets.length >= 4;
         const clickProps = getCanvasClickProps(ctx, 'projects', proj.id);
@@ -1347,7 +1437,7 @@ const CertificationsSectionBody: React.FC<{
         }}
       >
         {certs.map((c, i) => (
-          <li key={i}>• {pickInlineText(c, en?.certifications?.[i], ctx.locale)}</li>
+          <li key={i}>• {ctx.redactText(pickInlineText(c, en?.certifications?.[i], ctx.locale))}</li>
         ))}
       </ul>
     );
@@ -1432,10 +1522,12 @@ const CustomSectionsList: React.FC<{
     <>
       {active.map((cs, csIndex) => {
         const enCs = en?.customSections?.[cs.id];
-        const title = pickInlineText(
-          cs.title || (ctx.locale === 'en-US' ? 'Additional' : '扩展模块'),
-          enCs?.title,
-          ctx.locale
+        const title = ctx.redactText(
+          pickInlineText(
+            cs.title || (ctx.locale === 'en-US' ? 'Additional' : '扩展模块'),
+            enCs?.title,
+            ctx.locale
+          )
         );
         const isShortCustom = cs.items.length < 4;
 
@@ -1726,6 +1818,11 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
     ]
   );
 
+  const redactText = React.useMemo(
+    () => (privacyMask ? buildSheetPrivacyRedactor(doc) : (raw: string) => raw),
+    [doc, privacyMask]
+  );
+
   const ctx: RenderContext = {
     doc,
     manifest,
@@ -1735,6 +1832,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
     paletteTokens,
     highlightMetrics,
     privacyMask,
+    redactText,
     avatarUrl: avatarUrl || null,
     avatarShape,
     metricBadgeTone: manifest.layoutVariant === 'editorial-monograph' ? 'editorial' : 'plain',
@@ -1751,8 +1849,10 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
     ? maskPrivateName(doc.basics.fullName || rawFullName, effectiveLocale)
     : rawFullName;
 
-  const displayHeadline = pickInlineText(doc.basics.headline, en?.basics?.headline, effectiveLocale);
-  const displayLocation = pickInlineText(doc.basics.location, en?.basics?.location, effectiveLocale);
+  const displayHeadline = redactText(pickInlineText(doc.basics.headline, en?.basics?.headline, effectiveLocale));
+  const displayLocation = privacyMask
+    ? ''
+    : pickInlineText(doc.basics.location, en?.basics?.location, effectiveLocale);
   const displayYoe = pickInlineText(
     doc.basics.yearsOfExperience || '',
     en?.basics?.yearsOfExperience,
@@ -2572,7 +2672,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
             paddingBottom: 'var(--rs-pad-y)',
           }}
         >
-          {!isInkSidebar && doc.basics.summary ? (
+          {!isInkSidebar && hasSectionData('summary') && doc.basics.summary ? (
             <section
               data-resume-section="summary"
               {...getCanvasClickProps(ctx, 'basics')}

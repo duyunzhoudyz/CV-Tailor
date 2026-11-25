@@ -30,8 +30,7 @@ import {
   HERO_FLAGSHIP_TEMPLATES,
   clearPendingAtsFileHandoff,
   peekPendingAtsFileHandoff,
-  readAtsHandoffPreviewTemplate,
-  saveAtsHandoffPreviewTemplate,
+  registerAtsHandoffMount,
 } from '@/components/aha/BeforeAfterCurtainStage';
 import { BrandLogoMark, BrandWordmark } from '@/components/BrandMark';
 import {
@@ -512,8 +511,7 @@ function formatPlainStreamPreview(doc: ResumeDocument): string {
 
 function resolveInitialFlagshipId(explicitProp?: string): string {
   const pending = peekPendingAtsFileHandoff();
-  const candidate =
-    explicitProp || pending?.previewTemplateId || readAtsHandoffPreviewTemplate() || '';
+  const candidate = explicitProp || pending?.previewTemplateId || '';
   if (
     HERO_FLAGSHIP_TEMPLATES.includes(candidate as (typeof HERO_FLAGSHIP_TEMPLATES)[number])
   ) {
@@ -577,7 +575,6 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
 
   const handleSelectFlagship = useCallback((templateId: string) => {
     setSelectedFlagshipId(templateId);
-    saveAtsHandoffPreviewTemplate(templateId);
   }, []);
 
   // Trigger restrained 600ms reveal whenever a new report appears
@@ -602,8 +599,10 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
 
   const inferredJdMeta = useMemo(() => extractJobMetadataFromJd(jdText), [jdText]);
 
+  const activeHandoffIdRef = useRef<string | null>(null);
+
   const runFileParse = useCallback(
-    async (file: File, handoffTimestamp?: number) => {
+    async (file: File, handoffId?: string) => {
       const seq = ++parseRequestSeqRef.current;
       setParsing(true);
       setErrorMsg(null);
@@ -616,16 +615,23 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
           targetRole: inferredJdMeta.role || undefined,
         });
         if (parseRequestSeqRef.current !== seq) return;
-        if (typeof handoffTimestamp === 'number') {
-          clearPendingAtsFileHandoff(handoffTimestamp);
+        if (handoffId) {
+          clearPendingAtsFileHandoff(handoffId);
+          if (activeHandoffIdRef.current === handoffId) {
+            activeHandoffIdRef.current = null;
+          }
         } else {
           clearPendingAtsFileHandoff();
+          activeHandoffIdRef.current = null;
         }
         setPreview(result);
       } catch (error) {
         if (parseRequestSeqRef.current !== seq) return;
-        if (typeof handoffTimestamp === 'number') {
-          clearPendingAtsFileHandoff(handoffTimestamp);
+        if (handoffId) {
+          clearPendingAtsFileHandoff(handoffId);
+          if (activeHandoffIdRef.current === handoffId) {
+            activeHandoffIdRef.current = null;
+          }
         }
         setErrorMsg(error instanceof Error ? error.message : t('ats.parseError'));
       } finally {
@@ -637,18 +643,22 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
     [jdText, inferredJdMeta.role, t],
   );
 
-  // Auto-consume direct file handoff from LandingPage (StrictMode-safe: only clears after non-cancelled completion)
+  // Auto-consume direct file handoff from LandingPage (StrictMode-safe mount registry clears on real unmount/cancel)
   useEffect(() => {
     const pending = peekPendingAtsFileHandoff();
+    let unregisterMount: (() => void) | null = null;
     if (pending) {
+      activeHandoffIdRef.current = pending.handoffId;
+      unregisterMount = registerAtsHandoffMount(pending.handoffId);
       if (pending.previewTemplateId) {
         setSelectedFlagshipId(resolveInitialFlagshipId(pending.previewTemplateId));
       }
       setFromLandingHandoff(true);
-      void runFileParse(pending.file, pending.timestamp);
+      void runFileParse(pending.file, pending.handoffId);
     }
     return () => {
       parseRequestSeqRef.current += 1;
+      unregisterMount?.();
     };
     // Intentionally run on mount to pick up pending landing drop file
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -788,9 +798,24 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
     setErrorMsg(null);
   };
 
+  const handleBackLandingSafe = () => {
+    parseRequestSeqRef.current += 1;
+    clearPendingAtsFileHandoff(activeHandoffIdRef.current ?? undefined);
+    activeHandoffIdRef.current = null;
+    onBackLanding();
+  };
+
+  const handleOpenStudioSafe = () => {
+    parseRequestSeqRef.current += 1;
+    clearPendingAtsFileHandoff(activeHandoffIdRef.current ?? undefined);
+    activeHandoffIdRef.current = null;
+    onOpenStudio();
+  };
+
   const handleImportCurrent = () => {
     if (!effectiveDocument) return;
-    saveAtsHandoffPreviewTemplate(selectedFlagshipId);
+    clearPendingAtsFileHandoff(activeHandoffIdRef.current ?? undefined);
+    activeHandoffIdRef.current = null;
     onImportToStudio({
       resume: structuredClone(effectiveDocument),
       jdText: jdText.trim() || undefined,
@@ -813,7 +838,7 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
           <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <button
               type="button"
-              onClick={onBackLanding}
+              onClick={handleBackLandingSafe}
               className="inline-flex shrink-0 cursor-pointer items-center rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring focus-visible:ring-offset-2"
               aria-label={copy.backHome}
             >
@@ -828,7 +853,7 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
               variant="secondary"
               size="small"
               leadingIcon={RiArrowLeftLine}
-              onClick={onBackLanding}
+              onClick={handleBackLandingSafe}
               className="hidden sm:inline-flex"
             >
               {copy.backHome}
@@ -867,7 +892,7 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
               variant="primary"
               size="small"
               trailingIcon={RiArrowRightLine}
-              onClick={onOpenStudio}
+              onClick={handleOpenStudioSafe}
             >
               {copy.openStudioDirect}
             </Button>

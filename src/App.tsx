@@ -21,15 +21,18 @@ import {
 } from './core/editionManager';
 import {
   buildSafeExportBasename,
+  createResumePrivacyRedactor,
   exportAuditReportToMarkdown,
   exportToDocxBlob,
   exportToJsonResume,
   exportToMarkdown,
+  maskDocumentForPrivacy,
 } from './core/importExport';
 import {
   AuditTargetRef,
   auditResumeDocument,
 } from './methodology/resumeAuditEngine';
+import { verifyEditedCandidate } from './methodology/aiRiskGuard';
 import {
   getCareerStageProfile,
   getRoleCategoryProfile,
@@ -103,10 +106,21 @@ import {
   getTemplateManifest,
 } from './templates/renderer/templateManifest';
 import { printResumeInIsolatedIframe } from './templates/renderer/printChannel';
-import { ResumeEditorPanel, type EditorSectionKey } from './components/ResumeEditorPanel';
+import {
+  ResumeEditorPanel,
+  type EditorSectionKey,
+  type FocusTargetEvent,
+} from './components/ResumeEditorPanel';
 import type { ResumeImportTab } from './components/ResumeImportModal';
 import type { StoredSnapshot } from './components/SnapshotDrawer';
-import type { JobDeliveryPackTab } from './components/aha/JobDeliveryPackModal';
+import type { BatchReviewSelection } from './components/BatchReviewModal';
+import type { BatchJdQueueUpgradeContext } from './components/BatchJdQueueModal';
+import type { ActivationLayoutCommitResult } from './components/EditionPricingModal';
+import { clearPendingAtsFileHandoff } from './components/aha/BeforeAfterCurtainStage';
+import type {
+  DeliveryPackAutoExportTask,
+  JobDeliveryPackTab,
+} from './components/aha/JobDeliveryPackModal';
 import type { ParsedResumeImportPreview } from './core/documentParser';
 import {
   RiAddLine,
@@ -241,8 +255,6 @@ type PreviewLayoutPatch = Partial<
 const STORAGE_LICENSE_KEY = 'rmp_license_state_v1';
 const STORAGE_WORKBENCH_WIDTH_KEY = 'rmp_workbench_width_v1';
 const STORAGE_THEME_KEY = 'rmp_ui_theme_v1';
-const ATS_HANDOFF_PREVIEW_STORAGE_KEY = 'tailorcv_ats_handoff_preview_template';
-const QUEUE_DERIVED_PREVIEW_STORAGE_KEY = 'tailorcv_queue_derived_preview_template';
 const LICENSE_RENEWAL_LEAD_MS = 5 * 60 * 1000;
 const MAX_SAFE_TIMEOUT_MS = 2_147_483_647;
 const MAX_UNDO_HISTORY = 40;
@@ -258,37 +270,246 @@ const FLAGSHIP_TRYON_CRAFT_LABELS: Record<string, { zh: string; en: string }> = 
   'atelier-swiss-pro': { zh: '12 栏建筑网格 · 01–06 编号', en: '12-Col Swiss Grid' },
 };
 
-function consumeSessionHandoffPreviewTemplate(specificKey?: string): string | null {
-  if (typeof window === 'undefined') return null;
-  const keys = specificKey
-    ? [specificKey]
-    : [ATS_HANDOFF_PREVIEW_STORAGE_KEY, QUEUE_DERIVED_PREVIEW_STORAGE_KEY];
-  try {
-    for (const key of keys) {
-      const val = sessionStorage.getItem(key)?.trim();
-      if (val) {
-        sessionStorage.removeItem(key);
-        return val;
-      }
-    }
-  } catch {
-    // Ignore storage access errors in private browsing.
-  }
-  return null;
+interface PendingBatchReviewState {
+  proposal: BatchPolishResult;
+  docId: string;
+  verifiedFactAnswers: string[];
 }
 
-function clearSessionHandoffPreviewTemplate(specificKey?: string): void {
-  if (typeof window === 'undefined') return;
-  const keys = specificKey
-    ? [specificKey]
-    : [ATS_HANDOFF_PREVIEW_STORAGE_KEY, QUEUE_DERIVED_PREVIEW_STORAGE_KEY];
-  try {
-    for (const key of keys) {
-      sessionStorage.removeItem(key);
+type PendingUpgradeContinuation =
+  | {
+      kind: 'batch-jd-queue';
+      masterDocId: string;
+      selectedQueueItemIds: string[];
     }
-  } catch {
-    // Ignore storage errors.
+  | {
+      kind: 'quota-import';
+      pendingImport: PendingQuotaImport;
+      replaceTargetId: string;
+    }
+  | {
+      kind: 'delivery-pack';
+      docId: string;
+      redacted: boolean;
+      tab: JobDeliveryPackTab;
+    }
+  | {
+      kind: 'export-pdf';
+      redacted?: boolean;
+    }
+  | {
+      kind: 'doc-hub';
+    };
+
+function extractFactAnswerList(facts?: VerifiedFact[]): string[] {
+  if (!facts || facts.length === 0) return [];
+  return facts.map((f) => (f.answer || '').trim()).filter(Boolean);
+}
+
+function normalizeTextForComparison(text: string): string {
+  return (text || '').replace(/\s+/g, ' ').trim();
+}
+
+function resolveFreeExportAccentColor(
+  baseDoc: ResumeDocument,
+  fallbackTemplate: { id: string; defaultAccent: string }
+): string {
+  return baseDoc.layout.templateId === fallbackTemplate.id
+    ? baseDoc.layout.accentColor || fallbackTemplate.defaultAccent
+    : fallbackTemplate.defaultAccent;
+}
+
+function escapeRegExpForRedaction(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Produces a fully privacy-redacted document for print/PDF cloning by redacting body prose
+ * (summary, headline, experience/project bullets, custom sections, certifications, translations),
+ * handling NFKC full-width / international / trunk-0 phone variants & locations/employers,
+ * and projecting structured identity fields via maskDocumentForPrivacy.
+ */
+function buildRedactedPrintDocument(source: ResumeDocument): ResumeDocument {
+  const baseRedactor = createResumePrivacyRedactor(source);
+  const digitRuns = new Set<string>();
+  const rawPhoneDigits = (source.basics.phone || '').normalize('NFKC').replace(/\D+/g, '');
+  if (rawPhoneDigits.length >= 7) {
+    digitRuns.add(rawPhoneDigits);
+    for (let ccLen = 1; ccLen <= 3; ccLen += 1) {
+      if (rawPhoneDigits.length - ccLen >= 7) {
+        const local = rawPhoneDigits.slice(ccLen);
+        digitRuns.add(local);
+        if (!local.startsWith('0')) digitRuns.add(`0${local}`);
+      }
+    }
+    if (rawPhoneDigits.startsWith('0') && rawPhoneDigits.length >= 8) {
+      digitRuns.add(rawPhoneDigits.slice(1));
+    }
   }
+  const phonePatterns = Array.from(digitRuns).map((digits) => {
+    const separated = digits.split('').join('[\\s\\-().–—]*');
+    return new RegExp(`(?<!\\d)(?:(?:\\+|00)\\s*\\d{1,3}[\\s\\-().–—]*|0)?${separated}(?!\\d)`, 'g');
+  });
+  const locationTokens = Array.from(
+    new Set(
+      [
+        source.basics.location,
+        source.enTranslation?.basics?.location,
+        ...source.experience.flatMap((e) => [
+          e.location,
+          source.enTranslation?.experience?.[e.id]?.location,
+        ]),
+        ...source.education.flatMap((edu) => [
+          edu.location,
+          source.enTranslation?.education?.[edu.id]?.location,
+        ]),
+      ]
+        .map((v) => (v || '').normalize('NFKC').trim())
+        .filter((v) => v.length >= 2)
+    )
+  ).sort((a, b) => b.length - a.length);
+  const linkTokens = Array.from(
+    new Set(
+      [source.basics.website, source.basics.github]
+        .flatMap((u) => {
+          const norm = (u || '').normalize('NFKC').trim();
+          if (!norm) return [];
+          const stripped = norm.replace(/^https?:\/\//i, '').replace(/^www\./i, '');
+          return stripped && stripped !== norm ? [norm, stripped] : [norm];
+        })
+        .filter((v) => v.length >= 4)
+    )
+  ).sort((a, b) => b.length - a.length);
+  const employerTokens = Array.from(
+    new Set(
+      source.experience
+        .flatMap((e) => [e.company, source.enTranslation?.experience?.[e.id]?.company])
+        .map((c) => (c || '').normalize('NFKC').trim())
+        .filter(
+          (c) =>
+            c.length >= 2 &&
+            !/^(?:某知名互联网企业|某科技企业|Tech Company|Company)\s+[A-Z0-9]+$/i.test(c)
+        )
+    )
+  ).sort((a, b) => b.length - a.length);
+
+  const redactStr = (val: string): string => {
+    if (!val) return val;
+    let out = baseRedactor(val.normalize('NFKC'));
+    for (const pattern of phonePatterns) {
+      out = out.replace(pattern, '[电话已脱敏]');
+    }
+    out = out.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[邮箱已脱敏]');
+    out = out.replace(/(?:\+?86[\s\-().]*)?0?1[3-9]\d[\s\-().]*\d{4}[\s\-().]*\d{4}/g, '[电话已脱敏]');
+    for (const link of linkTokens) {
+      out = out.replace(new RegExp(escapeRegExpForRedaction(link), 'gi'), '[链接已脱敏]');
+    }
+    for (const company of employerTokens) {
+      out = out.replace(new RegExp(escapeRegExpForRedaction(company), 'gi'), '某企业');
+    }
+    for (const loc of locationTokens) {
+      out = out.replace(new RegExp(escapeRegExpForRedaction(loc), 'gi'), '[城市已脱敏]');
+    }
+    return out;
+  };
+
+  const preRedacted: ResumeDocument = {
+    ...source,
+    basics: {
+      ...source.basics,
+      headline: redactStr(source.basics.headline),
+      location: '',
+      summary: redactStr(source.basics.summary),
+    },
+    experience: source.experience.map((exp) => ({
+      ...exp,
+      location: '',
+      role: redactStr(exp.role),
+      department: exp.department ? redactStr(exp.department) : exp.department,
+      bullets: exp.bullets.map((b) => ({ ...b, text: redactStr(b.text) })),
+    })),
+    projects: source.projects.map((proj) => ({
+      ...proj,
+      name: redactStr(proj.name),
+      role: redactStr(proj.role),
+      summary: proj.summary ? redactStr(proj.summary) : proj.summary,
+      bullets: proj.bullets.map((b) => ({ ...b, text: redactStr(b.text) })),
+    })),
+    certifications: source.certifications.map((c) => redactStr(c)),
+    customSections: (source.customSections || []).map((cs) => ({
+      ...cs,
+      title: redactStr(cs.title),
+      items: cs.items.map((item) => redactStr(item)),
+    })),
+    enTranslation: source.enTranslation
+      ? {
+          ...source.enTranslation,
+          basics: source.enTranslation.basics
+            ? {
+                ...source.enTranslation.basics,
+                headline: source.enTranslation.basics.headline
+                  ? redactStr(source.enTranslation.basics.headline)
+                  : source.enTranslation.basics.headline,
+                location: '',
+                summary: source.enTranslation.basics.summary
+                  ? redactStr(source.enTranslation.basics.summary)
+                  : source.enTranslation.basics.summary,
+              }
+            : undefined,
+          experience: source.enTranslation.experience
+            ? Object.fromEntries(
+                Object.entries(source.enTranslation.experience).map(([expId, expEn]) => [
+                  expId,
+                  {
+                    ...expEn,
+                    bullets: expEn.bullets
+                      ? Object.fromEntries(
+                          Object.entries(expEn.bullets).map(([bId, bText]) => [
+                            bId,
+                            redactStr(bText),
+                          ])
+                        )
+                      : undefined,
+                  },
+                ])
+              )
+            : undefined,
+          projects: source.enTranslation.projects
+            ? Object.fromEntries(
+                Object.entries(source.enTranslation.projects).map(([pId, pEn]) => [
+                  pId,
+                  {
+                    ...pEn,
+                    summary: pEn.summary ? redactStr(pEn.summary) : pEn.summary,
+                    bullets: pEn.bullets
+                      ? Object.fromEntries(
+                          Object.entries(pEn.bullets).map(([bId, bText]) => [
+                            bId,
+                            redactStr(bText),
+                          ])
+                        )
+                      : undefined,
+                  },
+                ])
+              )
+            : undefined,
+          certifications: source.enTranslation.certifications?.map((c) => redactStr(c)),
+          customSections: source.enTranslation.customSections
+            ? Object.fromEntries(
+                Object.entries(source.enTranslation.customSections).map(([csId, csEn]) => [
+                  csId,
+                  {
+                    ...csEn,
+                    title: csEn.title ? redactStr(csEn.title) : csEn.title,
+                    items: csEn.items?.map((item) => redactStr(item)),
+                  },
+                ])
+              )
+            : undefined,
+        }
+      : undefined,
+  };
+  return maskDocumentForPrivacy(preRedacted);
 }
 
 function computeDefaultWorkbenchWidth(): number {
@@ -577,9 +798,56 @@ const AppInner: React.FC = () => {
   );
 
   const [baselineScore, setBaselineScore] = useState<number | null>(() => {
-    const baseline = snapshots.find((s) => s.isBaseline);
+    const baseline = snapshots.find((s) => s.isBaseline && s.document.id === resumeDoc.id);
     return baseline ? baseline.overallScore : null;
   });
+
+  const [prefilledUrlLicenseKey, setPrefilledUrlLicenseKey] = useState<string>('');
+  const [atsInitialPreviewTemplateId, setAtsInitialPreviewTemplateId] = useState<string | undefined>(
+    undefined
+  );
+
+  // Immediately read and strip sensitive ?key= from the address bar (search or hash query) on app boot
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const searchParams = new URLSearchParams(window.location.search);
+      let rawKey = (searchParams.get('key') || '').trim().toUpperCase();
+      let didStripSearch = false;
+      if (searchParams.has('key')) {
+        searchParams.delete('key');
+        didStripSearch = true;
+      }
+
+      let nextHash = window.location.hash;
+      let didStripHash = false;
+      const hashQueryIdx = nextHash.indexOf('?');
+      if (hashQueryIdx !== -1) {
+        const hashPath = nextHash.slice(0, hashQueryIdx);
+        const hashParams = new URLSearchParams(nextHash.slice(hashQueryIdx + 1));
+        if (hashParams.has('key')) {
+          if (!rawKey) {
+            rawKey = (hashParams.get('key') || '').trim().toUpperCase();
+          }
+          hashParams.delete('key');
+          const nextHashSearch = hashParams.toString();
+          nextHash = `${hashPath}${nextHashSearch ? `?${nextHashSearch}` : ''}`;
+          didStripHash = true;
+        }
+      }
+
+      if (rawKey) {
+        setPrefilledUrlLicenseKey(rawKey);
+      }
+      if ((didStripSearch || didStripHash) && typeof window.history?.replaceState === 'function') {
+        const nextSearch = searchParams.toString();
+        const cleanedUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${nextHash}`;
+        window.history.replaceState(window.history.state, '', cleanedUrl);
+      }
+    } catch {
+      // Ignore restricted URL / history environments
+    }
+  }, []);
 
   const [leftTab, setLeftTab] = useState<LeftWorkspaceTab>('editor');
   const [editorSection, setEditorSection] = useState<EditorSectionKey>('experience');
@@ -612,7 +880,8 @@ const AppInner: React.FC = () => {
   const workbenchScrollFade = useScrollFade();
   const previewScrollFade = useScrollFade();
   const [previewStageWidth, setPreviewStageWidth] = useState<number>(720);
-  const [focusTarget, setFocusTarget] = useState<AuditTargetRef | null>(null);
+  const [focusTarget, setFocusTarget] = useState<FocusTargetEvent | null>(null);
+  const focusSeqRef = useRef(0);
   const [previewTemplateId, setPreviewTemplateId] = useState<string | null>(null);
   const [previewAccentColor, setPreviewAccentColor] = useState<string | null>(null);
   const [previewLayoutPatch, setPreviewLayoutPatch] = useState<PreviewLayoutPatch | null>(null);
@@ -620,6 +889,7 @@ const AppInner: React.FC = () => {
   const [tryOnCompareSplit, setTryOnCompareSplit] = useState(50);
   const [exportFallbackTemplateId, setExportFallbackTemplateId] = useState<string | null>(null);
   const [privacyMask, setPrivacyMask] = useState(false);
+  const [printPrivacyOverride, setPrintPrivacyOverride] = useState<boolean | null>(null);
   const [highlightMetrics, setHighlightMetrics] = useState(true);
   const [physicalMetrics, setPhysicalMetrics] = useState<PhysicalPageMetrics | null>(null);
   const [isOnePageFitting, setIsOnePageFitting] = useState(false);
@@ -631,10 +901,23 @@ const AppInner: React.FC = () => {
   const [isByokModalOpen, setIsByokModalOpen] = useState(false);
   const [isEditionModalOpen, setIsEditionModalOpen] = useState(false);
   const [upgradeContext, setUpgradeContext] = useState<UpgradeContext | null>(null);
+  const pendingUpgradeContinuationRef = useRef<PendingUpgradeContinuation | null>(null);
+  const committedActivationRef = useRef<{
+    docId: string;
+    doc: ResumeDocument;
+    storageFailed: boolean;
+  } | null>(null);
   const [proExportDecisionFormat, setProExportDecisionFormat] = useState<'pdf' | 'docx' | null>(null);
+  const [proExportRedactedOverride, setProExportRedactedOverride] = useState<boolean | undefined>(
+    undefined
+  );
   const [isDeliveryPackOpen, setIsDeliveryPackOpen] = useState(false);
   const [deliveryPackInitialTab, setDeliveryPackInitialTab] = useState<JobDeliveryPackTab>('receipt');
-  const [deliveryPackAutoExportNonce, setDeliveryPackAutoExportNonce] = useState(0);
+  const [deliveryPackInitialRedacted, setDeliveryPackInitialRedacted] = useState<boolean | undefined>(
+    undefined
+  );
+  const [deliveryPackAutoExportTask, setDeliveryPackAutoExportTask] =
+    useState<DeliveryPackAutoExportTask | null>(null);
   const [showPeakEndCard, setShowPeakEndCard] = useState(false);
   const peakEndTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const peakEndPausedRef = useRef(false);
@@ -650,6 +933,8 @@ const AppInner: React.FC = () => {
   const [isEnglishModalOpen, setIsEnglishModalOpen] = useState(false);
   const [isQuickApplyOpen, setIsQuickApplyOpen] = useState(false);
   const [isBatchJdModalOpen, setIsBatchJdModalOpen] = useState(false);
+  const [batchJdRestoredSelectedIds, setBatchJdRestoredSelectedIds] = useState<string[] | null>(null);
+  const [batchJdAutoDeriveIds, setBatchJdAutoDeriveIds] = useState<string[] | null>(null);
   const [pendingQuotaImport, setPendingQuotaImport] = useState<PendingQuotaImport | null>(null);
   const [quotaReplaceTargetId, setQuotaReplaceTargetId] = useState<string>('');
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
@@ -662,7 +947,7 @@ const AppInner: React.FC = () => {
   const [isBatchRunning, setIsBatchRunning] = useState(false);
   const [batchStreamStatus, setBatchStreamStatus] = useState<string | null>(null);
   const [isTranslating, setIsTranslating] = useState(false);
-  const [pendingBatchProposal, setPendingBatchProposal] = useState<BatchPolishResult | null>(null);
+  const [pendingBatchReview, setPendingBatchReview] = useState<PendingBatchReviewState | null>(null);
   const batchAbortControllerRef = useRef<AbortController | null>(null);
   const translationAbortRef = useRef<AbortController | null>(null);
   const bootLicenseToastSentRef = useRef(false);
@@ -680,23 +965,34 @@ const AppInner: React.FC = () => {
   const licenseVerifyInFlightRef = useRef(false);
   const pendingLicenseRecheckRef = useRef<'scheduled' | 'online' | null>(null);
 
-  const openEditionModal = useCallback((context: UpgradeContext = { trigger: 'general' }) => {
-    setIsByokModalOpen(false);
-    setIsImportModalOpen(false);
-    setResumeImportAfterByok(false);
-    setIsSnapshotDrawerOpen(false);
-    setIsDocHubOpen(false);
-    setIsEnglishModalOpen(false);
-    setIsQuickApplyOpen(false);
-    setIsBatchJdModalOpen(false);
-    setPendingBatchProposal(null);
-    setPendingQuotaImport(null);
-    setQuotaReplaceTargetId('');
-    setProExportDecisionFormat(null);
-    setIsDeliveryPackOpen(false);
-    setUpgradeContext(context);
-    setIsEditionModalOpen(true);
-  }, []);
+  const openEditionModal = useCallback(
+    (
+      context: UpgradeContext = { trigger: 'general' },
+      options?: { continuation?: PendingUpgradeContinuation }
+    ) => {
+      setIsByokModalOpen(false);
+      setIsImportModalOpen(false);
+      setResumeImportAfterByok(false);
+      setIsSnapshotDrawerOpen(false);
+      setIsDocHubOpen(false);
+      setIsEnglishModalOpen(false);
+      setIsQuickApplyOpen(false);
+      setIsBatchJdModalOpen(false);
+      setPendingBatchReview(null);
+      if (options?.continuation?.kind !== 'quota-import') {
+        setPendingQuotaImport(null);
+        setQuotaReplaceTargetId('');
+      }
+      pendingUpgradeContinuationRef.current = options?.continuation ?? null;
+      committedActivationRef.current = null;
+      setProExportDecisionFormat(null);
+      setProExportRedactedOverride(undefined);
+      setIsDeliveryPackOpen(false);
+      setUpgradeContext(context);
+      setIsEditionModalOpen(true);
+    },
+    []
+  );
 
   const dismissPeakEndCard = useCallback(() => {
     if (peakEndTimerRef.current !== null) {
@@ -734,7 +1030,7 @@ const AppInner: React.FC = () => {
     Boolean(proExportDecisionFormat) ||
     isDeliveryPackOpen ||
     Boolean(pendingQuotaImport) ||
-    Boolean(pendingBatchProposal);
+    Boolean(pendingBatchReview);
 
   useEffect(() => {
     if (hasAnyModalOrDrawerOpen) {
@@ -1051,10 +1347,15 @@ const AppInner: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [appRoute]);
 
-  // Synchronously flush any unsaved edit within the 350ms debounce window when leaving Studio (brand click, ATS, browser back/forward)
+  // Synchronously flush any unsaved edit within the 350ms debounce window when leaving Studio,
+  // and clear unconfirmed ATS handoff state when leaving ATS.
   useEffect(() => {
     if (prevRouteRef.current === 'studio' && appRoute !== 'studio') {
       flushPendingActiveSave();
+    }
+    if (prevRouteRef.current === 'ats' && appRoute !== 'ats') {
+      clearPendingAtsFileHandoff();
+      setAtsInitialPreviewTemplateId(undefined);
     }
     prevRouteRef.current = appRoute;
   }, [appRoute, flushPendingActiveSave]);
@@ -1131,8 +1432,10 @@ const AppInner: React.FC = () => {
     setFocusTarget(null);
     setPhysicalMetrics(null);
     setJustConvergedOnePage(false);
-    setPendingBatchProposal(null);
+    setPendingBatchReview(null);
     setBatchStreamStatus(null);
+    setDeliveryPackAutoExportTask(null);
+    setDeliveryPackInitialRedacted(undefined);
     batchAbortControllerRef.current?.abort();
     batchAbortControllerRef.current = null;
     setIsBatchRunning(false);
@@ -1299,13 +1602,32 @@ const AppInner: React.FC = () => {
     if (masterMeta.id === resumeDoc.id) return resumeDoc;
     return loadResumeDocumentById(masterMeta.id);
   }, [docIndex, resumeDoc]);
-  const baselineDocument = useMemo<ResumeDocument | null>(
-    () => snapshots.find((s) => s.isBaseline)?.document ?? null,
-    [snapshots]
-  );
+  // Match delivery receipt baseline strictly by currentDoc.id (or confirmed same-lineage parent master; never unrelated docs)
+  const baselineDocument = useMemo<ResumeDocument | null>(() => {
+    const exactBaseline = snapshots.find(
+      (s) => s.isBaseline && s.document.id === resumeDoc.id
+    );
+    if (exactBaseline) return exactBaseline.document;
+    const currentMeta = docIndex.find((d) => d.id === resumeDoc.id);
+    if (currentMeta?.parentId) {
+      const parentBaseline = snapshots.find(
+        (s) => s.isBaseline && s.document.id === currentMeta.parentId
+      );
+      if (parentBaseline) return parentBaseline.document;
+      if (masterDocument && masterDocument.id === currentMeta.parentId) {
+        return masterDocument;
+      }
+      return loadResumeDocumentById(currentMeta.parentId);
+    }
+    return null;
+  }, [docIndex, masterDocument, resumeDoc.id, snapshots]);
   const contentFingerprint = useMemo(
     () => getResumeContentFingerprint(normalizedDoc),
     [normalizedDoc]
+  );
+  const freeExportAccentColor = useMemo(
+    () => resolveFreeExportAccentColor(resumeDoc, exportTemplate),
+    [exportTemplate, resumeDoc]
   );
   const effectiveDisplayTemplateId =
     exportFallbackTemplateId || activePreviewTemplateId || resumeDoc.layout.templateId;
@@ -1322,8 +1644,13 @@ const AppInner: React.FC = () => {
       },
     };
   }, [activePreviewTemplateId, exportFallbackTemplateId, previewLayoutPatch, resumeDoc]);
+  const effectivePrintPrivacyMask = printPrivacyOverride ?? privacyMask;
+  const renderedSheetDoc = useMemo<ResumeDocument>(() => {
+    if (!effectivePrintPrivacyMask) return effectiveRenderDoc;
+    return buildRedactedPrintDocument(effectiveRenderDoc);
+  }, [effectivePrintPrivacyMask, effectiveRenderDoc]);
   const effectiveDisplayAccent = exportFallbackTemplateId
-    ? exportTemplate.defaultAccent
+    ? freeExportAccentColor
     : activePreviewTemplateId
       ? previewAccentColor || previewLayoutPatch?.accentColor || currentTemplate.defaultAccent
       : resumeDoc.layout.accentColor || currentTemplate.defaultAccent;
@@ -1379,21 +1706,6 @@ const AppInner: React.FC = () => {
     }
     prevAuditScoreRef.current = { docId: resumeDoc.id, score: nextScore };
   }, [resumeDoc.id, auditReport.overallScore]);
-
-  // Consume flagship Pro try-on handoff stored in sessionStorage on entering Studio
-  useEffect(() => {
-    if (appRoute !== 'studio') return;
-    const rawId = consumeSessionHandoffPreviewTemplate();
-    if (!rawId) return;
-    const tpl = getTemplateById(rawId);
-    if (tpl.id !== rawId) return;
-    if (tpl.tier === 'pro' && !capabilities.allowProTemplates) {
-      setPreviewTemplateId(tpl.id);
-      setPreviewAccentColor(tpl.defaultAccent);
-      setPreviewLayoutPatch(null);
-      setPreviewMode('a4-paper');
-    }
-  }, [appRoute, capabilities.allowProTemplates]);
 
   // Exit 50/50 split compare automatically whenever try-on ends or user leaves A4 paper view
   useEffect(() => {
@@ -1528,8 +1840,17 @@ const AppInner: React.FC = () => {
     toast.success(`已派生独立英文简历「${derived.title}」并切换过去`);
   };
 
-  const handleSwitchDocument = (docId: string) => {
+  const handleSwitchDocument = (docId: string, explicitPreviewTemplateId?: string) => {
     if (docId === resumeDoc.id) {
+      if (explicitPreviewTemplateId && !capabilities.allowProTemplates) {
+        const previewTpl = getTemplateById(explicitPreviewTemplateId);
+        if (previewTpl.id === explicitPreviewTemplateId && previewTpl.tier === 'pro') {
+          setPreviewTemplateId(previewTpl.id);
+          setPreviewAccentColor(previewTpl.defaultAccent);
+          setPreviewLayoutPatch(null);
+          setPreviewMode('a4-paper');
+        }
+      }
       setIsDocHubOpen(false);
       return;
     }
@@ -1558,9 +1879,10 @@ const AppInner: React.FC = () => {
     markActiveDocCommitted(target);
     resetTransientDocState();
     dispatchDoc({ type: 'RESET', next: target });
+    // Strictly consume per-docId recommended template only when switching to that target docId
     const queuedPreviewId =
-      consumeSessionHandoffPreviewTemplate(QUEUE_DERIVED_PREVIEW_STORAGE_KEY) ||
       derivedPreviewTemplateMapRef.current.get(target.id) ||
+      explicitPreviewTemplateId ||
       null;
     if (queuedPreviewId) {
       derivedPreviewTemplateMapRef.current.delete(target.id);
@@ -1577,7 +1899,8 @@ const AppInner: React.FC = () => {
     }
     const matchedPreset = SAMPLE_PRESETS.find((p) => p.document.id === target.id);
     setActivePresetId(matchedPreset ? matchedPreset.id : 'custom-imported');
-    setBaselineScore(null);
+    const matchedBaseline = snapshots.find((s) => s.isBaseline && s.document.id === target.id);
+    setBaselineScore(matchedBaseline ? matchedBaseline.overallScore : null);
     setIsDocHubOpen(false);
     toast.success(`已切换至「${target.title}」`);
   };
@@ -1832,6 +2155,21 @@ const AppInner: React.FC = () => {
     toast.info('已取消全篇精修请求');
   }, []);
 
+  /**
+   * Pure offline 3-bullet rule trial CTA in ResumeEditorPanel: strictly local, zero network / zero BYOK calls
+   * even when a valid BYOK API key is configured.
+   */
+  const handleRunLocalOfflineTrial = useCallback(() => {
+    const current = latestResumeDocRef.current;
+    const localBatch = buildLocalBatchPolishProposal(current, 3);
+    setPendingBatchReview({
+      proposal: localBatch,
+      docId: current.id,
+      verifiedFactAnswers: extractFactAnswerList(current.verifiedFacts),
+    });
+    toast.info('已生成纯本地 3 条离线试修 Diff 预览（零联网，未发送至任何模型）');
+  }, []);
+
   const handleRunBatchRewrite = async (mode: 'full' | 'low-score-trial') => {
     if (mode === 'full' && !capabilities.allowFullBatchRewrite) {
       openEditionModal({
@@ -1841,13 +2179,18 @@ const AppInner: React.FC = () => {
       });
       return;
     }
+    const currentFacts = extractFactAnswerList(resumeDoc.verifiedFacts);
     const hasByokReady = isByokConfigUsable(byokConfig);
     if (!hasByokReady) {
       const localBatch = buildLocalBatchPolishProposal(
         resumeDoc,
         mode === 'low-score-trial' ? 3 : 8
       );
-      setPendingBatchProposal(localBatch);
+      setPendingBatchReview({
+        proposal: localBatch,
+        docId: resumeDoc.id,
+        verifiedFactAnswers: currentFacts,
+      });
       toast.info('未配置模型 Key，已生成离线规则 Diff 预览；配置 BYOK 可解锁深度语义改写');
       return;
     }
@@ -1873,7 +2216,11 @@ const AppInner: React.FC = () => {
         },
       });
       if (!controller.signal.aborted && latestResumeDocRef.current.id === startDocId) {
-        setPendingBatchProposal(batchRes);
+        setPendingBatchReview({
+          proposal: batchRes,
+          docId: startDocId,
+          verifiedFactAnswers: currentFacts,
+        });
       }
     } catch (err) {
       if (controller.signal.aborted || latestResumeDocRef.current.id !== startDocId) {
@@ -1896,50 +2243,139 @@ const AppInner: React.FC = () => {
     }
   };
 
-  const handleApplyBatchSelection = (selection: {
-    applySummary: boolean;
-    selectedBulletIds: string[];
-  }) => {
-    if (!pendingBatchProposal) return;
-    const selectedSet = new Set(selection.selectedBulletIds);
-    const updateMap = new Map(
-      pendingBatchProposal.bulletUpdates
-        .filter((u) => selectedSet.has(u.bulletId))
-        .map((u) => [u.bulletId, u])
+  const handleApplyBatchSelection = (selection: BatchReviewSelection) => {
+    if (!pendingBatchReview) return;
+    const { proposal, docId, verifiedFactAnswers } = pendingBatchReview;
+    const current = latestResumeDocRef.current;
+
+    if (current.id !== docId) {
+      toast.error('当前文档已切换，已取消本次批量精修写入以避免串稿');
+      setPendingBatchReview(null);
+      return;
+    }
+
+    const effectiveFacts = Array.from(
+      new Set([...verifiedFactAnswers, ...extractFactAnswerList(current.verifiedFacts)])
     );
+    const detailedById = new Map(proposal.detailedUpdates.map((item) => [item.bulletId, item]));
+    const selectedSet = new Set(selection.selectedBulletIds);
+
+    let blockedRiskCount = 0;
+    let staleMismatchCount = 0;
+    let appliedCount = 0;
+
+    // 1. Validate & resolve summary
+    let nextSummary = current.basics.summary;
+    if (selection.applySummary) {
+      const candidateSummary = (selection.editedSummary ?? proposal.polishedSummary).trim();
+      const summaryStillMatches =
+        normalizeTextForComparison(current.basics.summary) ===
+        normalizeTextForComparison(proposal.originalSummary);
+      if (!summaryStillMatches) {
+        staleMismatchCount += 1;
+      } else if (candidateSummary) {
+        const check = verifyEditedCandidate(
+          current.basics.summary,
+          candidateSummary,
+          effectiveFacts
+        );
+        if (check.passed) {
+          nextSummary = candidateSummary;
+          appliedCount += 1;
+        } else {
+          blockedRiskCount += 1;
+        }
+      }
+    }
+
+    // 2. Validate & resolve selected bullets (experience & projects) using final edited text
+    const verifiedBulletWrites = new Map<
+      string,
+      { text: string; methodologyTag: ResumeDocument['experience'][number]['bullets'][number]['methodologyTag'] }
+    >();
+
+    const currentBulletMap = new Map<string, string>();
+    for (const exp of current.experience) {
+      for (const b of exp.bullets) currentBulletMap.set(b.id, b.text);
+    }
+    for (const proj of current.projects) {
+      for (const b of proj.bullets) currentBulletMap.set(b.id, b.text);
+    }
+
+    for (const bulletId of selectedSet) {
+      const detailItem = detailedById.get(bulletId);
+      const liveText = currentBulletMap.get(bulletId);
+      if (!detailItem || liveText === undefined) {
+        staleMismatchCount += 1;
+        continue;
+      }
+      if (
+        normalizeTextForComparison(liveText) !==
+        normalizeTextForComparison(detailItem.originalText)
+      ) {
+        staleMismatchCount += 1;
+        continue;
+      }
+      const candidateText = (selection.editedBullets?.[bulletId] ?? detailItem.rewrittenText).trim();
+      if (!candidateText) {
+        blockedRiskCount += 1;
+        continue;
+      }
+      const check = verifyEditedCandidate(liveText, candidateText, effectiveFacts);
+      if (!check.passed) {
+        blockedRiskCount += 1;
+        continue;
+      }
+      verifiedBulletWrites.set(bulletId, {
+        text: candidateText,
+        methodologyTag: detailItem.frameworkApplied,
+      });
+      appliedCount += 1;
+    }
+
+    if (appliedCount === 0) {
+      if (blockedRiskCount > 0) {
+        toast.error('所选项未通过 Risk Guard 复验，请先就地修正数字或职责表述后再提交');
+      } else if (staleMismatchCount > 0) {
+        toast.error('原简历内容已变更，已阻止写入过期的批改结果');
+      } else {
+        toast.info('未选中可应用项');
+      }
+      return;
+    }
 
     const nextDoc: ResumeDocument = normalizeResumeDocument({
-      ...resumeDoc,
+      ...current,
       updatedAt: new Date().toISOString(),
       basics: {
-        ...resumeDoc.basics,
-        summary: selection.applySummary
-          ? pendingBatchProposal.polishedSummary
-          : resumeDoc.basics.summary,
+        ...current.basics,
+        summary: nextSummary,
       },
-      experience: resumeDoc.experience.map((exp) => ({
+      experience: current.experience.map((exp) => ({
         ...exp,
         bullets: exp.bullets.map((b) => {
-          const hit = updateMap.get(b.id);
-          return hit
-            ? { ...b, text: hit.rewrittenText, methodologyTag: hit.frameworkApplied }
-            : b;
+          const hit = verifiedBulletWrites.get(b.id);
+          return hit ? { ...b, text: hit.text, methodologyTag: hit.methodologyTag } : b;
         }),
       })),
-      projects: resumeDoc.projects.map((proj) => ({
+      projects: current.projects.map((proj) => ({
         ...proj,
         bullets: proj.bullets.map((b) => {
-          const hit = updateMap.get(b.id);
-          return hit
-            ? { ...b, text: hit.rewrittenText, methodologyTag: hit.frameworkApplied }
-            : b;
+          const hit = verifiedBulletWrites.get(b.id);
+          return hit ? { ...b, text: hit.text, methodologyTag: hit.methodologyTag } : b;
         }),
       })),
     });
 
     updateResumeDoc(nextDoc);
-    setPendingBatchProposal(null);
-    toast.success(`已回填 ${(selection.applySummary ? 1 : 0) + selection.selectedBulletIds.length} 项`);
+    setPendingBatchReview(null);
+    if (blockedRiskCount > 0 || staleMismatchCount > 0) {
+      notifyWarningToast(
+        `已回填 ${appliedCount} 项（已拦截 ${blockedRiskCount} 项未过复验、${staleMismatchCount} 项原文变更）`
+      );
+    } else {
+      toast.success(`已回填 ${appliedCount} 项`);
+    }
   };
 
   const handleLocateIssue = (ref: AuditTargetRef) => {
@@ -1948,7 +2384,7 @@ const AppInner: React.FC = () => {
       return;
     }
     setLeftTab('editor');
-    setFocusTarget({ ...ref });
+    setFocusTarget({ ...ref, seq: ++focusSeqRef.current });
   };
 
   const handleAdoptMissingKeyword = (kw: string) => {
@@ -2133,8 +2569,12 @@ const AppInner: React.FC = () => {
         isBaseline: true,
         document: stripHeavyImportTextForSnapshot(normalizeResumeDocument(doc)),
       };
-      setSnapshots((prev) => [baselineSnap, ...prev.filter((s) => !s.isBaseline)
-        .slice(0, Math.max(0, capabilities.maxStoredSnapshots - 1))]);
+      setSnapshots((prev) => [
+        baselineSnap,
+        ...prev
+          .filter((s) => !(s.isBaseline && s.document.id === doc.id))
+          .slice(0, Math.max(0, capabilities.maxStoredSnapshots - 1)),
+      ]);
     }
     dispatchDoc({ type: 'RESET', next: doc });
     if (params.handoffPreviewTemplateId) {
@@ -2229,7 +2669,6 @@ const AppInner: React.FC = () => {
       setBaselineScore(null);
       dispatchDoc({ type: 'RESET', next: original });
     }
-    clearSessionHandoffPreviewTemplate(ATS_HANDOFF_PREVIEW_STORAGE_KEY);
     setPendingQuotaImport(null);
     setQuotaReplaceTargetId('');
     navigateToRoute('studio');
@@ -2272,21 +2711,32 @@ const AppInner: React.FC = () => {
   }, [commitImportedDocument, flushPendingActiveSave, pendingQuotaImport, quotaReplaceTargetId]);
 
   const handleResolveQuotaUpgrade = useCallback(() => {
-    clearSessionHandoffPreviewTemplate(ATS_HANDOFF_PREVIEW_STORAGE_KEY);
+    const pending = pendingQuotaImport;
+    const targetId = quotaReplaceTargetId;
     setPendingQuotaImport(null);
     setQuotaReplaceTargetId('');
     navigateToRoute('studio');
-    openEditionModal({
-      trigger: 'doc-quota',
-      resumeDocId: latestResumeDocRef.current.id,
-      resumeAction: 'derive-jd',
-    });
-  }, [openEditionModal]);
+    openEditionModal(
+      {
+        trigger: 'doc-quota',
+        resumeDocId: latestResumeDocRef.current.id,
+        resumeAction: 'derive-jd',
+      },
+      pending
+        ? {
+            continuation: {
+              kind: 'quota-import',
+              pendingImport: pending,
+              replaceTargetId: targetId,
+            },
+          }
+        : undefined
+    );
+  }, [openEditionModal, pendingQuotaImport, quotaReplaceTargetId]);
 
   const handleEnterStudioFromLanding = useCallback(
     (options?: { sampleId?: string; templateId?: string; accentColor?: string }) => {
       if (options?.templateId) {
-        clearSessionHandoffPreviewTemplate(ATS_HANDOFF_PREVIEW_STORAGE_KEY);
         const tpl = getTemplateById(options.templateId);
         if (tpl.tier === 'pro' && !capabilities.allowProTemplates) {
           setPreviewTemplateId(tpl.id);
@@ -2360,8 +2810,7 @@ const AppInner: React.FC = () => {
       previewTemplateId?: string;
       previewAccentColor?: string;
     }) => {
-      const sessionPreviewId = consumeSessionHandoffPreviewTemplate(ATS_HANDOFF_PREVIEW_STORAGE_KEY);
-      const requestedPreviewId = payload.previewTemplateId || sessionPreviewId || undefined;
+      const requestedPreviewId = payload.previewTemplateId || undefined;
       const requestedTpl = requestedPreviewId ? getTemplateById(requestedPreviewId) : null;
       const isRequestedPro = Boolean(requestedTpl && requestedTpl.id === requestedPreviewId && requestedTpl.tier === 'pro');
       const allowProNow = getEffectiveCapabilities(licenseStateRef.current).allowProTemplates;
@@ -2413,19 +2862,52 @@ const AppInner: React.FC = () => {
   const handleCreateTailoredFromBatchQueue = useCallback(
     (
       tailoredDoc: ResumeDocument,
-      meta: { company: string; roleTitle: string; jdText: string }
+      meta: {
+        company: string;
+        roleTitle: string;
+        jdText: string;
+        recommendedPreviewTemplateId?: string;
+      }
     ): string | null => {
       const currentDocs = listResumeDocuments();
-      if (currentDocs.length >= capabilities.maxManagedDocuments) {
+      const liveCapabilities = getEffectiveCapabilities(licenseStateRef.current);
+      const sourceMaster = masterDocument || latestResumeDocRef.current;
+      const recommendedTplId = meta.recommendedPreviewTemplateId || tailoredDoc.layout.templateId;
+      const recommendedTpl = getTemplateById(recommendedTplId);
+      const mustPreviewPro = recommendedTpl.tier === 'pro' && !liveCapabilities.allowProTemplates;
+
+      // P0-04: Never overwrite an existing same-lineage tailored document when queue link persistence failed
+      const existingMeta = currentDocs.find((d) => d.id === tailoredDoc.id);
+      const existingStored = existingMeta ? loadResumeDocumentById(tailoredDoc.id) : null;
+      if (
+        existingMeta &&
+        existingStored &&
+        existingMeta.role === 'tailored' &&
+        (!existingMeta.parentId || existingMeta.parentId === sourceMaster.id)
+      ) {
+        if (mustPreviewPro && !derivedPreviewTemplateMapRef.current.has(existingMeta.id)) {
+          derivedPreviewTemplateMapRef.current.set(existingMeta.id, recommendedTpl.id);
+        }
+        return existingMeta.id;
+      }
+
+      if (currentDocs.length >= liveCapabilities.maxManagedDocuments) {
         return null;
       }
-      const sourceMaster = masterDocument || resumeDoc;
-      saveActiveResume(resumeDoc);
-      const tpl = getTemplateById(tailoredDoc.layout.templateId);
-      const mustPreviewPro = tpl.tier === 'pro' && !capabilities.allowProTemplates;
-      const safeTplId = mustPreviewPro ? 'ats-standard' : tpl.id;
+
+      saveActiveResume(latestResumeDocRef.current);
+      const occupiedIds = new Set(currentDocs.map((d) => d.id));
+      let targetId = tailoredDoc.id.trim();
+      while (!targetId || occupiedIds.has(targetId)) {
+        targetId = createStableId('tailored');
+      }
+
+      const baseTpl = getTemplateById(tailoredDoc.layout.templateId);
+      const safeTplId =
+        baseTpl.tier === 'pro' && !liveCapabilities.allowProTemplates ? 'ats-standard' : baseTpl.id;
       const finalDoc: ResumeDocument = normalizeResumeDocument({
         ...tailoredDoc,
+        id: targetId,
         targetRole: meta.roleTitle.trim() || tailoredDoc.targetRole,
         targetJd: meta.jdText.trim() || tailoredDoc.targetJd,
         updatedAt: new Date().toISOString(),
@@ -2445,20 +2927,14 @@ const AppInner: React.FC = () => {
         return null;
       }
       if (mustPreviewPro) {
-        derivedPreviewTemplateMapRef.current.set(finalDoc.id, tpl.id);
+        derivedPreviewTemplateMapRef.current.set(finalDoc.id, recommendedTpl.id);
       }
       setHasStoredLocalData(true);
       setDocIndex(listResumeDocuments());
       cloneAvatarForDerivedDoc(sourceMaster.id, finalDoc);
       return finalDoc.id;
     },
-    [
-      capabilities.allowProTemplates,
-      capabilities.maxManagedDocuments,
-      cloneAvatarForDerivedDoc,
-      masterDocument,
-      resumeDoc,
-    ]
+    [cloneAvatarForDerivedDoc, masterDocument]
   );
 
   const executeDocxExport = useCallback(
@@ -2470,18 +2946,20 @@ const AppInner: React.FC = () => {
       const savedTpl = getTemplateById(sourceDoc.layout.templateId);
       const mustFallbackFree =
         options?.forceFreeFallback === true || (savedTpl.tier === 'pro' && !allowProNow);
+      const fallbackTpl = getTemplateById(exportTemplateId);
       const targetDoc: ResumeDocument = mustFallbackFree
         ? {
             ...sourceDoc,
             layout: {
               ...sourceDoc.layout,
               templateId: exportTemplateId,
+              accentColor: resolveFreeExportAccentColor(sourceDoc, fallbackTpl),
             },
           }
         : sourceDoc;
       if (mustFallbackFree) {
         toast.info(
-          `当前为免费基础版，Word 导出已使用免费无水印模板「${getTemplateById(exportTemplateId).name}」`
+          `当前为免费基础版，Word 导出已使用免费无水印模板「${fallbackTpl.name}」`
         );
       }
       const isMasked = options?.overrideRedacted ?? privacyMask;
@@ -2737,6 +3215,7 @@ const AppInner: React.FC = () => {
       overrideDoc?: ResumeDocument;
       overrideTemplateId?: string;
       waitForTemplateSync?: boolean;
+      redactedOverride?: boolean;
     }) => {
       if (pdfExportInFlightRef.current) {
         toast.info(t('studio.export.pdfInProgress'));
@@ -2746,9 +3225,11 @@ const AppInner: React.FC = () => {
       pdfExportInFlightRef.current = true;
       setIsPdfExporting(true);
 
-      const targetDoc = options?.overrideDoc ?? resumeDoc;
+      const targetDoc = options?.overrideDoc ?? latestResumeDocRef.current;
       const allowProNow = getEffectiveCapabilities(licenseStateRef.current).allowProTemplates;
       const frozenDocId = targetDoc.id;
+      const frozenRedacted = options?.redactedOverride ?? privacyMask;
+      const needsRedactionSync = frozenRedacted !== effectivePrintPrivacyMask;
       const frozenNeedsFreeFallback =
         !allowProNow &&
         (options?.allowFreeFallback === true ||
@@ -2760,6 +3241,9 @@ const AppInner: React.FC = () => {
       const frozenTargetTemplate = getTemplateById(frozenTargetTemplateId);
       const needsViewSwitch = previewMode !== 'a4-paper';
 
+      if (options?.redactedOverride !== undefined || needsRedactionSync) {
+        setPrintPrivacyOverride(frozenRedacted);
+      }
       if (frozenNeedsFreeFallback) {
         // Keep previewTemplateId / previewAccentColor / previewLayoutPatch intact so exiting print restores try-on!
         setExportFallbackTemplateId(frozenTargetTemplateId);
@@ -2789,7 +3273,13 @@ const AppInner: React.FC = () => {
 
       void (async () => {
         try {
-          if (needsViewSwitch || frozenNeedsFreeFallback || options?.waitForTemplateSync) {
+          if (
+            needsViewSwitch ||
+            frozenNeedsFreeFallback ||
+            options?.waitForTemplateSync ||
+            needsRedactionSync ||
+            options?.redactedOverride !== undefined
+          ) {
             await waitFrames(2);
           }
 
@@ -2808,7 +3298,7 @@ const AppInner: React.FC = () => {
           }
 
           syncPaginationBeforePrint();
-          const safeBase = buildSafeExportBasename(targetDoc, privacyMask);
+          const safeBase = buildSafeExportBasename(targetDoc, frozenRedacted);
           const safeTitle = `${safeBase}-${frozenTargetTemplate.name}`;
           const result = await printResumeInIsolatedIframe({
             documentTitle: safeTitle,
@@ -2827,6 +3317,7 @@ const AppInner: React.FC = () => {
         } catch {
           toast.info(t('studio.export.pdfUnavailable'));
         } finally {
+          setPrintPrivacyOverride(null);
           setExportFallbackTemplateId(null);
           pdfExportInFlightRef.current = false;
           setIsPdfExporting(false);
@@ -2835,63 +3326,159 @@ const AppInner: React.FC = () => {
     },
     [
       activePreviewTemplateId,
+      effectivePrintPrivacyMask,
       exportTemplateId,
       isSavedTemplateProLocked,
       previewMode,
       privacyMask,
-      resumeDoc,
       syncPaginationBeforePrint,
       t,
       triggerPeakEndCard,
     ]
   );
 
-  const handleExportPdf = useCallback(() => {
-    if (pdfExportInFlightRef.current) {
-      toast.info(t('studio.export.pdfInProgress'));
-      return;
-    }
-    const allowProNow = getEffectiveCapabilities(licenseStateRef.current).allowProTemplates;
-    if (!allowProNow && (Boolean(activePreviewTemplateId) || isSavedTemplateProLocked)) {
-      setProExportDecisionFormat('pdf');
-      return;
-    }
-    executePdfExport();
-  }, [activePreviewTemplateId, executePdfExport, isSavedTemplateProLocked, t]);
+  const handleExportPdf = useCallback(
+    (options?: { redactedOverride?: boolean }) => {
+      if (pdfExportInFlightRef.current) {
+        toast.info(t('studio.export.pdfInProgress'));
+        return;
+      }
+      const allowProNow = getEffectiveCapabilities(licenseStateRef.current).allowProTemplates;
+      if (!allowProNow && (Boolean(activePreviewTemplateId) || isSavedTemplateProLocked)) {
+        setProExportRedactedOverride(options?.redactedOverride);
+        setProExportDecisionFormat('pdf');
+        return;
+      }
+      executePdfExport({ redactedOverride: options?.redactedOverride });
+    },
+    [activePreviewTemplateId, executePdfExport, isSavedTemplateProLocked, t]
+  );
+
+  const handleCommitActivationLayout = useCallback(
+    (context?: UpgradeContext | null): ActivationLayoutCommitResult => {
+      const current = latestResumeDocRef.current;
+      if (context?.resumeDocId && context.resumeDocId !== current.id) {
+        committedActivationRef.current = {
+          docId: current.id,
+          doc: current,
+          storageFailed: false,
+        };
+        return { ok: false, docMismatch: true };
+      }
+
+      const targetTemplateId =
+        context?.templateId ||
+        (context?.trigger === 'template' || context?.trigger === 'export-pro'
+          ? previewTemplateId || (isSavedTemplateProLocked ? savedTemplate.id : null)
+          : null);
+      const matchesActivePreview = Boolean(
+        activePreviewTemplateId &&
+          targetTemplateId &&
+          targetTemplateId === activePreviewTemplateId
+      );
+      const shouldApplyPatch =
+        matchesActivePreview && Boolean(previewLayoutPatch || previewAccentColor);
+
+      if (!targetTemplateId && !shouldApplyPatch) {
+        committedActivationRef.current = {
+          docId: current.id,
+          doc: current,
+          storageFailed: false,
+        };
+        return { ok: true };
+      }
+
+      const resolvedTpl = getTemplateById(targetTemplateId || current.layout.templateId);
+      const patchToApply = matchesActivePreview ? previewLayoutPatch : null;
+      const resolvedAccent = matchesActivePreview
+        ? previewAccentColor || previewLayoutPatch?.accentColor || resolvedTpl.defaultAccent
+        : targetTemplateId && targetTemplateId !== current.layout.templateId
+          ? resolvedTpl.defaultAccent
+          : current.layout.accentColor;
+
+      // Preserve user's customized sectionOrder rather than overwriting with template defaults (P1-04)
+      const nextLayout: ResumeDocument['layout'] = {
+        ...current.layout,
+        ...(patchToApply ?? {}),
+        templateId: resolvedTpl.id,
+        accentColor: resolvedAccent,
+        sectionOrder: current.layout.sectionOrder,
+      };
+      const nextDoc: ResumeDocument = {
+        ...current,
+        updatedAt: new Date().toISOString(),
+        layout: nextLayout,
+      };
+
+      const saveRes = commitActiveDocNow(nextDoc);
+      if (!saveRes.ok) {
+        committedActivationRef.current = {
+          docId: current.id,
+          doc: current,
+          storageFailed: true,
+        };
+        toast.error('存储空间不足，未能保存版式');
+        return { ok: false, storageFailed: true };
+      }
+
+      latestResumeDocRef.current = nextDoc;
+      updateResumeDoc(nextDoc, false);
+      setPreviewTemplateId(null);
+      setPreviewAccentColor(null);
+      setPreviewLayoutPatch(null);
+      setIsTryOnCompareMode(false);
+      committedActivationRef.current = {
+        docId: nextDoc.id,
+        doc: nextDoc,
+        storageFailed: false,
+      };
+      return { ok: true, committedTemplateName: resolvedTpl.name };
+    },
+    [
+      activePreviewTemplateId,
+      commitActiveDocNow,
+      isSavedTemplateProLocked,
+      previewAccentColor,
+      previewLayoutPatch,
+      previewTemplateId,
+      savedTemplate.id,
+      updateResumeDoc,
+    ]
+  );
 
   const handleActivationSuccess = useCallback(
     (context?: UpgradeContext | null) => {
       const current = latestResumeDocRef.current;
-      const targetTemplateId =
-        context?.templateId || previewTemplateId || (isSavedTemplateProLocked ? savedTemplate.id : null);
-      let nextDoc = current;
-
-      if (targetTemplateId || previewLayoutPatch || previewAccentColor) {
-        const resolvedTpl = getTemplateById(targetTemplateId || current.layout.templateId);
-        const resolvedAccent =
-          previewAccentColor ||
-          previewLayoutPatch?.accentColor ||
-          (targetTemplateId && targetTemplateId !== current.layout.templateId
-            ? resolvedTpl.defaultAccent
-            : current.layout.accentColor);
-        const nextLayout: ResumeDocument['layout'] = {
-          ...current.layout,
-          ...(previewLayoutPatch ?? {}),
-          templateId: resolvedTpl.id,
-          accentColor: resolvedAccent,
-          ...(targetTemplateId && targetTemplateId !== current.layout.templateId
-            ? { sectionOrder: resolvedTpl.recommendedSectionOrder }
-            : {}),
-        };
-        nextDoc = {
-          ...current,
-          updatedAt: new Date().toISOString(),
-          layout: nextLayout,
-        };
-        latestResumeDocRef.current = nextDoc;
-        updateResumeDoc(nextDoc, false);
-        commitActiveDocNow(nextDoc);
+      if (context?.resumeDocId && context.resumeDocId !== current.id) {
+        pendingUpgradeContinuationRef.current = null;
+        committedActivationRef.current = null;
+        setIsEditionModalOpen(false);
+        setUpgradeContext(null);
+        toast.info('当前文档已切换，已取消针对旧文档的自动续办');
+        return;
       }
+
+      let committed = committedActivationRef.current;
+      if (!committed) {
+        const commitRes = handleCommitActivationLayout(context);
+        if (!commitRes.ok && commitRes.storageFailed) {
+          return;
+        }
+        committed = committedActivationRef.current;
+      }
+
+      if (committed?.storageFailed) {
+        toast.error('存储空间不足，未能保存版式');
+        return;
+      }
+
+      const nextDoc =
+        committed && committed.docId === latestResumeDocRef.current.id
+          ? committed.doc
+          : latestResumeDocRef.current;
+      const continuation = pendingUpgradeContinuationRef.current;
+      pendingUpgradeContinuationRef.current = null;
+      committedActivationRef.current = null;
 
       setPreviewTemplateId(null);
       setPreviewAccentColor(null);
@@ -2906,25 +3493,59 @@ const AppInner: React.FC = () => {
             overrideDoc: nextDoc,
             overrideTemplateId: nextDoc.layout.templateId,
             waitForTemplateSync: true,
+            redactedOverride:
+              continuation?.kind === 'export-pdf' ? continuation.redacted : undefined,
           });
           break;
         case 'export-docx':
           executeDocxExport({ overrideDoc: nextDoc });
           break;
-        case 'export-delivery-pack':
-          setDeliveryPackInitialTab('receipt');
+        case 'export-delivery-pack': {
+          const frozenPack =
+            continuation?.kind === 'delivery-pack' && continuation.docId === nextDoc.id
+              ? continuation
+              : null;
+          const frozenRedacted = frozenPack ? frozenPack.redacted : privacyMask;
+          setDeliveryPackInitialTab(frozenPack?.tab ?? 'receipt');
+          setDeliveryPackInitialRedacted(frozenRedacted);
+          setDeliveryPackAutoExportTask({
+            requestId: createStableId('zip-resume'),
+            docId: nextDoc.id,
+            redacted: frozenRedacted,
+            templateId: nextDoc.layout.templateId,
+          });
           setIsDeliveryPackOpen(true);
-          setDeliveryPackAutoExportNonce((n) => n + 1);
           break;
+        }
         case 'batch-polish':
           void handleRunBatchRewrite('full');
           break;
         case 'bilingual':
           setIsEnglishModalOpen(true);
           break;
-        case 'derive-jd':
-          setIsDocHubOpen(true);
+        case 'derive-jd': {
+          if (continuation?.kind === 'quota-import') {
+            requestDocumentImport(continuation.pendingImport);
+          } else if (continuation?.kind === 'batch-jd-queue') {
+            const activeMaster = masterDocument || nextDoc;
+            if (
+              !continuation.masterDocId ||
+              activeMaster.id === continuation.masterDocId ||
+              listResumeDocuments().some((d) => d.id === continuation.masterDocId)
+            ) {
+              setBatchJdRestoredSelectedIds(continuation.selectedQueueItemIds);
+              setBatchJdAutoDeriveIds(
+                continuation.selectedQueueItemIds.length > 0
+                  ? continuation.selectedQueueItemIds
+                  : null
+              );
+            }
+            setIsBatchJdModalOpen(true);
+          } else {
+            setIsDocHubOpen(true);
+          }
           break;
+        }
         case 'apply-template':
           toast.success(
             `已解锁 Pro 并落盘「${getTemplateById(nextDoc.layout.templateId).name}」`
@@ -2935,16 +3556,13 @@ const AppInner: React.FC = () => {
       }
     },
     [
-      commitActiveDocNow,
       executeDocxExport,
       executePdfExport,
+      handleCommitActivationLayout,
       handleRunBatchRewrite,
-      isSavedTemplateProLocked,
-      previewAccentColor,
-      previewLayoutPatch,
-      previewTemplateId,
-      savedTemplate.id,
-      updateResumeDoc,
+      masterDocument,
+      privacyMask,
+      requestDocumentImport,
     ]
   );
 
@@ -2962,7 +3580,7 @@ const AppInner: React.FC = () => {
     setLeftTab('editor');
     setMobilePane('workbench');
     setEditorSection(mapped);
-    setFocusTarget({ section: mapped });
+    setFocusTarget({ section: mapped, seq: ++focusSeqRef.current });
   }, []);
 
   const handleStartCompareDrag = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
@@ -3051,7 +3669,10 @@ const AppInner: React.FC = () => {
         >
           <LandingPage
             onEnterStudio={handleEnterStudioFromLanding}
-            onOpenAts={() => navigateToRoute('ats')}
+            onOpenAts={(tplId) => {
+              setAtsInitialPreviewTemplateId(tplId);
+              navigateToRoute('ats');
+            }}
             hasExistingLocalData={hasStoredLocalData || docIndex.length > 1}
             isDark={isDark}
             onToggleDark={toggleDark}
@@ -3073,6 +3694,7 @@ const AppInner: React.FC = () => {
           }
         >
           <StandaloneAtsPage
+            initialPreviewTemplateId={atsInitialPreviewTemplateId}
             onBackLanding={() => navigateToRoute('landing')}
             onOpenStudio={() => navigateToRoute('studio')}
             onImportToStudio={handleImportFromStandaloneAts}
@@ -3222,6 +3844,8 @@ const AppInner: React.FC = () => {
             leadingIcon={RiArchiveLine}
             onClick={() => {
               setDeliveryPackInitialTab('receipt');
+              setDeliveryPackInitialRedacted(undefined);
+              setDeliveryPackAutoExportTask(null);
               setIsDeliveryPackOpen(true);
             }}
             aria-label={t('studio.header.deliveryPack')}
@@ -3406,6 +4030,8 @@ const AppInner: React.FC = () => {
                     onSelect={() => {
                       setMoreMenuOpen(false);
                       setDeliveryPackInitialTab('receipt');
+                      setDeliveryPackInitialRedacted(undefined);
+                      setDeliveryPackAutoExportTask(null);
                       setIsDeliveryPackOpen(true);
                     }}
                   >
@@ -3603,6 +4229,8 @@ const AppInner: React.FC = () => {
                     onSelect={() => {
                       setExportMenuOpen(false);
                       setDeliveryPackInitialTab('receipt');
+                      setDeliveryPackInitialRedacted(undefined);
+                      setDeliveryPackAutoExportTask(null);
                       setIsDeliveryPackOpen(true);
                     }}
                   >
@@ -3643,7 +4271,7 @@ const AppInner: React.FC = () => {
             aria-busy={isPdfExporting || undefined}
             className="shrink-0 max-[360px]:size-8 max-[360px]:gap-0 max-[360px]:p-0"
             contentClassName="max-[360px]:hidden"
-            onClick={handleExportPdf}
+            onClick={() => handleExportPdf()}
           >
             {t('studio.action.exportPdf')}
           </Button>
@@ -3828,11 +4456,12 @@ const AppInner: React.FC = () => {
               avatarUrl={avatarUrl}
               onAvatarChange={setAvatarUrl}
               focusTarget={focusTarget}
+              onConsumeFocusTarget={() => setFocusTarget(null)}
               controlledSection={editorSection}
               onSectionChange={setEditorSection}
               auditScore={auditReport.overallScore}
               highPriorityIssueCount={highPriorityIssueCount}
-              onQuickBatchTry={() => void handleRunBatchRewrite('low-score-trial')}
+              onQuickBatchTry={handleRunLocalOfflineTrial}
               hasUsableByok={isByokConfigUsable(byokConfig)}
               onJumpToClinic={() => setLeftTab('clinic')}
               scoreDeltaBadge={scoreDeltaBadge}
@@ -4016,15 +4645,16 @@ const AppInner: React.FC = () => {
                 onChangeLocale={handleSwitchLocale}
                 onAutoFitOnePage={handleAutoFitOnePage}
                 onResetCompactLevel={handleResetCompactLevel}
-                onOpenUpgradeModal={() =>
+                onOpenUpgradeModal={(tpl) => {
+                  const targetTpl = tpl ?? currentTemplate;
                   openEditionModal({
                     trigger: 'template',
-                    templateId: activePreviewTemplateId || currentTemplate.id,
-                    templateName: currentTemplate.name,
+                    templateId: targetTpl.id,
+                    templateName: targetTpl.name,
                     resumeDocId: resumeDoc.id,
                     resumeAction: 'apply-template',
-                  })
-                }
+                  });
+                }}
               />
             ) : null}
           </Suspense>
@@ -4384,14 +5014,14 @@ const AppInner: React.FC = () => {
                 >
                   <div ref={compareStageRef} className="a4-preview-scale-host relative">
                     <ResumeSheetRenderer
-                      document={effectiveRenderDoc}
+                      document={renderedSheetDoc}
                       sheetRef={sheetRef}
-                      privacyMask={privacyMask}
+                      privacyMask={effectivePrintPrivacyMask}
                       highlightMetrics={highlightMetrics}
                       previewTemplateId={exportFallbackTemplateId ?? activePreviewTemplateId}
                       previewAccentColor={
                         exportFallbackTemplateId
-                          ? exportTemplate.defaultAccent
+                          ? freeExportAccentColor
                           : previewAccentColor || previewLayoutPatch?.accentColor || null
                       }
                       avatarUrl={avatarUrl}
@@ -4408,7 +5038,11 @@ const AppInner: React.FC = () => {
                         setLeftTab('editor');
                         setMobilePane('workbench');
                         setEditorSection(target.section);
-                        setFocusTarget({ section: target.section, itemId: target.itemId });
+                        setFocusTarget({
+                          section: target.section,
+                          itemId: target.itemId,
+                          seq: ++focusSeqRef.current,
+                        });
                       }}
                       onPhysicalMetricsChange={handlePhysicalMetricsChange}
                     />
@@ -4429,15 +5063,15 @@ const AppInner: React.FC = () => {
                           }}
                         >
                           <ResumeSheetRenderer
-                            document={resumeDoc}
-                            privacyMask={privacyMask}
+                            document={
+                              effectivePrintPrivacyMask
+                                ? buildRedactedPrintDocument(resumeDoc)
+                                : resumeDoc
+                            }
+                            privacyMask={effectivePrintPrivacyMask}
                             highlightMetrics={highlightMetrics}
                             previewTemplateId={exportTemplateId}
-                            previewAccentColor={
-                              exportTemplateId === resumeDoc.layout.templateId
-                                ? resumeDoc.layout.accentColor
-                                : exportTemplate.defaultAccent
-                            }
+                            previewAccentColor={freeExportAccentColor}
                             avatarUrl={avatarUrl}
                           />
                         </div>
@@ -4528,16 +5162,31 @@ const AppInner: React.FC = () => {
             isOpen={isEditionModalOpen}
             licenseState={licenseState}
             upgradeContext={upgradeContext}
-            previewDocument={effectiveRenderDoc}
+            prefilledLicenseKey={prefilledUrlLicenseKey}
+            onConsumePrefilledKey={() => setPrefilledUrlLicenseKey('')}
+            previewDocument={
+              upgradeContext?.templateId && upgradeContext.templateId === activePreviewTemplateId
+                ? effectiveRenderDoc
+                : resumeDoc
+            }
             onUpdateLicense={(next) => {
               bootLicenseToastSentRef.current = false;
               lastLicenseVerifyAtRef.current = Date.now();
               setLicenseState(next);
             }}
+            onCommitActivationLayout={handleCommitActivationLayout}
             onActivationSuccess={handleActivationSuccess}
             onClose={() => {
+              const continuation = pendingUpgradeContinuationRef.current;
+              const wasCommitted = Boolean(committedActivationRef.current);
+              pendingUpgradeContinuationRef.current = null;
+              committedActivationRef.current = null;
               setIsEditionModalOpen(false);
               setUpgradeContext(null);
+              if (!wasCommitted && continuation?.kind === 'quota-import') {
+                setPendingQuotaImport(continuation.pendingImport);
+                setQuotaReplaceTargetId(continuation.replaceTargetId);
+              }
             }}
           />
         ) : null}
@@ -4545,7 +5194,10 @@ const AppInner: React.FC = () => {
         {proExportDecisionFormat ? (
           <ProExportDecisionSheet
             isOpen={Boolean(proExportDecisionFormat)}
-            onClose={() => setProExportDecisionFormat(null)}
+            onClose={() => {
+              setProExportDecisionFormat(null);
+              setProExportRedactedOverride(undefined);
+            }}
             format={proExportDecisionFormat}
             document={resumeDoc}
             proDocument={effectiveRenderDoc}
@@ -4553,23 +5205,31 @@ const AppInner: React.FC = () => {
             previewAccentColor={previewAccentColor || previewLayoutPatch?.accentColor || currentTemplate.defaultAccent}
             fallbackTemplate={exportTemplate}
             avatarUrl={avatarUrl}
-            privacyMask={privacyMask}
+            privacyMask={proExportRedactedOverride ?? privacyMask}
             highlightMetrics={highlightMetrics}
             onUnlockAndExport={() => {
               const targetFormat = proExportDecisionFormat;
-              openEditionModal({
-                trigger: 'export-pro',
-                templateId: currentTemplate.id,
-                templateName: currentTemplate.name,
-                resumeDocId: resumeDoc.id,
-                resumeAction: targetFormat === 'pdf' ? 'export-pdf' : 'export-docx',
-              });
+              const frozenRedacted = proExportRedactedOverride;
+              openEditionModal(
+                {
+                  trigger: 'export-pro',
+                  templateId: currentTemplate.id,
+                  templateName: currentTemplate.name,
+                  resumeDocId: resumeDoc.id,
+                  resumeAction: targetFormat === 'pdf' ? 'export-pdf' : 'export-docx',
+                },
+                targetFormat === 'pdf' && frozenRedacted !== undefined
+                  ? { continuation: { kind: 'export-pdf', redacted: frozenRedacted } }
+                  : undefined
+              );
             }}
             onContinueFreeExport={() => {
               const targetFormat = proExportDecisionFormat;
+              const frozenRedacted = proExportRedactedOverride;
               setProExportDecisionFormat(null);
+              setProExportRedactedOverride(undefined);
               if (targetFormat === 'pdf') {
-                executePdfExport({ allowFreeFallback: true });
+                executePdfExport({ allowFreeFallback: true, redactedOverride: frozenRedacted });
               } else {
                 executeDocxExport({ forceFreeFallback: true });
               }
@@ -4580,7 +5240,11 @@ const AppInner: React.FC = () => {
         {isDeliveryPackOpen ? (
           <JobDeliveryPackModal
             isOpen={isDeliveryPackOpen}
-            onClose={() => setIsDeliveryPackOpen(false)}
+            onClose={() => {
+              setIsDeliveryPackOpen(false);
+              setDeliveryPackAutoExportTask(null);
+              setDeliveryPackInitialRedacted(undefined);
+            }}
             currentDoc={effectiveRenderDoc}
             baselineDoc={baselineDocument}
             masterDoc={masterDocument}
@@ -4588,21 +5252,38 @@ const AppInner: React.FC = () => {
             activeTemplateName={currentTemplate.name}
             audit={auditReport}
             allowJobDeliveryPack={capabilities.allowJobDeliveryPack}
-            initialRedacted={privacyMask}
+            initialRedacted={deliveryPackInitialRedacted ?? privacyMask}
             initialTab={deliveryPackInitialTab}
-            autoExportNonce={deliveryPackAutoExportNonce}
-            onTriggerPrintPdf={handleExportPdf}
+            autoExportTask={deliveryPackAutoExportTask}
+            onConsumeAutoExportTask={(requestId) =>
+              setDeliveryPackAutoExportTask((prev) =>
+                prev?.requestId === requestId ? null : prev
+              )
+            }
+            onTriggerPrintPdf={(redactedFlag) =>
+              handleExportPdf({ redactedOverride: redactedFlag })
+            }
             onExportFreeDocx={(redactedFlag) =>
               executeDocxExport({ forceFreeFallback: true, overrideRedacted: redactedFlag })
             }
-            onOpenUpgrade={() =>
-              openEditionModal({
-                trigger: 'delivery-pack',
-                templateId: activePreviewTemplateId || undefined,
-                templateName: activePreviewTemplateId ? currentTemplate.name : undefined,
-                resumeDocId: resumeDoc.id,
-                resumeAction: 'export-delivery-pack',
-              })
+            onOpenUpgrade={({ redacted, activeTab }) =>
+              openEditionModal(
+                {
+                  trigger: 'delivery-pack',
+                  templateId: activePreviewTemplateId || undefined,
+                  templateName: activePreviewTemplateId ? currentTemplate.name : undefined,
+                  resumeDocId: resumeDoc.id,
+                  resumeAction: 'export-delivery-pack',
+                },
+                {
+                  continuation: {
+                    kind: 'delivery-pack',
+                    docId: resumeDoc.id,
+                    redacted,
+                    tab: activeTab,
+                  },
+                }
+              )
             }
           />
         ) : null}
@@ -4659,11 +5340,14 @@ const AppInner: React.FC = () => {
             onLoadDocumentById={loadResumeDocumentById}
             onAdoptMasterKeyword={handleAdoptMissingKeyword}
             onOpenUpgradeModal={() =>
-              openEditionModal({
-                trigger: 'doc-quota',
-                resumeDocId: resumeDoc.id,
-                resumeAction: 'derive-jd',
-              })
+              openEditionModal(
+                {
+                  trigger: 'doc-quota',
+                  resumeDocId: resumeDoc.id,
+                  resumeAction: 'derive-jd',
+                },
+                { continuation: { kind: 'doc-hub' } }
+              )
             }
             onClose={() => setIsDocHubOpen(false)}
           />
@@ -4700,32 +5384,55 @@ const AppInner: React.FC = () => {
         {isBatchJdModalOpen ? (
           <BatchJdQueueModal
             isOpen={isBatchJdModalOpen}
-            onOpenChange={setIsBatchJdModalOpen}
+            onOpenChange={(open) => {
+              setIsBatchJdModalOpen(open);
+              if (!open) {
+                setBatchJdRestoredSelectedIds(null);
+                setBatchJdAutoDeriveIds(null);
+              }
+            }}
             masterResume={masterDocument || resumeDoc}
             currentResume={resumeDoc}
             existingDocCount={docIndex.length}
             maxDocs={capabilities.maxManagedDocuments}
             isPro={effectiveTier === 'pro'}
-            onCreateTailoredDoc={handleCreateTailoredFromBatchQueue}
-            onOpenDocument={(docId) => {
-              setIsBatchJdModalOpen(false);
-              handleSwitchDocument(docId);
+            restoredSelectedIds={batchJdRestoredSelectedIds}
+            autoDeriveItemIds={batchJdAutoDeriveIds}
+            onConsumeRestoredQueueAction={() => {
+              setBatchJdRestoredSelectedIds(null);
+              setBatchJdAutoDeriveIds(null);
             }}
-            onOpenUpgrade={() =>
-              openEditionModal({
-                trigger: 'doc-quota',
-                resumeDocId: resumeDoc.id,
-                resumeAction: 'derive-jd',
-              })
+            onCreateTailoredDoc={handleCreateTailoredFromBatchQueue}
+            onOpenDocument={(docId, previewTplId) => {
+              setIsBatchJdModalOpen(false);
+              handleSwitchDocument(docId, previewTplId);
+            }}
+            onOpenUpgrade={(ctx?: BatchJdQueueUpgradeContext) =>
+              openEditionModal(
+                {
+                  trigger: 'doc-quota',
+                  pendingJobCount: ctx?.selectedItemIds.length || undefined,
+                  resumeDocId: resumeDoc.id,
+                  resumeAction: 'derive-jd',
+                },
+                {
+                  continuation: {
+                    kind: 'batch-jd-queue',
+                    masterDocId: ctx?.masterDocId || (masterDocument || resumeDoc).id,
+                    selectedQueueItemIds: ctx?.selectedItemIds || [],
+                  },
+                }
+              )
             }
           />
         ) : null}
 
-        {pendingBatchProposal ? (
+        {pendingBatchReview ? (
           <BatchReviewModal
-            proposal={pendingBatchProposal}
+            proposal={pendingBatchReview.proposal}
+            verifiedFacts={pendingBatchReview.verifiedFactAnswers}
             onApplySelected={handleApplyBatchSelection}
-            onClose={() => setPendingBatchProposal(null)}
+            onClose={() => setPendingBatchReview(null)}
           />
         ) : null}
 
@@ -4801,6 +5508,8 @@ const AppInner: React.FC = () => {
               onClick={() => {
                 dismissPeakEndCard();
                 setDeliveryPackInitialTab('interview');
+                setDeliveryPackInitialRedacted(undefined);
+                setDeliveryPackAutoExportTask(null);
                 setIsDeliveryPackOpen(true);
               }}
               className="group inline-flex cursor-pointer items-center gap-1 text-start text-caption-1-medium text-accent-600 transition-colors hover:text-accent-700 outline-none focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-border-focus-ring"

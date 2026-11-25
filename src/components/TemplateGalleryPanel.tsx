@@ -79,7 +79,7 @@ export interface TemplateGalleryPanelProps {
   onChangeLocale: (locale: ResumeLocale) => void;
   onAutoFitOnePage?: () => void;
   onResetCompactLevel?: () => void;
-  onOpenUpgradeModal: () => void;
+  onOpenUpgradeModal: (template?: ResumeTemplateMeta) => void;
 }
 
 const FLAGSHIP_CRAFT_BADGES: Record<string, { zh: string; en: string }> = {
@@ -743,7 +743,7 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
                 size="xs"
                 leadingIcon={RiLockLine}
                 className="flex-1 px-1.5"
-                onClick={onOpenUpgradeModal}
+                onClick={() => onOpenUpgradeModal(tpl)}
               >
                 解锁 Pro
               </Button>

@@ -83,22 +83,98 @@ function isStandardAtsDate(raw: string): boolean {
   );
 }
 
-function getEffectiveSectionOrder(doc: ResumeDocument): ResumeSectionKey[] {
+/**
+ * Strictly mirrors ResumeSheetRenderer's active section list: preserves the exact user-configured
+ * doc.layout.sectionOrder without re-injecting sections omitted from sectionOrder.
+ */
+export function getEffectiveSectionOrder(doc: ResumeDocument): ResumeSectionKey[] {
+  const sourceOrder = Array.isArray(doc.layout.sectionOrder)
+    ? doc.layout.sectionOrder
+    : DEFAULT_SECTION_ORDER;
   const seen = new Set<ResumeSectionKey>();
   const ordered: ResumeSectionKey[] = [];
-  for (const key of doc.layout.sectionOrder || []) {
+  for (const key of sourceOrder) {
     if (DEFAULT_SECTION_ORDER.includes(key) && !seen.has(key)) {
       seen.add(key);
       ordered.push(key);
     }
   }
-  for (const fallback of DEFAULT_SECTION_ORDER) {
-    if (!seen.has(fallback)) {
-      seen.add(fallback);
-      ordered.push(fallback);
-    }
-  }
   return ordered;
+}
+
+export interface MultiColumnSplitSpec {
+  leftSections: ResumeSectionKey[];
+  rightSections: ResumeSectionKey[];
+  leftIncludesContact: boolean;
+  rightIncludesContact: boolean;
+  leftIncludesCustom: boolean;
+  rightIncludesCustom: boolean;
+}
+
+/**
+ * Mirrors ResumeSheetRenderer's exact column partition for each multi-column manifest so X-Ray's
+ * interleaving sketch matches the active template's real left/right columns and section order.
+ */
+export function resolveMultiColumnSplitSpec(
+  manifest: TemplateRenderManifest,
+  orderedSections: ResumeSectionKey[],
+): MultiColumnSplitSpec {
+  const asideKeys = new Set<ResumeSectionKey>(['skills', 'education', 'certifications']);
+  const mainKeys = new Set<ResumeSectionKey>(['summary', 'experience', 'projects']);
+
+  if (manifest.layoutVariant === 'deedy-modern') {
+    return {
+      leftSections: orderedSections.filter((k) => asideKeys.has(k)),
+      rightSections: orderedSections.filter((k) => mainKeys.has(k)),
+      leftIncludesContact: false,
+      rightIncludesContact: false,
+      leftIncludesCustom: false,
+      rightIncludesCustom: true,
+    };
+  }
+
+  if (manifest.shell === 'sidebar') {
+    const isInkSidebar = manifest.sidebarBgMode === 'accent';
+    const rightMain: ResumeSectionKey[] = [];
+    if (!isInkSidebar && orderedSections.includes('summary')) {
+      rightMain.push('summary');
+    }
+    for (const k of orderedSections) {
+      if (k === 'experience' || k === 'projects' || (isInkSidebar && k === 'summary')) {
+        rightMain.push(k);
+      }
+    }
+    return {
+      leftSections: orderedSections.filter((k) => asideKeys.has(k)),
+      rightSections: rightMain,
+      leftIncludesContact: true,
+      rightIncludesContact: false,
+      leftIncludesCustom: false,
+      rightIncludesCustom: true,
+    };
+  }
+
+  // shell === 'split' (e.g. product-growth-pro with sidebarSide === 'right'): main on LEFT, sidebar on RIGHT
+  const isRightSidebar = manifest.sidebarSide === 'right';
+  const mainSec = orderedSections.filter((k) => mainKeys.has(k));
+  const sideSec = orderedSections.filter((k) => asideKeys.has(k));
+  return isRightSidebar
+    ? {
+        leftSections: mainSec,
+        rightSections: sideSec,
+        leftIncludesContact: false,
+        rightIncludesContact: false,
+        leftIncludesCustom: true,
+        rightIncludesCustom: false,
+      }
+    : {
+        leftSections: sideSec,
+        rightSections: mainSec,
+        leftIncludesContact: false,
+        rightIncludesContact: false,
+        leftIncludesCustom: false,
+        rightIncludesCustom: true,
+      };
 }
 
 /**
@@ -380,33 +456,74 @@ export function evaluateAtsStructuralReadability(
   };
 }
 
+function extractSectionPreviewLines(
+  doc: ResumeDocument,
+  sectionKey: ResumeSectionKey,
+  isEn: boolean,
+): string[] {
+  switch (sectionKey) {
+    case 'summary':
+      return doc.basics.summary.trim()
+        ? [`[${isEn ? 'Summary' : '个人优势'}] ${doc.basics.summary.trim().slice(0, 64)}`]
+        : [];
+    case 'experience':
+      return doc.experience.flatMap((exp) => [
+        `${exp.company} — ${exp.role} (${exp.startDate}-${exp.endDate})`,
+        ...exp.bullets.slice(0, 2).map((b) => `• ${b.text}`),
+      ]);
+    case 'projects':
+      return doc.projects.slice(0, 2).flatMap((proj) => [
+        `${proj.name}${proj.role ? ` — ${proj.role}` : ''}`,
+        ...proj.bullets.slice(0, 1).map((b) => `• ${b.text}`),
+      ]);
+    case 'skills':
+      return doc.skills
+        .slice(0, 3)
+        .map((s) => `${s.category}: ${s.items.slice(0, 4).join(', ')}`);
+    case 'education':
+      return doc.education
+        .slice(0, 2)
+        .map((ed) => `${ed.school} · ${ed.degree} (${ed.startDate}-${ed.endDate})`);
+    case 'certifications':
+      return doc.certifications.length > 0
+        ? [`[${isEn ? 'Certifications' : '证书荣誉'}] ${doc.certifications.slice(0, 2).join(' · ')}`]
+        : [];
+  }
+}
+
 /**
  * Deterministically simulates how a naive horizontal row-scanning PDF parser can interleave
- * sidebar content with main-column content on multi-column templates.
+ * left and right columns according to the active template's real manifest partition and active sections.
  */
-function buildSimulatedInterleavedLines(doc: ResumeDocument, isEn: boolean): string[] {
-  const sidebarLines: string[] = [
-    ...doc.skills.slice(0, 3).map((s) => `${s.category}: ${s.items.slice(0, 4).join(', ')}`),
-    ...doc.education.slice(0, 2).map((ed) => `${ed.school} · ${ed.degree} (${ed.startDate}-${ed.endDate})`),
-    ...[doc.basics.email, doc.basics.phone, doc.basics.location].filter(Boolean),
+export function buildSimulatedInterleavedLines(
+  doc: ResumeDocument,
+  manifest: TemplateRenderManifest,
+  orderedSections: ResumeSectionKey[],
+  isEn: boolean,
+): string[] {
+  const split = resolveMultiColumnSplitSpec(manifest, orderedSections);
+  const contactLines = [doc.basics.email, doc.basics.phone, doc.basics.location].filter(Boolean);
+  const customLines = (doc.customSections || [])
+    .filter((cs) => cs.items.length > 0)
+    .flatMap((cs) => [`[${cs.title}] ${cs.items[0]}`]);
+
+  const leftLines: string[] = [
+    ...(split.leftIncludesContact ? contactLines : []),
+    ...split.leftSections.flatMap((key) => extractSectionPreviewLines(doc, key, isEn)),
+    ...(split.leftIncludesCustom ? customLines : []),
   ];
 
-  const mainLines: string[] = [
-    ...doc.experience.flatMap((exp) => [
-      `${exp.company} — ${exp.role} (${exp.startDate}-${exp.endDate})`,
-      ...exp.bullets.slice(0, 2).map((b) => `• ${b.text}`),
-    ]),
-    ...doc.projects.slice(0, 1).flatMap((proj) => [
-      `${proj.name} — ${proj.role}`,
-      ...proj.bullets.slice(0, 1).map((b) => `• ${b.text}`),
-    ]),
+  const rightLines: string[] = [
+    ...(split.rightIncludesContact ? contactLines : []),
+    ...split.rightSections.flatMap((key) => extractSectionPreviewLines(doc, key, isEn)),
+    ...(split.rightIncludesCustom ? customLines : []),
   ];
 
-  const count = Math.min(8, Math.max(sidebarLines.length, mainLines.length));
+  const count = Math.min(8, Math.max(leftLines.length, rightLines.length));
   const lines: string[] = [];
   for (let i = 0; i < count; i++) {
-    const left = sidebarLines[i];
-    const right = mainLines[i];
+    const left = leftLines[i];
+    const right = rightLines[i];
     if (left && right) {
       lines.push(`${left}   ${isEn ? '[COL-MERGE]' : '[跨栏拼接]'}   ${right}`);
     } else if (right) {
@@ -517,7 +634,7 @@ interface XrayCopy {
 const XRAY_COPY: Record<UiLocale, XrayCopy> = {
   'zh-CN': {
     title: 'ATS 机器解析透视图',
-    subtitle: '版式结构模拟 · 实时校验当前模板阅读流顺序、关键字段完整度与纯文本纯净度',
+    subtitle: '版式结构线性化示意（非商业 ATS 实测）· 实时校验当前模板阅读流顺序、关键字段完整度与纯文本纯净度',
     importExternalCta: '导入外部 PDF/DOCX 验 ATS',
     quickApplyCta: '网申字段一键复制',
     recognitionLabel: (score) => `纯矢量原生文本 · 识别度 ${score}%`,
@@ -586,7 +703,8 @@ const XRAY_COPY: Record<UiLocale, XrayCopy> = {
   },
   'en-US': {
     title: 'ATS Machine X-Ray Inspector',
-    subtitle: 'Layout structure simulation · Inspects active reading order, required fields, and UTF-8 purity',
+    subtitle:
+      'Layout structure linearization sketch (not a commercial ATS benchmark) · Inspects active reading order, required fields, and UTF-8 purity',
     importExternalCta: 'Import PDF/DOCX for ATS check',
     quickApplyCta: 'Quick-apply field copy',
     recognitionLabel: (score) => `Vector native text · Readability ${score}%`,
@@ -700,16 +818,48 @@ export const AtsXrayInspector: React.FC<AtsXrayInspectorProps> = ({
         ? 'linear'
         : streamViewMode;
 
-  const orderedSections = useMemo(() => getEffectiveSectionOrder(doc), [doc]);
-
-  const orderSummaryText = useMemo(
-    () => orderedSections.map((key) => copy.sectionChipLabels[key]).join(' → '),
-    [orderedSections, copy.sectionChipLabels],
+  const effectiveManifest = useMemo(
+    () => getTemplateManifest(effectiveTemplateId),
+    [effectiveTemplateId],
   );
 
+  const orderedSections = useMemo(() => getEffectiveSectionOrder(doc), [doc]);
+
+  const multiColumnSplit = useMemo(
+    () => resolveMultiColumnSplitSpec(effectiveManifest, orderedSections),
+    [effectiveManifest, orderedSections],
+  );
+
+  const orderSummaryText = useMemo(
+    () =>
+      orderedSections.length > 0
+        ? orderedSections.map((key) => copy.sectionChipLabels[key]).join(' → ')
+        : isEn
+          ? 'No active sections'
+          : '未启用正文模块',
+    [orderedSections, copy.sectionChipLabels, isEn],
+  );
+
+  const columnPartitionCaption = useMemo(() => {
+    const leftNames = [
+      ...(multiColumnSplit.leftIncludesContact ? [isEn ? 'Contacts' : '联系方式'] : []),
+      ...multiColumnSplit.leftSections.map((k) => copy.sectionChipLabels[k]),
+    ].join(' / ');
+    const rightNames = [
+      ...(multiColumnSplit.rightIncludesContact ? [isEn ? 'Contacts' : '联系方式'] : []),
+      ...multiColumnSplit.rightSections.map((k) => copy.sectionChipLabels[k]),
+    ].join(' / ');
+    return isEn
+      ? `Left column (${leftNames || '—'}) ↔ Right column (${rightNames || '—'})`
+      : `左栏（${leftNames || '—'}） ↔ 右栏（${rightNames || '—'}）`;
+  }, [copy.sectionChipLabels, isEn, multiColumnSplit]);
+
   const simulatedInterleaveLines = useMemo(
-    () => (structuralReport.isMultiColumn ? buildSimulatedInterleavedLines(doc, isEn) : []),
-    [doc, structuralReport.isMultiColumn, isEn],
+    () =>
+      structuralReport.isMultiColumn
+        ? buildSimulatedInterleavedLines(doc, effectiveManifest, orderedSections, isEn)
+        : [],
+    [doc, effectiveManifest, orderedSections, structuralReport.isMultiColumn, isEn],
   );
 
   const skillPlainLines = useMemo(
@@ -1252,6 +1402,12 @@ export const AtsXrayInspector: React.FC<AtsXrayInspectorProps> = ({
             </div>
             <p className="mt-1 text-caption-1-regular text-text-secondary">
               {copy.interleaveNoticeBody}
+            </p>
+            <p
+              data-testid="ats-column-partition-caption"
+              className="mt-1.5 font-mono text-caption-2-medium text-text-primary"
+            >
+              {columnPartitionCaption}
             </p>
             <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
               <div className="flex flex-col rounded-xl border border-separator-border bg-background-primary-default p-3">

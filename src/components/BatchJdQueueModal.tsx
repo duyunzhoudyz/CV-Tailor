@@ -38,9 +38,12 @@ import {
 import { getTemplateById } from '@/templates/templateCatalog';
 import { cx } from '@/utils/cx';
 
-export const QUEUE_DERIVED_PREVIEW_TEMPLATE_KEY = 'tailorcv_queue_derived_preview_template';
-
 const KEYWORD_CHIP_LIMIT = 6;
+
+export interface BatchJdQueueUpgradeContext {
+  selectedItemIds: string[];
+  masterDocId: string;
+}
 
 export interface BatchJdQueueModalProps {
   isOpen: boolean;
@@ -50,12 +53,20 @@ export interface BatchJdQueueModalProps {
   existingDocCount: number;
   maxDocs: number;
   isPro: boolean;
+  restoredSelectedIds?: string[] | null;
+  autoDeriveItemIds?: string[] | null;
+  onConsumeRestoredQueueAction?: () => void;
   onCreateTailoredDoc: (
     tailoredDoc: ResumeDocument,
-    meta: { company: string; roleTitle: string; jdText: string },
+    meta: {
+      company: string;
+      roleTitle: string;
+      jdText: string;
+      recommendedPreviewTemplateId?: string;
+    },
   ) => string | null;
-  onOpenDocument?: (docId: string) => void;
-  onOpenUpgrade?: () => void;
+  onOpenDocument?: (docId: string, recommendedPreviewTemplateId?: string) => void;
+  onOpenUpgrade?: (context?: BatchJdQueueUpgradeContext) => void;
 }
 
 const SAMPLE_BULK_JDS_ZH = `# 岗位：字节跳动 - 高级前端架构师（AI 工作台）
@@ -271,15 +282,6 @@ const STATUS_COLOR: Record<BatchJdItem['status'], ChipColor> = {
   error: 'rose',
 };
 
-function writeRecommendedTemplateToSession(templateId: string | undefined): void {
-  if (!templateId) return;
-  try {
-    sessionStorage.setItem(QUEUE_DERIVED_PREVIEW_TEMPLATE_KEY, templateId);
-  } catch {
-    // Ignore restricted sessionStorage environments gracefully
-  }
-}
-
 export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
   isOpen,
   onOpenChange,
@@ -288,6 +290,9 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
   existingDocCount,
   maxDocs,
   isPro,
+  restoredSelectedIds,
+  autoDeriveItemIds,
+  onConsumeRestoredQueueAction,
   onCreateTailoredDoc,
   onOpenDocument,
   onOpenUpgrade,
@@ -317,6 +322,8 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
   itemsRef.current = items;
   const runIdRef = useRef(0);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const lastBlockedDeriveIdsRef = useRef<string[]>([]);
+  const handledAutoDeriveKeyRef = useRef<string>('');
   const queueScrollFade = useScrollFade();
 
   useEffect(() => {
@@ -328,14 +335,24 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
       setExpandedChipGroups(new Set());
       setConfirmClearArmed(false);
       setNotice(null);
+      lastBlockedDeriveIdsRef.current = [];
+      if (restoredSelectedIds && restoredSelectedIds.length > 0) {
+        const validSet = new Set(
+          loaded
+            .filter((row) => row.status === 'done' && !row.tailoredDocId)
+            .map((row) => row.id),
+        );
+        setSelectedIds(new Set(restoredSelectedIds.filter((id) => validSet.has(id))));
+      }
       queueScrollFade.reset();
       return;
     }
     runIdRef.current += 1;
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
+    handledAutoDeriveKeyRef.current = '';
     setIsRunning(false);
-  }, [isOpen, queueScrollFade.reset]);
+  }, [isOpen, restoredSelectedIds, queueScrollFade.reset]);
 
   useEffect(() => {
     return () => {
@@ -532,6 +549,7 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
   const handleDeriveItems = (targetIds: string[]) => {
     if (targetIds.length === 0) return;
     if (isAtDocLimit) {
+      lastBlockedDeriveIdsRef.current = [...targetIds];
       setNotice({ tone: 'warn', text: copy.quotaBlockedNotice(maxDocs) });
       return;
     }
@@ -540,7 +558,7 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
     let createdCount = 0;
     let skippedCount = 0;
     let totalRecoveredEvidence = 0;
-    let lastPreviewTemplateId: string | undefined;
+    const blockedIds: string[] = [];
     const createdMap = new Map<string, string>();
     const currentRows = itemsRef.current;
 
@@ -549,6 +567,7 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
       if (!item || item.tailoredDocId) continue;
       if (slotsLeft <= 0) {
         skippedCount += 1;
+        blockedIds.push(id);
         continue;
       }
       const derived = deriveTailoredResumeFromQueueItem(masterResume, item, {
@@ -560,23 +579,20 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
         company: item.company,
         roleTitle: item.roleTitle,
         jdText: item.jdText,
+        recommendedPreviewTemplateId: derived.recommendedPreviewTemplateId,
       });
       if (docId) {
         createdMap.set(item.id, docId);
         createdCount += 1;
         totalRecoveredEvidence += derived.recoveredEvidenceCount;
-        if (derived.recommendedPreviewTemplateId) {
-          lastPreviewTemplateId = derived.recommendedPreviewTemplateId;
-        }
         if (Number.isFinite(slotsLeft)) slotsLeft -= 1;
       } else {
         skippedCount += 1;
+        blockedIds.push(id);
       }
     }
 
-    if (lastPreviewTemplateId) {
-      writeRecommendedTemplateToSession(lastPreviewTemplateId);
-    }
+    lastBlockedDeriveIdsRef.current = blockedIds;
 
     if (createdMap.size > 0) {
       applyItemsUpdate((prev) =>
@@ -603,6 +619,32 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
     } else if (skippedCount > 0) {
       setNotice({ tone: 'warn', text: copy.quotaBlockedNotice(maxDocs) });
     }
+  };
+
+  useEffect(() => {
+    if (!isOpen || !autoDeriveItemIds || autoDeriveItemIds.length === 0) return;
+    const key = autoDeriveItemIds.join(',');
+    if (handledAutoDeriveKeyRef.current === key) return;
+    handledAutoDeriveKeyRef.current = key;
+    if (isPro) {
+      handleDeriveItems(autoDeriveItemIds);
+    }
+    onConsumeRestoredQueueAction?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, isPro, autoDeriveItemIds]);
+
+  const handleRequestUpgrade = () => {
+    if (!onOpenUpgrade) return;
+    const chosenIds =
+      selectedDerivableIds.length > 0
+        ? selectedDerivableIds
+        : lastBlockedDeriveIdsRef.current.length > 0
+          ? lastBlockedDeriveIdsRef.current
+          : [];
+    onOpenUpgrade({
+      selectedItemIds: chosenIds,
+      masterDocId: masterResume.id,
+    });
   };
 
   const renderExpandableKeywordChips = (params: {
@@ -671,7 +713,7 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
               variant={isAtDocLimit ? 'primary' : 'secondary'}
               size="xs"
               leadingIcon={RiVipCrownLine}
-              onClick={onOpenUpgrade}
+              onClick={handleRequestUpgrade}
             >
               {copy.upgradeCta}
             </Button>
@@ -1034,7 +1076,7 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
                 variant="secondary"
                 size="xs"
                 leadingIcon={RiVipCrownLine}
-                onClick={onOpenUpgrade}
+                onClick={handleRequestUpgrade}
               >
                 {copy.upgradeCta}
               </Button>
@@ -1316,10 +1358,10 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
                                     size="small"
                                     trailingIcon={RiArrowRightUpLine}
                                     onClick={() => {
-                                      writeRecommendedTemplateToSession(
+                                      onOpenDocument(
+                                        item.tailoredDocId!,
                                         item.result?.recommendedTemplateId,
                                       );
-                                      onOpenDocument(item.tailoredDocId!);
                                       onOpenChange(false);
                                     }}
                                   >

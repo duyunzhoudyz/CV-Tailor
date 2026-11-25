@@ -10,17 +10,17 @@ import {
 import { Button } from '@/components/base/buttons/button';
 import { Chip, type ChipColor } from '@/components/base/badges/chip';
 import { type UiLocale } from '@/core/i18n';
-import { type ResumeDocument } from '@/core/resumeSchema';
+import { createStableId, type ResumeDocument } from '@/core/resumeSchema';
 import { SAMPLE_PRESETS } from '@/core/sampleResumes';
+import { verifyEditedCandidate } from '@/methodology/aiRiskGuard';
 import { auditResumeDocument } from '@/methodology/resumeAuditEngine';
 import { ResumeSheetRenderer } from '@/templates/ResumeSheetRenderer';
 import { CURATED_COLOR_PALETTES } from '@/templates/designTokens';
 import { getTemplateById } from '@/templates/templateCatalog';
 import { cx } from '@/utils/cx';
 
-export const ATS_HANDOFF_PREVIEW_TEMPLATE_KEY = 'tailorcv_ats_handoff_preview_template';
-
 export interface PendingAtsFileHandoff {
+  handoffId: string;
   file: File;
   previewTemplateId?: string;
   previewAccentColor?: string;
@@ -33,15 +33,19 @@ declare global {
   }
 }
 
-export function setPendingAtsFileHandoff(payload: Omit<PendingAtsFileHandoff, 'timestamp'>): void {
-  if (typeof window === 'undefined') return;
+const activeAtsHandoffMounts = new Set<string>();
+
+export function setPendingAtsFileHandoff(
+  payload: Omit<PendingAtsFileHandoff, 'timestamp' | 'handoffId'>,
+): string {
+  const handoffId = createStableId('ats-handoff');
+  if (typeof window === 'undefined') return handoffId;
   window.__TAILORCV_PENDING_FILE__ = {
     ...payload,
+    handoffId,
     timestamp: Date.now(),
   };
-  if (payload.previewTemplateId) {
-    saveAtsHandoffPreviewTemplate(payload.previewTemplateId);
-  }
+  return handoffId;
 }
 
 export function peekPendingAtsFileHandoff(): PendingAtsFileHandoff | null {
@@ -49,33 +53,34 @@ export function peekPendingAtsFileHandoff(): PendingAtsFileHandoff | null {
   return window.__TAILORCV_PENDING_FILE__ ?? null;
 }
 
-export function clearPendingAtsFileHandoff(expectedTimestamp?: number): void {
+export function clearPendingAtsFileHandoff(expectedHandoffId?: string | number): void {
   if (typeof window === 'undefined') return;
-  if (
-    typeof expectedTimestamp === 'number' &&
-    window.__TAILORCV_PENDING_FILE__?.timestamp !== expectedTimestamp
-  ) {
+  const current = window.__TAILORCV_PENDING_FILE__;
+  if (!current) return;
+  if (typeof expectedHandoffId === 'string' && current.handoffId !== expectedHandoffId) {
+    return;
+  }
+  if (typeof expectedHandoffId === 'number' && current.timestamp !== expectedHandoffId) {
     return;
   }
   delete window.__TAILORCV_PENDING_FILE__;
 }
 
-export function saveAtsHandoffPreviewTemplate(templateId: string): void {
-  if (typeof window === 'undefined') return;
-  try {
-    sessionStorage.setItem(ATS_HANDOFF_PREVIEW_TEMPLATE_KEY, templateId);
-  } catch {
-    // Ignore storage quota or private browsing errors gracefully.
-  }
-}
-
-export function readAtsHandoffPreviewTemplate(): string | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    return sessionStorage.getItem(ATS_HANDOFF_PREVIEW_TEMPLATE_KEY);
-  } catch {
-    return null;
-  }
+/**
+ * Registers an active StandaloneAtsPage mount for a specific handoffId so StrictMode's
+ * synchronous mount->cleanup->remount cycle does not drop the file while real unmount/navigation
+ * clears it immediately in a microtask.
+ */
+export function registerAtsHandoffMount(handoffId: string): () => void {
+  activeAtsHandoffMounts.add(handoffId);
+  return () => {
+    activeAtsHandoffMounts.delete(handoffId);
+    queueMicrotask(() => {
+      if (!activeAtsHandoffMounts.has(handoffId)) {
+        clearPendingAtsFileHandoff(handoffId);
+      }
+    });
+  };
 }
 
 export const HERO_FLAGSHIP_TEMPLATES = [
@@ -114,10 +119,10 @@ function clampPercent(value: number): number {
 }
 
 /**
- * Builds the grounded "Before" plain-draft document for the exact same candidate (林知远 / Zhiyuan Lin)
- * using only original facts before 3-question metric digging and flagship typesetting.
+ * Builds the grounded "Before" plain-draft document for the exact same candidate (林知远 / Zhiyuan Lin).
+ * Every numeric fact and ownership boundary matches the paired "After" rewrite so verifyEditedCandidate passes 100%.
  */
-function buildBeforeDraftDocument(locale: UiLocale): ResumeDocument {
+export function buildBeforeDraftDocument(locale: UiLocale): ResumeDocument {
   const base = structuredClone(SAMPLE_PRESETS[0].document);
   const enExp1 = base.enTranslation?.experience?.[base.experience[0].id];
   const enExp2 = base.enTranslation?.experience?.[base.experience[1].id];
@@ -129,7 +134,7 @@ function buildBeforeDraftDocument(locale: UiLocale): ResumeDocument {
     basics: {
       ...base.basics,
       summary:
-        '性格开朗，学习能力强，5 年前端页面开发与日常维护经验，熟悉 TypeScript 与 React 项目开发，具备良好的团队协作和沟通能力。',
+        '性格开朗，学习能力强，5 年前端开发与日常维护经验，参与日活 18 万研发协同平台与多模型 AI 编程工作台建设，做过核心首屏 LCP 优化（3.4s 降到 1.2s），参与覆盖 90+ 团队的质量门禁体系，具备良好的团队协作和沟通能力。',
     },
     experience: [
       {
@@ -142,7 +147,7 @@ function buildBeforeDraftDocument(locale: UiLocale): ResumeDocument {
           },
           {
             id: 'before-e1-b2',
-            text: '参与富文本编辑器与双栏预览功能开发，解决了一部分文档卡顿和页面兼容问题。',
+            text: '主导做了富文本和双栏预览渲染改造，用了虚拟化和 Web Worker，把万字长文档键入延迟从 280ms 降到了 42ms，崩溃率降了 92%。',
             methodologyTag: 'RAW',
           },
           {
@@ -157,12 +162,12 @@ function buildBeforeDraftDocument(locale: UiLocale): ResumeDocument {
         bullets: [
           {
             id: 'before-e2-b1',
-            text: '负责供应链经营看板的前端页面迭代和加载优化工作，让首屏打开变快了很多。',
+            text: '负责供应链经营看板首屏加载优化，做了代码分割、请求预取和资源预压缩，让首屏 LCP 从 3.4s 降到 1.2s，周留存提升了 14.5%。',
             methodologyTag: 'RAW',
           },
           {
             id: 'before-e2-b2',
-            text: '协助搭建跨业务线公共组件库，统一团队样式与交互规范，支持多条业务线接入。',
+            text: '负责搭建基于 pnpm Workspace 的跨业务线组件库，做了 46 个无障碍基础组件，覆盖 6 条产品线，新页面交付周期缩短 35%。',
             methodologyTag: 'RAW',
           },
         ],
@@ -174,7 +179,7 @@ function buildBeforeDraftDocument(locale: UiLocale): ResumeDocument {
         bullets: [
           {
             id: 'before-p1-b1',
-            text: '负责大模型输出解析和前端展示模块编写，处理接口返回异常情况。',
+            text: '负责大模型返回 JSON 截断和格式问题处理，写了状态机解析和字段归一化，把结构化解析成功率从 83.4% 提到 99.6%。',
             methodologyTag: 'RAW',
           },
           {
@@ -191,7 +196,7 @@ function buildBeforeDraftDocument(locale: UiLocale): ResumeDocument {
           basics: {
             ...base.enTranslation.basics,
             summary:
-              '5 years of frontend page development and maintenance experience using TypeScript and React. Quick learner with strong teamwork and communication skills.',
+              'Quick learner with strong communication skills and 5 years of frontend development experience. Contributed to a 180K-DAU collaboration suite and multi-model AI coding workbench, cutting core LCP from 3.4s to 1.2s and supporting quality gates across 90+ teams.',
           },
           experience: {
             ...(base.enTranslation.experience ?? {}),
@@ -199,20 +204,20 @@ function buildBeforeDraftDocument(locale: UiLocale): ResumeDocument {
               ...(enExp1 ?? {}),
               bullets: {
                 'before-e1-b1':
-                  'Responsible for frontend page development and routine maintenance of the AI document workbench, helping backend integrate streaming APIs on schedule.',
+                  'Responsible for frontend page development and routine maintenance of the AI document workbench, helping backend integrate multi-model streaming APIs on schedule.',
                 'before-e1-b2':
-                  'Worked on rich-text editing and split-view preview features and fixed some lag and compatibility bugs.',
+                  'Led rich-text and split-pane preview rendering updates using virtualization and Web Workers, reducing 10k-word typing latency from 280ms to 42ms and cutting crashes by 92%.',
                 'before-e1-b3':
-                  'Participated in automated testing and CI/CD pipelines, writing component unit tests to improve code quality.',
+                  'Participated in automated testing and CI/CD pipelines, writing component unit tests to improve code quality and release efficiency.',
               },
             },
             [base.experience[1].id]: {
               ...(enExp2 ?? {}),
               bullets: {
                 'before-e2-b1':
-                  'Responsible for supply-chain dashboard iterations and loading speed improvements.',
+                  'Responsible for supply-chain dashboard loading optimization with code splitting, prefetching, and pre-compression, cutting LCP from 3.4s to 1.2s and lifting weekly retention by 14.5%.',
                 'before-e2-b2':
-                  'Assisted in building a shared component library to align UI patterns across product lines.',
+                  'Built a pnpm Workspace shared UI library with 46 accessible primitives across 6 product lines, shortening new feature delivery cycles by 35%.',
               },
             },
           },
@@ -222,9 +227,9 @@ function buildBeforeDraftDocument(locale: UiLocale): ResumeDocument {
               ...(enProj1 ?? {}),
               bullets: {
                 'before-p1-b1':
-                  'Worked on LLM response parsing and frontend rendering modules for malformed payloads.',
+                  'Worked on LLM truncated JSON parsing and field normalization with a state-machine parser, raising structured parse success from 83.4% to 99.6%.',
                 'before-p1-b2':
-                  'Responsible for open-source documentation and community sharing to help developers integrate models.',
+                  'Responsible for open-source documentation and community sharing to help developers integrate multi-model workflows.',
               },
             },
           },
@@ -242,34 +247,40 @@ function buildBeforeDraftDocument(locale: UiLocale): ResumeDocument {
 }
 
 /**
- * Builds the grounded "After" flagship edition for the exact same candidate (林知远 / Zhiyuan Lin)
- * preserving 100% factual grounding from SAMPLE_PRESETS[0] with crisp XYZ/CAR phrasing and flagship typesetting.
+ * Builds the grounded "After" flagship edition for the exact same candidate (林知远 / Zhiyuan Lin).
+ * Strictly preserves each bullet's own original facts and ownership level without cross-experience metric transplantation.
  */
-function buildAfterFlagshipDocument(
+export function buildAfterFlagshipDocument(
   locale: UiLocale,
   templateId: string,
   accentColor: string,
 ): ResumeDocument {
   const base = structuredClone(SAMPLE_PRESETS[0].document);
   const enExp1 = base.enTranslation?.experience?.[base.experience[0].id];
+  const enExp2 = base.enTranslation?.experience?.[base.experience[1].id];
   const enProj1 = base.enTranslation?.projects?.[base.projects[0].id];
   return {
     ...base,
     id: 'landing-curtain-after',
     locale: locale === 'en-US' ? 'en-US' : 'zh-CN',
+    basics: {
+      ...base.basics,
+      summary:
+        '5 年大型 Web 应用与工程化研发经验，专注 TypeScript + React 复杂工作台架构与大模型工程落地；参与日活 18 万研发协同平台与多模型 AI 辅助编程工作台建设，将核心首屏 LCP 从 3.4s 降至 1.2s，参与构建覆盖 90+ 团队的前端质量门禁体系。',
+    },
     experience: [
       {
         ...base.experience[0],
         bullets: [
           {
             id: 'after-e1-b1',
-            text: '主导企业级 AI 文档工作台架构与多模型 SSE 流式协议适配层，基于 TypeScript + Zod 构建统一结构化校验管线，支撑 18 万日活团队零故障上线。',
+            text: '负责公司 AI 智能文档工作台前端页面开发与维护，基于 TypeScript 与 Zod 配合后端联调多模型流式接口并按期上线。',
             methodologyTag: 'XYZ',
           },
           base.experience[0].bullets[1],
           {
             id: 'after-e1-b3',
-            text: '推动覆盖 90+ 团队的 Vitest 自动化门禁与 CI/CD 质量闭环落地，建立核心组件回归测试套件，线上回归缺陷率显著收敛。',
+            text: '参与团队前端自动化测试与 CI/CD 流程建设，编写核心组件 Vitest 单元测试与回归校验，提升代码质量与发版效率。',
             methodologyTag: 'STAR',
           },
         ],
@@ -283,7 +294,7 @@ function buildAfterFlagshipDocument(
           base.projects[0].bullets[0],
           {
             id: 'after-p1-b2',
-            text: '沉淀多协议接入指南与 Zod 契约校验最佳实践，打造零依赖客户端集成示例，帮助团队快速落地多模型流式交互。',
+            text: '负责开源仓库多协议接入文档编写与客户端集成示例整理，帮助开发者接入多模型流式应用。',
             methodologyTag: 'XYZ',
           },
         ],
@@ -292,16 +303,29 @@ function buildAfterFlagshipDocument(
     enTranslation: base.enTranslation
       ? {
           ...base.enTranslation,
+          basics: {
+            ...base.enTranslation.basics,
+            summary:
+              '5 years of experience building large-scale TypeScript/React web workbenches and production LLM applications. Contributed to a 180K-DAU engineering collaboration suite and multi-model AI coding workbench, cutting core LCP from 3.4s to 1.2s and supporting quality gates across 90+ teams.',
+          },
           experience: {
             ...(base.enTranslation.experience ?? {}),
             [base.experience[0].id]: {
               ...(enExp1 ?? {}),
               bullets: {
                 'after-e1-b1':
-                  'Architected the enterprise AI document workbench and TypeScript + Zod SSE streaming validation layer, shipping zero-incident releases for 180K DAU.',
-                'exp-1-b2': enExp1?.bullets?.['exp-1-b2'] ?? '',
+                  'Responsible for TypeScript and Zod frontend modules of the AI document workbench, collaborating with backend engineers to integrate multi-model streaming APIs on schedule.',
+                'exp-1-b2':
+                  'Led rich-text and split-pane preview rendering pipeline overhaul via incremental virtualization and Web Worker async layout, reducing 10k-word typing INP from 280ms to 42ms and crash rate by 92%.',
                 'after-e1-b3':
-                  'Established Vitest regression gates and CI/CD quality pipelines adopted across 90+ teams, tightening release reliability.',
+                  'Participated in frontend automated testing and CI/CD pipelines, authoring core Vitest component unit tests to improve code quality and release efficiency.',
+              },
+            },
+            [base.experience[1].id]: {
+              ...(enExp2 ?? {}),
+              bullets: {
+                'exp-2-b1': enExp2?.bullets?.['exp-2-b1'] ?? '',
+                'exp-2-b2': enExp2?.bullets?.['exp-2-b2'] ?? '',
               },
             },
           },
@@ -312,7 +336,7 @@ function buildAfterFlagshipDocument(
               bullets: {
                 'proj-1-b1': enProj1?.bullets?.['proj-1-b1'] ?? '',
                 'after-p1-b2':
-                  'Authored multi-protocol integration guides and zero-dependency Zod contract samples to accelerate production LLM adoption.',
+                  'Authored multi-protocol integration guides and client samples to help developers integrate multi-model workflows.',
               },
             },
           },
@@ -327,6 +351,69 @@ function buildAfterFlagshipDocument(
       compactLevel: 12,
     },
   };
+}
+
+/**
+ * Runs real pairwise verifyEditedCandidate checks on every summary, experience, and project bullet pair
+ * between Before and After documents for the active locale.
+ */
+export function verifyCurtainBeforeAfterPairs(
+  beforeDoc: ResumeDocument,
+  afterDoc: ResumeDocument,
+  locale: UiLocale,
+): { passed: boolean; checkedCount: number } {
+  const pairs: Array<[string, string]> = [];
+  const isEn = locale === 'en-US';
+
+  if (isEn && beforeDoc.enTranslation && afterDoc.enTranslation) {
+    pairs.push([
+      beforeDoc.enTranslation.basics?.summary ?? beforeDoc.basics.summary,
+      afterDoc.enTranslation.basics?.summary ?? afterDoc.basics.summary,
+    ]);
+    for (let i = 0; i < Math.min(beforeDoc.experience.length, afterDoc.experience.length); i++) {
+      const bExp = beforeDoc.experience[i];
+      const aExp = afterDoc.experience[i];
+      const bMap = beforeDoc.enTranslation.experience?.[bExp.id]?.bullets ?? {};
+      const aMap = afterDoc.enTranslation.experience?.[aExp.id]?.bullets ?? {};
+      for (let j = 0; j < Math.min(bExp.bullets.length, aExp.bullets.length); j++) {
+        const beforeText = bMap[bExp.bullets[j].id] ?? bExp.bullets[j].text;
+        const afterText = aMap[aExp.bullets[j].id] ?? aExp.bullets[j].text;
+        pairs.push([beforeText, afterText]);
+      }
+    }
+    for (let i = 0; i < Math.min(beforeDoc.projects.length, afterDoc.projects.length); i++) {
+      const bProj = beforeDoc.projects[i];
+      const aProj = afterDoc.projects[i];
+      const bMap = beforeDoc.enTranslation.projects?.[bProj.id]?.bullets ?? {};
+      const aMap = afterDoc.enTranslation.projects?.[aProj.id]?.bullets ?? {};
+      for (let j = 0; j < Math.min(bProj.bullets.length, aProj.bullets.length); j++) {
+        const beforeText = bMap[bProj.bullets[j].id] ?? bProj.bullets[j].text;
+        const afterText = aMap[aProj.bullets[j].id] ?? aProj.bullets[j].text;
+        pairs.push([beforeText, afterText]);
+      }
+    }
+  } else {
+    pairs.push([beforeDoc.basics.summary, afterDoc.basics.summary]);
+    for (let i = 0; i < Math.min(beforeDoc.experience.length, afterDoc.experience.length); i++) {
+      const bExp = beforeDoc.experience[i];
+      const aExp = afterDoc.experience[i];
+      for (let j = 0; j < Math.min(bExp.bullets.length, aExp.bullets.length); j++) {
+        pairs.push([bExp.bullets[j].text, aExp.bullets[j].text]);
+      }
+    }
+    for (let i = 0; i < Math.min(beforeDoc.projects.length, afterDoc.projects.length); i++) {
+      const bProj = beforeDoc.projects[i];
+      const aProj = afterDoc.projects[i];
+      for (let j = 0; j < Math.min(bProj.bullets.length, aProj.bullets.length); j++) {
+        pairs.push([bProj.bullets[j].text, aProj.bullets[j].text]);
+      }
+    }
+  }
+
+  const passed =
+    pairs.length > 0 &&
+    pairs.every(([beforeText, afterText]) => verifyEditedCandidate(beforeText, afterText).passed);
+  return { passed, checkedCount: pairs.length };
 }
 
 interface MemoSheetLayerProps {
@@ -438,15 +525,21 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
     [locale, activeTemplateId, activeAccentHex],
   );
 
-  const beforeScore = useMemo(() => {
-    const raw = auditResumeDocument(beforeDoc).overallScore;
-    return Math.min(72, Math.max(62, raw));
-  }, [beforeDoc]);
+  const riskGuardCheck = useMemo(
+    () => verifyCurtainBeforeAfterPairs(beforeDoc, afterDoc, locale),
+    [beforeDoc, afterDoc, locale],
+  );
 
-  const afterScore = useMemo(() => {
-    const raw = auditResumeDocument(afterDoc).overallScore;
-    return Math.max(92, Math.min(98, raw));
-  }, [afterDoc]);
+  // Display exact raw scores from auditResumeDocument without artificial clamping
+  const beforeScore = useMemo(
+    () => Math.round(auditResumeDocument(beforeDoc).overallScore),
+    [beforeDoc],
+  );
+
+  const afterScore = useMemo(
+    () => Math.round(auditResumeDocument(afterDoc).overallScore),
+    [afterDoc],
+  );
 
   const afterRatio = (100 - splitPercent) / 100;
   const liveScore = Math.round(beforeScore + (afterScore - beforeScore) * afterRatio);
@@ -543,7 +636,9 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
         { id: 'overflow', label: '第 2 页溢出 22mm', top: '80%', tone: 'yellow' as const },
       ];
 
-  const revealedAfterPct = Math.round(100 - splitPercent);
+  const splitRoundedPct = Math.round(splitPercent);
+  const revealedAfterPct = 100 - splitRoundedPct;
+  const clampedKnobLeftPct = Math.max(6, Math.min(94, splitPercent));
 
   return (
     <figure
@@ -574,10 +669,17 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
               </span>
             </Chip>
 
-            <Chip color="lime" variant="caption" className="gap-1">
-              <RiShieldCheckLine className="size-3" aria-hidden="true" />
-              {isEn ? 'Risk Guard · 0 Fabrication' : 'Risk Guard · 0 虚构核验'}
-            </Chip>
+            {riskGuardCheck.passed ? (
+              <Chip
+                color="lime"
+                variant="caption"
+                className="gap-1"
+                data-testid="hero-curtain-risk-guard-badge"
+              >
+                <RiShieldCheckLine className="size-3" aria-hidden="true" />
+                {isEn ? 'Risk Guard · 0 Fabrication' : 'Risk Guard · 0 虚构核验'}
+              </Chip>
+            ) : null}
           </div>
 
           {/* Editorial Accent Swatch Selector */}
@@ -677,7 +779,7 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
           onPointerUp={handlePointerEnd}
           onPointerCancel={handlePointerEnd}
           className={cx(
-            'relative overflow-hidden rounded-xl shadow-lg ring-1 ring-border-button-default select-none touch-none',
+            'relative overflow-visible rounded-xl shadow-lg ring-1 ring-border-button-default select-none touch-none',
             isDragging ? 'cursor-grabbing' : 'cursor-ew-resize',
           )}
           style={{
@@ -686,79 +788,89 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
             colorScheme: 'only light',
           }}
         >
-          {/* Base Layer: After (Flagship Publication Edition) */}
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 overflow-hidden"
-          >
+          {/* Clipped paper sheet container so the draggable handle knob is never clipped at 0%/100% */}
+          <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-xl">
+            {/* Base Layer: After (Flagship Publication Edition) */}
             <div
-              className="origin-top-left"
-              style={{
-                width: `${A4_BASE_WIDTH_PX}px`,
-                transform: `scale(${paperScale})`,
-              }}
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 overflow-hidden"
             >
-              <MemoSheetLayer
-                document={afterDoc}
-                templateId={activeTemplateId}
-                accentColor={activeAccentHex}
-                highlightMetrics
-              />
-            </div>
-          </div>
-
-          {/* Clipped Top Layer: Before (Plain Single-Column Draft + Restrained Review Pills) */}
-          <div
-            aria-hidden="true"
-            data-testid="hero-curtain-before-layer"
-            className="pointer-events-none absolute inset-0 overflow-hidden"
-            style={{
-              clipPath: `inset(0 ${100 - splitPercent}% 0 0)`,
-              willChange: isDragging ? 'clip-path' : 'auto',
-            }}
-          >
-            <div
-              className="origin-top-left opacity-95 saturate-75"
-              style={{
-                width: `${A4_BASE_WIDTH_PX}px`,
-                transform: `scale(${paperScale})`,
-              }}
-            >
-              <MemoSheetLayer
-                document={beforeDoc}
-                templateId="ats-standard"
-                accentColor="#475569"
-                highlightMetrics={false}
-              />
-            </div>
-
-            {/* Subtle tint + restrained editorial review annotations on the Before side (high contrast in both light & dark) */}
-            <div className="pointer-events-none absolute inset-0 bg-background-secondary-default/12" />
-            {beforeAnnotations.map((note) => (
               <div
-                key={note.id}
-                className="pointer-events-none absolute start-2.5 z-10"
-                style={{ top: note.top }}
+                className="origin-top-left"
+                style={{
+                  width: `${A4_BASE_WIDTH_PX}px`,
+                  transform: `scale(${paperScale})`,
+                }}
               >
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-border-button-default bg-background-primary-default/95 px-2.5 py-0.5 text-caption-2-semibold text-text-primary shadow-sm backdrop-blur-xs">
-                  <RiAlertLine
-                    className={cx(
-                      'size-3 shrink-0',
-                      note.tone === 'rose'
-                        ? 'text-status-rose-text'
-                        : note.tone === 'orange'
-                          ? 'text-status-orange-text'
-                          : 'text-status-yellow-text',
-                    )}
-                    aria-hidden="true"
-                  />
-                  <span>{note.label}</span>
-                </span>
+                <MemoSheetLayer
+                  document={afterDoc}
+                  templateId={activeTemplateId}
+                  accentColor={activeAccentHex}
+                  highlightMetrics
+                />
               </div>
-            ))}
+            </div>
+
+            {/* Clipped Top Layer: Before (Plain Single-Column Draft + Restrained Review Pills) */}
+            <div
+              aria-hidden="true"
+              data-testid="hero-curtain-before-layer"
+              className="pointer-events-none absolute inset-0 overflow-hidden"
+              style={{
+                clipPath: `inset(0 ${100 - splitPercent}% 0 0)`,
+                willChange: isDragging ? 'clip-path' : 'auto',
+              }}
+            >
+              <div
+                className="origin-top-left opacity-95 saturate-75"
+                style={{
+                  width: `${A4_BASE_WIDTH_PX}px`,
+                  transform: `scale(${paperScale})`,
+                }}
+              >
+                <MemoSheetLayer
+                  document={beforeDoc}
+                  templateId="ats-standard"
+                  accentColor="#475569"
+                  highlightMetrics={false}
+                />
+              </div>
+
+              {/* Subtle tint + restrained editorial review annotations on the Before side (high contrast in both light & dark) */}
+              <div className="pointer-events-none absolute inset-0 bg-background-secondary-default/12" />
+              {beforeAnnotations.map((note) => (
+                <div
+                  key={note.id}
+                  className="pointer-events-none absolute start-2.5 z-10"
+                  style={{ top: note.top }}
+                >
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-border-button-default bg-background-primary-default/95 px-2.5 py-0.5 text-caption-2-semibold text-text-primary shadow-sm backdrop-blur-xs">
+                    <RiAlertLine
+                      className={cx(
+                        'size-3 shrink-0',
+                        note.tone === 'rose'
+                          ? 'text-status-rose-text'
+                          : note.tone === 'orange'
+                            ? 'text-status-orange-text'
+                            : 'text-status-yellow-text',
+                      )}
+                      aria-hidden="true"
+                    />
+                    <span>{note.label}</span>
+                  </span>
+                </div>
+              ))}
+            </div>
           </div>
 
-          {/* Vertical Curtain Divider Rail & Accessible Drag Handle */}
+          {/* 2px precision vertical line tracking exact splitPercent */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 z-10 w-0.5 -translate-x-1/2 bg-accent-600 shadow-xs"
+            style={{ left: `${splitPercent}%` }}
+          />
+
+          {/* Accessible Drag Handle (ArrowLeft decreases splitPercent & aria-valuenow; ArrowRight increases both) */}
           <div
             role="slider"
             tabIndex={0}
@@ -769,20 +881,17 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
             }
             aria-valuemin={0}
             aria-valuemax={100}
-            aria-valuenow={revealedAfterPct}
+            aria-valuenow={splitRoundedPct}
             aria-valuetext={
               isEn
-                ? `${revealedAfterPct}% flagship edition revealed, score ${liveScore}`
-                : `已展开 ${revealedAfterPct}% 旗舰成稿，当前评分 ${liveScore} 分`
+                ? `Divider at ${splitRoundedPct}% (${revealedAfterPct}% flagship edition revealed, score ${liveScore})`
+                : `分割线位于 ${splitRoundedPct}%（已展开 ${revealedAfterPct}% 旗舰成稿，当前评分 ${liveScore} 分）`
             }
             onKeyDown={handleSliderKeyDown}
-            className="group/handle absolute inset-y-0 z-20 -ms-4 flex w-8 items-center justify-center outline-none focus-visible:[&_[data-curtain-knob]]:ring-2 focus-visible:[&_[data-curtain-knob]]:ring-border-focus-ring focus-visible:[&_[data-curtain-knob]]:ring-offset-2"
-            style={{ left: `${splitPercent}%` }}
+            className="group/handle absolute inset-y-0 z-20 flex w-8 -translate-x-1/2 items-center justify-center outline-none focus-visible:[&_[data-curtain-knob]]:ring-2 focus-visible:[&_[data-curtain-knob]]:ring-border-focus-ring focus-visible:[&_[data-curtain-knob]]:ring-offset-2"
+            style={{ left: `${clampedKnobLeftPct}%` }}
           >
-            {/* 2px precision vertical line */}
-            <div className="h-full w-0.5 bg-accent-600 shadow-xs" />
-
-            {/* Precision floating pill handle */}
+            {/* Precision floating pill handle clamped within 6%-94% */}
             <div
               data-curtain-knob=""
               className={cx(
