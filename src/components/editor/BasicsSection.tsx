@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { z } from 'zod';
+import { RiArrowDownSLine, RiArrowUpSLine, RiUser3Line } from '@remixicon/react';
 import { AvatarShape, ResumeDocument } from '@/core/resumeSchema';
 import { Input } from '@/components/base/input/input';
 import { Textarea } from '@/components/base/textarea/textarea';
@@ -9,6 +10,7 @@ import {
   SegmentedControl,
   SegmentedControlItem,
 } from '@/components/base/segmented-control/segmented-control';
+import { Button } from '@/components/base/buttons/button';
 import { Chip } from '@/components/base/badges/chip';
 import { Label } from '@/components/base/input/label';
 import { RegionCascaderField } from '@/components/form/RegionCascaderField';
@@ -53,13 +55,20 @@ export const BasicsSection: React.FC<BasicsSectionProps> = ({
   const [expMode, setExpMode] = useState<'social' | 'campus'>(() =>
     inferCampusMode(doc) ? 'campus' : 'social'
   );
+  const [avatarPanelExpanded, setAvatarPanelExpanded] = useState(false);
 
   // Only resync expMode when switching documents or changing careerStage,
   // preserving the user's explicit manual toggle on the SegmentedControl.
-  React.useEffect(() => {
+  useEffect(() => {
     setExpMode(inferCampusMode(doc) ? 'campus' : 'social');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc.id, doc.targetProfile?.careerStage]);
+
+  useEffect(() => {
+    if (!avatarUrl) {
+      setAvatarPanelExpanded(false);
+    }
+  }, [doc.id, avatarUrl]);
 
   const campusYearOptions = useMemo(() => {
     const cur = (doc.basics.yearsOfExperience || '').trim();
@@ -103,20 +112,58 @@ export const BasicsSection: React.FC<BasicsSectionProps> = ({
     return { label: '偏长（建议精简至 150 字内）', color: 'yellow' as const };
   }, [summaryLength]);
 
+  const showFullAvatarCard = Boolean(avatarUrl) || avatarPanelExpanded;
+
   return (
     <div className="space-y-4">
-      <AvatarUploadCard
-        docId={doc.id}
-        avatarUrl={avatarUrl ?? null}
-        showAvatar={doc.layout.showAvatar !== false}
-        avatarShape={doc.layout.avatarShape || 'rounded'}
-        onAvatarChange={(nextUrl) => {
-          patchBasics({ hasAvatar: Boolean(nextUrl) });
-          onAvatarChange?.(nextUrl);
-        }}
-        onShowAvatarChange={(show) => patchLayout({ showAvatar: show })}
-        onAvatarShapeChange={(shape: AvatarShape) => patchLayout({ avatarShape: shape })}
-      />
+      {showFullAvatarCard ? (
+        <div className="space-y-1.5">
+          {!avatarUrl ? (
+            <div className="flex items-center justify-between gap-2 px-1">
+              <span className="text-caption-1-medium text-text-secondary">
+                证件照设置（可选，外企 / 研发岗可省略）
+              </span>
+              <Button
+                variant="ghost"
+                size="xs"
+                trailingIcon={RiArrowUpSLine}
+                onClick={() => setAvatarPanelExpanded(false)}
+              >
+                收起
+              </Button>
+            </div>
+          ) : null}
+          <AvatarUploadCard
+            docId={doc.id}
+            avatarUrl={avatarUrl ?? null}
+            showAvatar={doc.layout.showAvatar !== false}
+            avatarShape={doc.layout.avatarShape || 'rounded'}
+            onAvatarChange={(nextUrl) => {
+              patchBasics({ hasAvatar: Boolean(nextUrl) });
+              onAvatarChange?.(nextUrl);
+            }}
+            onShowAvatarChange={(show) => patchLayout({ showAvatar: show })}
+            onAvatarShapeChange={(shape: AvatarShape) => patchLayout({ avatarShape: shape })}
+          />
+        </div>
+      ) : (
+        <Button
+          variant="ghost"
+          size="small"
+          aria-expanded={false}
+          contentClassName="min-w-0 flex-1 shrink justify-between gap-2"
+          className="h-auto w-full justify-between rounded-2xl border border-dashed border-border-button-default bg-background-secondary-default/65 px-3 py-2.5 text-start text-text-secondary hover:border-border-button-hover hover:bg-background-secondary-hover hover:text-text-primary active:bg-background-secondary-hover"
+          onClick={() => setAvatarPanelExpanded(true)}
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <RiUser3Line className="size-4 shrink-0 text-foreground-icon-tertiary" aria-hidden />
+            <span className="truncate text-body-2-medium text-text-primary">
+              添加证件照（可选，外企/研发岗可省略）
+            </span>
+          </span>
+          <RiArrowDownSLine className="size-4 shrink-0 text-foreground-icon-tertiary" aria-hidden />
+        </Button>
+      )}
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Input
@@ -252,11 +299,16 @@ export const BasicsSection: React.FC<BasicsSectionProps> = ({
       </div>
 
       <div className="space-y-1.5">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <Label>个人优势</Label>
-          <Chip color={summaryHealth.color} variant="caption">
-            {summaryLength} 字
-          </Chip>
+          <div className="flex items-center gap-1.5">
+            <Chip color={summaryHealth.color} variant="caption">
+              {summaryHealth.label}
+            </Chip>
+            <Chip color="soft" variant="caption" className="tabular-nums">
+              {summaryLength} 字
+            </Chip>
+          </div>
         </div>
         <Textarea
           aria-label="个人优势与职业总结"

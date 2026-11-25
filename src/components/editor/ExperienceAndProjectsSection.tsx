@@ -8,6 +8,7 @@ import {
   RiDraggable,
 } from '@remixicon/react';
 import {
+  BulletItem,
   DEFAULT_TARGET_PROFILE,
   ExperienceItem,
   ProjectItem,
@@ -18,6 +19,7 @@ import type { ByokConfig } from '@/byok/byokClient';
 import type { BulletDiagnosticItem, ResumeAuditReport } from '@/methodology/resumeAuditEngine';
 import { SKILL_CATEGORY_TREE } from '@/methodology/careerProfiles';
 import { Accordion, AccordionItem } from '@/components/base/accordion/accordion';
+import { Chip } from '@/components/base/badges/chip';
 import { Input } from '@/components/base/input/input';
 import { Button } from '@/components/base/buttons/button';
 import { IconButton } from '@/components/base/buttons/icon-button';
@@ -31,15 +33,30 @@ import { useDragReorder } from '@/utils/listReorder';
 import { cx } from '@/utils/cx';
 import { BulletEditorRow } from './BulletEditorRow';
 
-interface ExperienceAndProjectsSectionProps {
+export interface ExperienceAndProjectsSectionProps {
   mode: 'experience' | 'projects';
   doc: ResumeDocument;
   audit: ResumeAuditReport;
   byokConfig: ByokConfig;
+  hasUsableByok?: boolean;
   highlightedBulletId?: string | null;
   highlightedItemId?: string | null;
   onChangeDocument: (next: ResumeDocument) => void;
   onOpenByokModal: () => void;
+}
+
+function summarizeCardHealth(
+  bullets: BulletItem[],
+  diagMap: Map<string, BulletDiagnosticItem>
+): { bulletCount: number; weakCount: number } {
+  let weakCount = 0;
+  for (const b of bullets) {
+    const diag = diagMap.get(b.id);
+    if (!b.text.trim() || (diag && (diag.score < 75 || diag.issues.length > 0))) {
+      weakCount += 1;
+    }
+  }
+  return { bulletCount: bullets.length, weakCount };
 }
 
 export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSectionProps> = ({
@@ -47,6 +64,7 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
   doc,
   audit,
   byokConfig,
+  hasUsableByok,
   highlightedBulletId,
   highlightedItemId,
   onChangeDocument,
@@ -198,6 +216,7 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
               expDrag.overIndex === expIdx &&
               expDrag.dragIndex !== null &&
               expDrag.dragIndex !== expIdx;
+            const expHealth = summarizeCardHealth(exp.bullets, diagMap);
 
             return (
               <div
@@ -232,7 +251,27 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                     />
                   }
                   title={`${exp.company || '未命名公司'} · ${exp.role || '职位待填'}`}
-                  description={`${exp.startDate || '?'} – ${exp.endDate || '?'} · ${exp.bullets.length} 条要点${exp.employmentType === 'internship' ? ' · 实习' : ''}`}
+                  description={
+                    <span className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                      <span className="tabular-nums">
+                        {exp.startDate || '?'} – {exp.endDate || '?'}
+                        {exp.employmentType === 'internship' ? ' · 实习' : ''}
+                      </span>
+                      <Chip
+                        color={
+                          expHealth.bulletCount === 0 || expHealth.weakCount > 0 ? 'orange' : 'lime'
+                        }
+                        variant="caption"
+                        className="py-0.5 tabular-nums"
+                      >
+                        {expHealth.bulletCount === 0
+                          ? '待补充要点'
+                          : expHealth.weakCount > 0
+                            ? `${expHealth.bulletCount} 条要点 · ${expHealth.weakCount} 处待强化`
+                            : `${expHealth.bulletCount} 条要点 · 表现扎实`}
+                      </Chip>
+                    </span>
+                  }
                 >
                   <div id={`item-card-${exp.id}`} className="space-y-3 pt-1">
                     <div className="space-y-1.5">
@@ -378,6 +417,7 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                       recommendedFramework={audit.recommendedMethodology}
                       locale={doc.locale}
                       byokConfig={byokConfig}
+                      hasUsableByok={hasUsableByok}
                       verifiedFacts={doc.verifiedFacts}
                       isHighlighted={highlightedBulletId === bullet.id}
                       onUpdateText={(nextText, tag) => {
@@ -511,6 +551,7 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
             projDrag.overIndex === projIdx &&
             projDrag.dragIndex !== null &&
             projDrag.dragIndex !== projIdx;
+          const projHealth = summarizeCardHealth(proj.bullets, diagMap);
 
           return (
             <div
@@ -545,7 +586,26 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                   />
                 }
                 title={`${proj.name || '未命名项目'} · ${proj.role || '角色待填'}`}
-                description={`${proj.startDate || '?'} – ${proj.endDate || '?'} · ${proj.bullets.length} 条要点`}
+                description={
+                  <span className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                    <span className="tabular-nums">
+                      {proj.startDate || '?'} – {proj.endDate || '?'}
+                    </span>
+                    <Chip
+                      color={
+                        projHealth.bulletCount === 0 || projHealth.weakCount > 0 ? 'orange' : 'lime'
+                      }
+                      variant="caption"
+                      className="py-0.5 tabular-nums"
+                    >
+                      {projHealth.bulletCount === 0
+                        ? '待补充要点'
+                        : projHealth.weakCount > 0
+                          ? `${projHealth.bulletCount} 条要点 · ${projHealth.weakCount} 处待强化`
+                          : `${projHealth.bulletCount} 条要点 · 表现扎实`}
+                    </Chip>
+                  </span>
+                }
               >
                 <div id={`item-card-${proj.id}`} className="space-y-3 pt-1">
                   <div className="space-y-1.5">
@@ -693,6 +753,7 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                     recommendedFramework={audit.recommendedMethodology}
                     locale={doc.locale}
                     byokConfig={byokConfig}
+                    hasUsableByok={hasUsableByok}
                     verifiedFacts={doc.verifiedFacts}
                     isHighlighted={highlightedBulletId === bullet.id}
                     onUpdateText={(nextText, tag) => {

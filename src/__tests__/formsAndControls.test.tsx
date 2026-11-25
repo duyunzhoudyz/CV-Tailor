@@ -294,7 +294,8 @@ describe('Complex Form Controls & Synchronization Regression Suite', () => {
       const sheet = document.getElementById('resume-a4-sheet') as HTMLElement;
       expect(sheet.style.getPropertyValue('--rs-font-body')).not.toContain('"Noto Serif SC"');
 
-      // Expand R2 font panel, configure custom HTTPS R2 domain, enable switch, and choose Noto Serif SC
+      // Switch to typography sub-tab, expand R2 font panel, configure custom HTTPS R2 domain, enable switch, and choose Noto Serif SC
+      await user.click(screen.getByRole('tab', { name: '版式、色板与字体微调' }));
       await user.click(screen.getByRole('button', { name: /出版级 R2 切片字体包/ }));
       const urlInput = screen.getByLabelText('自有 Cloudflare R2 域名（可选）');
       await user.type(urlInput, 'https://fonts.tailorcv.example');

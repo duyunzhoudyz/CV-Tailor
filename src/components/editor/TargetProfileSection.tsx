@@ -37,11 +37,12 @@ import { Chip } from '@/components/base/badges/chip';
 import { Label } from '@/components/base/input/label';
 import { CascaderField } from '@/components/form/CascaderField';
 
-interface TargetProfileSectionProps {
+export interface TargetProfileSectionProps {
   doc: ResumeDocument;
   audit: ResumeAuditReport;
   onChangeDocument: (next: ResumeDocument) => void;
   onApplyStageStrategy: (stage: CareerStage, roleCategory: RoleCategory) => void;
+  onJumpToClinic?: () => void;
 }
 
 const STAGE_LIST: CareerStage[] = [
@@ -60,6 +61,7 @@ export const TargetProfileSection: React.FC<TargetProfileSectionProps> = ({
   audit,
   onChangeDocument,
   onApplyStageStrategy,
+  onJumpToClinic,
 }) => {
   const profile = doc.targetProfile || DEFAULT_TARGET_PROFILE;
   const stageProfile = getCareerStageProfile(profile.careerStage);
@@ -77,8 +79,125 @@ export const TargetProfileSection: React.FC<TargetProfileSectionProps> = ({
 
   return (
     <div className="space-y-4">
+      {/* 1st Priority: Target JD & Live Keyword Evidence Chips */}
+      <div className="space-y-2.5 rounded-2xl border border-separator-border bg-background-secondary-default/70 p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <Label>目标 JD</Label>
+            {audit.jdMatch.hasTargetJd ? (
+              <Chip color="blue" variant="caption" className="tabular-nums">
+                命中 {audit.jdMatch.coverageRate}%
+              </Chip>
+            ) : null}
+          </div>
+          {doc.targetJd ? (
+            <IconButton
+              size="small"
+              icon={RiDeleteBack2Line}
+              aria-label="清空 JD"
+              onClick={() =>
+                onChangeDocument({
+                  ...doc,
+                  updatedAt: new Date().toISOString(),
+                  targetJd: '',
+                })
+              }
+            />
+          ) : null}
+        </div>
+
+        <Textarea
+          aria-label="目标岗位 JD"
+          rows={4}
+          autoResize
+          maxRows={9}
+          value={doc.targetJd}
+          onChange={(val) =>
+            onChangeDocument({
+              ...doc,
+              updatedAt: new Date().toISOString(),
+              targetJd: val,
+            })
+          }
+          placeholder="粘贴目标岗位职责与任职要求，实时分析关键词缺口与正文实证…"
+        />
+
+        {audit.jdMatch.hasTargetJd ? (
+          <div className="space-y-2 rounded-xl border border-separator-border bg-background-primary-default p-2.5">
+            <div className="flex flex-wrap items-center gap-1">
+              {audit.jdMatch.evidenceDetails.slice(0, 14).map((d) => (
+                <Chip
+                  key={d.keyword}
+                  color={
+                    d.evidenceLevel === 'experience-proven'
+                      ? 'lime'
+                      : d.evidenceLevel === 'skills-only'
+                        ? 'cyan'
+                        : d.tier === 'must-have'
+                          ? 'orange'
+                          : 'yellow'
+                  }
+                  variant="caption"
+                  className="gap-1"
+                >
+                  {d.evidenceLevel === 'experience-proven' ? (
+                    <RiCheckboxCircleLine className="size-3 shrink-0" aria-hidden />
+                  ) : d.evidenceLevel === 'skills-only' ? (
+                    <RiInformationLine className="size-3 shrink-0" aria-hidden />
+                  ) : (
+                    <RiAlertLine className="size-3 shrink-0" aria-hidden />
+                  )}
+                  <span>{d.keyword}</span>
+                </Chip>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-separator-border/70 pt-2">
+              <div
+                aria-label="关键词实证状态图例"
+                className="flex flex-wrap items-center gap-x-3 gap-y-1 text-caption-2-medium text-text-secondary"
+              >
+                <span className="inline-flex items-center gap-1">
+                  <RiCheckboxCircleLine className="size-3.5 text-status-lime-text" aria-hidden />
+                  <span>正文实证</span>
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <RiInformationLine className="size-3.5 text-status-cyan-text" aria-hidden />
+                  <span>仅技能提及</span>
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <RiAlertLine className="size-3.5 text-status-orange-text" aria-hidden />
+                  <span>缺失</span>
+                </span>
+              </div>
+
+              {onJumpToClinic ? (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={onJumpToClinic}
+                >
+                  查看双向高亮体检 →
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        ) : onJumpToClinic ? (
+          <div className="flex items-center justify-between gap-2 text-caption-2-regular text-text-tertiary">
+            <span>贴入 JD 后自动对照正文实证与缺失词</span>
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={onJumpToClinic}
+            >
+              查看双向高亮体检 →
+            </Button>
+          </div>
+        ) : null}
+      </div>
+
       {/* Compact Career Stage Picker (TagGroup single-select eliminates 8-card text wall) */}
-      <div className="space-y-2">
+      <div className="space-y-2 border-t border-separator-border pt-3">
         <div className="flex items-center justify-between gap-2">
           <Label>求职状态</Label>
           <Button
@@ -281,75 +400,6 @@ export const TargetProfileSection: React.FC<TargetProfileSectionProps> = ({
           </Tag>
         ))}
       </TagGroup>
-
-      {/* Target JD */}
-      <div className="space-y-2">
-        <div className="flex items-center justify-between gap-2">
-          <Label>目标 JD</Label>
-          {doc.targetJd ? (
-            <IconButton
-              size="small"
-              icon={RiDeleteBack2Line}
-              aria-label="清空 JD"
-              onClick={() =>
-                onChangeDocument({
-                  ...doc,
-                  updatedAt: new Date().toISOString(),
-                  targetJd: '',
-                })
-              }
-            />
-          ) : null}
-        </div>
-        <Textarea
-          aria-label="目标岗位 JD"
-          rows={4}
-          autoResize
-          maxRows={9}
-          value={doc.targetJd}
-          onChange={(val) =>
-            onChangeDocument({
-              ...doc,
-              updatedAt: new Date().toISOString(),
-              targetJd: val,
-            })
-          }
-          placeholder="粘贴目标岗位职责与任职要求，实时分析关键词缺口…"
-        />
-
-        {audit.jdMatch.hasTargetJd ? (
-          <div className="flex flex-wrap items-center gap-1 rounded-xl border border-separator-border bg-background-secondary-default p-2">
-            <Chip color="blue" variant="caption">
-              命中 {audit.jdMatch.coverageRate}%
-            </Chip>
-            {audit.jdMatch.evidenceDetails.slice(0, 14).map((d) => (
-              <Chip
-                key={d.keyword}
-                color={
-                  d.evidenceLevel === 'experience-proven'
-                    ? 'lime'
-                    : d.evidenceLevel === 'skills-only'
-                      ? 'cyan'
-                      : d.tier === 'must-have'
-                        ? 'orange'
-                        : 'yellow'
-                }
-                variant="caption"
-                className="gap-1"
-              >
-                {d.evidenceLevel === 'experience-proven' ? (
-                  <RiCheckboxCircleLine className="size-3 shrink-0" aria-hidden />
-                ) : d.evidenceLevel === 'skills-only' ? (
-                  <RiInformationLine className="size-3 shrink-0" aria-hidden />
-                ) : (
-                  <RiAlertLine className="size-3 shrink-0" aria-hidden />
-                )}
-                <span>{d.keyword}</span>
-              </Chip>
-            ))}
-          </div>
-        ) : null}
-      </div>
     </div>
   );
 };

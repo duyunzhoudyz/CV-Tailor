@@ -33,18 +33,22 @@ import {
   RiArrowDownLine,
   RiArrowDownSLine,
   RiArrowUpLine,
+  RiAwardLine,
   RiCheckLine,
   RiContractUpDownLine,
   RiDraggable,
+  RiEqualizerLine,
   RiEyeLine,
   RiFontSize2,
   RiGlobalLine,
+  RiLayoutGridLine,
   RiLockLine,
   RiPaletteLine,
   RiRestartLine,
   RiRulerLine,
   RiSparkling2Line,
 } from '@remixicon/react';
+import { useOptionalI18n } from '@/core/i18n';
 import { Button } from '@/components/base/buttons/button';
 import { IconButton } from '@/components/base/buttons/icon-button';
 import { Chip } from '@/components/base/badges/chip';
@@ -53,11 +57,14 @@ import {
   SegmentedControl,
   SegmentedControlItem,
 } from '@/components/base/segmented-control/segmented-control';
+import { Tabs, TabList, Tab, TabPanel } from '@/components/base/tabs/tabs';
 import { Select, SelectItem } from '@/components/base/select/select';
 import { Switch } from '@/components/base/switch/switch';
 import { ColorWell } from '@/components/base/color-picker/color-picker';
 import { Label } from '@/components/base/input/label';
 import { cx } from '@/utils/cx';
+
+export type TemplateGallerySubTab = 'gallery' | 'typography';
 
 export interface TemplateGalleryPanelProps {
   document: ResumeDocument;
@@ -65,6 +72,7 @@ export interface TemplateGalleryPanelProps {
   previewTemplateId?: string | null;
   previewAccentColor?: string | null;
   physicalMetrics?: PhysicalPageMetrics | null;
+  defaultSubTab?: TemplateGallerySubTab;
   onSelectTemplate: (template: ResumeTemplateMeta) => void;
   onPreviewProTemplate?: (template: ResumeTemplateMeta) => void;
   onChangeLayout: (patch: Partial<ResumeDocument['layout']>) => void;
@@ -73,6 +81,37 @@ export interface TemplateGalleryPanelProps {
   onResetCompactLevel?: () => void;
   onOpenUpgradeModal: () => void;
 }
+
+const FLAGSHIP_CRAFT_BADGES: Record<string, { zh: string; en: string }> = {
+  'executive-ivory-pro': {
+    zh: '自动提炼 3 项高管 KPI 条',
+    en: 'Auto 3-KPI Executive Strip',
+  },
+  'kinetic-tech-pro': {
+    zh: '深空渐变头图 · 双栏技能矩阵',
+    en: 'Deep-Space Header · Dual Skill Matrix',
+  },
+  'editorial-monograph-pro': {
+    zh: '自动年份跨度锚点 · 刊物指标徽章',
+    en: 'Year-Span Anchors · Editorial Metric Badges',
+  },
+  'atelier-swiss-pro': {
+    zh: '12 栏建筑网格 · 01–06 编号',
+    en: '12-Col Swiss Grid · 01–06 Index',
+  },
+  'deedy-modern-pro': {
+    zh: '姓轻名重印刷反差 · 32/68 硅谷双栏',
+    en: 'Light-Bold Name Contrast · 32/68 Dual-Col',
+  },
+};
+
+const FLAGSHIP_DISPLAY_ORDER = [
+  'executive-ivory-pro',
+  'kinetic-tech-pro',
+  'editorial-monograph-pro',
+  'atelier-swiss-pro',
+  'deedy-modern-pro',
+];
 
 const SECTION_NAME_MAP: Record<ResumeSectionKey, string> = {
   summary: '个人优势',
@@ -470,6 +509,7 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
   previewTemplateId,
   previewAccentColor,
   physicalMetrics,
+  defaultSubTab = 'gallery',
   onSelectTemplate,
   onPreviewProTemplate,
   onChangeLayout,
@@ -478,6 +518,9 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
   onResetCompactLevel,
   onOpenUpgradeModal,
 }) => {
+  const i18n = useOptionalI18n();
+  const isEnUi = i18n?.locale === 'en-US';
+  const [activeSubTab, setActiveSubTab] = useState<TemplateGallerySubTab>(defaultSubTab);
   const [tierFilter, setTierFilter] = useState<'all' | 'community' | 'pro'>('all');
   const [categoryFilter, setCategoryFilter] = useState<TemplateCategory>('all');
   const [orderOpen, setOrderOpen] = useState(false);
@@ -575,6 +618,16 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
     return true;
   });
 
+  const visibleFlagships = visibleTemplates
+    .filter((t) => t.category === 'signature')
+    .sort((a, b) => {
+      const idxA = FLAGSHIP_DISPLAY_ORDER.indexOf(a.id);
+      const idxB = FLAGSHIP_DISPLAY_ORDER.indexOf(b.id);
+      return (idxA === -1 ? 99 : idxA) - (idxB === -1 ? 99 : idxB);
+    });
+
+  const visibleRegularTemplates = visibleTemplates.filter((t) => t.category !== 'signature');
+
   const handleResetCompact = () => {
     if (onResetCompactLevel) {
       onResetCompactLevel();
@@ -595,717 +648,805 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
     hasValidPhysicalMetrics &&
     ((physicalMetrics?.actualPageCount ?? 1) > 1 || (physicalMetrics?.overflowMm ?? 0) > 0.5);
 
-  return (
-    <div className="space-y-4">
-      {/* 1. Compact Typography, Language & Color Controls */}
-      <section className="space-y-3 rounded-2xl border border-border-button-default bg-background-primary-default p-4 shadow-2xs">
-        <div className="flex items-center gap-2">
-          <RiRulerLine className="size-4 text-accent-600" />
-          <h3 className="text-body-medium text-text-primary">排版、语言与配色</h3>
+  const renderTemplateCard = (tpl: ResumeTemplateMeta, isFlagshipCard: boolean) => {
+    const isSelected = !previewTemplateId && doc.layout.templateId === tpl.id;
+    const isPreviewing = previewTemplateId === tpl.id;
+    const isLocked = tpl.tier === 'pro' && !capabilities.allowProTemplates;
+    const craftBadge = FLAGSHIP_CRAFT_BADGES[tpl.id];
+
+    return (
+      <div
+        key={tpl.id}
+        className={cx(
+          'group flex flex-col gap-2 rounded-2xl border p-2.5 transition-[background-color,border-color,box-shadow]',
+          isSelected || isPreviewing
+            ? 'border-accent-500 bg-status-blue-background/25 ring-1 ring-accent-500/40'
+            : isFlagshipCard
+              ? 'border-border-button-default bg-background-primary-default hover:border-border-button-hover hover:bg-background-primary-hover'
+              : 'border-separator-border bg-background-primary-default hover:border-border-button-hover hover:bg-background-primary-hover'
+        )}
+      >
+        <button
+          type="button"
+          aria-label={
+            isLocked ? `试穿预览 Pro 模板「${tpl.name}」` : `选用模板「${tpl.name}」`
+          }
+          aria-pressed={isSelected || isPreviewing}
+          onClick={() => {
+            if (isLocked && onPreviewProTemplate) {
+              onPreviewProTemplate(tpl);
+            } else if (!isLocked) {
+              onSelectTemplate(tpl);
+            }
+          }}
+          className="relative block w-full cursor-pointer overflow-hidden rounded-lg text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+          title={isLocked ? `试穿预览「${tpl.name}」` : `应用「${tpl.name}」`}
+        >
+          <div className="template-card-preview-zoom">
+            <TemplateMiniSvg variant={tpl.layoutVariant} accent={tpl.defaultAccent} />
+          </div>
+          <div className="absolute top-1.5 end-1.5 flex items-center gap-1">
+            {tpl.category === 'signature' ? (
+              <Chip color="purple" variant="caption">
+                旗舰
+              </Chip>
+            ) : null}
+            <Chip color={tpl.tier === 'pro' ? 'orange' : 'lime'} variant="caption">
+              {tpl.tier === 'pro' ? 'Pro' : '免费'}
+            </Chip>
+          </div>
+        </button>
+
+        <div className="min-w-0 flex-1 space-y-1">
+          <h4 className="truncate text-body-2-medium text-text-primary">{tpl.name}</h4>
+          {craftBadge ? (
+            <div className="space-y-0.5">
+              <Chip
+                color="purple"
+                variant="caption"
+                className="max-w-full justify-start whitespace-normal py-0.5 text-start leading-snug"
+              >
+                {isEnUi ? craftBadge.en : craftBadge.zh}
+              </Chip>
+              <div className="truncate text-caption-2-regular text-text-tertiary">
+                {isEnUi ? craftBadge.zh : craftBadge.en}
+              </div>
+            </div>
+          ) : (
+            <div className="truncate text-caption-2-regular text-text-secondary">
+              {tpl.targetPersonas}
+            </div>
+          )}
         </div>
 
-        <div className="space-y-3">
-          <div className="space-y-1">
-            <Label>简历语言</Label>
+        <div className="flex items-center gap-1">
+          {isLocked ? (
+            <>
+              {onPreviewProTemplate ? (
+                <Button
+                  variant={isPreviewing ? 'primary' : 'ghost'}
+                  size="xs"
+                  aria-pressed={isPreviewing}
+                  leadingIcon={RiEyeLine}
+                  className={cx(
+                    'flex-1 px-1.5',
+                    !isPreviewing &&
+                      'border border-separator-border bg-transparent text-text-secondary hover:bg-background-secondary-hover hover:text-text-primary active:bg-background-secondary-active'
+                  )}
+                  onClick={() => onPreviewProTemplate(tpl)}
+                >
+                  {isPreviewing ? '试穿中' : '试穿'}
+                </Button>
+              ) : null}
+              <Button
+                variant="secondary"
+                size="xs"
+                leadingIcon={RiLockLine}
+                className="flex-1 px-1.5"
+                onClick={onOpenUpgradeModal}
+              >
+                解锁 Pro
+              </Button>
+            </>
+          ) : (
+            <Button
+              variant={isSelected ? 'primary' : 'secondary'}
+              size="xs"
+              className="w-full"
+              leadingIcon={isSelected ? RiCheckLine : undefined}
+              onClick={() => onSelectTemplate(tpl)}
+            >
+              {isSelected ? '已选用' : '选用'}
+            </Button>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <Tabs
+      selectedKey={activeSubTab}
+      onSelectionChange={(key) => {
+        if (key === 'gallery' || key === 'typography') {
+          setActiveSubTab(key);
+        }
+      }}
+      className="gap-3"
+    >
+      <TabList aria-label="模板画廊与排版微调切换">
+        <Tab id="gallery" icon={RiLayoutGridLine} className="flex-1 justify-center px-2">
+          {`模板画廊 (${RESUME_TEMPLATES.length})`}
+        </Tab>
+        <Tab id="typography" icon={RiEqualizerLine} className="flex-1 justify-center px-2">
+          版式、色板与字体微调
+        </Tab>
+      </TabList>
+
+      {/* Sub-Tab 1 (Default First Screen): Visual-First Template Gallery with 5 Editorial Flagships */}
+      <TabPanel id="gallery" className="space-y-3">
+        {/* Compact Filter Bar */}
+        <div className="space-y-2 rounded-2xl border border-border-button-default bg-background-primary-default p-3 shadow-2xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-caption-1-semibold text-text-secondary">
+              点击任意模板即刻真简历试穿
+            </span>
             <SegmentedControl
-              aria-label="简历版面语言"
-              selectedKeys={[doc.locale]}
+              aria-label="筛选模板版本"
+              selectedKeys={[tierFilter]}
               onSelectionChange={(keys) => {
                 const first = Array.from(keys)[0];
-                if (first) onChangeLocale(String(first) as ResumeLocale);
+                if (first) setTierFilter(String(first) as 'all' | 'community' | 'pro');
               }}
-              className="w-full"
             >
-              <SegmentedControlItem id="zh-CN" className="flex-1 px-1.5">
-                中文
-              </SegmentedControlItem>
-              <SegmentedControlItem id="en-US" className="flex-1 px-1.5">
-                EN
-              </SegmentedControlItem>
-              <SegmentedControlItem id="bilingual" className="flex-1 px-1.5">
-                双语
-              </SegmentedControlItem>
+              <SegmentedControlItem id="all">全部 {RESUME_TEMPLATES.length}</SegmentedControlItem>
+              <SegmentedControlItem id="community">免费 {freeCount}</SegmentedControlItem>
+              <SegmentedControlItem id="pro">Pro {proCount}</SegmentedControlItem>
             </SegmentedControl>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <Label>行距密度</Label>
-              <SegmentedControl
-                aria-label="版面行距密度"
-                selectedKeys={[doc.layout.density]}
-                onSelectionChange={(keys) => {
-                  const first = Array.from(keys)[0];
-                  if (first) {
-                    onChangeLayout({
-                      density: String(first) as ResumeDocument['layout']['density'],
-                    });
-                  }
-                }}
-                className="w-full"
+          <div className="flex flex-wrap gap-1">
+            {TEMPLATE_CATEGORIES.map((cat) => (
+              <Button
+                key={cat.id}
+                variant={categoryFilter === cat.id ? 'primary' : 'ghost'}
+                size="xs"
+                aria-pressed={categoryFilter === cat.id}
+                className={
+                  categoryFilter === cat.id
+                    ? undefined
+                    : 'bg-transparent text-text-secondary hover:bg-background-secondary-hover hover:text-text-primary active:bg-background-secondary-active'
+                }
+                onClick={() => setCategoryFilter(cat.id)}
               >
-                <SegmentedControlItem id="compact" className="flex-1 px-1">
-                  紧凑
-                </SegmentedControlItem>
-                <SegmentedControlItem id="standard" className="flex-1 px-1">
-                  标准
-                </SegmentedControlItem>
-                <SegmentedControlItem id="comfortable" className="flex-1 px-1">
-                  舒展
-                </SegmentedControlItem>
-              </SegmentedControl>
-            </div>
-
-            <div className="space-y-1">
-              <Label>正文字号</Label>
-              <SegmentedControl
-                aria-label="正文字号阶梯"
-                selectedKeys={[doc.layout.fontScale]}
-                onSelectionChange={(keys) => {
-                  const first = Array.from(keys)[0];
-                  if (first) {
-                    onChangeLayout({
-                      fontScale: String(first) as ResumeDocument['layout']['fontScale'],
-                    });
-                  }
-                }}
-                className="w-full"
-              >
-                <SegmentedControlItem id="sm" className="flex-1 px-1">
-                  小
-                </SegmentedControlItem>
-                <SegmentedControlItem id="md" className="flex-1 px-1">
-                  中
-                </SegmentedControlItem>
-                <SegmentedControlItem id="lg" className="flex-1 px-1">
-                  大
-                </SegmentedControlItem>
-              </SegmentedControl>
-            </div>
+                {cat.label}
+              </Button>
+            ))}
           </div>
         </div>
 
-        {/* One-Click Smart Compress to 1-Page Control Strip */}
-        <div className="space-y-2 rounded-xl border border-separator-border bg-background-secondary-default p-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-caption-1-semibold text-text-primary">一页纸智能排版</span>
-              {hasValidPhysicalMetrics && physicalMetrics ? (
-                <Chip
-                  color={isOverflowingOnePage ? 'orange' : 'lime'}
-                  variant="caption"
-                >
-                  {isOverflowingOnePage
-                    ? `${physicalMetrics.actualPageCount} 页 · 填充 ${physicalMetrics.actualFillPercent}%（溢出 ${physicalMetrics.overflowMm}mm）`
-                    : `${physicalMetrics.actualPageCount} 页 · 填充 ${physicalMetrics.actualFillPercent}%`}
-                </Chip>
-              ) : (
-                <Chip color="neutral" variant="caption">
-                  待测算页高
-                </Chip>
-              )}
-              {compactLevel > 0 ? (
-                <Chip color="blue" variant="caption">
-                  已压缩 {compactLevel}%
-                </Chip>
-              ) : null}
+        {/* 5 Editorial Flagship Showcase (Top of Gallery, 0-Scroll First Impression) */}
+        {visibleFlagships.length > 0 ? (
+          <section
+            aria-label="5 套出版级旗舰系列"
+            className="space-y-2.5 rounded-2xl border border-accent-500/25 bg-background-secondary-default/75 p-3.5 shadow-2xs"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <RiAwardLine className="size-4 shrink-0 text-accent-600" aria-hidden />
+                <h3 className="text-body-medium text-text-primary">
+                  5 套出版级旗舰系列（支持真简历免费试穿）
+                </h3>
+              </div>
+              <Chip color="purple" variant="caption">
+                Signature Craft
+              </Chip>
             </div>
 
+            <div className="grid grid-cols-2 gap-2.5">
+              {visibleFlagships.map((tpl) => renderTemplateCard(tpl, true))}
+            </div>
+          </section>
+        ) : null}
+
+        {/* Remaining Industry & Classic Templates (No Duplicates, Total = 21) */}
+        {visibleRegularTemplates.length > 0 ? (
+          <section className="space-y-2.5 rounded-2xl border border-border-button-default bg-background-primary-default p-3.5 shadow-2xs">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-body-medium text-text-primary">
+                精排行业与经典模板（{visibleRegularTemplates.length}）
+              </h3>
+              <span className="text-caption-2-regular text-text-tertiary">
+                矢量 ATS 友好
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              {visibleRegularTemplates.map((tpl) => renderTemplateCard(tpl, false))}
+            </div>
+          </section>
+        ) : null}
+
+        {visibleTemplates.length === 0 ? (
+          <div className="rounded-2xl border border-separator-border bg-background-primary-default p-6 text-center text-body-2-regular text-text-secondary">
+            当前筛选条件下暂无匹配模板，请切换上方分类或版本筛选。
+          </div>
+        ) : null}
+      </TabPanel>
+
+      {/* Sub-Tab 2: Typography, 24 Editorial Palettes, R2 Fonts, 1-Page Fit & Section Order */}
+      <TabPanel id="typography" className="space-y-4">
+        <section className="space-y-3 rounded-2xl border border-border-button-default bg-background-primary-default p-4 shadow-2xs">
+          <div className="flex items-center gap-2">
+            <RiRulerLine className="size-4 text-accent-600" />
+            <h3 className="text-body-medium text-text-primary">排版、语言与配色</h3>
+          </div>
+
+          <div className="space-y-3">
+            <div className="space-y-1">
+              <Label>简历语言</Label>
+              <SegmentedControl
+                aria-label="简历版面语言"
+                selectedKeys={[doc.locale]}
+                onSelectionChange={(keys) => {
+                  const first = Array.from(keys)[0];
+                  if (first) onChangeLocale(String(first) as ResumeLocale);
+                }}
+                className="w-full"
+              >
+                <SegmentedControlItem id="zh-CN" className="flex-1 px-1.5">
+                  中文
+                </SegmentedControlItem>
+                <SegmentedControlItem id="en-US" className="flex-1 px-1.5">
+                  EN
+                </SegmentedControlItem>
+                <SegmentedControlItem id="bilingual" className="flex-1 px-1.5">
+                  双语
+                </SegmentedControlItem>
+              </SegmentedControl>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label>行距密度</Label>
+                <SegmentedControl
+                  aria-label="版面行距密度"
+                  selectedKeys={[doc.layout.density]}
+                  onSelectionChange={(keys) => {
+                    const first = Array.from(keys)[0];
+                    if (first) {
+                      onChangeLayout({
+                        density: String(first) as ResumeDocument['layout']['density'],
+                      });
+                    }
+                  }}
+                  className="w-full"
+                >
+                  <SegmentedControlItem id="compact" className="flex-1 px-1">
+                    紧凑
+                  </SegmentedControlItem>
+                  <SegmentedControlItem id="standard" className="flex-1 px-1">
+                    标准
+                  </SegmentedControlItem>
+                  <SegmentedControlItem id="comfortable" className="flex-1 px-1">
+                    舒展
+                  </SegmentedControlItem>
+                </SegmentedControl>
+              </div>
+
+              <div className="space-y-1">
+                <Label>正文字号</Label>
+                <SegmentedControl
+                  aria-label="正文字号阶梯"
+                  selectedKeys={[doc.layout.fontScale]}
+                  onSelectionChange={(keys) => {
+                    const first = Array.from(keys)[0];
+                    if (first) {
+                      onChangeLayout({
+                        fontScale: String(first) as ResumeDocument['layout']['fontScale'],
+                      });
+                    }
+                  }}
+                  className="w-full"
+                >
+                  <SegmentedControlItem id="sm" className="flex-1 px-1">
+                    小
+                  </SegmentedControlItem>
+                  <SegmentedControlItem id="md" className="flex-1 px-1">
+                    中
+                  </SegmentedControlItem>
+                  <SegmentedControlItem id="lg" className="flex-1 px-1">
+                    大
+                  </SegmentedControlItem>
+                </SegmentedControl>
+              </div>
+            </div>
+          </div>
+
+          {/* One-Click Smart Compress to 1-Page Control Strip */}
+          <div className="space-y-2 rounded-xl border border-separator-border bg-background-secondary-default p-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-caption-1-semibold text-text-primary">一页纸智能排版</span>
+                {hasValidPhysicalMetrics && physicalMetrics ? (
+                  <Chip
+                    color={isOverflowingOnePage ? 'orange' : 'lime'}
+                    variant="caption"
+                    className="tabular-nums"
+                  >
+                    {isOverflowingOnePage
+                      ? `${physicalMetrics.actualPageCount} 页 · 填充 ${physicalMetrics.actualFillPercent}%（溢出 ${physicalMetrics.overflowMm}mm）`
+                      : `${physicalMetrics.actualPageCount} 页 · 填充 ${physicalMetrics.actualFillPercent}%`}
+                  </Chip>
+                ) : (
+                  <Chip color="neutral" variant="caption">
+                    待测算页高
+                  </Chip>
+                )}
+                {compactLevel > 0 ? (
+                  <Chip color="blue" variant="caption" className="tabular-nums">
+                    已压缩 {compactLevel}%
+                  </Chip>
+                ) : null}
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                {compactLevel > 0 ? (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    leadingIcon={RiRestartLine}
+                    onClick={handleResetCompact}
+                  >
+                    重置
+                  </Button>
+                ) : null}
+                <Button
+                  size="xs"
+                  variant={isOverflowingOnePage ? 'primary' : 'secondary'}
+                  leadingIcon={RiContractUpDownLine}
+                  disabled={!onAutoFitOnePage}
+                  onClick={() => onAutoFitOnePage?.()}
+                >
+                  一键压缩至一页
+                </Button>
+              </div>
+            </div>
+          </div>
+
+          {/* Independent Heading / Body Font Pickers + 5 Master Pairings */}
+          <div className="space-y-2.5 border-t border-separator-border pt-3">
             <div className="flex items-center gap-1.5">
-              {compactLevel > 0 ? (
+              <RiFontSize2 className="size-4 text-foreground-icon-secondary" aria-hidden />
+              <span className="text-body-2-medium text-text-primary">字体搭配</span>
+              <span className="text-caption-2-regular text-text-tertiary">标题 / 正文独立切换</span>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <Select
+                size="sm"
+                label="标题字体"
+                triggerClassName="h-8"
+                selectedKey={currentHeadingFont}
+                renderValue={() => (
+                  <span className="truncate">
+                    {HEADING_FONT_OPTIONS.find((opt) => opt.id === currentHeadingFont)?.name ||
+                      '跟随模板原配'}
+                  </span>
+                )}
+                onSelectionChange={(key) => {
+                  if (key !== null) {
+                    onChangeLayout({ headingFont: String(key) });
+                  }
+                }}
+                className="w-full"
+              >
+                {HEADING_FONT_OPTIONS.map((opt) => (
+                  <SelectItem key={opt.id} id={opt.id} textValue={opt.name}>
+                    <span className="flex w-full items-center justify-between gap-2">
+                      <span className="truncate">{opt.name}</span>
+                      <span className="shrink-0 text-caption-2-regular text-text-tertiary">
+                        {opt.styleTag}
+                      </span>
+                    </span>
+                  </SelectItem>
+                ))}
+              </Select>
+
+              <Select
+                size="sm"
+                label="正文字体"
+                triggerClassName="h-8"
+                selectedKey={currentBodyFont}
+                renderValue={() => (
+                  <span className="truncate">
+                    {BODY_FONT_OPTIONS.find((opt) => opt.id === currentBodyFont)?.name ||
+                      '跟随模板原配'}
+                  </span>
+                )}
+                onSelectionChange={(key) => {
+                  if (key !== null) {
+                    onChangeLayout({ bodyFont: String(key) });
+                  }
+                }}
+                className="w-full"
+              >
+                {BODY_FONT_OPTIONS.map((opt) => (
+                  <SelectItem key={opt.id} id={opt.id} textValue={opt.name}>
+                    <span className="flex w-full items-center justify-between gap-2">
+                      <span className="truncate">{opt.name}</span>
+                      <span className="shrink-0 text-caption-2-regular text-text-tertiary">
+                        {opt.styleTag}
+                      </span>
+                    </span>
+                  </SelectItem>
+                ))}
+              </Select>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-1 text-caption-2-medium text-text-tertiary">
+                <RiSparkling2Line className="size-3.5 text-accent-600" aria-hidden />
+                <span>大师推荐字体配对</span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {CURATED_FONT_PAIRINGS.map((pairing) => {
+                  const isActivePairing =
+                    currentHeadingFont === pairing.headingFont &&
+                    currentBodyFont === pairing.bodyFont;
+                  return (
+                    <Button
+                      key={pairing.id}
+                      size="xs"
+                      variant={isActivePairing ? 'primary' : 'secondary'}
+                      aria-pressed={isActivePairing}
+                      title={pairing.description}
+                      className="rounded-full"
+                      onClick={() =>
+                        onChangeLayout({
+                          headingFont: pairing.headingFont,
+                          bodyFont: pairing.bodyFont,
+                        })
+                      }
+                    >
+                      {pairing.name}
+                    </Button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Optional R2 cn-font-split Publication Font Pack Config (Default OFF -> 0 network requests) */}
+            <div className="rounded-xl border border-separator-border bg-background-secondary-default/70 p-2.5">
+              <Button
+                variant="ghost"
+                size="xs"
+                aria-expanded={r2PanelOpen}
+                contentClassName="min-w-0 flex-1 shrink justify-between gap-2"
+                className="h-auto w-full justify-between bg-transparent px-0 py-0.5 text-start text-text-primary hover:bg-transparent active:bg-transparent"
+                onClick={() => setR2PanelOpen((open) => !open)}
+              >
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <RiGlobalLine
+                    className="size-3.5 shrink-0 text-foreground-icon-secondary"
+                    aria-hidden
+                  />
+                  <span className="truncate text-caption-1-semibold text-text-primary">
+                    出版级 R2 切片字体包
+                  </span>
+                  <Chip
+                    color={
+                      !r2Runtime.enabled
+                        ? 'neutral'
+                        : r2Runtime.loading
+                          ? 'blue'
+                          : r2Runtime.result?.status === 'loaded'
+                            ? 'lime'
+                            : 'orange'
+                    }
+                    variant="caption"
+                  >
+                    {!r2Runtime.enabled
+                      ? '离线系统稳态'
+                      : r2Runtime.loading
+                        ? '加载中…'
+                        : r2Runtime.result?.status === 'loaded'
+                          ? `已加载 · ${activeR2Pack?.labelZh ?? ''}`
+                          : '已回退系统栈'}
+                  </Chip>
+                </span>
+                <RiArrowDownSLine
+                  className={cx(
+                    'size-4 shrink-0 text-text-secondary transition-transform duration-150',
+                    r2PanelOpen && 'rotate-180'
+                  )}
+                  aria-hidden
+                />
+              </Button>
+
+              {r2PanelOpen ? (
+                <div className="mt-2.5 space-y-2.5 border-t border-separator-border pt-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-caption-1-medium text-text-primary">
+                        按需启用 R2 切片出版字体
+                      </div>
+                      <p className="text-caption-2-regular text-text-tertiary">
+                        默认关闭（零外网请求）；开启后 {R2_FONT_TIMEOUT_MS}ms 超时自动熔断回退系统栈
+                      </p>
+                    </div>
+                    <Switch
+                      size="sm"
+                      aria-label="启用 R2 切片字体包"
+                      isSelected={r2Runtime.enabled}
+                      onChange={(checked) => {
+                        void setR2FontEnabled(checked);
+                      }}
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {R2_FONT_PACKS.map((pack) => {
+                      const isActivePack = r2Runtime.enabled && r2Runtime.packId === pack.id;
+                      return (
+                        <Button
+                          key={pack.id}
+                          size="xs"
+                          variant={isActivePack ? 'primary' : 'secondary'}
+                          aria-pressed={isActivePack}
+                          disabled={!r2Runtime.enabled || r2Runtime.loading}
+                          onClick={() => {
+                            void selectR2FontPack(pack.id as R2FontPackId);
+                          }}
+                        >
+                          {pack.labelZh}
+                        </Button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex flex-wrap items-end gap-1.5">
+                    <div className="min-w-[180px] flex-1">
+                      <Input
+                        label="自有 Cloudflare R2 域名（可选）"
+                        size="small"
+                        type="url"
+                        spellCheck={false}
+                        value={r2UrlDraft}
+                        onChange={(val) => {
+                          setR2UrlDraft(val);
+                          if (r2UrlError) setR2UrlError(null);
+                        }}
+                        isInvalid={Boolean(r2UrlError)}
+                        errorMessage={r2UrlError ?? undefined}
+                        placeholder="https://fonts.yourdomain.com"
+                        inputClassName="font-mono text-caption-1-regular"
+                      />
+                    </div>
+                    <Button
+                      variant="secondary"
+                      size="small"
+                      disabled={r2Runtime.loading}
+                      onClick={() => {
+                        void handleSaveR2BaseUrl();
+                      }}
+                    >
+                      保存域名
+                    </Button>
+                    {r2Runtime.baseUrl || r2UrlDraft ? (
+                      <Button
+                        variant="ghost"
+                        size="small"
+                        disabled={r2Runtime.loading}
+                        onClick={() => {
+                          void handleClearR2BaseUrl();
+                        }}
+                      >
+                        清空
+                      </Button>
+                    ) : null}
+                  </div>
+
+                  <p className="text-caption-2-regular text-text-secondary">
+                    {describeR2LoadStatus(r2Runtime.result)}
+                  </p>
+                </div>
+              ) : null}
+            </div>
+          </div>
+
+          {/* 24 Curated Editorial Color Palettes (4 Groups × 6 Swatches) + Reset & Custom Picker */}
+          <div className="space-y-2.5 border-t border-separator-border pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <RiPaletteLine className="size-4 text-foreground-icon-secondary" aria-hidden />
+                <span className="text-body-2-medium text-text-primary">出版级色板（24）</span>
+              </div>
+              <div className="flex items-center gap-1.5">
                 <Button
                   size="xs"
                   variant="ghost"
                   leadingIcon={RiRestartLine}
-                  onClick={handleResetCompact}
+                  disabled={isDefaultAccent}
+                  title={`恢复当前模板原配主色（${currentTpl.defaultAccent}）`}
+                  className={cx(
+                    isDefaultAccent &&
+                      'disabled:bg-transparent disabled:text-text-tertiary disabled:opacity-60'
+                  )}
+                  onClick={() => onChangeLayout({ accentColor: currentTpl.defaultAccent })}
                 >
-                  重置
+                  恢复原配
                 </Button>
-              ) : null}
-              <Button
-                size="xs"
-                variant={isOverflowingOnePage ? 'primary' : 'secondary'}
-                leadingIcon={RiContractUpDownLine}
-                disabled={!onAutoFitOnePage}
-                onClick={() => onAutoFitOnePage?.()}
-              >
-                一键压缩至一页
-              </Button>
-            </div>
-          </div>
-        </div>
-
-        {/* Independent Heading / Body Font Pickers + 5 Master Pairings */}
-        <div className="space-y-2.5 border-t border-separator-border pt-3">
-          <div className="flex items-center gap-1.5">
-            <RiFontSize2 className="size-4 text-foreground-icon-secondary" aria-hidden />
-            <span className="text-body-2-medium text-text-primary">字体搭配</span>
-            <span className="text-caption-2-regular text-text-tertiary">标题 / 正文独立切换</span>
-          </div>
-
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-            <Select
-              size="sm"
-              label="标题字体"
-              triggerClassName="h-8"
-              selectedKey={currentHeadingFont}
-              renderValue={() => (
-                <span className="truncate">
-                  {HEADING_FONT_OPTIONS.find((opt) => opt.id === currentHeadingFont)?.name ||
-                    '跟随模板原配'}
-                </span>
-              )}
-              onSelectionChange={(key) => {
-                if (key !== null) {
-                  onChangeLayout({ headingFont: String(key) });
-                }
-              }}
-              className="w-full"
-            >
-              {HEADING_FONT_OPTIONS.map((opt) => (
-                <SelectItem key={opt.id} id={opt.id} textValue={opt.name}>
-                  <span className="flex w-full items-center justify-between gap-2">
-                    <span className="truncate">{opt.name}</span>
-                    <span className="shrink-0 text-caption-2-regular text-text-tertiary">
-                      {opt.styleTag}
-                    </span>
-                  </span>
-                </SelectItem>
-              ))}
-            </Select>
-
-            <Select
-              size="sm"
-              label="正文字体"
-              triggerClassName="h-8"
-              selectedKey={currentBodyFont}
-              renderValue={() => (
-                <span className="truncate">
-                  {BODY_FONT_OPTIONS.find((opt) => opt.id === currentBodyFont)?.name ||
-                    '跟随模板原配'}
-                </span>
-              )}
-              onSelectionChange={(key) => {
-                if (key !== null) {
-                  onChangeLayout({ bodyFont: String(key) });
-                }
-              }}
-              className="w-full"
-            >
-              {BODY_FONT_OPTIONS.map((opt) => (
-                <SelectItem key={opt.id} id={opt.id} textValue={opt.name}>
-                  <span className="flex w-full items-center justify-between gap-2">
-                    <span className="truncate">{opt.name}</span>
-                    <span className="shrink-0 text-caption-2-regular text-text-tertiary">
-                      {opt.styleTag}
-                    </span>
-                  </span>
-                </SelectItem>
-              ))}
-            </Select>
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="flex items-center gap-1 text-caption-2-medium text-text-tertiary">
-              <RiSparkling2Line className="size-3.5 text-accent-600" aria-hidden />
-              <span>大师推荐字体配对</span>
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {CURATED_FONT_PAIRINGS.map((pairing) => {
-                const isActivePairing =
-                  currentHeadingFont === pairing.headingFont &&
-                  currentBodyFont === pairing.bodyFont;
-                return (
-                  <Button
-                    key={pairing.id}
-                    size="xs"
-                    variant={isActivePairing ? 'primary' : 'secondary'}
-                    aria-pressed={isActivePairing}
-                    title={pairing.description}
-                    className="rounded-full"
-                    onClick={() =>
-                      onChangeLayout({
-                        headingFont: pairing.headingFont,
-                        bodyFont: pairing.bodyFont,
-                      })
-                    }
-                  >
-                    {pairing.name}
-                  </Button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Optional R2 cn-font-split Publication Font Pack Config (Default OFF -> 0 network requests) */}
-          <div className="rounded-xl border border-separator-border bg-background-secondary-default/70 p-2.5">
-            <Button
-              variant="ghost"
-              size="xs"
-              aria-expanded={r2PanelOpen}
-              contentClassName="min-w-0 flex-1 shrink justify-between gap-2"
-              className="h-auto w-full justify-between bg-transparent px-0 py-0.5 text-start text-text-primary hover:bg-transparent active:bg-transparent"
-              onClick={() => setR2PanelOpen((open) => !open)}
-            >
-              <span className="flex min-w-0 items-center gap-1.5">
-                <RiGlobalLine
-                  className="size-3.5 shrink-0 text-foreground-icon-secondary"
-                  aria-hidden
-                />
-                <span className="truncate text-caption-1-semibold text-text-primary">
-                  出版级 R2 切片字体包
-                </span>
-                <Chip
-                  color={
-                    !r2Runtime.enabled
-                      ? 'neutral'
-                      : r2Runtime.loading
-                        ? 'blue'
-                        : r2Runtime.result?.status === 'loaded'
-                          ? 'lime'
-                          : 'orange'
-                  }
-                  variant="caption"
-                >
-                  {!r2Runtime.enabled
-                    ? '离线系统稳态'
-                    : r2Runtime.loading
-                      ? '加载中…'
-                      : r2Runtime.result?.status === 'loaded'
-                        ? `已加载 · ${activeR2Pack?.labelZh ?? ''}`
-                        : '已回退系统栈'}
-                </Chip>
-              </span>
-              <RiArrowDownSLine
-                className={cx(
-                  'size-4 shrink-0 text-text-secondary transition-transform duration-150',
-                  r2PanelOpen && 'rotate-180'
-                )}
-                aria-hidden
-              />
-            </Button>
-
-            {r2PanelOpen ? (
-              <div className="mt-2.5 space-y-2.5 border-t border-separator-border pt-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-caption-1-medium text-text-primary">
-                      按需启用 R2 切片出版字体
-                    </div>
-                    <p className="text-caption-2-regular text-text-tertiary">
-                      默认关闭（零外网请求）；开启后 {R2_FONT_TIMEOUT_MS}ms 超时自动熔断回退系统栈
-                    </p>
-                  </div>
-                  <Switch
-                    size="sm"
-                    aria-label="启用 R2 切片字体包"
-                    isSelected={r2Runtime.enabled}
-                    onChange={(checked) => {
-                      void setR2FontEnabled(checked);
-                    }}
+                {capabilities.allowCustomBrandAccent ? (
+                  <ColorWell
+                    aria-label="自定义主题色"
+                    value={doc.layout.accentColor}
+                    swatches={COLOR_WELL_SWATCHES}
+                    onChange={(color) => onChangeLayout({ accentColor: color.toString('hex') })}
                   />
-                </div>
+                ) : null}
+              </div>
+            </div>
 
-                <div className="flex flex-wrap gap-1.5">
-                  {R2_FONT_PACKS.map((pack) => {
-                    const isActivePack = r2Runtime.enabled && r2Runtime.packId === pack.id;
-                    return (
-                      <Button
-                        key={pack.id}
-                        size="xs"
-                        variant={isActivePack ? 'primary' : 'secondary'}
-                        aria-pressed={isActivePack}
-                        disabled={!r2Runtime.enabled || r2Runtime.loading}
-                        onClick={() => {
-                          void selectR2FontPack(pack.id as R2FontPackId);
-                        }}
-                      >
-                        {pack.labelZh}
-                      </Button>
-                    );
-                  })}
-                </div>
-
-                <div className="flex flex-wrap items-end gap-1.5">
-                  <div className="min-w-[180px] flex-1">
-                    <Input
-                      label="自有 Cloudflare R2 域名（可选）"
-                      size="small"
-                      type="url"
-                      spellCheck={false}
-                      value={r2UrlDraft}
-                      onChange={(val) => {
-                        setR2UrlDraft(val);
-                        if (r2UrlError) setR2UrlError(null);
-                      }}
-                      isInvalid={Boolean(r2UrlError)}
-                      errorMessage={r2UrlError ?? undefined}
-                      placeholder="https://fonts.yourdomain.com"
-                      inputClassName="font-mono text-caption-1-regular"
-                    />
-                  </div>
-                  <Button
-                    variant="secondary"
-                    size="small"
-                    disabled={r2Runtime.loading}
-                    onClick={() => {
-                      void handleSaveR2BaseUrl();
-                    }}
+            <div className="space-y-2">
+              {PALETTES_BY_GROUP.map((group) => (
+                <div
+                  key={group.id}
+                  className="flex items-center justify-between gap-2"
+                >
+                  <span
+                    className="w-16 shrink-0 text-caption-2-medium text-text-secondary"
+                    title={group.subtitle}
                   >
-                    保存域名
-                  </Button>
-                  {r2Runtime.baseUrl || r2UrlDraft ? (
-                    <Button
-                      variant="ghost"
-                      size="small"
-                      disabled={r2Runtime.loading}
-                      onClick={() => {
-                        void handleClearR2BaseUrl();
-                      }}
-                    >
-                      清空
-                    </Button>
-                  ) : null}
-                </div>
+                    {group.label}
+                  </span>
+                  <div className="flex flex-1 flex-wrap items-center gap-1.5">
+                    {group.palettes.map((c) => {
+                      const hexUpper = c.accent.toUpperCase();
+                      const active = displayedAccent === hexUpper;
+                      const isProLockedColor =
+                        c.tier === 'pro' &&
+                        !capabilities.allowCustomBrandAccent &&
+                        !previewTemplateId;
 
-                <p className="text-caption-2-regular text-text-secondary">
-                  {describeR2LoadStatus(r2Runtime.result)}
+                      return (
+                        <Button
+                          key={c.id}
+                          iconOnly
+                          size="xs"
+                          variant="ghost"
+                          leadingIcon={
+                            active ? RiCheckLine : isProLockedColor ? RiLockLine : undefined
+                          }
+                          title={`${c.name} · ${c.description}${isProLockedColor ? '（Pro 专属）' : ''}`}
+                          aria-label={`选择主题色：${c.name}`}
+                          aria-pressed={active}
+                          onClick={() => {
+                            if (isProLockedColor) {
+                              onOpenUpgradeModal();
+                              return;
+                            }
+                            onChangeLayout({ accentColor: c.accent });
+                          }}
+                          className={cx(
+                            'palette-swatch-hover rounded-full border p-0 text-text-white active:opacity-90',
+                            active
+                              ? 'border-text-primary ring-2 ring-accent-500/40 ring-offset-1'
+                              : 'border-border-button-default',
+                            isProLockedColor && 'opacity-80'
+                          )}
+                          style={{ backgroundColor: c.accent }}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-between gap-3 border-t border-separator-border/60 pt-2.5">
+              <div className="min-w-0">
+                <div className="text-caption-1-medium text-text-primary">预览方法论徽章</div>
+                <p className="text-caption-2-regular text-text-tertiary">
+                  仅在屏幕预览标注 XYZ / STAR / CAR 标签，导出打印自动隐藏
                 </p>
               </div>
-            ) : null}
-          </div>
-        </div>
-
-        {/* 24 Curated Editorial Color Palettes (4 Groups × 6 Swatches) + Reset & Custom Picker */}
-        <div className="space-y-2.5 border-t border-separator-border pt-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
-              <RiPaletteLine className="size-4 text-foreground-icon-secondary" aria-hidden />
-              <span className="text-body-2-medium text-text-primary">出版级色板（24）</span>
+              <Switch
+                size="sm"
+                aria-label="预览显示方法论徽章"
+                isSelected={doc.layout.showMethodologyBadgesInPreview}
+                onChange={(checked) =>
+                  onChangeLayout({ showMethodologyBadgesInPreview: checked })
+                }
+              />
             </div>
-            <div className="flex items-center gap-1.5">
-              <Button
-                size="xs"
-                variant="ghost"
-                leadingIcon={RiRestartLine}
-                disabled={isDefaultAccent}
-                title={`恢复当前模板原配主色（${currentTpl.defaultAccent}）`}
-                className={cx(
-                  isDefaultAccent &&
-                    'disabled:bg-transparent disabled:text-text-tertiary disabled:opacity-60'
-                )}
-                onClick={() => onChangeLayout({ accentColor: currentTpl.defaultAccent })}
-              >
-                恢复原配
-              </Button>
-              {capabilities.allowCustomBrandAccent ? (
-                <ColorWell
-                  aria-label="自定义主题色"
-                  value={doc.layout.accentColor}
-                  swatches={COLOR_WELL_SWATCHES}
-                  onChange={(color) => onChangeLayout({ accentColor: color.toString('hex') })}
-                />
+          </div>
+        </section>
+
+        {/* Collapsible Section Order Sorter */}
+        <section className="rounded-2xl border border-border-button-default bg-background-primary-default p-3.5 shadow-2xs">
+          <Button
+            variant="ghost"
+            onClick={() => setOrderOpen((o) => !o)}
+            contentClassName="min-w-0 flex-1 shrink justify-between gap-2"
+            className="flex h-auto w-full justify-between gap-2 bg-transparent px-0 py-0 text-start text-text-primary hover:bg-transparent active:bg-transparent"
+            aria-expanded={orderOpen}
+          >
+            <div className="flex items-center gap-2">
+              <span className="text-body-2-medium text-text-primary">分区顺序</span>
+              {isTwoColumnTpl ? (
+                <span className="text-caption-1-regular text-text-tertiary">栏内生效</span>
               ) : null}
             </div>
-          </div>
-
-          <div className="space-y-2">
-            {PALETTES_BY_GROUP.map((group) => (
-              <div
-                key={group.id}
-                className="flex items-center justify-between gap-2"
-              >
-                <span
-                  className="w-16 shrink-0 text-caption-2-medium text-text-secondary"
-                  title={group.subtitle}
-                >
-                  {group.label}
-                </span>
-                <div className="flex flex-1 flex-wrap items-center gap-1.5">
-                  {group.palettes.map((c) => {
-                    const hexUpper = c.accent.toUpperCase();
-                    const active = displayedAccent === hexUpper;
-                    const isProLockedColor =
-                      c.tier === 'pro' &&
-                      !capabilities.allowCustomBrandAccent &&
-                      !previewTemplateId;
-
-                    return (
-                      <Button
-                        key={c.id}
-                        iconOnly
-                        size="xs"
-                        variant="ghost"
-                        leadingIcon={
-                          active ? RiCheckLine : isProLockedColor ? RiLockLine : undefined
-                        }
-                        title={`${c.name} · ${c.description}${isProLockedColor ? '（Pro 专属）' : ''}`}
-                        aria-label={`选择主题色：${c.name}`}
-                        aria-pressed={active}
-                        onClick={() => {
-                          if (isProLockedColor) {
-                            onOpenUpgradeModal();
-                            return;
-                          }
-                          onChangeLayout({ accentColor: c.accent });
-                        }}
-                        className={cx(
-                          'rounded-full border p-0 text-text-white transition-transform hover:scale-110 active:opacity-90',
-                          active
-                            ? 'border-text-primary ring-2 ring-accent-500/40 ring-offset-1'
-                            : 'border-border-button-default',
-                          isProLockedColor && 'opacity-80'
-                        )}
-                        style={{ backgroundColor: c.accent }}
-                      />
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <div className="flex items-center justify-between gap-3 border-t border-separator-border/60 pt-2.5">
-            <div className="min-w-0">
-              <div className="text-caption-1-medium text-text-primary">预览方法论徽章</div>
-              <p className="text-caption-2-regular text-text-tertiary">
-                仅在屏幕预览标注 XYZ / STAR / CAR 标签，导出打印自动隐藏
-              </p>
-            </div>
-            <Switch
-              size="sm"
-              aria-label="预览显示方法论徽章"
-              isSelected={doc.layout.showMethodologyBadgesInPreview}
-              onChange={(checked) =>
-                onChangeLayout({ showMethodologyBadgesInPreview: checked })
-              }
+            <RiArrowDownSLine
+              className={cx(
+                'size-4 text-text-secondary transition-transform duration-150',
+                orderOpen && 'rotate-180'
+              )}
             />
-          </div>
-        </div>
-      </section>
+          </Button>
 
-      {/* 2. 21-Template 2-Column Visual Gallery with Pro Live Try-On */}
-      <section className="space-y-3 rounded-2xl border border-border-button-default bg-background-primary-default p-4 shadow-2xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-body-medium text-text-primary">
-            精排模板（{RESUME_TEMPLATES.length}）
-          </h3>
-          <SegmentedControl
-            aria-label="筛选模板版本"
-            selectedKeys={[tierFilter]}
-            onSelectionChange={(keys) => {
-              const first = Array.from(keys)[0];
-              if (first) setTierFilter(String(first) as 'all' | 'community' | 'pro');
-            }}
-          >
-            <SegmentedControlItem id="all">全部 {RESUME_TEMPLATES.length}</SegmentedControlItem>
-            <SegmentedControlItem id="community">免费 {freeCount}</SegmentedControlItem>
-            <SegmentedControlItem id="pro">Pro {proCount}</SegmentedControlItem>
-          </SegmentedControl>
-        </div>
-
-        {/* Category Filter Pills */}
-        <div className="flex flex-wrap gap-1">
-          {TEMPLATE_CATEGORIES.map((cat) => (
-            <Button
-              key={cat.id}
-              variant={categoryFilter === cat.id ? 'primary' : 'ghost'}
-              size="xs"
-              aria-pressed={categoryFilter === cat.id}
-              className={
-                categoryFilter === cat.id
-                  ? undefined
-                  : 'bg-transparent text-text-secondary hover:bg-background-secondary-hover hover:text-text-primary active:bg-background-secondary-active'
-              }
-              onClick={() => setCategoryFilter(cat.id)}
-            >
-              {cat.label}
-            </Button>
-          ))}
-        </div>
-
-        <div className="grid grid-cols-2 gap-2.5">
-          {visibleTemplates.map((tpl) => {
-            const isSelected = !previewTemplateId && doc.layout.templateId === tpl.id;
-            const isPreviewing = previewTemplateId === tpl.id;
-            const isLocked = tpl.tier === 'pro' && !capabilities.allowProTemplates;
-
-            return (
-              <div
-                key={tpl.id}
-                className={cx(
-                  'group flex flex-col gap-2 rounded-2xl border p-2.5 transition-[background-color,border-color,box-shadow]',
-                  isSelected || isPreviewing
-                    ? 'border-accent-500 bg-status-blue-background/25 ring-1 ring-accent-500/40'
-                    : 'border-separator-border bg-background-primary-default hover:border-border-button-hover hover:bg-background-primary-hover'
-                )}
-              >
-                <button
-                  type="button"
-                  aria-label={
-                    isLocked ? `试穿预览 Pro 模板「${tpl.name}」` : `选用模板「${tpl.name}」`
-                  }
-                  aria-pressed={isSelected || isPreviewing}
-                  onClick={() => {
-                    if (isLocked && onPreviewProTemplate) {
-                      onPreviewProTemplate(tpl);
-                    } else if (!isLocked) {
-                      onSelectTemplate(tpl);
-                    }
-                  }}
-                  className="relative block w-full cursor-pointer text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring rounded-lg"
-                  title={isLocked ? `试穿预览「${tpl.name}」` : `应用「${tpl.name}」`}
-                >
-                  <TemplateMiniSvg variant={tpl.layoutVariant} accent={tpl.defaultAccent} />
-                  <div className="absolute top-1.5 end-1.5 flex items-center gap-1">
-                    {tpl.category === 'signature' ? (
-                      <Chip color="purple" variant="caption">
-                        旗舰
-                      </Chip>
-                    ) : null}
-                    <Chip color={tpl.tier === 'pro' ? 'orange' : 'lime'} variant="caption">
-                      {tpl.tier === 'pro' ? 'Pro' : '免费'}
-                    </Chip>
-                  </div>
-                </button>
-
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <h4 className="truncate text-body-2-medium text-text-primary">{tpl.name}</h4>
-                  <div className="truncate text-caption-2-regular text-text-secondary">
-                    {tpl.targetPersonas}
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1">
-                  {isLocked ? (
-                    <>
-                      {onPreviewProTemplate ? (
-                        <Button
-                          variant={isPreviewing ? 'primary' : 'ghost'}
-                          size="xs"
-                          aria-pressed={isPreviewing}
-                          leadingIcon={RiEyeLine}
-                          className={cx(
-                            'flex-1 px-1.5',
-                            !isPreviewing &&
-                              'border border-separator-border bg-transparent text-text-secondary hover:bg-background-secondary-hover hover:text-text-primary active:bg-background-secondary-active'
-                          )}
-                          onClick={() => onPreviewProTemplate(tpl)}
-                        >
-                          {isPreviewing ? '试穿中' : '试穿'}
-                        </Button>
-                      ) : null}
-                      <Button
-                        variant="secondary"
-                        size="xs"
-                        leadingIcon={RiLockLine}
-                        className="flex-1 px-1.5"
-                        onClick={onOpenUpgradeModal}
-                      >
-                        解锁 Pro
-                      </Button>
-                    </>
-                  ) : (
-                    <Button
-                      variant={isSelected ? 'primary' : 'secondary'}
-                      size="xs"
-                      className="w-full"
-                      leadingIcon={isSelected ? RiCheckLine : undefined}
-                      onClick={() => onSelectTemplate(tpl)}
+          {orderOpen ? (
+            <div className="mt-2.5 space-y-1.5">
+              <p className="text-caption-2-regular text-text-tertiary">
+                支持拖拽手柄或聚焦后按 Alt+↑ / ↓ 调整模块顺序
+              </p>
+              <div className="divide-y divide-separator-border rounded-xl border border-separator-border bg-background-secondary-default">
+                {doc.layout.sectionOrder.map((secKey, idx) => {
+                  const isAsideSec =
+                    secKey === 'skills' || secKey === 'education' || secKey === 'certifications';
+                  const isDragging = dragIndex === idx;
+                  const isDragOver = overIndex === idx && dragIndex !== null && dragIndex !== idx;
+                  return (
+                    <div
+                      key={secKey}
+                      {...getItemDragProps(idx)}
+                      tabIndex={0}
+                      aria-label={`${SECTION_NAME_MAP[secKey]}，第 ${idx + 1} 项，可拖拽或按 Alt 加方向键重排`}
+                      className={cx(
+                        'flex items-center justify-between px-2.5 py-1.5 text-body-2-medium text-text-primary transition-colors outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
+                        isDragging && 'opacity-50',
+                        isDragOver && 'bg-status-blue-background/30 ring-1 ring-accent-500/40'
+                      )}
                     >
-                      {isSelected ? '已选用' : '选用'}
-                    </Button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* 3. Collapsible Section Order Sorter */}
-      <section className="rounded-2xl border border-border-button-default bg-background-primary-default p-3.5 shadow-2xs">
-        <Button
-          variant="ghost"
-          onClick={() => setOrderOpen((o) => !o)}
-          contentClassName="min-w-0 flex-1 shrink justify-between gap-2"
-          className="flex h-auto w-full justify-between gap-2 bg-transparent px-0 py-0 text-start text-text-primary hover:bg-transparent active:bg-transparent"
-          aria-expanded={orderOpen}
-        >
-          <div className="flex items-center gap-2">
-            <span className="text-body-2-medium text-text-primary">分区顺序</span>
-            {isTwoColumnTpl ? (
-              <span className="text-caption-1-regular text-text-tertiary">栏内生效</span>
-            ) : null}
-          </div>
-          <RiArrowDownSLine
-            className={cx(
-              'size-4 text-text-secondary transition-transform duration-150',
-              orderOpen && 'rotate-180'
-            )}
-          />
-        </Button>
-
-        {orderOpen ? (
-          <div className="mt-2.5 space-y-1.5">
-            <p className="text-caption-2-regular text-text-tertiary">
-              支持拖拽手柄或聚焦后按 Alt+↑ / ↓ 调整模块顺序
-            </p>
-            <div className="divide-y divide-separator-border rounded-xl border border-separator-border bg-background-secondary-default">
-              {doc.layout.sectionOrder.map((secKey, idx) => {
-                const isAsideSec =
-                  secKey === 'skills' || secKey === 'education' || secKey === 'certifications';
-                const isDragging = dragIndex === idx;
-                const isDragOver = overIndex === idx && dragIndex !== null && dragIndex !== idx;
-                return (
-                  <div
-                    key={secKey}
-                    {...getItemDragProps(idx)}
-                    tabIndex={0}
-                    aria-label={`${SECTION_NAME_MAP[secKey]}，第 ${idx + 1} 项，可拖拽或按 Alt 加方向键重排`}
-                    className={cx(
-                      'flex items-center justify-between px-2.5 py-1.5 text-body-2-medium text-text-primary transition-colors outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
-                      isDragging && 'opacity-50',
-                      isDragOver && 'bg-status-blue-background/30 ring-1 ring-accent-500/40'
-                    )}
-                  >
-                    <span className="flex items-center gap-1.5">
-                      <RiDraggable
-                        className="size-3.5 shrink-0 cursor-grab text-foreground-icon-tertiary active:cursor-grabbing"
-                        aria-hidden
-                      />
-                      <span>
-                        {idx + 1}. {SECTION_NAME_MAP[secKey]}
+                      <span className="flex items-center gap-1.5">
+                        <RiDraggable
+                          className="size-3.5 shrink-0 cursor-grab text-foreground-icon-tertiary active:cursor-grabbing"
+                          aria-hidden
+                        />
+                        <span>
+                          {idx + 1}. {SECTION_NAME_MAP[secKey]}
+                        </span>
+                        {isTwoColumnTpl ? (
+                          <Chip color={isAsideSec ? 'neutral' : 'blue'} variant="caption">
+                            {isAsideSec ? '侧栏' : '主栏'}
+                          </Chip>
+                        ) : null}
                       </span>
-                      {isTwoColumnTpl ? (
-                        <Chip color={isAsideSec ? 'neutral' : 'blue'} variant="caption">
-                          {isAsideSec ? '侧栏' : '主栏'}
-                        </Chip>
-                      ) : null}
-                    </span>
-                    <div className="flex items-center gap-1">
-                      <IconButton
-                        size="small"
-                        icon={RiArrowUpLine}
-                        disabled={idx === 0}
-                        aria-label={`上移${SECTION_NAME_MAP[secKey]}`}
-                        onClick={() => moveSection(idx, -1)}
-                      />
-                      <IconButton
-                        size="small"
-                        icon={RiArrowDownLine}
-                        disabled={idx === doc.layout.sectionOrder.length - 1}
-                        aria-label={`下移${SECTION_NAME_MAP[secKey]}`}
-                        onClick={() => moveSection(idx, 1)}
-                      />
+                      <div className="flex items-center gap-1">
+                        <IconButton
+                          size="small"
+                          icon={RiArrowUpLine}
+                          disabled={idx === 0}
+                          aria-label={`上移${SECTION_NAME_MAP[secKey]}`}
+                          onClick={() => moveSection(idx, -1)}
+                        />
+                        <IconButton
+                          size="small"
+                          icon={RiArrowDownLine}
+                          disabled={idx === doc.layout.sectionOrder.length - 1}
+                          aria-label={`下移${SECTION_NAME_MAP[secKey]}`}
+                          onClick={() => moveSection(idx, 1)}
+                        />
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
-          </div>
-        ) : null}
-      </section>
-    </div>
+          ) : null}
+        </section>
+      </TabPanel>
+    </Tabs>
   );
 };

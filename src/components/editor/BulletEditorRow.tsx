@@ -3,9 +3,11 @@ import {
   RiAlertLine,
   RiArrowDownLine,
   RiArrowUpLine,
+  RiBarChart2Line,
   RiCheckLine,
   RiDeleteBinLine,
   RiErrorWarningLine,
+  RiKey2Line,
   RiLoader4Line,
   RiMagicLine,
   RiRefreshLine,
@@ -43,6 +45,7 @@ export interface BulletEditorRowProps {
   recommendedFramework: 'XYZ' | 'STAR' | 'CAR';
   locale: ResumeLocale;
   byokConfig: ByokConfig;
+  hasUsableByok?: boolean;
   verifiedFacts?: VerifiedFact[];
   isHighlighted?: boolean;
   onUpdateText: (nextText: string, tag?: BulletItem['methodologyTag']) => void;
@@ -51,6 +54,8 @@ export interface BulletEditorRowProps {
   onDelete: () => void;
   onOpenByokModal: () => void;
 }
+
+const ADOPTED_FLASH_MS = 640;
 
 export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
   ({
@@ -65,6 +70,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
     recommendedFramework,
     locale,
     byokConfig,
+    hasUsableByok,
     verifiedFacts,
     isHighlighted,
     onUpdateText,
@@ -85,31 +91,56 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
       rewrittenText: string;
       rationale: string;
       diffTokens: SingleBulletRewriteResult['diffTokens'];
+      sourceText: string;
+      framework: 'XYZ' | 'STAR' | 'CAR';
     } | null>(null);
+    const [adoptedFlash, setAdoptedFlash] = useState(false);
     const abortControllerRef = useRef<AbortController | null>(null);
+    const flashTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
-    // Abort any in-flight request when bullet switches or row unmounts
+    // Abort any in-flight request & clear state only when switching bullet identity or unmounting
     useEffect(() => {
+      setProposal(null);
+      setLocalProposal(null);
+      setErrorState(null);
+      setAdoptedFlash(false);
       return () => {
         abortControllerRef.current?.abort();
         abortControllerRef.current = null;
+        if (flashTimerRef.current !== undefined) {
+          clearTimeout(flashTimerRef.current);
+          flashTimerRef.current = undefined;
+        }
       };
     }, [bullet.id]);
 
-    // Sync framework and clear stale diff proposals when bullet content/id changes or undo occurs
+    // Sync framework preference without wiping an open rewrite reference diff during manual character edits
     useEffect(() => {
       setFramework(
         bullet.methodologyTag && bullet.methodologyTag !== 'RAW'
           ? bullet.methodologyTag
           : recommendedFramework
       );
-      setProposal(null);
-      setLocalProposal(null);
-      setErrorState(null);
-    }, [bullet.id, bullet.text, bullet.methodologyTag, recommendedFramework]);
+    }, [bullet.id, bullet.methodologyTag, recommendedFramework]);
 
     const score = diagnostic?.score ?? 80;
     const issues = diagnostic?.issues || [];
+    const isOfflinePrimary = hasUsableByok === false;
+    const hasMetricPlaceholder =
+      bullet.text.includes('[待补充') || bullet.text.includes('[Metric:');
+    const showMissingMetricChip =
+      hasMetricPlaceholder || (diagnostic !== undefined && !diagnostic.hasMetric);
+
+    const triggerAdoptFlash = () => {
+      setAdoptedFlash(true);
+      if (flashTimerRef.current !== undefined) {
+        clearTimeout(flashTimerRef.current);
+      }
+      flashTimerRef.current = setTimeout(() => {
+        setAdoptedFlash(false);
+        flashTimerRef.current = undefined;
+      }, ADOPTED_FLASH_MS);
+    };
 
     const cancelByokOptimize = () => {
       abortControllerRef.current?.abort();
@@ -167,15 +198,30 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
     const runLocalSuggestion = () => {
       setErrorState(null);
       setProposal(null);
-      setLocalProposal(
-        buildLocalDeterministicRewriteSuggestion({
-          bulletText: bullet.text,
-          targetProfile,
-          framework,
-          locale,
-        })
-      );
+      const suggestion = buildLocalDeterministicRewriteSuggestion({
+        bulletText: bullet.text,
+        targetProfile,
+        framework,
+        locale,
+      });
+      setLocalProposal({
+        ...suggestion,
+        sourceText: bullet.text,
+        framework,
+      });
     };
+
+    const localHasManualEdits = Boolean(
+      localProposal && bullet.text !== localProposal.sourceText
+    );
+    const localHasMetricHint = Boolean(
+      localProposal &&
+        (localProposal.rewrittenText.includes('[待补充') ||
+          localProposal.rewrittenText.includes('[Metric:'))
+    );
+    const proposalHasManualEdits = Boolean(
+      proposal && bullet.text.trim() !== proposal.originalText.trim()
+    );
 
     return (
       <div
@@ -184,7 +230,8 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
           'space-y-2 rounded-2xl border p-3 transition-colors',
           isHighlighted
             ? 'border-accent-500 bg-status-blue-background/25 ring-2 ring-accent-500/30'
-            : 'border-separator-border bg-background-secondary-default/70'
+            : 'border-separator-border bg-background-secondary-default/70',
+          adoptedFlash && 'bullet-adopted-flash'
         )}
       >
         <div className="flex flex-wrap items-center justify-between gap-1.5">
@@ -192,6 +239,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
             <Chip
               color={score >= 85 ? 'lime' : score >= 70 ? 'blue' : 'orange'}
               variant="caption"
+              className="tabular-nums"
             >
               {score} 分
             </Chip>
@@ -220,36 +268,62 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
             </SegmentedControl>
           </div>
 
-          <div className="flex items-center gap-1">
-            <Button
-              variant="secondary"
-              size="xs"
-              leadingIcon={RiMagicLine}
-              onClick={runLocalSuggestion}
-            >
-              速改
-            </Button>
+          <div className="flex flex-wrap items-center gap-1">
+            {isOfflinePrimary ? (
+              <>
+                <Button
+                  variant="primary"
+                  size="xs"
+                  disabled={!bullet.text.trim()}
+                  leadingIcon={RiMagicLine}
+                  onClick={runLocalSuggestion}
+                >
+                  {`离线 ${framework} 速改`}
+                </Button>
 
-            <Button
-              variant="primary"
-              size="xs"
-              disabled={loading || !bullet.text.trim()}
-              leadingIcon={loading ? RiLoader4Line : RiSparkling2Line}
-              onClick={() => runByokOptimize(false)}
-            >
-              {loading ? '精修中…' : 'AI 精修'}
-            </Button>
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  leadingIcon={RiKey2Line}
+                  onClick={onOpenByokModal}
+                >
+                  AI 深度精修（需密钥）
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  disabled={!bullet.text.trim()}
+                  leadingIcon={RiMagicLine}
+                  onClick={runLocalSuggestion}
+                >
+                  离线速改
+                </Button>
 
-            {loading ? (
-              <Button
-                variant="secondary"
-                size="xs"
-                leadingIcon={RiStopCircleLine}
-                onClick={cancelByokOptimize}
-              >
-                取消
-              </Button>
-            ) : null}
+                <Button
+                  variant="primary"
+                  size="xs"
+                  disabled={loading || !bullet.text.trim()}
+                  leadingIcon={loading ? RiLoader4Line : RiSparkling2Line}
+                  onClick={() => runByokOptimize(false)}
+                >
+                  {loading ? '精修中…' : 'AI 精修'}
+                </Button>
+
+                {loading ? (
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    leadingIcon={RiStopCircleLine}
+                    onClick={cancelByokOptimize}
+                  >
+                    取消
+                  </Button>
+                ) : null}
+              </>
+            )}
 
             {onMoveUp ? (
               <Button
@@ -286,14 +360,24 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
           </div>
         </div>
 
-        {/* Display ALL detected diagnostic issues so nothing is hidden */}
-        {issues.length > 0 ? (
-          <div className="flex flex-wrap gap-1">
+        {/* Display ALL detected diagnostic issues + subtle missing-metric micro-chip */}
+        {issues.length > 0 || showMissingMetricChip ? (
+          <div className="flex flex-wrap items-center gap-1">
             {issues.map((iss, idx) => (
               <Chip key={idx} color="orange" variant="caption" className="whitespace-normal text-start">
                 {iss}
               </Chip>
             ))}
+            {showMissingMetricChip ? (
+              <Chip color="cyan" variant="caption" className="gap-1 whitespace-normal text-start">
+                <RiBarChart2Line className="size-3 shrink-0" aria-hidden />
+                <span>
+                  {hasMetricPlaceholder
+                    ? '含待填指标占位 · 建议替换为真实数据'
+                    : '缺量化指标 · 可补充提升 % / 耗时 / 规模'}
+                </span>
+              </Chip>
+            ) : null}
           </div>
         ) : null}
 
@@ -328,8 +412,17 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
 
         {localProposal ? (
           <div className="space-y-2 rounded-xl border border-separator-border bg-background-primary-default p-3 text-caption-1-regular">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold text-text-primary">本地建议</span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Chip color="blue" variant="caption">
+                  离线 {localProposal.framework} 速改参考
+                </Chip>
+                {localHasManualEdits ? (
+                  <Chip color="soft" variant="caption">
+                    已手动微调 · 保留对照
+                  </Chip>
+                ) : null}
+              </div>
               <span className="truncate text-text-tertiary">{localProposal.rationale}</span>
             </div>
             <div className="rounded-lg bg-background-secondary-default p-2 leading-relaxed">
@@ -348,20 +441,39 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                 </span>
               ))}
             </div>
-            <div className="flex justify-end gap-1.5">
+            {localHasMetricHint ? (
+              <div className="flex flex-wrap items-center gap-1">
+                <Chip color="yellow" variant="caption" className="gap-1 whitespace-normal text-start">
+                  <RiBarChart2Line className="size-3 shrink-0" aria-hidden />
+                  <span>采纳后请将 [待补充指标] 替换为真实业务数据，绝不虚构</span>
+                </Chip>
+              </div>
+            ) : null}
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
+              {localHasManualEdits ? (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  leadingIcon={RiRefreshLine}
+                  onClick={runLocalSuggestion}
+                >
+                  基于新正文重算
+                </Button>
+              ) : null}
               <Button variant="secondary" size="xs" onClick={() => setLocalProposal(null)}>
-                放弃
+                关闭参考
               </Button>
               <Button
                 variant="primary"
                 size="xs"
                 leadingIcon={RiCheckLine}
                 onClick={() => {
-                  onUpdateText(localProposal.rewrittenText, framework);
+                  onUpdateText(localProposal.rewrittenText, localProposal.framework);
                   setLocalProposal(null);
+                  triggerAdoptFlash();
                 }}
               >
-                采纳
+                {localHasManualEdits ? '重新采纳' : '采纳'}
               </Button>
             </div>
           </div>
@@ -415,8 +527,13 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                 <Chip color="blue" variant="caption">
                   {proposal.frameworkApplied} 改写
                 </Chip>
+                {proposalHasManualEdits ? (
+                  <Chip color="soft" variant="caption">
+                    已手动微调 · 保留对照
+                  </Chip>
+                ) : null}
                 {!proposal.fromDeterministicCache && proposal.latencyMs > 0 ? (
-                  <span className="text-caption-2-regular text-text-tertiary">
+                  <span className="text-caption-2-regular tabular-nums text-text-tertiary">
                     {(proposal.latencyMs / 1000).toFixed(1)}s
                   </span>
                 ) : null}
@@ -469,7 +586,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
 
             <div className="flex justify-end gap-1.5 pt-1">
               <Button variant="secondary" size="xs" onClick={() => setProposal(null)}>
-                取消
+                关闭参考
               </Button>
               <Button
                 variant="primary"
@@ -478,9 +595,10 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                 onClick={() => {
                   onUpdateText(proposal.rewrittenText, proposal.frameworkApplied);
                   setProposal(null);
+                  triggerAdoptFlash();
                 }}
               >
-                采纳
+                {proposalHasManualEdits ? '重新采纳' : '采纳'}
               </Button>
             </div>
           </div>
