@@ -114,7 +114,10 @@ import {
 import type { ResumeImportTab } from './components/ResumeImportModal';
 import type { StoredSnapshot } from './components/SnapshotDrawer';
 import type { BatchReviewSelection } from './components/BatchReviewModal';
-import type { BatchJdQueueUpgradeContext } from './components/BatchJdQueueModal';
+import type {
+  BatchJdQueueUpgradeContext,
+  CreateTailoredDocResult,
+} from './components/BatchJdQueueModal';
 import type { ActivationLayoutCommitResult } from './components/EditionPricingModal';
 import { clearPendingAtsFileHandoff } from './components/aha/BeforeAfterCurtainStage';
 import type {
@@ -2868,7 +2871,7 @@ const AppInner: React.FC = () => {
         jdText: string;
         recommendedPreviewTemplateId?: string;
       }
-    ): string | null => {
+    ): CreateTailoredDocResult => {
       const currentDocs = listResumeDocuments();
       const liveCapabilities = getEffectiveCapabilities(licenseStateRef.current);
       const sourceMaster = masterDocument || latestResumeDocRef.current;
@@ -2888,7 +2891,7 @@ const AppInner: React.FC = () => {
         if (mustPreviewPro && !derivedPreviewTemplateMapRef.current.has(existingMeta.id)) {
           derivedPreviewTemplateMapRef.current.set(existingMeta.id, recommendedTpl.id);
         }
-        return existingMeta.id;
+        return { docId: existingMeta.id, created: false };
       }
 
       if (currentDocs.length >= liveCapabilities.maxManagedDocuments) {
@@ -2932,7 +2935,7 @@ const AppInner: React.FC = () => {
       setHasStoredLocalData(true);
       setDocIndex(listResumeDocuments());
       cloneAvatarForDerivedDoc(sourceMaster.id, finalDoc);
-      return finalDoc.id;
+      return { docId: finalDoc.id, created: true };
     },
     [cloneAvatarForDerivedDoc, masterDocument]
   );
@@ -3711,8 +3714,8 @@ const AppInner: React.FC = () => {
     <div className="app-studio-shell flex h-screen flex-col overflow-hidden bg-background-full text-text-primary">
       {/* Slim Minimalist Top Bar (52px, Aligned 32px Controls, Zero Clipping on 390 / 1024 / 1280 / 1440px) */}
       <header className="no-print z-30 flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-separator-border bg-background-primary-default px-3">
-        {/* Left: Brand (back to Landing) + Pro + Sample Switcher (2xl+) + Locale (xl+) + Library / Batch JD / Bilingual */}
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
+        {/* Left: Brand (back to Landing) + Pro + Sample Switcher (2xl+) + Locale (xl+) + Library / Batch JD / Delivery Pack / Bilingual */}
+        <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5">
           <button
             type="button"
             onClick={() => {
@@ -3754,7 +3757,7 @@ const AppInner: React.FC = () => {
               })
             }
             className={cx(
-              'shrink-0 rounded-full px-2.5',
+              'shrink-0 whitespace-nowrap rounded-full px-2.5',
               effectiveTier === 'pro'
                 ? 'border-status-orange-text/30 bg-status-orange-background/45 text-status-orange-text hover:bg-status-orange-background/70'
                 : 'border-accent-500/35 bg-status-blue-background/35 text-accent-600 hover:bg-status-blue-background/60'
@@ -3768,7 +3771,7 @@ const AppInner: React.FC = () => {
 
           <div className="hidden h-4 w-px shrink-0 bg-separator-border 2xl:block" />
 
-          <div className="hidden w-[164px] min-w-0 shrink-0 2xl:block">
+          <div className="hidden w-[144px] min-w-0 shrink-0 2xl:block">
             <Select
               aria-label={t('studio.header.sampleSwitcher')}
               size="sm"
@@ -3815,7 +3818,7 @@ const AppInner: React.FC = () => {
             leadingIcon={RiFileCopy2Line}
             onClick={() => setIsDocHubOpen(true)}
             title={t('studio.header.documentsTitle')}
-            className="hidden shrink-0 md:inline-flex"
+            className="hidden shrink-0 whitespace-nowrap md:inline-flex"
             contentClassName="inline-flex items-center gap-1.5"
           >
             <span>{t('studio.header.documents')}</span>
@@ -3831,11 +3834,11 @@ const AppInner: React.FC = () => {
             onClick={() => setIsBatchJdModalOpen(true)}
             aria-label={t('studio.header.batchJd')}
             title={t('studio.header.batchJdTitle')}
-            className="hidden shrink-0 lg:inline-flex"
+            className="hidden shrink-0 whitespace-nowrap lg:inline-flex"
             contentClassName="inline-flex items-center gap-1"
           >
-            <span className="2xl:hidden">{t('studio.header.batchJdShort')}</span>
-            <span className="hidden 2xl:inline">{t('studio.header.batchJd')}</span>
+            <span className="min-[1680px]:hidden">{t('studio.header.batchJdShort')}</span>
+            <span className="hidden min-[1680px]:inline">{t('studio.header.batchJd')}</span>
           </Button>
 
           <Button
@@ -3850,11 +3853,11 @@ const AppInner: React.FC = () => {
             }}
             aria-label={t('studio.header.deliveryPack')}
             title={t('studio.header.deliveryPackTitle')}
-            className="hidden shrink-0 md:inline-flex"
+            className="hidden shrink-0 whitespace-nowrap md:inline-flex"
             contentClassName="inline-flex items-center gap-1"
           >
-            <span className="xl:hidden">{t('studio.header.deliveryPackShort')}</span>
-            <span className="hidden xl:inline">{t('studio.header.deliveryPack')}</span>
+            <span className="min-[1680px]:hidden">{t('studio.header.deliveryPackShort')}</span>
+            <span className="hidden min-[1680px]:inline">{t('studio.header.deliveryPack')}</span>
           </Button>
 
           <Button
@@ -3875,15 +3878,15 @@ const AppInner: React.FC = () => {
                 ? t('studio.header.bilingualPendingTitle', { count: pendingTranslationCount })
                 : t('studio.header.bilingualTitle')
             }
-            className="hidden shrink-0 lg:inline-flex"
+            className="hidden shrink-0 whitespace-nowrap xl:inline-flex"
             contentClassName="inline-flex items-center gap-1.5"
           >
-            <span className="2xl:hidden">
+            <span className="min-[1680px]:hidden">
               {isTranslating
                 ? t('studio.header.bilingualSyncing')
                 : t('studio.header.bilingualShort')}
             </span>
-            <span className="hidden 2xl:inline">
+            <span className="hidden min-[1680px]:inline">
               {isTranslating ? t('studio.header.bilingualSyncing') : t('studio.header.bilingual')}
             </span>
             {pendingTranslationCount > 0 ? (
@@ -3895,7 +3898,7 @@ const AppInner: React.FC = () => {
         </div>
 
         {/* Right: Icon-first Action Cluster + Overflow Menu (<2xl) + Primary Export CTA */}
-        <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+        <div className="flex shrink-0 items-center gap-1 2xl:gap-1.5">
           <IconButton
             size="small"
             icon={RiArrowGoBackLine}
@@ -3903,7 +3906,7 @@ const AppInner: React.FC = () => {
             title={`${t('studio.header.undo')} (Ctrl+Z)`}
             disabled={undoStackLength === 0}
             onClick={handleUndo}
-            className="hidden shrink-0 xl:inline-flex"
+            className="hidden shrink-0 min-[1440px]:inline-flex"
           />
           <IconButton
             size="small"
@@ -3912,10 +3915,10 @@ const AppInner: React.FC = () => {
             title={`${t('studio.header.redo')} (Ctrl+Shift+Z)`}
             disabled={redoStackLength === 0}
             onClick={handleRedo}
-            className="hidden shrink-0 xl:inline-flex"
+            className="hidden shrink-0 min-[1440px]:inline-flex"
           />
 
-          <div className="mx-0.5 hidden h-4 w-px shrink-0 bg-separator-border xl:block" />
+          <div className="mx-0.5 hidden h-4 w-px shrink-0 bg-separator-border min-[1440px]:block" />
 
           <Button
             ref={importTriggerRef}
@@ -3925,7 +3928,7 @@ const AppInner: React.FC = () => {
             aria-label={t('studio.header.importShort')}
             onClick={() => openImportModalFromElement(importTriggerRef.current)}
             title={t('studio.header.importTitle')}
-            className="shrink-0 max-sm:size-8 max-sm:gap-0 max-sm:p-0"
+            className="shrink-0 whitespace-nowrap max-sm:size-8 max-sm:gap-0 max-sm:p-0"
             contentClassName="max-sm:hidden"
           >
             {t('studio.header.importShort')}
@@ -3937,11 +3940,11 @@ const AppInner: React.FC = () => {
             aria-label={t('studio.header.modelSettingsWithModel', { model: byokConfig.model })}
             onClick={() => setIsByokModalOpen(true)}
             title={t('studio.header.modelSettingsWithModel', { model: byokConfig.model })}
-            className="hidden shrink-0 sm:inline-flex max-[1399px]:size-8 max-[1399px]:p-0"
-            contentClassName="inline-flex items-center gap-1.5 max-[1399px]:px-0"
+            className="hidden shrink-0 whitespace-nowrap sm:inline-flex max-[1679px]:size-8 max-[1679px]:p-0"
+            contentClassName="inline-flex items-center gap-1.5 max-[1679px]:px-0"
           >
             <ProviderLogo providerId={byokConfig.presetId} className="size-4 shrink-0" />
-            <span className="hidden max-w-[92px] truncate font-mono text-caption-1-medium min-[1400px]:inline">
+            <span className="hidden max-w-[92px] truncate font-mono text-caption-1-medium min-[1680px]:inline">
               {byokConfig.model}
             </span>
           </Button>
@@ -3970,7 +3973,7 @@ const AppInner: React.FC = () => {
               flushPendingActiveSave();
               navigateToRoute('ats');
             }}
-            className="hidden shrink-0 xl:inline-flex"
+            className="hidden shrink-0 min-[1440px]:inline-flex"
           />
 
           <Button
@@ -3979,7 +3982,7 @@ const AppInner: React.FC = () => {
             onClick={toggleUiLocale}
             aria-label={t('studio.header.uiLanguage')}
             title={t('common.switchLanguage')}
-            className="hidden shrink-0 px-2 lg:inline-flex"
+            className="hidden shrink-0 whitespace-nowrap px-2 xl:inline-flex"
             contentClassName="px-0 text-caption-1-semibold"
           >
             {uiLocale === 'en-US' ? 'EN/中' : '中/EN'}

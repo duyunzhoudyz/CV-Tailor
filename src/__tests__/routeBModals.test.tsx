@@ -766,8 +766,13 @@ describe('Route B Wave 2 Modal & Panel Upgrades', () => {
     expect(afterEnExp1).not.toContain('zero-incident');
     expect(afterEnExp1).not.toMatch(/\bArchitected\b/i);
 
-    const rawBeforeScore = Math.round(auditResumeDocument(beforeZh).overallScore);
-    const rawAfterScore = Math.round(auditResumeDocument(afterZh).overallScore);
+    const beforeZhAudit = auditResumeDocument(beforeZh);
+    const afterZhAudit = auditResumeDocument(afterZh);
+    const rawBeforeScore = Math.round(beforeZhAudit.overallScore);
+    const rawAfterScore = Math.round(afterZhAudit.overallScore);
+    const expectedWeakVerbs = beforeZhAudit.bulletDiagnostics.filter(
+      (b) => b.startsWithWeakVerb,
+    ).length;
 
     render(
       <I18nProvider>
@@ -783,9 +788,16 @@ describe('Route B Wave 2 Modal & Panel Upgrades', () => {
       </I18nProvider>,
     );
 
-    // 2. Risk Guard badge shown only because pairwise verification passes, and raw audit scores are rendered directly
+    // 2. Risk Guard badge shown only because pairwise verification passes, raw audit scores are rendered directly,
+    // and Before annotations reflect live beforeAudit metrics (zero fabricated "缺量化结果" / "第 2 页溢出 22mm")
     expect(screen.getByTestId('hero-curtain-risk-guard-badge')).toBeInTheDocument();
     expect(screen.getByText(`${rawBeforeScore} → ${rawAfterScore}`)).toBeInTheDocument();
+    expect(screen.getByText(`弱动词起笔 ×${expectedWeakVerbs}`)).toBeInTheDocument();
+    expect(
+      screen.getByText(new RegExp(`${beforeZhAudit.estimatedPageFillPercent}%`)),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('缺量化结果')).not.toBeInTheDocument();
+    expect(screen.queryByText(/22mm/)).not.toBeInTheDocument();
 
     // 3. Keyboard direction matches aria-valuenow: ArrowRight increases value, ArrowLeft decreases value, and knob stays clamped [6%, 94%]
     const slider = screen.getByRole('slider');
@@ -934,5 +946,113 @@ describe('Route B Wave 2 Modal & Panel Upgrades', () => {
     const growthCaption = screen.getByTestId('ats-column-partition-caption').textContent || '';
     expect(growthCaption).not.toBe(deedyCaption);
     expect(growthCaption).toContain('经历');
+  });
+
+  it('[R2 P2-2] BatchJdQueueModal does not decrement free remaining slots when onCreateTailoredDoc re-links an existing same-lineage doc (created: false)', async () => {
+    const user = userEvent.setup();
+    const { master, tailored } = makeMasterAndTailoredDocs();
+
+    const queueWithThreeRoles: BatchJdItem[] = [
+      {
+        id: 'jd-existing-relink',
+        company: '甲公司',
+        roleTitle: '前端架构师',
+        jdText: 'TypeScript React Vite',
+        status: 'done',
+        createdAt: '2026-11-22T00:00:00.000Z',
+        updatedAt: '2026-11-22T00:00:00.000Z',
+        result: {
+          overallScore: 90,
+          jdFitScore: 92,
+          matchedKeywords: ['TypeScript'],
+          masterRecoverableKeywords: [],
+          masterExperienceRecoverableKeywords: [],
+          missingKeywords: [],
+          priorityActions: [],
+          recommendedTemplateId: 'ats-standard',
+        },
+      },
+      {
+        id: 'jd-brand-new-1',
+        company: '乙公司',
+        roleTitle: 'AI 工程负责人',
+        jdText: 'React LLM Agent',
+        status: 'done',
+        createdAt: '2026-11-21T00:00:00.000Z',
+        updatedAt: '2026-11-21T00:00:00.000Z',
+        result: {
+          overallScore: 86,
+          jdFitScore: 84,
+          matchedKeywords: ['React'],
+          masterRecoverableKeywords: [],
+          masterExperienceRecoverableKeywords: [],
+          missingKeywords: [],
+          priorityActions: [],
+          recommendedTemplateId: 'ats-standard',
+        },
+      },
+      {
+        id: 'jd-brand-new-2',
+        company: '丙公司',
+        roleTitle: '设计系统专家',
+        jdText: 'WCAG TypeScript',
+        status: 'done',
+        createdAt: '2026-11-20T00:00:00.000Z',
+        updatedAt: '2026-11-20T00:00:00.000Z',
+        result: {
+          overallScore: 82,
+          jdFitScore: 76,
+          matchedKeywords: ['TypeScript'],
+          masterRecoverableKeywords: [],
+          masterExperienceRecoverableKeywords: [],
+          missingKeywords: [],
+          priorityActions: [],
+          recommendedTemplateId: 'ats-standard',
+        },
+      },
+    ];
+    saveBatchJdQueue(queueWithThreeRoles);
+
+    const onCreateTailoredDoc = vi.fn((_doc, meta: { company: string }) => {
+      if (meta.company === '甲公司') {
+        return { docId: 'existing-tailored-alpha', created: false };
+      }
+      if (meta.company === '乙公司') {
+        return { docId: 'new-tailored-beta', created: true };
+      }
+      return { docId: 'should-not-create-gamma', created: true };
+    });
+
+    render(
+      <I18nProvider>
+        <BatchJdQueueModal
+          isOpen
+          onOpenChange={vi.fn()}
+          masterResume={master}
+          currentResume={tailored}
+          existingDocCount={1}
+          maxDocs={2}
+          isPro={false}
+          onCreateTailoredDoc={onCreateTailoredDoc}
+        />
+      </I18nProvider>,
+    );
+
+    // Select all 3 ready items with 1 remaining free slot (1/2 used)
+    await user.click(screen.getByRole('checkbox', { name: '全选可派生岗位' }));
+    await user.click(screen.getByRole('button', { name: '批量派生所选 (3)' }));
+
+    // 1st item (甲公司) re-linked with created:false -> slot NOT consumed;
+    // 2nd item (乙公司) created with created:true -> consumes the 1 free slot;
+    // 3rd item (丙公司) blocked because slotsLeft is now 0!
+    expect(onCreateTailoredDoc).toHaveBeenCalledTimes(2);
+    expect(onCreateTailoredDoc.mock.calls[0]?.[1]).toEqual(
+      expect.objectContaining({ company: '甲公司' }),
+    );
+    expect(onCreateTailoredDoc.mock.calls[1]?.[1]).toEqual(
+      expect.objectContaining({ company: '乙公司' }),
+    );
+    expect(screen.getAllByText('已派生至文档库')).toHaveLength(2);
+    expect(screen.getByRole('alert')).toHaveTextContent(/已派生 2 份定向版；剩余 1 份因达到免费版文档上限未派生/);
   });
 });
