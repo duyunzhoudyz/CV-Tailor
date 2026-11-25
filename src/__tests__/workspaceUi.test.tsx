@@ -684,6 +684,8 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     const user = userEvent.setup();
     render(<App />);
 
+    // Default editor focus starts on experience; switch to basics to edit candidate name
+    await user.click(screen.getByRole('button', { name: '基础' }));
     const nameInput = await screen.findByDisplayValue('林知远');
     await user.clear(nameInput);
     await user.type(nameInput, '极速离开不丢稿');
@@ -901,6 +903,7 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     expect(await screen.findByText(/降级后保留布局，导出自动回退免费模板/)).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: '导出 PDF' }));
+    await user.click(await screen.findByRole('button', { name: '继续免费无水印导出基础单栏版' }));
 
     await waitFor(() => {
       expect(printSpy).toHaveBeenCalledTimes(1);
@@ -1361,6 +1364,7 @@ describe('resumemaker-pro Web Workspace Integration', () => {
 
     const exportPdfBtn = screen.getByRole('button', { name: '导出 PDF' });
     await user.click(exportPdfBtn);
+    await user.click(await screen.findByRole('button', { name: '继续免费无水印导出基础单栏版' }));
 
     await waitFor(() => {
       expect(printSpy).toHaveBeenCalledTimes(1);
@@ -1624,6 +1628,7 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     // 1. SET -> UNDO -> leave (< 350ms) must NOT resurrect discarded edit; SET -> UNDO -> REDO -> leave saves redo
     window.location.hash = '#/studio';
     const view1 = render(<App />);
+    await user.click(screen.getByRole('button', { name: '基础' }));
     const nameInput1 = await screen.findByDisplayValue('林知远');
     await user.clear(nameInput1);
     await user.type(nameInput1, '已撤销临时姓名');
@@ -1638,6 +1643,7 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     // Re-enter Studio, edit -> Undo -> Redo -> leave -> persists redone name
     const enterBtns = await screen.findAllByRole('button', { name: /继续编辑本地简历|继续编辑/ });
     await user.click(enterBtns[0]);
+    await user.click(await screen.findByRole('button', { name: '基础' }));
     const nameInputRedo = await screen.findByDisplayValue('林知远');
     await user.clear(nameInputRedo);
     await user.type(nameInputRedo, '重做保留姓名');
@@ -1656,6 +1662,7 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     localStorage.clear();
     window.location.hash = '#/studio';
     const view2 = render(<App />);
+    await user.click(screen.getByRole('button', { name: '基础' }));
     const nameInput2 = await screen.findByDisplayValue('林知远');
     await user.clear(nameInput2);
     await user.type(nameInput2, '故障恢复补写姓名');
@@ -1712,6 +1719,7 @@ describe('resumemaker-pro Web Workspace Integration', () => {
 
     window.location.hash = '#/studio';
     render(<App />);
+    await user.click(screen.getByRole('button', { name: '基础' }));
     const nameInput3 = await screen.findByDisplayValue('陈甲');
     await user.clear(nameInput3);
     await user.type(nameInput3, '即将删除脏草稿');

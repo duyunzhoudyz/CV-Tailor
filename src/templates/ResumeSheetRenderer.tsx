@@ -181,6 +181,11 @@ export interface ResumeSheetRendererProps {
   avatarUrl?: string | null;
   r2FontPackId?: R2FontPackId | null;
   r2FontLoadState?: R2FontLoadResult | null;
+  transitionKey?: string;
+  overflowMm?: number;
+  onOnePageFit?: () => void;
+  isOnePageFitting?: boolean;
+  justConvergedOnePage?: boolean;
   onSelectCanvasBlock?: (target: CanvasSelectTarget) => void;
   onPhysicalMetricsChange?: (metrics: PhysicalPageMetrics) => void;
 }
@@ -1597,9 +1602,21 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
   avatarUrl = null,
   r2FontPackId,
   r2FontLoadState,
+  transitionKey,
+  overflowMm,
+  onOnePageFit,
+  isOnePageFitting,
+  justConvergedOnePage,
   onSelectCanvasBlock,
   onPhysicalMetricsChange,
 }) => {
+  const a4CanvasExtraProps = {
+    transitionKey,
+    overflowMm,
+    onOnePageFit,
+    isOnePageFitting,
+    justConvergedOnePage,
+  };
   const r2Runtime = useR2FontRuntime();
   const effectiveTemplateId = previewTemplateId || doc.layout.templateId;
   const template = getTemplateById(effectiveTemplateId);
@@ -1780,6 +1797,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
         contentKey={contentKey}
         sheetRef={sheetRef}
         onPhysicalMetricsChange={onPhysicalMetricsChange}
+        {...a4CanvasExtraProps}
         style={{ padding: PAGE_PADDING_VAR, lineHeight: LINE_HEIGHT_VAR, ...r2FontStyleVars }}
       >
         <header
@@ -1916,6 +1934,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
         contentKey={contentKey}
         sheetRef={sheetRef}
         onPhysicalMetricsChange={onPhysicalMetricsChange}
+        {...a4CanvasExtraProps}
         style={{ padding: PAGE_PADDING_VAR, lineHeight: LINE_HEIGHT_VAR, ...r2FontStyleVars }}
       >
         <header
@@ -2042,6 +2061,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
         contentKey={contentKey}
         sheetRef={sheetRef}
         onPhysicalMetricsChange={onPhysicalMetricsChange}
+        {...a4CanvasExtraProps}
         style={{ padding: PAGE_PADDING_VAR, lineHeight: LINE_HEIGHT_VAR, ...r2FontStyleVars }}
       >
         <header
@@ -2173,6 +2193,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
         contentKey={contentKey}
         sheetRef={sheetRef}
         onPhysicalMetricsChange={onPhysicalMetricsChange}
+        {...a4CanvasExtraProps}
         style={{ padding: '0', lineHeight: LINE_HEIGHT_VAR, ...r2FontStyleVars }}
       >
         <header
@@ -2315,6 +2336,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
         contentKey={contentKey}
         sheetRef={sheetRef}
         onPhysicalMetricsChange={onPhysicalMetricsChange}
+        {...a4CanvasExtraProps}
         style={{ padding: '0', lineHeight: LINE_HEIGHT_VAR, ...r2FontStyleVars }}
       >
         <header
@@ -2437,6 +2459,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
         contentKey={contentKey}
         sheetRef={sheetRef}
         onPhysicalMetricsChange={onPhysicalMetricsChange}
+        {...a4CanvasExtraProps}
         className="grid"
         style={{
           gridTemplateColumns: `${sidebarWidth} 1fr`,
@@ -2612,6 +2635,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
       contentKey={contentKey}
       sheetRef={sheetRef}
       onPhysicalMetricsChange={onPhysicalMetricsChange}
+      {...a4CanvasExtraProps}
       style={{
         padding: isBannerShell ? '0' : PAGE_PADDING_VAR,
         lineHeight: LINE_HEIGHT_VAR,
