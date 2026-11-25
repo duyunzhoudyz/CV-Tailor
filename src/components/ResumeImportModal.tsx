@@ -3,15 +3,18 @@ import {
   RiAlertLine,
   RiBriefcase4Line,
   RiCheckboxCircleLine,
+  RiCloseLine,
+  RiEyeLine,
   RiFileTextLine,
   RiFocus3Line,
+  RiRefreshLine,
   RiSparkling2Line,
   RiUploadCloud2Line,
 } from '@remixicon/react';
 import { Modal, ModalBody, ModalFooter, ModalHeader } from '@/components/base/modal/modal';
 import { Tabs, Tab, TabList, TabPanel } from '@/components/base/tabs/tabs';
 import { Accordion, AccordionItem } from '@/components/base/accordion/accordion';
-import { FileUpload } from '@/components/base/file-upload/file-upload';
+import { FileUpload, formatFileSize } from '@/components/base/file-upload/file-upload';
 import { Textarea } from '@/components/base/textarea/textarea';
 import { Switch } from '@/components/base/switch/switch';
 import { Button } from '@/components/base/buttons/button';
@@ -19,7 +22,7 @@ import { Chip } from '@/components/base/badges/chip';
 import { ProgressBar } from '@/components/base/progress/progress';
 import { ScrollFade, useScrollFade } from '@/components/foundations/scroll-fade/scroll-fade';
 import { isByokConfigUsable, type ByokConfig } from '@/byok/byokClient';
-import { translateUi, useOptionalI18n } from '@/core/i18n';
+import { translateUi, useOptionalI18n, type UiLocale } from '@/core/i18n';
 import type { ResumeDocument } from '@/core/resumeSchema';
 import {
   parseResumeFile,
@@ -27,6 +30,7 @@ import {
   type ParsedResumeImportPreview,
 } from '@/core/documentParser';
 import { extractJobMetadataFromJd } from '@/methodology/jdGapAnalyzer';
+import { findTopInstantCoachingCandidate } from '@/methodology/resumeOptimizer';
 
 export type ResumeImportTab = 'upload' | 'paste';
 
@@ -63,6 +67,31 @@ const SAMPLE_OLD_RESUME_TEXT = `张明轩
 教育背景
 2016.09 - 2020.06 | 武汉理工大学 | 本科 | 软件工程`;
 
+function getHumanParserEngineLabel(
+  engine: ParsedResumeImportPreview['parserEngine'],
+  locale: UiLocale,
+): string {
+  const isEn = locale === 'en-US';
+  switch (engine) {
+    case 'rule':
+      return isEn ? 'Fast local rule parser' : '本地规则高速解析';
+    case 'byok-text':
+      return isEn ? 'AI structured parser' : 'AI 结构化精解析';
+    case 'byok-vision':
+      return isEn ? 'AI multimodal vision parser' : 'AI 多模态视觉直读';
+    case 'json':
+      return isEn ? 'JSON structured import' : 'JSON 标准结构导入';
+  }
+}
+
+function isGarbledOrLowCoveragePreview(preview: ParsedResumeImportPreview): boolean {
+  if (preview.sourceFormat === 'json') return false;
+  if (preview.mappedCoverageRate < 45) return true;
+  return preview.warnings.some((w) =>
+    /乱码|字体映射|CMap|熔断|扫描件|截图|可提取文字极少|garbled|scanned|encoding/i.test(w),
+  );
+}
+
 export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
   isOpen,
   fallbackDoc,
@@ -77,18 +106,23 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
   onClose,
 }) => {
   const i18n = useOptionalI18n();
-  const uiLocale = i18n?.locale ?? 'zh-CN';
+  const uiLocale: UiLocale = i18n?.locale ?? 'zh-CN';
+  const isEn = uiLocale === 'en-US';
   const t = useCallback(
     (key: string, params?: Readonly<Record<string, string | number>>) =>
       i18n ? i18n.t(key, params) : translateUi('zh-CN', key, params),
-    [i18n]
+    [i18n],
   );
 
   const hasKey = isByokConfigUsable(byokConfig);
   const [internalTab, setInternalTab] = useState<ResumeImportTab>('upload');
   const [useAiRefinement, setUseAiRefinement] = useState(() => hasKey);
+  const [cachedFile, setCachedFile] = useState<File | null>(null);
   const [pastedText, setPastedText] = useState('');
   const [targetJdText, setTargetJdText] = useState(initialTargetJd);
+  const [jdExpandedKeys, setJdExpandedKeys] = useState<Set<string>>(
+    () => new Set(initialTargetJd.trim() ? ['target-jd'] : []),
+  );
   const [parsing, setParsing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [preview, setPreview] = useState<ParsedResumeImportPreview | null>(null);
@@ -114,6 +148,7 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
       setUseAiRefinement(hasKey);
       if (initialTargetJd) {
         setTargetJdText(initialTargetJd);
+        setJdExpandedKeys(new Set(['target-jd']));
       }
     }
   }, [isOpen, hasKey, initialTargetJd]);
@@ -132,7 +167,7 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
         return;
       }
       const fallbackControl = aiSwitchWrapRef.current?.querySelector<HTMLElement>(
-        'input:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        'input:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])',
       );
       if (fallbackControl && fallbackControl.isConnected) {
         fallbackControl.focus();
@@ -152,7 +187,7 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
     };
   }, [isOpen, byokReturnFocusTick]);
 
-  const resetModalState = () => {
+  const resetPreviewOnly = () => {
     setErrorMsg(null);
     setPreview(null);
     setParsing(false);
@@ -161,7 +196,24 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
     rawScrollFade.reset();
   };
 
+  const resetFullModalState = () => {
+    resetPreviewOnly();
+    setCachedFile(null);
+  };
+
+  const handleBackToAddJd = () => {
+    // Preserve cachedFile and pastedText so user never needs to re-upload after pasting a JD
+    resetPreviewOnly();
+    setJdExpandedKeys(new Set(['target-jd']));
+  };
+
+  const handleSwitchToPasteFallback = () => {
+    resetPreviewOnly();
+    handleSelectTab('paste');
+  };
+
   const handleFileReady = async (file: File) => {
+    setCachedFile(file);
     setParsing(true);
     setErrorMsg(null);
     setPreview(null);
@@ -177,7 +229,9 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
       });
       setPreview(result);
     } catch (err) {
-      setErrorMsg(uiLocale === 'zh-CN' && err instanceof Error ? err.message : t('import.modal.parseFileError'));
+      setErrorMsg(
+        uiLocale === 'zh-CN' && err instanceof Error ? err.message : t('import.modal.parseFileError'),
+      );
     } finally {
       setParsing(false);
     }
@@ -208,17 +262,27 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
   const generalIssues = useMemo(() => {
     if (!preview) return [];
     const nonJd = preview.initialAudit.actionableChecklist.filter(
-      (issue) => !issue.id.startsWith('jd-') && !issue.module.includes('JD')
+      (issue) => !issue.id.startsWith('jd-') && !issue.module.includes('JD'),
     );
     return nonJd.length > 0 ? nonJd : preview.initialAudit.actionableChecklist;
   }, [preview]);
+
+  const instantCoachingCandidate = useMemo(() => {
+    if (!preview) return null;
+    return findTopInstantCoachingCandidate(preview.document, preview.initialAudit);
+  }, [preview]);
+
+  const showGarbledRecoveryCard = useMemo(
+    () => (preview ? isGarbledOrLowCoveragePreview(preview) : false),
+    [preview],
+  );
 
   return (
     <Modal
       isOpen={isOpen}
       onOpenChange={(open) => {
         if (!open) {
-          resetModalState();
+          resetFullModalState();
           onClose();
         }
       }}
@@ -288,6 +352,48 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
               </TabList>
 
               <TabPanel id="upload" className="space-y-3 pt-1">
+                {/* Cached File Bar: re-parse instantly after supplementing JD without re-uploading */}
+                {cachedFile ? (
+                  <div
+                    role="status"
+                    className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-accent-500/40 bg-background-secondary-default px-3.5 py-2.5"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <RiFileTextLine className="size-4 shrink-0 text-accent-600" aria-hidden />
+                      <div className="min-w-0">
+                        <div className="truncate text-body-2-medium text-text-primary">
+                          {cachedFile.name}
+                        </div>
+                        <div className="text-caption-2-regular text-text-secondary">
+                          {isEn
+                            ? `Cached file (${formatFileSize(cachedFile.size)}) · ready to re-parse with your JD`
+                            : `已保留文件（${formatFileSize(cachedFile.size)}）· 补完目标 JD 后可直接重新解析，无需重传`}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                      <Button
+                        variant="primary"
+                        size="xs"
+                        disabled={parsing}
+                        leadingIcon={RiRefreshLine}
+                        onClick={() => void handleFileReady(cachedFile)}
+                      >
+                        {isEn ? 'Re-parse selected file' : '直接重新解析已选文件'}
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        disabled={parsing}
+                        leadingIcon={RiCloseLine}
+                        onClick={() => setCachedFile(null)}
+                      >
+                        {isEn ? 'Clear' : '移除'}
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
+
                 <FileUpload
                   immediate
                   isBusy={parsing}
@@ -326,10 +432,13 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
               </TabPanel>
             </Tabs>
 
-            {/* 同屏折叠目标岗位 JD 输入区（0-LLM 实时提取岗位/公司元数据） */}
+            {/* Collapsible Target JD Input (0-LLM metadata detection) */}
             <Accordion
               variant="separated"
-              defaultExpandedKeys={targetJdText.trim() ? ['target-jd'] : []}
+              expandedKeys={jdExpandedKeys}
+              onExpandedChange={(keys) =>
+                setJdExpandedKeys(new Set(Array.from(keys, (k) => String(k))))
+              }
             >
               <AccordionItem
                 id="target-jd"
@@ -403,25 +512,80 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
                       {t('import.modal.resultTitle', { grade: preview.initialAudit.grade })}
                     </span>
                     <Chip color="blue" variant="caption">
-                      {t('import.modal.engineChip', { engine: preview.parserEngine })}
+                      {getHumanParserEngineLabel(preview.parserEngine, uiLocale)}
                     </Chip>
-                    <Chip color="lime" variant="caption">
+                    <Chip
+                      color={preview.mappedCoverageRate >= 70 ? 'lime' : 'orange'}
+                      variant="caption"
+                    >
                       {t('import.modal.coverageChip', { rate: preview.mappedCoverageRate })}
                     </Chip>
                   </div>
                   <p className="mt-0.5 text-caption-1-regular text-text-secondary">
-                    {uiLocale === 'en-US'
+                    {isEn
                       ? `${preview.initialAudit.appliedStrategySummary} · ${preview.initialAudit.actionableChecklist.length} items to review`
                       : `自动推断画像：${preview.initialAudit.appliedStrategySummary} · 发现 ${preview.initialAudit.actionableChecklist.length} 项待优化问题`}
                   </p>
                 </div>
               </div>
-              <Button variant="secondary" size="small" onClick={resetModalState}>
+              <Button variant="secondary" size="small" onClick={resetFullModalState}>
                 {t('import.modal.reselectFile')}
               </Button>
             </div>
 
-            {preview.warnings.length > 0 ? (
+            {/* Interactive Circuit-Breaker Recovery Card for CMap Garbled / Low Coverage PDFs */}
+            {showGarbledRecoveryCard ? (
+              <div
+                role="alert"
+                className="space-y-3 rounded-2xl border border-status-rose-text/40 bg-status-rose-background/45 p-4"
+              >
+                <div className="flex items-start gap-2.5">
+                  <RiAlertLine
+                    className="mt-0.5 size-5 shrink-0 text-status-rose-text"
+                    aria-hidden
+                  />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <h3 className="text-body-semibold text-status-rose-text">
+                      {isEn
+                        ? 'PDF font encoding anomaly or low text coverage detected'
+                        : '检测到 PDF 文本层乱码或有效文本覆盖偏低，已触发解析保护'}
+                    </h3>
+                    <p className="text-caption-1-regular text-text-secondary">
+                      {isEn
+                        ? 'This PDF may use custom font mapping (CMap) or scanned pages. To avoid importing broken text, switch to plain-text paste or enable a Vision AI model.'
+                        : '该文件可能是扫描件、截图拼接或缺失 CMap 字体映射。为避免导入残缺乱码，建议改用纯文本粘贴，或配置多模态视觉模型直读原页。'}
+                    </p>
+                    {preview.warnings.length > 0 ? (
+                      <ul className="space-y-0.5 pt-1 text-caption-1-medium text-status-rose-text">
+                        {preview.warnings.map((w, idx) => (
+                          <li key={idx}>· {w}</li>
+                        ))}
+                      </ul>
+                    ) : null}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 ps-7">
+                  <Button
+                    variant="primary"
+                    size="small"
+                    leadingIcon={RiFileTextLine}
+                    onClick={handleSwitchToPasteFallback}
+                  >
+                    {isEn ? 'Switch to plain-text paste' : '改用纯文本粘贴导入'}
+                  </Button>
+                  {onOpenByokModal ? (
+                    <Button
+                      variant="secondary"
+                      size="small"
+                      leadingIcon={RiEyeLine}
+                      onClick={onOpenByokModal}
+                    >
+                      {isEn ? 'Configure Vision AI parsing' : '前往配置视觉直读'}
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+            ) : preview.warnings.length > 0 ? (
               <div className="space-y-1 rounded-2xl border border-status-yellow-text/20 bg-status-yellow-background/50 p-3 text-caption-1-medium text-status-yellow-text">
                 {preview.warnings.map((w, idx) => (
                   <div key={idx} className="flex items-start gap-1.5">
@@ -432,9 +596,88 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
               </div>
             ) : null}
 
-            {/* 双卡初诊结果：通用硬伤 + 面向目标 JD 定向差距 */}
+            {/* First Verifiable Instant Coaching Aha Preview (0-Key) */}
+            {instantCoachingCandidate && instantCoachingCandidate.hasImprovement ? (
+              <section
+                aria-label={isEn ? 'Instant 0-Key improvement preview' : '零 Key 首条改善预览'}
+                className="space-y-2.5 rounded-3xl border border-accent-500/40 bg-background-secondary-default p-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <RiSparkling2Line className="size-4 shrink-0 text-accent-600" aria-hidden />
+                    <span className="text-body-semibold text-text-primary">
+                      {isEn
+                        ? 'Instant 0-Key preview · 1 high-priority improvement found'
+                        : '零 Key 即刻发现 1 处高优改善'}
+                    </span>
+                    <Chip color="lime" variant="caption">
+                      {isEn ? 'Zero-fabrication edit' : '零编造保守精炼'}
+                    </Chip>
+                    {instantCoachingCandidate.estimatedScoreGain > 0 ? (
+                      <Chip color="blue" variant="caption" className="tabular-nums">
+                        {isEn
+                          ? `Est. +${instantCoachingCandidate.estimatedScoreGain} pts`
+                          : `预计 +${instantCoachingCandidate.estimatedScoreGain} 分`}
+                      </Chip>
+                    ) : null}
+                  </div>
+                  {instantCoachingCandidate.entryTitle ? (
+                    <Chip color="soft" variant="caption">
+                      {instantCoachingCandidate.entryTitle}
+                    </Chip>
+                  ) : null}
+                </div>
+
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <div className="rounded-xl border border-status-rose-text/25 bg-background-primary-default p-2.5">
+                    <div className="text-caption-2-semibold text-status-rose-text">
+                      {isEn ? 'Original bullet' : '原句'}
+                    </div>
+                    <p className="mt-1 text-body-2-regular text-text-secondary">
+                      {instantCoachingCandidate.originalText}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-status-lime-text/30 bg-background-primary-default p-2.5">
+                    <div className="text-caption-2-semibold text-status-lime-text">
+                      {isEn ? 'Conservative refinement' : '保守修订'}
+                    </div>
+                    <p className="mt-1 text-body-2-medium text-text-primary">
+                      {instantCoachingCandidate.improvedText}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-1 text-caption-1-regular text-text-secondary">
+                  <p>
+                    <span className="text-caption-1-semibold text-text-primary">
+                      {isEn ? 'Why: ' : '修订说明：'}
+                    </span>
+                    {instantCoachingCandidate.reason}
+                  </p>
+                  {instantCoachingCandidate.coachingQuestion ? (
+                    <p className="text-status-blue-text">
+                      <span className="text-caption-1-semibold">
+                        {isEn ? 'Missing metric prompt: ' : '缺指标提示：'}
+                      </span>
+                      {instantCoachingCandidate.coachingQuestion}
+                    </p>
+                  ) : null}
+                </div>
+              </section>
+            ) : (
+              <div className="flex items-center gap-2 rounded-2xl border border-status-lime-text/25 bg-status-lime-background/45 px-3.5 py-2.5 text-body-2-medium text-status-lime-text">
+                <RiCheckboxCircleLine className="size-4 shrink-0" aria-hidden />
+                <span>
+                  {isEn
+                    ? 'Your bullet phrasing is already solid — import to apply flagship A4 layouts right away.'
+                    : '当前要点表述扎实，导入后可直接套用旗舰版式。'}
+                </span>
+              </div>
+            )}
+
+            {/* Dual Diagnosis Cards: General Issues + Target JD Gap */}
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              {/* 卡 1：通用硬伤 */}
+              {/* Card 1: General Issues */}
               <div className="flex flex-col rounded-3xl border border-border-button-default bg-background-primary-default p-4">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-headline-medium text-text-primary">
@@ -450,10 +693,10 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
                     {preview.document.basics.fullName} ·{' '}
                     {preview.document.basics.headline ||
                       preview.document.targetRole ||
-                      (uiLocale === 'en-US' ? 'Headline pending' : '待补充头衔')}
+                      (isEn ? 'Headline pending' : '待补充头衔')}
                   </div>
                   <div className="mt-1 text-caption-1-regular text-text-secondary">
-                    {uiLocale === 'en-US'
+                    {isEn
                       ? `${preview.document.experience.length} roles · ${preview.document.projects.length} projects · ${preview.document.skills.length} skill groups · ${preview.document.education.length} education`
                       : `工作经历 ${preview.document.experience.length} 段 · 项目 ${preview.document.projects.length} 段 · 技能组 ${preview.document.skills.length} 组 · 教育 ${preview.document.education.length} 段`}
                   </div>
@@ -498,7 +741,7 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
                 </div>
               </div>
 
-              {/* 卡 2：面向目标 JD 定向差距 */}
+              {/* Card 2: Target JD Gap */}
               <div className="flex flex-col rounded-3xl border border-border-button-default bg-background-primary-default p-4">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
@@ -553,10 +796,10 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
                         </div>
                       ) : null}
 
-                      {/* 1. 已命中（经历实证） */}
+                      {/* 1. Proven in experience */}
                       <div className="space-y-1.5">
                         <div className="text-caption-1-semibold text-text-secondary">
-                          {uiLocale === 'en-US'
+                          {isEn
                             ? `Covered in experience (${preview.jdGapReport.provenKeywords.length})`
                             : `已命中（经历实证 · ${preview.jdGapReport.provenKeywords.length}）`}
                         </div>
@@ -569,7 +812,7 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
                             ))
                           ) : (
                             <span className="text-caption-1-regular text-text-tertiary">
-                              {uiLocale === 'en-US'
+                              {isEn
                                 ? 'No experience-backed keywords yet'
                                 : '暂无经历正文实证词'}
                             </span>
@@ -577,10 +820,10 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
                         </div>
                       </div>
 
-                      {/* 2. 仅技能栏未实证 */}
+                      {/* 2. Skills only */}
                       <div className="space-y-1.5">
                         <div className="text-caption-1-semibold text-text-secondary">
-                          {uiLocale === 'en-US'
+                          {isEn
                             ? `Skills only, unverified (${preview.jdGapReport.buriedKeywords.length})`
                             : `仅技能栏未实证（${preview.jdGapReport.buriedKeywords.length}）`}
                         </div>
@@ -593,19 +836,17 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
                             ))
                           ) : (
                             <span className="text-caption-1-regular text-text-tertiary">
-                              {uiLocale === 'en-US'
-                                ? 'No skills-only keywords'
-                                : '无仅停留在技能栏的关键词'}
+                              {isEn ? 'No skills-only keywords' : '无仅停留在技能栏的关键词'}
                             </span>
                           )}
                         </div>
                       </div>
 
-                      {/* 3. 母版可零编造补回（如有） */}
+                      {/* 3. Recoverable from master */}
                       {preview.jdGapReport.injectableFromMaster.length > 0 ? (
                         <div className="space-y-1.5">
                           <div className="text-caption-1-semibold text-text-secondary">
-                            {uiLocale === 'en-US'
+                            {isEn
                               ? `Recoverable from master (${preview.jdGapReport.injectableFromMaster.length}, potential ${preview.jdGapReport.potentialMatchRate}%)`
                               : `母版可零编造补回（${preview.jdGapReport.injectableFromMaster.length}，潜力匹配率 ${preview.jdGapReport.potentialMatchRate}%）`}
                           </div>
@@ -619,10 +860,10 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
                         </div>
                       ) : null}
 
-                      {/* 4. 真实缺失词 */}
+                      {/* 4. Missing */}
                       <div className="space-y-1.5">
                         <div className="text-caption-1-semibold text-text-secondary">
-                          {uiLocale === 'en-US'
+                          {isEn
                             ? `Missing keywords (${preview.jdGapReport.trueMissingKeywords.length})`
                             : `真实缺失词（${preview.jdGapReport.trueMissingKeywords.length}）`}
                         </div>
@@ -635,9 +876,7 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
                             ))
                           ) : (
                             <span className="text-caption-1-regular text-text-tertiary">
-                              {uiLocale === 'en-US'
-                                ? 'All core JD keywords covered'
-                                : '当前 JD 核心关键词已全部覆盖'}
+                              {isEn ? 'All core JD keywords covered' : '当前 JD 核心关键词已全部覆盖'}
                             </span>
                           )}
                         </div>
@@ -654,7 +893,7 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
                       {t('import.modal.noJdBody')}
                     </p>
                     <div>
-                      <Button variant="secondary" size="small" onClick={resetModalState}>
+                      <Button variant="secondary" size="small" onClick={handleBackToAddJd}>
                         {t('import.modal.backAddJd')}
                       </Button>
                     </div>
@@ -663,7 +902,7 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
               </div>
             </div>
 
-            {/* 可折叠原始文本对照 */}
+            {/* Collapsible Raw Text Reference */}
             <Accordion variant="separated">
               <AccordionItem
                 id="raw-text-preview"
@@ -698,7 +937,7 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
             leadingIcon={RiCheckboxCircleLine}
             onClick={() => {
               onConfirmImport(preview);
-              resetModalState();
+              resetFullModalState();
               onClose();
             }}
           >
