@@ -121,7 +121,7 @@ export function parseBulkJdInput(rawText: string): BatchJdItem[] {
 
 type TitleCategory = RoleCategory | 'academic' | 'finance' | 'campus';
 
-const academicTitle = /研究员|科研|学术研究|博士后|教职|教授|讲师|课题组|\b(?:researcher|research\s+scientist|ph\.?\s*d\.?|post[ -]?doc(?:toral)?|professor|faculty)\b/i;
+const academicTitle = /研究员|科研(?:岗|人员|助理)|学术研究|博士后|教职|教授|讲师|\b(?:researcher|research\s+scientist|ph\.?\s*d\.?|post[ -]?doc(?:toral)?|professor|faculty)\b/i;
 const productTitle = /产品(?:主管|负责人|专家|总监|经理)|\b(?:pm|product (?:manager|lead|owner|director)|head of product)\b/i;
 const roleTitlePatterns: ReadonlyArray<readonly [TitleCategory, RegExp]> = [
   ['product', /产品(?:运营|专员|岗)|(?:商业|策略|增长)产品|商业化|商业经理/i],
