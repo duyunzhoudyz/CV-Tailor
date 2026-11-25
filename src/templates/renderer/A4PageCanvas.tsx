@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { RiCheckLine, RiContractUpDownLine, RiLoader4Line } from '@remixicon/react';
+import { useOptionalI18n } from '@/core/i18n';
 import {
   A4_HEIGHT_MM,
   A4_WIDTH_MM,
@@ -19,6 +21,16 @@ export interface A4PageCanvasProps {
   layout: TemplateLayoutCssInput;
   accentColor?: string | null;
   contentKey?: string;
+  /** Optional explicit optical settle trigger key (falls back to template/accent/layout fingerprint). */
+  transitionKey?: string;
+  /** Optional explicit page-1 overflow in mm (falls back to internal physical measurement). */
+  overflowMm?: number;
+  /** Optional callback to trigger one-page precision fit directly from the 297mm ruler. */
+  onOnePageFit?: () => void;
+  /** Shows subtle busy indicator while one-page solver is running. */
+  isOnePageFitting?: boolean;
+  /** Highlights the 297mm bottom ruler in emerald when layout just converged to 1 page. */
+  justConvergedOnePage?: boolean;
   sheetRef?: React.RefObject<HTMLDivElement | null>;
   className?: string;
   style?: React.CSSProperties;
@@ -27,6 +39,8 @@ export interface A4PageCanvasProps {
 }
 
 const DEBOUNCE_MS = 120;
+const OPTICAL_SETTLE_CLEAR_MS = 240;
+const AUTO_CONVERGE_DISPLAY_MS = 3600;
 
 const SIDEBAR_BACKDROP_VARIANTS = new Set(['sidebar-ink', 'biz-card']);
 
@@ -45,7 +59,8 @@ function areMetricsEqual(a: PhysicalPageMetrics | null, b: PhysicalPageMetrics):
  * Layer 4 统一 A4 物理画布容器：
  * - 内置不可见 210mm x 297mm 标尺实测当前设备真实 pxPerMm 与页高；
  * - 监听 ResizeObserver + document.fonts.ready（120ms 防抖）运行单趟防断页引擎；
- * - 预览态按实测 pageHeightPx 整数倍绘制物理分页虚线，打印态自动隐藏；
+ * - 预览态按实测 pageHeightPx 整数倍绘制可交互 297mm 精密压页标尺，打印态自动隐藏；
+ * - 切换版式/色板/一页压缩时执行克制 200ms 光学稳定过渡，打印态彻底禁用；
  * - 为侧栏模板提供屏幕态连续背景与打印态 position: fixed 跨页贯通背景层。
  */
 export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
@@ -54,12 +69,20 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
   layout,
   accentColor,
   contentKey,
+  transitionKey,
+  overflowMm,
+  onOnePageFit,
+  isOnePageFitting = false,
+  justConvergedOnePage = false,
   sheetRef,
   className = '',
   style,
   onPhysicalMetricsChange,
   children,
 }) => {
+  const i18n = useOptionalI18n();
+  const isEnUi = i18n?.locale === 'en-US';
+
   const internalRef = useRef<HTMLDivElement | null>(null);
   const rulerRef = useRef<HTMLDivElement | null>(null);
   const lastMetricsRef = useRef<PhysicalPageMetrics | null>(null);
@@ -76,6 +99,82 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
     overflowMm: 0,
     pxPerMm: DEFAULT_PX_PER_MM,
   });
+
+  // Optical settle animation phase: 0 = idle, 1/2 = alternating classes to retrigger cleanly without remounting sheet
+  const resolvedTransitionKey =
+    transitionKey ??
+    `${manifest.id}|${accentColor ?? ''}|${Math.round(layout.compactLevel ?? 0)}|${layout.density}|${layout.fontScale}|${layout.headingFont ?? ''}|${layout.bodyFont ?? ''}`;
+  const prevTransitionKeyRef = useRef(resolvedTransitionKey);
+  const settleTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [settlePhase, setSettlePhase] = useState<0 | 1 | 2>(0);
+
+  useEffect(() => {
+    if (prevTransitionKeyRef.current === resolvedTransitionKey) return;
+    prevTransitionKeyRef.current = resolvedTransitionKey;
+    setSettlePhase((prev) => (prev === 1 ? 2 : 1));
+    if (settleTimerRef.current !== undefined) {
+      clearTimeout(settleTimerRef.current);
+    }
+    settleTimerRef.current = setTimeout(() => {
+      setSettlePhase(0);
+      settleTimerRef.current = undefined;
+    }, OPTICAL_SETTLE_CLEAR_MS);
+  }, [resolvedTransitionKey]);
+
+  useEffect(() => {
+    return () => {
+      if (settleTimerRef.current !== undefined) {
+        clearTimeout(settleTimerRef.current);
+        settleTimerRef.current = undefined;
+      }
+    };
+  }, []);
+
+  const effectiveOverflowMm =
+    typeof overflowMm === 'number' && Number.isFinite(overflowMm)
+      ? Math.max(0, overflowMm)
+      : metrics.overflowMm;
+
+  const isOverflowingPageOne =
+    effectiveOverflowMm > 0.5 || metrics.actualPageCount > 1;
+
+  // Detect internal convergence into 1 page when compactLevel compresses an overflowing sheet
+  const wasOverflowingRef = useRef(false);
+  const autoConvergeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [autoConverged, setAutoConverged] = useState(false);
+
+  useEffect(() => {
+    if (isOverflowingPageOne) {
+      wasOverflowingRef.current = true;
+      setAutoConverged(false);
+      if (autoConvergeTimerRef.current !== undefined) {
+        clearTimeout(autoConvergeTimerRef.current);
+        autoConvergeTimerRef.current = undefined;
+      }
+      return;
+    }
+
+    if (wasOverflowingRef.current && (layout.compactLevel ?? 0) > 0) {
+      wasOverflowingRef.current = false;
+      setAutoConverged(true);
+      if (autoConvergeTimerRef.current !== undefined) {
+        clearTimeout(autoConvergeTimerRef.current);
+      }
+      autoConvergeTimerRef.current = setTimeout(() => {
+        setAutoConverged(false);
+        autoConvergeTimerRef.current = undefined;
+      }, AUTO_CONVERGE_DISPLAY_MS);
+    }
+  }, [isOverflowingPageOne, layout.compactLevel]);
+
+  useEffect(() => {
+    return () => {
+      if (autoConvergeTimerRef.current !== undefined) {
+        clearTimeout(autoConvergeTimerRef.current);
+        autoConvergeTimerRef.current = undefined;
+      }
+    };
+  }, []);
 
   const setMergedRef = useCallback(
     (node: HTMLDivElement | null) => {
@@ -204,14 +303,28 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
   }, [isFullHeightSidebarShell, manifest.sidebarSide, manifest.sidebarWidthMm]);
 
   const pageBreaks = useMemo(() => {
-    if (metrics.actualPageCount <= 1 || metrics.pageHeightPx <= 0) return [];
-    return Array.from({ length: metrics.actualPageCount - 1 }, (_, index) => ({
-      pageNumber: index + 1,
-      topPx: Math.round((index + 1) * metrics.pageHeightPx),
-    }));
-  }, [metrics.actualPageCount, metrics.pageHeightPx]);
+    const safePageHeightPx =
+      metrics.pageHeightPx > 0 ? metrics.pageHeightPx : A4_HEIGHT_MM * DEFAULT_PX_PER_MM;
+    if (metrics.actualPageCount > 1) {
+      return Array.from({ length: metrics.actualPageCount - 1 }, (_, index) => ({
+        pageNumber: index + 1,
+        topPx: Math.round((index + 1) * safePageHeightPx),
+      }));
+    }
+    if (typeof overflowMm === 'number' && overflowMm > 0.5) {
+      return [{ pageNumber: 1, topPx: Math.round(safePageHeightPx) }];
+    }
+    return [];
+  }, [metrics.actualPageCount, metrics.pageHeightPx, overflowMm]);
 
   const fontClass = manifest.fontFamily === 'serif' ? 'font-resume-serif' : 'font-resume-sans';
+  const settleClass =
+    settlePhase === 1 ? 'a4-optical-settle-a' : settlePhase === 2 ? 'a4-optical-settle-b' : '';
+  const showConvergedRuler = !isOverflowingPageOne && (justConvergedOnePage || autoConverged);
+  const convergedTopPx = Math.round(
+    metrics.pageHeightPx > 0 ? metrics.pageHeightPx : A4_HEIGHT_MM * DEFAULT_PX_PER_MM
+  );
+  const ceiledOverflowMm = Math.max(1, Math.ceil(effectiveOverflowMm));
 
   return (
     <div
@@ -223,7 +336,10 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
       data-layout-shell={manifest.shell}
       data-layout-variant={manifest.layoutVariant}
       data-compact-level={Math.round(layout.compactLevel ?? 0)}
-      className={`resume-a4-sheet relative bg-white text-slate-900 shadow-[0_14px_38px_-14px_rgba(15,23,42,0.2),0_2px_6px_-2px_rgba(15,23,42,0.08)] ring-1 ring-slate-900/6 print:shadow-none print:ring-0 ${fontClass} ${className}`.trim()}
+      onAnimationEnd={() => {
+        if (settlePhase !== 0) setSettlePhase(0);
+      }}
+      className={`resume-a4-sheet relative bg-white text-slate-900 shadow-[0_14px_38px_-14px_rgba(15,23,42,0.2),0_2px_6px_-2px_rgba(15,23,42,0.08)] ring-1 ring-slate-900/6 print:shadow-none print:ring-0 ${fontClass} ${settleClass} ${className}`.trim()}
       style={{
         ...(cssVars as React.CSSProperties),
         width: '210mm',
@@ -248,19 +364,86 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
 
       {children}
 
-      {/* 预览态真实物理页缝标尺（按实测 pageHeightPx 整数倍叠加，打印态自动隐藏） */}
-      {pageBreaks.map((brk) => (
+      {/* 预览态真实物理页缝标尺（第 1 页 297mm 处支持溢出毫米数与一键精密压页胶囊，打印态自动隐藏） */}
+      {pageBreaks.map((brk) => {
+        const isInteractiveFirstPage = brk.pageNumber === 1 && effectiveOverflowMm > 0.5;
+        return (
+          <div
+            key={brk.pageNumber}
+            className="a4-physical-page-divider no-print"
+            style={{ top: `${brk.topPx}px` }}
+            aria-hidden={isInteractiveFirstPage && onOnePageFit ? undefined : 'true'}
+          >
+            {isInteractiveFirstPage ? (
+              onOnePageFit ? (
+                <div className="a4-physical-page-divider-capsule">
+                  <span className="tabular-nums">
+                    {isEnUi
+                      ? `Overflow +${ceiledOverflowMm}mm`
+                      : `超出 +${ceiledOverflowMm}mm`}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    className="a4-physical-page-divider-action"
+                    disabled={isOnePageFitting}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOnePageFit();
+                    }}
+                  >
+                    {isOnePageFitting ? (
+                      <RiLoader4Line className="size-3 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <RiContractUpDownLine className="size-3" aria-hidden="true" />
+                    )}
+                    <span>
+                      {isOnePageFitting
+                        ? isEnUi
+                          ? 'Fitting…'
+                          : '压页中…'
+                        : isEnUi
+                          ? 'Fit to 1 Page'
+                          : '一键精密压至 1 页'}
+                    </span>
+                  </button>
+                </div>
+              ) : (
+                <span className="a4-physical-page-divider-badge tabular-nums">
+                  {isEnUi
+                    ? `Overflow +${ceiledOverflowMm}mm · 297mm Page 1`
+                    : `超出 +${ceiledOverflowMm}mm · 297mm 实测分页`}
+                </span>
+              )
+            ) : (
+              <span className="a4-physical-page-divider-badge tabular-nums">
+                {isEnUi
+                  ? `Page ${brk.pageNumber} Bottom · 297mm`
+                  : `第 ${brk.pageNumber} 页底线 · 297mm 实测分页`}
+              </span>
+            )}
+          </div>
+        );
+      })}
+
+      {/* 收敛进精准 1 页时的翠绿印前尺标（打印态与 onePageFitter 测量自动隐藏） */}
+      {showConvergedRuler ? (
         <div
-          key={brk.pageNumber}
-          className="a4-physical-page-divider no-print"
-          style={{ top: `${brk.topPx}px` }}
-          aria-hidden="true"
+          className="a4-physical-page-divider a4-physical-page-divider--converged no-print"
+          style={{ top: `${convergedTopPx}px` }}
+          role="status"
+          aria-live="polite"
         >
-          <span className="a4-physical-page-divider-badge">
-            第 {brk.pageNumber} 页底线 · 297mm 实测分页
+          <span className="a4-physical-page-divider-badge a4-physical-page-divider-badge--converged">
+            <RiCheckLine className="size-3 shrink-0" aria-hidden="true" />
+            <span>
+              {isEnUi
+                ? 'Exact 1 Page · Readability Protected'
+                : '精准 1 页 · 可读字号已保护'}
+            </span>
           </span>
         </div>
-      ))}
+      ) : null}
     </div>
   );
 };

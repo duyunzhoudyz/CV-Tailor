@@ -1,21 +1,33 @@
 import React, { useEffect, useState } from 'react';
 import {
+  RiArrowRightLine,
   RiBriefcase4Line,
   RiCodeBoxLine,
   RiCrosshair2Line,
   RiFolder3Line,
   RiGraduationCapLine,
+  RiMagicLine,
+  RiPulseLine,
   RiUser3Line,
 } from '@remixicon/react';
 import type { CareerStage, ResumeDocument, RoleCategory } from '@/core/resumeSchema';
 import type { AuditTargetRef, ResumeAuditReport } from '@/methodology/resumeAuditEngine';
 import type { ByokConfig } from '@/byok/byokClient';
 import { Button } from '@/components/base/buttons/button';
+import { Chip } from '@/components/base/badges/chip';
 import { cx } from '@/utils/cx';
 import { TargetProfileSection } from './editor/TargetProfileSection';
 import { BasicsSection } from './editor/BasicsSection';
 import { ExperienceAndProjectsSection } from './editor/ExperienceAndProjectsSection';
 import { SkillsEducationSection } from './editor/SkillsEducationSection';
+
+export type EditorSectionKey =
+  | 'target'
+  | 'basics'
+  | 'experience'
+  | 'projects'
+  | 'skills'
+  | 'education';
 
 export interface ResumeEditorPanelProps {
   document: ResumeDocument;
@@ -27,9 +39,16 @@ export interface ResumeEditorPanelProps {
   onChangeDocument: (next: ResumeDocument) => void;
   onApplyStageStrategy: (stage: CareerStage, roleCategory: RoleCategory) => void;
   onRequestOpenByok: () => void;
+  initialSection?: EditorSectionKey;
+  controlledSection?: EditorSectionKey;
+  onSectionChange?: (section: EditorSectionKey) => void;
+  auditScore?: number;
+  highPriorityIssueCount?: number;
+  onQuickBatchTry?: () => void;
+  hasUsableByok?: boolean;
+  onJumpToClinic?: () => void;
+  scoreDeltaBadge?: number | null;
 }
-
-type EditorSectionId = 'target' | 'basics' | 'experience' | 'projects' | 'skills' | 'education';
 
 /**
  * Single-focus section switcher: shows ONE focused editing card at a time instead of stacking
@@ -45,14 +64,36 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
   onChangeDocument,
   onApplyStageStrategy,
   onRequestOpenByok,
+  initialSection,
+  controlledSection,
+  onSectionChange,
+  auditScore,
+  highPriorityIssueCount,
+  onQuickBatchTry,
+  hasUsableByok,
+  onJumpToClinic,
+  scoreDeltaBadge,
 }) => {
-  const [activeSection, setActiveSection] = useState<EditorSectionId>('basics');
+  const [uncontrolledSection, setUncontrolledSection] = useState<EditorSectionKey>(
+    initialSection ?? 'basics'
+  );
+  const activeSection: EditorSectionKey = controlledSection ?? uncontrolledSection;
+
+  const selectSection = (next: EditorSectionKey) => {
+    if (controlledSection === undefined) {
+      setUncontrolledSection(next);
+    }
+    onSectionChange?.(next);
+  };
 
   useEffect(() => {
     if (!focusTarget) return;
     if (focusTarget.section !== 'layout') {
-      const sec = focusTarget.section as EditorSectionId;
-      setActiveSection(sec);
+      const sec = focusTarget.section as EditorSectionKey;
+      if (controlledSection === undefined) {
+        setUncontrolledSection(sec);
+      }
+      onSectionChange?.(sec);
       const timer = setTimeout(() => {
         const elId = focusTarget.bulletId
           ? `bullet-row-${focusTarget.bulletId}`
@@ -64,10 +105,10 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
       }, 140);
       return () => clearTimeout(timer);
     }
-  }, [focusTarget]);
+  }, [focusTarget, controlledSection, onSectionChange]);
 
   const sections: Array<{
-    id: EditorSectionId;
+    id: EditorSectionKey;
     label: string;
     icon: typeof RiUser3Line;
     count?: number;
@@ -81,9 +122,83 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
   ];
 
   const flatContainer = activeSection === 'experience' || activeSection === 'projects';
+  const roundedScore = typeof auditScore === 'number' ? Math.round(auditScore) : null;
+  const issueCount =
+    typeof highPriorityIssueCount === 'number' ? Math.max(0, Math.round(highPriorityIssueCount)) : null;
 
   return (
     <div className="space-y-3">
+      {/* Compact 1-Row Diagnostic Pulse Bar */}
+      {roundedScore !== null ? (
+        <div
+          aria-label="简历诊断脉冲条"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-separator-border bg-background-primary-default px-3 py-2 shadow-2xs"
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <RiPulseLine className="size-4 shrink-0 text-accent-600" aria-hidden />
+            <span className="inline-flex items-baseline gap-0.5 tabular-nums">
+              <span className="text-body-semibold text-text-primary">{roundedScore}</span>
+              <span className="text-caption-2-regular text-text-tertiary">/100</span>
+            </span>
+
+            {typeof scoreDeltaBadge === 'number' && scoreDeltaBadge > 0 ? (
+              <Chip color="lime" variant="caption" className="py-0.5 tabular-nums">
+                +{scoreDeltaBadge}
+              </Chip>
+            ) : null}
+
+            {issueCount !== null ? (
+              onJumpToClinic ? (
+                <button
+                  type="button"
+                  onClick={onJumpToClinic}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-md outline-none transition-opacity hover:opacity-85 focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                  title="查看体检详情"
+                >
+                  <Chip
+                    color={issueCount > 0 ? 'orange' : 'lime'}
+                    variant="caption"
+                    className="py-0.5 tabular-nums"
+                  >
+                    {issueCount > 0 ? `${issueCount} 项高优待修` : '核心项稳健'}
+                  </Chip>
+                </button>
+              ) : (
+                <Chip
+                  color={issueCount > 0 ? 'orange' : 'lime'}
+                  variant="caption"
+                  className="py-0.5 tabular-nums"
+                >
+                  {issueCount > 0 ? `${issueCount} 项高优待修` : '核心项稳健'}
+                </Chip>
+              )
+            ) : null}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            {onQuickBatchTry ? (
+              <Button
+                size="xs"
+                variant="primary"
+                leadingIcon={RiMagicLine}
+                onClick={onQuickBatchTry}
+              >
+                0 秒离线试修 3 条
+              </Button>
+            ) : onJumpToClinic ? (
+              <Button
+                size="xs"
+                variant="ghost"
+                trailingIcon={RiArrowRightLine}
+                onClick={onJumpToClinic}
+              >
+                体检详情
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
       {/* Subtle Elevated Pill Switcher (avoids double-blue clash with left navigation rail) */}
       <div className="grid grid-cols-3 gap-1 rounded-2xl border border-separator-border bg-background-tertiary-default/65 p-1">
         {sections.map((sec) => {
@@ -95,7 +210,7 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
               size="xs"
               aria-pressed={active}
               leadingIcon={sec.icon}
-              onClick={() => setActiveSection(sec.id)}
+              onClick={() => selectSection(sec.id)}
               className={cx(
                 'h-8 w-full justify-center rounded-xl px-1.5 transition-[background-color,color,box-shadow]',
                 active
@@ -127,6 +242,7 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
             audit={audit}
             onChangeDocument={onChangeDocument}
             onApplyStageStrategy={onApplyStageStrategy}
+            onJumpToClinic={onJumpToClinic}
           />
         ) : null}
 
@@ -145,6 +261,7 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
             doc={doc}
             audit={audit}
             byokConfig={byokConfig}
+            hasUsableByok={hasUsableByok}
             highlightedBulletId={focusTarget?.bulletId}
             highlightedItemId={focusTarget?.itemId}
             onChangeDocument={onChangeDocument}
@@ -158,6 +275,7 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
             doc={doc}
             audit={audit}
             byokConfig={byokConfig}
+            hasUsableByok={hasUsableByok}
             highlightedBulletId={focusTarget?.bulletId}
             highlightedItemId={focusTarget?.itemId}
             onChangeDocument={onChangeDocument}

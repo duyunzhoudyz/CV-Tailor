@@ -146,6 +146,17 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     expect(await screen.findByRole('heading', { name: '标准网申 · ATS 经典' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: '高管战略 · 典雅衬线版' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: '编辑部典藏 · 衬线叙事旗舰' })).toBeInTheDocument();
+
+    // Pro templates are locked in Community mode by default (17 Pro templates) and support live try-on
+    const proUnlockButtons = screen.getAllByRole('button', { name: /解锁 Pro/ });
+    expect(proUnlockButtons.length).toBe(17);
+    const tryOnButtons = screen.getAllByRole('button', { name: /^试穿$/ });
+    expect(tryOnButtons.length).toBe(17);
+    await user.click(tryOnButtons[0]);
+    expect(await screen.findByText(/Pro 试穿中/)).toBeInTheDocument();
+
+    // Switch to secondary sub-tab for typography, dual fonts, and 24 curated palettes
+    await user.click(screen.getByRole('tab', { name: '版式、色板与字体微调' }));
     expect(screen.getByText('出版级色板（24）')).toBeInTheDocument();
 
     // Dual font selectors & master font pairing chips work interactively
@@ -155,13 +166,6 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     await user.click(editorialPairingBtn);
     expect(editorialPairingBtn).toHaveAttribute('aria-pressed', 'true');
 
-    // Pro templates are locked in Community mode by default (17 Pro templates) and support live try-on
-    const proUnlockButtons = screen.getAllByRole('button', { name: /解锁 Pro/ });
-    expect(proUnlockButtons.length).toBe(17);
-    const tryOnButtons = screen.getAllByRole('button', { name: /^试穿$/ });
-    expect(tryOnButtons.length).toBe(17);
-    await user.click(tryOnButtons[0]);
-    expect(await screen.findByText(/Pro 试穿中/)).toBeInTheDocument();
     // Accent swatch stays responsive during Pro live try-on without mutating the real free template accent
     const blueSwatch = screen.getByRole('button', { name: '选择主题色：工程蓝' });
     const tealSwatch = screen.getByRole('button', { name: '选择主题色：青衿绿' });
