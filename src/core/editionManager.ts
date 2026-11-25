@@ -19,6 +19,29 @@ export interface EditionFeatureMatrix {
   allowAiBilingualTranslate: boolean;
   allowCrossVersionDiff: boolean;
   allowInterviewPrep: boolean;
+  allowJobDeliveryPack: boolean;
+}
+
+export type UpgradeTrigger =
+  | 'template'
+  | 'export-pro'
+  | 'delivery-pack'
+  | 'doc-quota'
+  | 'batch-polish'
+  | 'bilingual'
+  | 'interview'
+  | 'ats-report'
+  | 'general';
+
+export interface UpgradeContext {
+  trigger: UpgradeTrigger;
+  templateId?: string;
+  templateName?: string;
+  pendingJobCount?: number;
+  pendingActionLabel?: string;
+  resumeDocId?: string;
+  /** 核销成功后需要自动续办的动作标识 */
+  resumeAction?: 'export-pdf' | 'export-docx' | 'export-delivery-pack' | 'derive-jd' | 'batch-polish' | 'bilingual' | 'apply-template';
 }
 
 export interface LicenseState {
@@ -39,15 +62,15 @@ export const PRO_PRICING_PLANS = {
     price: 8,
     unit: '/ 月',
     badge: '约 ¥0.27/天 · 求职冲刺',
-    summary: '30 天全功能解锁，校招/社招集中投递期首选',
+    summary: '集中投递期间解锁 30 天本地 Pro 权益，模型增强需自备 BYOK 密钥',
   },
   lifetime: {
     id: 'lifetime' as const,
     name: 'Pro 永久买断',
     price: 28,
     unit: '一次买断',
-    badge: '推荐 · 3.5 个月回本',
-    summary: '终身解锁全部 21 套（含 5 套旗舰惊艳系列）高阶模板与后续新增 Pro 版式',
+    badge: '推荐 · 一次买断覆盖后续旗舰更新',
+    summary: '长期保有旗舰版式、岗位投递包与版本对比，换岗时无需重复订阅',
   },
 };
 
@@ -55,9 +78,9 @@ export const EDITION_CATALOG: Record<EditionTier, EditionFeatureMatrix> = {
   community: {
     tier: 'community',
     label: '免费基础版',
-    tagline: '免费 2 份（1 母版 + 1 定向版）、老简历解析与 4 套基础模板永久免费无水印',
+    tagline: '免费 2 份（1 母版 + 1 定向版），4 套基础模板，单份 PDF / DOCX 永久免费无水印',
     priceDisplay: '¥0 永久免费',
-    billingNote: '4 套标准基础模板 · 免费 2 份（1 母版 + 1 定向版）· 无水印矢量 PDF 导出 · BYOK 零加价',
+    billingNote: '4 套基础模板 · 老简历解析 · 单份矢量 PDF / DOCX 永久免费无水印 · BYOK 零加价',
     maxStoredSnapshots: 2,
     maxManagedDocuments: 2,
     allowProTemplates: false,
@@ -67,15 +90,16 @@ export const EDITION_CATALOG: Record<EditionTier, EditionFeatureMatrix> = {
     allowAiBilingualTranslate: false,
     allowCrossVersionDiff: false,
     allowInterviewPrep: false,
+    allowJobDeliveryPack: false,
   },
   pro: {
     tier: 'pro',
     label: '商业增强版 Pro',
-    tagline: '无限岗位派生版 + 跨版本 Diff + 面试弹药库，高阶精排模板与全篇双语翻译',
+    tagline: '本地即用：21 套版式（含 5 套旗舰）、无限岗位定向、无 Key 岗位投递包、跨版本 Diff',
     priceDisplay: '¥8/月 或 ¥28 买断',
-    billingNote: '解锁全部 21 套（含 5 套旗舰惊艳系列）高阶模板 · 无限岗位派生版 + 跨版本 Diff + 面试弹药库 · 30 份版本快照',
+    billingNote: '本地保留 30 份版本快照；全篇语义改写、AI 双语精译、深度面试模拟需自备 BYOK 密钥',
     maxStoredSnapshots: 30,
-    maxManagedDocuments: 999,
+    maxManagedDocuments: Number.POSITIVE_INFINITY,
     allowProTemplates: true,
     allowFullBatchRewrite: true,
     allowCustomBrandAccent: true,
@@ -83,6 +107,7 @@ export const EDITION_CATALOG: Record<EditionTier, EditionFeatureMatrix> = {
     allowAiBilingualTranslate: true,
     allowCrossVersionDiff: true,
     allowInterviewPrep: true,
+    allowJobDeliveryPack: true,
   },
 };
 

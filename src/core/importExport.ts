@@ -414,9 +414,43 @@ export interface DocxExportOptions {
   privacyMask?: boolean;
 }
 
+export function buildSafeExportBasename(doc: ResumeDocument, redacted = false): string {
+  if (redacted) return 'TailorCV-Anonymous-Resume';
+  const cleaned = doc.basics.fullName.normalize('NFKC')
+    .replace(/[<>:"/\\|?*\p{Cc}\p{Cf}]/gu, '-')
+    .replace(/^[.\s]+|[.\s]+$/g, '');
+  const basename = Array.from(cleaned).slice(0, 55).join('').replace(/[.\s]+$/g, '');
+  return !basename || /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(basename)
+    ? 'TailorCV-Resume' : basename;
+}
+
+export function createResumePrivacyRedactor(...docs: ResumeDocument[]): (text: string) => string {
+  const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const unique = (values: Array<string | undefined>) => [...new Set(values.map((value) => value?.trim() ?? '').filter(Boolean))]
+    .sort((a, b) => b.length - a.length);
+  const identities = unique(docs.flatMap(({ basics, enTranslation }) => [
+    basics.fullName, enTranslation?.basics?.fullName, basics.email, basics.phone, basics.website, basics.github,
+  ])).map((value) => {
+    const pattern = value.split(/\s+/).map(escape).join('\\s+');
+    return /^[a-z]+$/i.test(value) ? `(?<![a-z])${pattern}(?![a-z])` : pattern;
+  });
+  const phones = unique(docs.map(({ basics }) => basics.phone.replace(/\D/g, ''))).flatMap((digits) => {
+    if (digits.length < 7) return [];
+    const national = digits.replace(/^(?:86(?=1\d{10}$)|1(?=\d{10}$))/, '');
+    return [...new Set([digits, national])].map((number) => `(?<!\\d)\\+?${number.split('').join('[\\s().–—-]*')}(?!\\d)`);
+  });
+  const contacts = /[\w.%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+/gi;
+  const knownIdentity = [...phones, ...identities];
+  const known = knownIdentity.length ? new RegExp(knownIdentity.join('|'), 'gi') : null;
+  return (text) => {
+    const withoutEmail = text.replace(contacts, '[已脱敏]');
+    return known ? withoutEmail.replace(known, '[已脱敏]') : withoutEmail;
+  };
+}
+
 function maskPrivateName(name: string, locale: ResumeLocale): string {
   const clean = (name || '').trim();
-  if (!clean) return locale === 'en-US' ? 'Candidate A' : '某同学';
+  if (Array.from(clean).length < 2) return locale === 'en-US' ? 'Candidate A' : '某同学';
   if (/^[\u4e00-\u9fa5]/.test(clean)) return `${clean[0]}**`;
   const firstChar = clean[0] || 'C';
   return `${firstChar}***`;
@@ -428,7 +462,8 @@ function maskPrivatePhone(phone: string): string {
   if (/(\d{3})\D?(\d{4})\D?(\d{4})/.test(clean)) {
     return clean.replace(/(\d{3})\D?(\d{4})\D?(\d{4})/, '$1-****-$3');
   }
-  return clean.replace(/(\d{3})\d+(\d{4})/, '$1-****-$2');
+  const masked = clean.replace(/(\d{3})\d+(\d{4})/, '$1-****-$2');
+  return masked === clean ? '***' : masked;
 }
 
 function maskPrivateEmail(email: string): string {
@@ -774,6 +809,7 @@ export async function exportToDocxBlob(
   const normalized = options?.privacyMask
     ? maskDocumentForPrivacy(baseNormalized)
     : baseNormalized;
+  const redact = options?.privacyMask ? createResumePrivacyRedactor(doc) : undefined;
   const locale = normalized.locale || 'zh-CN';
   const en = normalized.enTranslation;
   const manifest = getTemplateManifest(normalized.layout.templateId);
@@ -837,7 +873,8 @@ export async function exportToDocxBlob(
     if (spec.tab) {
       return `<w:r><w:rPr>${rPrParts.join('')}</w:rPr><w:tab/></w:r>`;
     }
-    return `<w:r><w:rPr>${rPrParts.join('')}</w:rPr><w:t xml:space="preserve">${escapeXml(spec.text || '')}</w:t></w:r>`;
+    const text = spec.text || '';
+    return `<w:r><w:rPr>${rPrParts.join('')}</w:rPr><w:t xml:space="preserve">${escapeXml(redact ? redact(text) : text)}</w:t></w:r>`;
   };
 
   const makeParagraph = (runs: DocxRunSpec[], opts?: DocxParagraphOptions): string => {
@@ -1631,6 +1668,7 @@ export async function exportToDocxBlob(
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>`;
 
   const zip = new JSZip();
+  const fileOptions = { date: new Date('2000-01-01T00:00:00Z'), createFolders: false };
   zip.file(
     '[Content_Types].xml',
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -1638,19 +1676,21 @@ export async function exportToDocxBlob(
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>${imageContentTypeEntry}
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
-</Types>`
+</Types>`,
+    fileOptions,
   );
   zip.file(
     '_rels/.rels',
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
-</Relationships>`
+</Relationships>`,
+    fileOptions,
   );
-  zip.file('word/_rels/document.xml.rels', documentRelsXml);
-  zip.file('word/document.xml', documentXml);
+  zip.file('word/_rels/document.xml.rels', documentRelsXml, fileOptions);
+  zip.file('word/document.xml', documentXml, fileOptions);
   if (avatarImage) {
-    zip.file(`word/media/avatar.${avatarImage.ext}`, avatarImage.bytes);
+    zip.file(`word/media/avatar.${avatarImage.ext}`, avatarImage.bytes, fileOptions);
   }
 
   return zip.generateAsync({
