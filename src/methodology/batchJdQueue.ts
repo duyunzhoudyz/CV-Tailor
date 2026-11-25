@@ -1,7 +1,8 @@
 import { z } from 'zod';
-import { DEFAULT_TARGET_PROFILE, createStableId, type ResumeDocument, type RoleCategory } from '../core/resumeSchema';
+import { DEFAULT_TARGET_PROFILE, computeDeterministicHash, createStableId, type ResumeDocument, type RoleCategory } from '../core/resumeSchema';
 import type { ResumeDocMetaPatch } from '../core/storageRepository';
-import { ROLE_CATEGORY_PROFILES, getRoleCategoryProfile } from './careerProfiles';
+import { getTemplateById } from '../templates/templateCatalog';
+import { ROLE_CATEGORY_PROFILES, getRoleCategoryProfile, inferTargetProfileFromContent } from './careerProfiles';
 import { analyzeJdGapWithMaster, extractJobMetadataFromJd } from './jdGapAnalyzer';
 import { auditResumeDocument, extractJdKeywords } from './resumeAuditEngine';
 
@@ -24,6 +25,7 @@ const resultSchema = z.object({
   jdFitScore: z.number().finite(),
   matchedKeywords: z.array(z.string()),
   masterRecoverableKeywords: z.array(z.string()),
+  masterExperienceRecoverableKeywords: z.array(z.string()).optional(),
   missingKeywords: z.array(z.string()),
   priorityActions: z.array(actionSchema),
   recommendedTemplateId: z.string(),
@@ -43,6 +45,7 @@ const itemSchema = z.object({
 
 export type BatchJdAnalysisResult = z.infer<typeof resultSchema>;
 export type BatchJdItem = z.infer<typeof itemSchema>;
+export type BatchJdQueueItem = BatchJdItem;
 
 export function loadBatchJdQueue(): BatchJdItem[] {
   try {
@@ -197,6 +200,9 @@ function analyzeItem(masterResume: ResumeDocument, currentResume: ResumeDocument
     jdFitScore: audit.jdMatch.hasTargetJd ? jdDimension?.score ?? 0 : 0,
     matchedKeywords: gaps.matchedKeywords,
     masterRecoverableKeywords: gaps.injectableFromMaster,
+    masterExperienceRecoverableKeywords: gaps.details
+      .filter((detail) => detail.status !== 'proven' && detail.masterHasExperienceEvidence)
+      .map((detail) => detail.keyword),
     missingKeywords: gaps.trueMissingKeywords,
     priorityActions: [...audit.actionableChecklist]
       .sort((a, b) => severityRank[a.severity] - severityRank[b.severity])
@@ -284,27 +290,91 @@ export async function runBatchJdAnalysis(
   return rows.sort((a, b) => (b.result?.jdFitScore ?? -1) - (a.result?.jdFitScore ?? -1));
 }
 
+function cloneTailoredResume(masterResume: ResumeDocument, item: BatchJdItem, id: string, updatedAt: string): ResumeDocument {
+  const doc = structuredClone(masterResume);
+  const title = [item.company.trim(), item.roleTitle.trim()].filter(Boolean).join(' · ') || masterResume.title;
+  const profile = doc.targetProfile ?? DEFAULT_TARGET_PROFILE;
+  const roleCategory = resolveRoleCategory(item.jdText, profile.roleCategory, classifyRoleTitle(item.roleTitle));
+  return {
+    ...doc,
+    id,
+    title,
+    targetRole: item.roleTitle.trim(),
+    targetJd: item.jdText,
+    targetProfile: { ...profile, roleCategory, roleSubcategory: profile.roleCategory === roleCategory ? profile.roleSubcategory : '' },
+    updatedAt,
+  };
+}
+
 /** Produces a document and index metadata for the caller's edition-gated library write. */
 export function buildTailoredDocumentFromJd(masterResume: ResumeDocument, item: BatchJdItem): {
   doc: ResumeDocument;
   meta: ResumeDocMetaPatch;
   masterRecoverableKeywords: string[];
 } {
-  const doc = structuredClone(masterResume);
-  const title = [item.company, item.roleTitle].filter(Boolean).join(' · ') || masterResume.title;
-  const profile = doc.targetProfile ?? DEFAULT_TARGET_PROFILE;
-  const roleCategory = resolveRoleCategory(item.jdText, profile.roleCategory, classifyRoleTitle(item.roleTitle));
-  Object.assign(doc, {
-    id: createStableId('tailored'),
-    title,
-    targetRole: item.roleTitle,
-    targetJd: item.jdText,
-    targetProfile: { ...profile, roleCategory, roleSubcategory: profile.roleCategory === roleCategory ? profile.roleSubcategory : '' },
-    updatedAt: new Date().toISOString(),
-  });
+  const doc = cloneTailoredResume(masterResume, item, createStableId('tailored'), new Date().toISOString());
   return {
     doc,
-    meta: { title, role: 'tailored', parentId: masterResume.id, targetJobTitle: item.roleTitle, updatedAt: doc.updatedAt },
+    meta: { title: doc.title, role: 'tailored', parentId: masterResume.id, targetJobTitle: doc.targetRole, updatedAt: doc.updatedAt },
     masterRecoverableKeywords: [...(item.result?.masterRecoverableKeywords ?? [])],
+  };
+}
+
+export interface TailoredResumeDerivation {
+  doc: ResumeDocument;
+  appliedTemplateId: string;
+  recommendedPreviewTemplateId: string;
+  recoveredEvidenceCount: number;
+  recoveredNotes: string[];
+}
+
+/** Local, repeatable derivation. The caller controls the edition-gated library write. */
+export function deriveTailoredResumeFromQueueItem(
+  masterDoc: ResumeDocument,
+  item: BatchJdQueueItem,
+  options?: { applyRecommendedTemplate?: boolean; allowProTemplate?: boolean; injectMasterEvidence?: boolean },
+): TailoredResumeDerivation {
+  const id = `tailored-${computeDeterministicHash(masterDoc.id).toString(16)}-${item.id}`;
+  const doc = cloneTailoredResume(masterDoc, item, item.tailoredDocId || id, item.updatedAt);
+  const inferred = inferTargetProfileFromContent({ targetRole: doc.targetRole });
+  const titleCategory = classifyRoleTitle(doc.targetRole);
+  if (inferred.careerStage !== DEFAULT_TARGET_PROFILE.careerStage) {
+    doc.targetProfile.careerStage = inferred.careerStage;
+  } else if (titleCategory === 'campus') {
+    doc.targetProfile.careerStage = 'campus-grad';
+  }
+  if (inferred.careerStage === 'campus-intern') doc.targetProfile.roleLevel = 'intern';
+  else if (inferred.careerStage === 'campus-grad' || titleCategory === 'campus') doc.targetProfile.roleLevel = 'junior';
+  if (!doc.targetProfile.roleSubcategory && inferred.roleCategory === doc.targetProfile.roleCategory) {
+    doc.targetProfile.roleSubcategory = inferred.roleSubcategory;
+  }
+
+  const recommended = getTemplateById(item.result?.recommendedTemplateId || recommendTemplate(doc.targetProfile.roleCategory, titleCategory, item));
+  const current = getTemplateById(doc.layout.templateId);
+  const isAllowed = (tier: typeof current.tier) => tier === 'community' || options?.allowProTemplate === true;
+  const applied = options?.applyRecommendedTemplate !== false && isAllowed(recommended.tier)
+    ? recommended
+    : isAllowed(current.tier) ? current : getTemplateById('ats-standard');
+  if (applied.id !== doc.layout.templateId) {
+    doc.layout = {
+      ...doc.layout, templateId: applied.id, accentColor: applied.defaultAccent,
+      sectionOrder: [...applied.recommendedSectionOrder],
+    };
+  }
+
+  // The clone already retains master's prose; report only revalidated coverage absent from the analyzed draft.
+  const recoverable = new Set(item.result?.masterExperienceRecoverableKeywords ?? item.result?.masterRecoverableKeywords);
+  const recoveredNotes = options?.injectMasterEvidence !== false && recoverable.size > 0
+    ? analyzeJdGapWithMaster({ currentDoc: doc }).details.flatMap((detail) => {
+        const source = detail.provenSources?.[0];
+        if (!recoverable.has(detail.keyword) || !source) return [];
+        const location = source.bulletIndex === undefined ? '项目概述' : `第 ${source.bulletIndex + 1} 条`;
+        return [`${detail.keyword}：${source.entryTitle} · ${location}`];
+      })
+    : [];
+
+  return {
+    doc, appliedTemplateId: applied.id, recommendedPreviewTemplateId: recommended.id,
+    recoveredEvidenceCount: recoveredNotes.length, recoveredNotes,
   };
 }

@@ -1,6 +1,7 @@
 import type { ResumeDocument, RoleCategory } from '../core/resumeSchema';
 import { getRoleCategoryProfile } from './careerProfiles';
-import { buildEvidenceCorporaFromResume, extractJdKeywords } from './resumeAuditEngine';
+import { METRIC_PLACEHOLDER_REGEX } from './aiRiskGuard';
+import { extractJdKeywords } from './resumeAuditEngine';
 
 export interface JobMetadata {
   role: string;
@@ -16,6 +17,17 @@ export interface HighlightSegment {
 export interface JdGapKeywordDetail {
   keyword: string;
   status: 'proven' | 'buried' | 'injectable' | 'missing';
+  provenSources?: MasterEvidenceMatch[];
+  masterSources?: MasterEvidenceMatch[];
+  masterHasExperienceEvidence?: boolean;
+}
+
+export interface MasterEvidenceMatch {
+  sourceType: 'experience' | 'project' | 'skill' | 'summary';
+  sourceId: string;
+  entryTitle: string;
+  bulletIndex?: number;
+  snippet: string;
 }
 
 export interface JdGapAnalysisReport {
@@ -36,12 +48,14 @@ export interface JdGapAnalysisReport {
   matchRate: number;
   potentialMatchRate: number;
   details: JdGapKeywordDetail[];
+  injectableDetails?: Array<{ keyword: string; hasExperienceEvidence: boolean; sources: MasterEvidenceMatch[] }>;
 }
 
 const CJK_CHAR_REGEX = /[\u4e00-\u9fff\u3400-\u4dbf\u3040-\u30ff\uac00-\ud7af]/;
 const ASCII_ALNUM_REGEX = /[A-Za-z0-9]/;
 const SECTION_HEADER_LINE_REGEX =
   /^(?:岗位职责|职位职责|工作职责|职位描述|岗位描述|工作内容|任职要求|岗位要求|职位要求|加分项|优先条件|关于我们|团队介绍|福利待遇|job\s*description|responsibilities|requirements|qualifications|what\s+you(?:'ll| will)\s+do|who\s+you\s+are|about\s+(?:us|the\s+role))[:：\s]*$/i;
+const ROLE_TITLE_HINT = /工程师|架构师|经理|总监|专家|研究员|科学家|分析师|设计师|专员|负责人|实习|顾问|(?:前端|后端|软件|算法|应用|系统|游戏|研发)开发|\b(?:engineer|architect|developer|manager|director|specialist|researcher|scientist|analyst|designer|intern|consultant|lead)\b/i;
 
 function escapeRegexLiteral(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -124,6 +138,7 @@ export function extractJobMetadataFromJd(jd: string): JobMetadata {
       if (/^[\d一二三四五六七八九十]+[、.)]/.test(line)) return false;
       if (/^[-•·*]/.test(line)) return false;
       if (roleLabelRegex.test(line) || companyLabelRegex.test(line)) return false;
+      if (/^(?:岗位职责|工作内容|任职要求|岗位要求|职位要求|responsibilities|requirements|qualifications|about us)\s*[:：]/i.test(line)) return false;
       return true;
     });
 
@@ -140,7 +155,7 @@ export function extractJobMetadataFromJd(jd: string): JobMetadata {
       // 模式 2：Role @ Company 或 Role at Company
       if (!role || !company) {
         const atMatch = stripped.match(/^(.{2,50}?)\s*(?:@|\bat\b)\s*(.{2,40})$/i);
-        if (atMatch) {
+        if (atMatch && ROLE_TITLE_HINT.test(atMatch[1])) {
           if (!role) role = cleanMetadataValue(atMatch[1]);
           if (!company) company = cleanMetadataValue(atMatch[2]);
         }
@@ -151,12 +166,10 @@ export function extractJobMetadataFromJd(jd: string): JobMetadata {
         const dashParts = stripped.split(/\s*(?:-|—|–|\||｜)\s*/).filter(Boolean);
         if (dashParts.length === 2) {
           const [first, second] = dashParts.map(cleanMetadataValue);
-          const roleHint =
-            /(?:工程师|架构师|经理|总监|专家|科学家|设计师|分析师|开发|研发|算法|运维|测试|产品|运营|负责人|engineer|architect|developer|manager|director|lead|designer|scientist|analyst|specialist)/i;
-          if (roleHint.test(first) && !roleHint.test(second)) {
+          if (ROLE_TITLE_HINT.test(first) && !ROLE_TITLE_HINT.test(second)) {
             if (!role) role = first;
             if (!company) company = second;
-          } else {
+          } else if (ROLE_TITLE_HINT.test(second) && !ROLE_TITLE_HINT.test(first)) {
             if (!company) company = first;
             if (!role) role = second;
           }
@@ -164,7 +177,7 @@ export function extractJobMetadataFromJd(jd: string): JobMetadata {
       }
 
       // 模式 4：单行简短职位标题（如 "Senior Backend Engineer"、"高级前端架构师"）
-      if (!role && stripped.length <= 50 && !/[。；;！!]/.test(stripped)) {
+      if (!role && stripped.length <= 50 && ROLE_TITLE_HINT.test(stripped) && !/[。；;！!]/.test(stripped)) {
         const pureTitle = cleanMetadataValue(stripped);
         if (pureTitle && !SECTION_HEADER_LINE_REGEX.test(pureTitle)) {
           role = pureTitle;
@@ -331,6 +344,39 @@ function matchesKeywordOrSynonyms(
   return aliases.some((alias) => containsBoundaryAwareKeyword(corpus, alias));
 }
 
+function collectEvidenceSources(doc: ResumeDocument): MasterEvidenceMatch[] {
+  return [
+    ...doc.experience.flatMap((entry) => {
+      const title = [entry.company, entry.role].filter(Boolean).join(' · ');
+      return [
+        ...entry.bullets.map((bullet, bulletIndex) => ({
+          sourceType: 'experience' as const, sourceId: entry.id, entryTitle: title, bulletIndex, snippet: bullet.text,
+        })),
+        ...entry.techStack.map((snippet) => ({
+          sourceType: 'skill' as const, sourceId: entry.id, entryTitle: `${title} · 技术栈`, snippet,
+        })),
+      ];
+    }),
+    ...doc.projects.flatMap((entry) => [
+      { sourceType: 'project' as const, sourceId: entry.id, entryTitle: entry.name, snippet: entry.summary },
+      ...entry.bullets.map((bullet, bulletIndex) => ({
+        sourceType: 'project' as const, sourceId: entry.id, entryTitle: entry.name, bulletIndex, snippet: bullet.text,
+      })),
+      ...entry.techStack.map((snippet) => ({
+        sourceType: 'skill' as const, sourceId: entry.id, entryTitle: `${entry.name} · 技术栈`, snippet,
+      })),
+    ]),
+    ...doc.skills.flatMap((group) => [group.category, ...group.items].map((snippet) => ({
+      sourceType: 'skill' as const, sourceId: group.id, entryTitle: group.category, snippet,
+    }))),
+    { sourceType: 'summary', sourceId: doc.id, entryTitle: '个人总结', snippet: doc.basics.summary },
+  ];
+}
+
+export function isExperienceEvidence(source: MasterEvidenceMatch): boolean {
+  return source.sourceType === 'experience' || source.sourceType === 'project';
+}
+
 /**
  * 结合当前定向版与全量母版分析目标 JD 缺口：
  * - matchedKeywords：当前版已命中
@@ -362,6 +408,7 @@ export function analyzeJdGapWithMaster(params: {
       matchRate: 0,
       potentialMatchRate: 0,
       details: [],
+      injectableDetails: [],
     };
   }
 
@@ -380,13 +427,12 @@ export function analyzeJdGapWithMaster(params: {
       matchRate: 0,
       potentialMatchRate: 0,
       details: [],
+      injectableDetails: [],
     };
   }
 
-  const currentCorpora = buildEvidenceCorporaFromResume(params.currentDoc);
-  const masterCorpus = params.masterDoc
-    ? buildEvidenceCorporaFromResume(params.masterDoc).fullCorpus
-    : '';
+  const currentSources = collectEvidenceSources(params.currentDoc);
+  const masterSources = params.masterDoc ? collectEvidenceSources(params.masterDoc) : [];
 
   const matchedKeywords: string[] = [];
   const provenKeywords: string[] = [];
@@ -394,36 +440,38 @@ export function analyzeJdGapWithMaster(params: {
   const injectableFromMaster: string[] = [];
   const trueMissingKeywords: string[] = [];
   const details: JdGapKeywordDetail[] = [];
+  const injectableDetails: NonNullable<JdGapAnalysisReport['injectableDetails']> = [];
 
   for (const kw of extractedKeywords) {
-    const inCurrentExp = matchesKeywordOrSynonyms(
-      currentCorpora.experienceCorpus,
-      kw,
-      roleCategory
-    );
-    if (inCurrentExp) {
+    const matches = (source: MasterEvidenceMatch) =>
+      matchesKeywordOrSynonyms(source.snippet.replace(METRIC_PLACEHOLDER_REGEX, ''), kw, roleCategory);
+    const currentMatches = currentSources.filter(matches);
+    const provenSources = currentMatches.filter(isExperienceEvidence);
+    const masterMatches = masterSources.filter(matches);
+    const masterHasExperienceEvidence = masterMatches.some(isExperienceEvidence);
+    const sourceDetail = { keyword: kw, provenSources, masterSources: masterMatches, masterHasExperienceEvidence };
+
+    if (provenSources.length > 0) {
       matchedKeywords.push(kw);
       provenKeywords.push(kw);
-      details.push({ keyword: kw, status: 'proven' });
+      details.push({ ...sourceDetail, status: 'proven' });
       continue;
     }
 
-    const inCurrentFull = matchesKeywordOrSynonyms(currentCorpora.fullCorpus, kw, roleCategory);
-    if (inCurrentFull) {
+    if (currentMatches.length > 0) {
       matchedKeywords.push(kw);
       buriedKeywords.push(kw);
-      details.push({ keyword: kw, status: 'buried' });
+      details.push({ ...sourceDetail, status: 'buried' });
       continue;
     }
 
-    const inMaster =
-      Boolean(masterCorpus) && matchesKeywordOrSynonyms(masterCorpus, kw, roleCategory);
-    if (inMaster) {
+    if (masterMatches.length > 0) {
       injectableFromMaster.push(kw);
-      details.push({ keyword: kw, status: 'injectable' });
+      injectableDetails.push({ keyword: kw, hasExperienceEvidence: masterHasExperienceEvidence, sources: masterMatches });
+      details.push({ ...sourceDetail, status: 'injectable' });
     } else {
       trueMissingKeywords.push(kw);
-      details.push({ keyword: kw, status: 'missing' });
+      details.push({ ...sourceDetail, status: 'missing' });
     }
   }
 
@@ -446,5 +494,6 @@ export function analyzeJdGapWithMaster(params: {
     matchRate,
     potentialMatchRate,
     details,
+    injectableDetails,
   };
 }

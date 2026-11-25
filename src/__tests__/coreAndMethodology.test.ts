@@ -284,7 +284,9 @@ describe('resumemaker-pro Core Determinism, BYOK & Methodology Suite', () => {
     });
 
     expect(firstRun.fromDeterministicCache).toBe(false);
-    expect(firstRun.rewrittenText).toContain('[待补充指标');
+    expect(firstRun.rewrittenText).not.toContain('[待补充指标');
+    expect(firstRun.missingMetricHint).toBe('如效率提升 X%');
+    expect(firstRun.defaultChecked).toBe(false);
     expect(firstRun.diffTokens.some((t) => t.type === 'added')).toBe(true);
     expect(mockFetch).toHaveBeenCalledTimes(1);
 
@@ -447,11 +449,11 @@ describe('resumemaker-pro Core Determinism, BYOK & Methodology Suite', () => {
 
     // Local deterministic rewrite & batch diff hydration
     const localSug = buildLocalDeterministicRewriteSuggestion({
-      bulletText: '负责前端页面日常开发，大幅提升体验。',
+      bulletText: '负责前端页面日常开发和维护工作。',
       targetProfile: DEFAULT_RESUME_DOCUMENT.targetProfile,
     });
-    expect(localSug.rewrittenText).not.toMatch(/^负责/);
-    expect(localSug.rewrittenText).toContain('[待补充指标');
+    expect(localSug.rewrittenText).toBe('负责前端页面日常开发与维护。');
+    expect(localSug.missingMetricHint).toBeTruthy();
 
     const batchMock = vi.fn().mockResolvedValue({
       ok: true,
@@ -626,8 +628,8 @@ describe('resumemaker-pro Core Determinism, BYOK & Methodology Suite', () => {
         roleCategory: 'backend',
       },
     });
-    expect(backendLocal.rewrittenText.startsWith('主导订单系统')).toBe(true);
-    expect(backendLocal.rewrittenText).not.toContain('压测订单系统');
+    expect(backendLocal.rewrittenText).toBe('负责订单系统开发与维护。');
+    expect(backendLocal.missingMetricHint).toBeTruthy();
 
     const auditDoc = auditResumeDocument(ruleMapped.document);
     const auditMd = exportAuditReportToMarkdown(ruleMapped.document, auditDoc);

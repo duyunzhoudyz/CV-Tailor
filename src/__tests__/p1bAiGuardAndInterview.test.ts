@@ -77,7 +77,7 @@ describe('P1-B3a Post-LLM Risk Guard, Vision 3-Tier Probe, SSE Stream & Intervie
     it('flags hallucinated numbers with UNVERIFIED_NUMBER and sets defaultChecked=false, while allowing verifiedFacts whitelist', () => {
       const originalText = '负责订单查询接口性能优化，改写了缓存逻辑。';
       const hallucinatedRewrite =
-        '主导高并发订单查询链路重构，引入多级缓存使 P99 延迟降低 62%，大促 QPS 提升至 15000。';
+        '负责优化订单查询链路，引入多级缓存使 P99 延迟降低 62%，大促 QPS 提升至 15000。';
 
       const flagged = auditAiBulletProposal({
         originalText,

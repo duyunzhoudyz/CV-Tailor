@@ -21,6 +21,7 @@ import {
 import {
   METRIC_REGEX,
   MethodologyFramework,
+  type ResumeAuditReport,
   auditResumeDocument,
   extractJdKeywords,
 } from './resumeAuditEngine';
@@ -30,7 +31,7 @@ import {
   getCareerStageProfile,
   getRoleCategoryProfile,
 } from './careerProfiles';
-import { auditAiBulletProposal } from './aiRiskGuard';
+import { METRIC_PLACEHOLDER_REGEX, extractNumericClaims, getMetricPlaceholderHint, verifyEditedCandidate } from './aiRiskGuard';
 import { getRoleLevelUpgradeExamples } from './interviewPrepEngine';
 
 export const BulletRewritePayloadSchema = z.object({
@@ -46,6 +47,7 @@ export type BulletRewritePayload = z.infer<typeof BulletRewritePayloadSchema>;
 export const BatchPolishPayloadSchema = z.object({
   polishedSummary: z.string().min(20),
   summaryRationale: z.string(),
+  summaryMissingMetricHint: z.string().optional(),
   bulletUpdates: z
     .array(
       z.object({
@@ -53,6 +55,7 @@ export const BatchPolishPayloadSchema = z.object({
         rewrittenText: z.string().min(8),
         frameworkApplied: z.enum(['XYZ', 'STAR', 'CAR']),
         rationale: z.string(),
+        missingMetricHint: z.string().optional(),
       })
     )
     .default([]),
@@ -80,6 +83,7 @@ export interface SingleBulletRewriteResult extends BulletRewritePayload {
   riskWarnings?: string[];
   unverifiedNumbers?: string[];
   defaultChecked?: boolean;
+  missingMetricHint?: string;
 }
 
 export interface BatchBulletDiffItem {
@@ -93,6 +97,7 @@ export interface BatchBulletDiffItem {
   riskWarnings?: string[];
   unverifiedNumbers?: string[];
   defaultChecked?: boolean;
+  missingMetricHint?: string;
 }
 
 export type BatchBulletProposal = BatchBulletDiffItem;
@@ -108,6 +113,44 @@ export interface BatchPolishResult extends BatchPolishPayload {
   summaryRiskWarnings?: string[];
   summaryUnverifiedNumbers?: string[];
   summaryDefaultChecked?: boolean;
+}
+
+export type ResumeAuditResult = ResumeAuditReport;
+
+export interface InstantCoachingCandidate {
+  hasImprovement: boolean;
+  sectionType: 'experience' | 'project';
+  entryId: string;
+  entryTitle: string;
+  bulletIndex: number;
+  originalText: string;
+  improvedText: string;
+  reason: string;
+  coachingQuestion?: string;
+  estimatedScoreGain: number;
+  riskClean: boolean;
+}
+
+const METRIC_PLACEHOLDER_WITH_BRIDGE = new RegExp(
+  `(?:(?:^|[，,；;])\\s*(?:最终交付|根治瓶颈并达成|达成|实现|带来|delivering|achieving|cutting)?\\s*)?${METRIC_PLACEHOLDER_REGEX.source}`,
+  'gi',
+);
+
+function normalizeRewriteBullet(text: string): string {
+  const body = text.replace(/^(?:\s|[•·*●▪■◆▸➢➤▶–—]|-\s)+/, '');
+  // The generic bullet normalizer treats an initial decimal point as a list delimiter.
+  return /^(?:\d{1,2}\.\d|[-−+]\d)/.test(body)
+    ? body.replace(/\s+/g, ' ').replace(/(\d)\s+%/g, '$1%').trim()
+    : normalizeBulletText(text);
+}
+
+function removeMetricPlaceholders(text: string): { text: string; hints: string[] } {
+  const matches = text.match(METRIC_PLACEHOLDER_REGEX);
+  if (!matches) return { text, hints: [] };
+  const hints = matches.map(getMetricPlaceholderHint).filter(Boolean);
+  const cleaned = text.replace(METRIC_PLACEHOLDER_WITH_BRIDGE, '')
+    .replace(/\s+([，,；;。.!?！？])/g, '$1').replace(/^[，,；;。.!?！？\s]+/, '').trim();
+  return { text: cleaned, hints };
 }
 
 const DETERMINISTIC_CACHE_KEY = 'rmp_deterministic_opt_cache_v1';
@@ -272,8 +315,8 @@ export function buildSingleBulletPrompts(params: {
     .join('|');
 
   const canonicalKeyObj: Record<string, unknown> = {
-    v: '1.3',
-    bulletText: normalizeBulletText(params.bulletText),
+    v: '1.4',
+    bulletText: normalizeRewriteBullet(params.bulletText),
     contextTitle: params.contextTitle.trim(),
     techStack: [...params.techStack].sort(),
     targetRole: params.targetRole.trim(),
@@ -323,7 +366,7 @@ export function buildSingleBulletPrompts(params: {
       ),
       experienceContext: sanitizeUntrustedText(params.contextTitle, 200),
       verifiedTechStack: params.techStack.map((t) => sanitizeUntrustedText(t, 60)),
-      originalBullet: sanitizeUntrustedText(normalizeBulletText(params.bulletText), 1000),
+      originalBullet: sanitizeUntrustedText(normalizeRewriteBullet(params.bulletText), 1000),
       // Keep primary field clean Chinese in bilingual mode (English lives in enTranslation overlay)
       outputLanguage: params.locale === 'en-US' ? 'English' : '简体中文',
     },
@@ -352,8 +395,8 @@ ${upgradePack.promptSnippet}
 
 硬性规则：
 1. ${frameworkInstruction}
-2. 严禁使用“负责、参与、协助、配合”等被动流水账起笔词，优先使用「${roleProfile.extraStrongVerbs.slice(0, 6).join('、')}、主导、重构、设计」等高力度主动动词。
-3. 【反幻觉红线】：仅可引用原简历要点和用户补充的已核实事实（verifiedFacts）中真实出现过的数字与事实，绝不凭空虚构具体百分比或数字！如果原句及已核实事实均无量化数据，必须使用方括号占位提示，格式如：[待补充指标: ${roleProfile.kpiPlaceholderHint}]，并将该占位项写入 missingMetricPlaceholders 数组。如果原句或已核实事实已有数字，必须 100% 忠实保留其真实量级。
+2. 精炼动作和表述，但原句的负责、参与、协助等职责边界不得变成主导或独立交付。
+3. 【反幻觉红线】：仅引用原要点与已核实事实（verifiedFacts）中的真实数字与事实；缺少量化数据时只在 missingMetricPlaceholders 数组写提示（${roleProfile.kpiPlaceholderHint}），不得在 rewrittenText 中填入占位符。
 4. 逐一修复输入 diagnosticIssues 中列出的所有问题。
 5. 字数控制在 45–95 个中文字符（英文则为 22–45 words），单段精炼有力，末尾使用标准句号。
 6. 只输出纯 JSON 对象，不要包含任何 Markdown 解释文字，严格遵守以下字段结构：
@@ -394,22 +437,20 @@ export async function optimizeSingleBulletWithByok(params: {
 }): Promise<SingleBulletRewriteResult> {
   const { systemPrompt, userPrompt, fingerprintKey } = buildSingleBulletPrompts(params);
   const fullCacheKey = `${fingerprintKey}:${params.config.protocol}:${params.config.model.trim()}`;
-  const normalizedOrig = normalizeBulletText(params.bulletText);
+  const normalizedOrig = normalizeRewriteBullet(params.bulletText);
   const factAnswers = extractVerifiedFactAnswers(params.verifiedFacts);
 
   const attachRiskAudit = (
     payload: BulletRewritePayload,
     meta: { fromDeterministicCache: boolean; seedUsed: number; latencyMs: number }
   ): SingleBulletRewriteResult => {
-    const normalizedRewritten = normalizeBulletText(payload.rewrittenText);
-    const riskAudit = auditAiBulletProposal({
-      originalText: normalizedOrig,
-      rewrittenText: normalizedRewritten,
-      verifiedFacts: factAnswers,
-    });
+    const cleaned = removeMetricPlaceholders(payload.rewrittenText);
+    const normalizedRewritten = normalizeRewriteBullet(cleaned.text || removeMetricPlaceholders(normalizedOrig).text);
+    const riskAudit = verifyEditedCandidate(normalizedOrig, normalizedRewritten, factAnswers);
     return {
       ...payload,
       rewrittenText: normalizedRewritten,
+      missingMetricHint: cleaned.hints[0] ?? payload.missingMetricPlaceholders[0],
       originalText: normalizedOrig,
       reproducibilityHash: fullCacheKey,
       fromDeterministicCache: meta.fromDeterministicCache,
@@ -418,7 +459,7 @@ export async function optimizeSingleBulletWithByok(params: {
       diffTokens: computeReadableDiff(normalizedOrig, normalizedRewritten),
       riskWarnings: riskAudit.warnings.map((w) => w.message),
       unverifiedNumbers: riskAudit.unverifiedNumbers,
-      defaultChecked: riskAudit.defaultChecked,
+      defaultChecked: riskAudit.defaultChecked && Boolean(normalizedRewritten),
     };
   };
 
@@ -471,11 +512,9 @@ export async function optimizeSingleBulletWithByok(params: {
 
   const rawJson = extractJsonObjectFromText(llmRes.rawText);
   const validated = BulletRewritePayloadSchema.parse(rawJson);
-  const normalizedRewritten = normalizeBulletText(validated.rewrittenText);
-
   const normalizedPayload: BulletRewritePayload = {
     ...validated,
-    rewrittenText: normalizedRewritten,
+    rewrittenText: normalizeRewriteBullet(validated.rewrittenText),
   };
 
   writeDeterministicCache(fullCacheKey, {
@@ -550,7 +589,7 @@ export async function optimizeFullResumeBatchWithByok(params: {
   const bulletMap = new Map(targetBullets.map((b) => [b.bulletId, b]));
 
   const canonicalSeedObj: Record<string, unknown> = {
-    v: 'batch-1.1',
+    v: 'batch-1.2',
     model: params.config.model.trim(),
     locale: params.doc.locale,
     role: params.doc.targetRole,
@@ -565,14 +604,6 @@ export async function optimizeFullResumeBatchWithByok(params: {
   const canonicalSeedStr = JSON.stringify(canonicalSeedObj);
   const reproducibilityHash = `batch-${computeDeterministicHash(canonicalSeedStr).toString(16).padStart(8, '0')}`;
 
-  // Summary may legitimately synthesize numbers already verified elsewhere in the same resume.
-  const summaryGroundingFacts = [
-    params.doc.basics.yearsOfExperience || '',
-    ...params.doc.experience.flatMap((e) => e.bullets.map((b) => b.text)),
-    ...params.doc.projects.flatMap((p) => [p.summary || '', ...p.bullets.map((b) => b.text)]),
-    ...factAnswers,
-  ];
-
   const hydrateResult = (
     payload: BatchPolishPayload,
     fromCache: boolean,
@@ -583,13 +614,10 @@ export async function optimizeFullResumeBatchWithByok(params: {
       .filter((u) => bulletMap.has(u.bulletId))
       .map((u) => {
         const orig = bulletMap.get(u.bulletId)!;
-        const normalizedOrig = normalizeBulletText(orig.text);
-        const normalizedNext = normalizeBulletText(u.rewrittenText);
-        const riskAudit = auditAiBulletProposal({
-          originalText: normalizedOrig,
-          rewrittenText: normalizedNext,
-          verifiedFacts: factAnswers,
-        });
+        const normalizedOrig = normalizeRewriteBullet(orig.text);
+        const cleaned = removeMetricPlaceholders(u.rewrittenText);
+        const normalizedNext = normalizeRewriteBullet(cleaned.text || removeMetricPlaceholders(normalizedOrig).text);
+        const riskAudit = verifyEditedCandidate(normalizedOrig, normalizedNext, factAnswers);
         return {
           bulletId: u.bulletId,
           contextTitle: orig.context,
@@ -597,31 +625,34 @@ export async function optimizeFullResumeBatchWithByok(params: {
           rewrittenText: normalizedNext,
           frameworkApplied: u.frameworkApplied,
           rationale: u.rationale,
+          missingMetricHint: cleaned.hints[0] ?? u.missingMetricHint,
           diffTokens: computeReadableDiff(normalizedOrig, normalizedNext),
           riskWarnings: riskAudit.warnings.map((w) => w.message),
           unverifiedNumbers: riskAudit.unverifiedNumbers,
-          defaultChecked: riskAudit.defaultChecked,
+          defaultChecked: riskAudit.defaultChecked && Boolean(normalizedNext),
         };
       });
 
-    const summaryRisk = auditAiBulletProposal({
-      originalText: params.doc.basics.summary,
-      rewrittenText: payload.polishedSummary,
-      verifiedFacts: summaryGroundingFacts,
-    });
+    const cleanedSummary = removeMetricPlaceholders(payload.polishedSummary);
+    const polishedSummary = cleanedSummary.text || removeMetricPlaceholders(params.doc.basics.summary).text;
+    const summaryRisk = verifyEditedCandidate(params.doc.basics.summary, polishedSummary, factAnswers);
 
     return {
       ...payload,
+      polishedSummary,
+      summaryMissingMetricHint: cleanedSummary.hints[0] ?? payload.summaryMissingMetricHint,
+      bulletUpdates: detailedUpdates.map(({ bulletId, rewrittenText, frameworkApplied, rationale, missingMetricHint }) =>
+        ({ bulletId, rewrittenText, frameworkApplied, rationale, missingMetricHint })),
       reproducibilityHash,
       fromDeterministicCache: fromCache,
       seedUsed,
       latencyMs,
       originalSummary: params.doc.basics.summary,
-      summaryDiffTokens: computeReadableDiff(params.doc.basics.summary, payload.polishedSummary),
+      summaryDiffTokens: computeReadableDiff(params.doc.basics.summary, polishedSummary),
       detailedUpdates,
       summaryRiskWarnings: summaryRisk.warnings.map((w) => w.message),
       summaryUnverifiedNumbers: summaryRisk.unverifiedNumbers,
-      summaryDefaultChecked: summaryRisk.defaultChecked,
+      summaryDefaultChecked: summaryRisk.defaultChecked && Boolean(polishedSummary),
     };
   };
 
@@ -705,20 +736,22 @@ ${batchFocusNotes.length > 0 ? `- 额外策略侧重点：${batchFocusNotes.join
 ${upgradePack.promptSnippet}
 
 硬性准则：
-1. 消除所有“负责/参与/配合”等弱动词开头，结合每条的 issues 针对性应用 XYZ、STAR 或 CAR 方法论。
-2. 反幻觉铁律：仅可引用原简历和用户补充的已核实事实（verifiedFacts）中的真实数字，严禁凭空编造具体数值！原句与已核实事实均无数字的条目，使用 [待补充指标: ${roleProfile.kpiPlaceholderHint}] 标记提示用户填空。
+1. 精炼动作并保留原有职责和协作边界，结合每条的 issues 针对性应用 XYZ、STAR 或 CAR 方法论。
+2. 总结与每条要点仅可使用该字段原文及用户已核实事实（verifiedFacts）中的真实数字；缺少数字时使用独立提示字段（如 ${roleProfile.kpiPlaceholderHint}），不要在正文放占位符。
 3. 结合目标岗位与缺失 JD 必备关键词做真实能力对齐，保持全文语气专业克制、排版字数均衡。
 4. 输出语言：${params.doc.locale === 'en-US' ? 'English' : '简体中文（双语模式下的英文由独立译文层维护，正文只写高质量简体中文）'}。
 5. 仅输出合法的 JSON 对象，结构严格如下：
 {
   "polishedSummary": "精修后的 2-3 句高密度个人优势总结",
   "summaryRationale": "总结优化说明",
+  "summaryMissingMetricHint": "如总结缺少指标，提供补充提示；否则省略",
   "bulletUpdates": [
     {
       "bulletId": "原 bulletId 原样返回",
       "rewrittenText": "改写后的要点正文",
       "frameworkApplied": "${audit.recommendedMethodology}",
-      "rationale": "改写理由"
+      "rationale": "改写理由",
+      "missingMetricHint": "如缺少指标，提供补充提示；否则省略"
     }
   ]
 }
@@ -768,11 +801,12 @@ ${buildUntrustedDataGuard(batchFencedTags)}`;
 
   const parsed = BatchPolishPayloadSchema.parse(extractJsonObjectFromText(llmRes.rawText));
   const normalizedPayload: BatchPolishPayload = {
+    ...parsed,
     polishedSummary: parsed.polishedSummary.replace(/\s+/g, ' ').trim(),
     summaryRationale: parsed.summaryRationale.trim(),
     bulletUpdates: parsed.bulletUpdates.map((u) => ({
       ...u,
-      rewrittenText: normalizeBulletText(u.rewrittenText),
+      rewrittenText: normalizeRewriteBullet(u.rewrittenText),
     })),
   };
 
@@ -798,82 +832,24 @@ export function buildLocalDeterministicRewriteSuggestion(params: {
   rewrittenText: string;
   rationale: string;
   diffTokens: DiffToken[];
+  coachingPrompt?: string;
+  missingMetricHint?: string;
 } {
   const profile = params.targetProfile || DEFAULT_TARGET_PROFILE;
-  const stageProfile = getCareerStageProfile(profile.careerStage);
   const roleProfile = getRoleCategoryProfile(profile.roleCategory);
   const framework = params.framework || 'XYZ';
   const isEn = params.locale === 'en-US';
-  const original = normalizeBulletText(params.bulletText);
-  let next = original;
-  const reasons: string[] = [];
-
-  if (isEn) {
-    if (/^(responsible for|helped with|assisted in|worked on|participated in)\s+/i.test(next)) {
-      const lead = framework === 'CAR' ? 'Resolved bottlenecks in ' : framework === 'STAR' ? 'Executed ' : 'Spearheaded ';
-      next = next.replace(/^(responsible for|helped with|assisted in|worked on|participated in)\s+/i, lead);
-      reasons.push(`Upgraded weak opener using ${framework} action verb`);
-    }
-    if (!METRIC_REGEX.test(next)) {
-      const suffix =
-        framework === 'CAR'
-          ? ', cutting [Metric: latency/error rate by X%].'
-          : framework === 'STAR'
-            ? ', delivering [Metric: measurable business result].'
-            : ', achieving [Metric: quantified outcome].';
-      next = `${next.replace(/[.。]$/, '')}${suffix}`;
-      reasons.push(`Added ${framework} anti-hallucination metric placeholder`);
-    }
-    return {
-      rewrittenText: next,
-      rationale:
-        reasons.length > 0
-          ? `Local ${framework} suggestion: ${reasons.join('; ')}.`
-          : 'Structure is clear; connect BYOK for deeper stylistic polish.',
-      diffTokens: computeReadableDiff(original, next),
-    };
-  }
-
-  // Ownership verbs vs collaborative verbs: preserve truthfulness instead of fabricating sole ownership
-  let ownershipVerb = '主导';
-  if (profile.careerStage === 'campus-intern' || profile.careerStage === 'campus-grad') {
-    ownershipVerb = '独立承担';
-  } else if (
-    profile.careerStage === 'management-upgrade' ||
-    profile.roleLevel === 'director-exec'
-  ) {
-    ownershipVerb = '统筹主导';
-  } else if (profile.roleCategory === 'design') {
-    ownershipVerb = '主导设计';
-  } else if (profile.roleCategory === 'product' || profile.roleCategory === 'operations') {
-    ownershipVerb = '主导推进';
-  }
-
-  const directWeakRegex = /^(主要|独立|日常)?(负责|做过|接触过|从事)/;
-  const collabWeakRegex = /^(主要|积极)?(参与|协助|配合|帮助)/;
-  if (directWeakRegex.test(next)) {
-    next = next.replace(directWeakRegex, ownershipVerb);
-    reasons.push(`按「${stageProfile.shortLabel}」升级起笔词为「${ownershipVerb}」`);
-  } else if (collabWeakRegex.test(next)) {
-    const collabReplacement =
-      framework === 'CAR' ? '协同攻坚' : framework === 'STAR' ? '协同推进并落地' : '协同交付';
-    next = next.replace(collabWeakRegex, collabReplacement);
-    reasons.push(`保留协作事实边界，将弱起笔词升级为「${collabReplacement}」`);
-  }
-
-  const safeVagueReplacements: Array<[RegExp, string]> = [
-    [/写了不少/g, '编写并落地核心'],
-    [/大幅提升/g, '实现可量化提升'],
-    [/显著降低/g, '有效压降'],
-    [/变快了很多/g, '响应显著提速'],
-    [/日常开发和?维护工作?/g, '核心功能迭代与稳定性建设'],
-  ];
-  for (const [rx, rep] of safeVagueReplacements) {
-    if (rx.test(next)) {
-      next = next.replace(rx, rep);
-      reasons.push('精炼流水账与模糊措辞');
-    }
-  }
+  const original = normalizeRewriteBullet(params.bulletText);
+  const cleaned = removeMetricPlaceholders(original);
+  const rewrittenText = isEn
+    ? cleaned.text.replace(/^was responsible for\b/i, 'Responsible for')
+        .replace(/^helped out with\b/i, 'Helped with')
+        .replace(/^(assisted in|participated in|helped with) the development of\s+/i, '$1 developing ')
+        .replace(/\bon a daily basis\b/gi, 'daily')
+    : cleaned.text.replace(/^(参与|协助|配合|帮助)(?:了(?!解|结)|开展了?|进行了?)(?!性)/, '$1')
+        .replace(/^曾经接触过/, '接触过')
+        .replace(/(?:日常)?开发(?:和|与)维护工作/g, (phrase) => phrase.startsWith('日常') ? '日常开发与维护' : '开发与维护')
+        .replace(/^写了不少/, '编写了不少');
 
   const stageKpiHint =
     profile.careerStage === 'campus-intern' || profile.careerStage === 'campus-grad'
@@ -885,25 +861,71 @@ export function buildLocalDeterministicRewriteSuggestion(params: {
           ? '如统筹 X 人团队、覆盖 Y 条业务线、实现人效/营收提升 Z%'
           : roleProfile.kpiPlaceholderHint;
 
-  if (!METRIC_REGEX.test(next)) {
-    const bridge =
-      framework === 'CAR'
-        ? `，根治瓶颈并达成 [待补充指标: ${stageKpiHint}]。`
-        : framework === 'STAR'
-          ? `，最终交付 [待补充指标: ${stageKpiHint}]。`
-          : `，达成 [待补充指标: ${stageKpiHint}]。`;
-    next = `${next.replace(/[。.]$/, '')}${bridge}`;
-    reasons.push(`按 ${framework} 法则与「${stageProfile.shortLabel} × ${roleProfile.label}」追加反幻觉指标位`);
-  }
+  const needsMetric = Boolean(rewrittenText) && !METRIC_REGEX.test(rewrittenText) &&
+    (!isEn || extractNumericClaims(rewrittenText).length === 0);
 
   return {
-    rewrittenText: next,
-    rationale:
-      reasons.length > 0
-        ? `本地 ${framework} 速改：${reasons.join('；')}。`
-        : '条目基础表达已较清晰，可接入 BYOK 模型进行深度语义润色。',
-    diffTokens: computeReadableDiff(original, next),
+    rewrittenText,
+    rationale: rewrittenText === original
+      ? (isEn ? 'No clear wording improvement without more facts.' : '原句无需规则改写。')
+      : (isEn ? `Local ${framework} edit: tightened wording without changing your contribution.` : `本地 ${framework} 精炼：保留职责和原有事实，清理冗余措辞或占位。`),
+    diffTokens: computeReadableDiff(original, rewrittenText),
+    coachingPrompt: needsMetric
+      ? (isEn ? 'What outcome can you verify with a real number?' : '这项工作有哪些可以核实的结果？有真实数据再补充。')
+      : undefined,
+    missingMetricHint: cleaned.hints[0] || (needsMetric
+      ? (isEn ? 'For example, a verified change in response time, volume, or quality.' : stageKpiHint)
+      : undefined),
   };
+}
+
+function getCoachingBullets(doc: ResumeDocument, audit: ResumeAuditReport) {
+  const scores = new Map(audit.bulletDiagnostics.map((item) => [item.bulletId, item.score]));
+  const bullets = [
+    ...doc.experience.flatMap((entry) => entry.bullets.map((bullet, bulletIndex) => ({
+      sectionType: 'experience' as const, entryId: entry.id,
+      entryTitle: [entry.company, entry.role].filter(Boolean).join(' · '), bullet, bulletIndex,
+    }))),
+    ...doc.projects.flatMap((entry) => entry.bullets.map((bullet, bulletIndex) => ({
+      sectionType: 'project' as const, entryId: entry.id, entryTitle: entry.name, bullet, bulletIndex,
+    }))),
+  ];
+  return bullets.sort((a, b) => (scores.get(a.bullet.id) ?? 80) - (scores.get(b.bullet.id) ?? 80));
+}
+
+export function findTopInstantCoachingCandidate(
+  doc: ResumeDocument,
+  audit: ResumeAuditResult = auditResumeDocument(doc),
+): InstantCoachingCandidate | null {
+  const facts = extractVerifiedFactAnswers(doc.verifiedFacts);
+  for (const { bullet, ...target } of getCoachingBullets(doc, audit)) {
+    const suggestion = buildLocalDeterministicRewriteSuggestion({
+      bulletText: bullet.text, targetProfile: doc.targetProfile, framework: audit.recommendedMethodology, locale: doc.locale,
+    });
+    if (!suggestion.rewrittenText || suggestion.rewrittenText === normalizeRewriteBullet(bullet.text) ||
+        !verifyEditedCandidate(bullet.text, suggestion.rewrittenText, facts).passed) continue;
+
+    const section = target.sectionType === 'experience' ? 'experience' : 'projects';
+    const changed = {
+      ...doc,
+      [section]: doc[section].map((entry) => entry.id === target.entryId ? {
+        ...entry,
+        bullets: entry.bullets.map((item, index) => index === target.bulletIndex
+          ? { ...item, text: suggestion.rewrittenText } : item),
+      } : entry),
+    };
+    return {
+      ...target,
+      hasImprovement: true,
+      originalText: bullet.text,
+      improvedText: suggestion.rewrittenText,
+      reason: suggestion.rationale,
+      coachingQuestion: suggestion.coachingPrompt,
+      estimatedScoreGain: Math.min(5, Math.max(0, auditResumeDocument(changed).overallScore - audit.overallScore)),
+      riskClean: true,
+    };
+  }
+  return null;
 }
 
 /**
@@ -918,59 +940,33 @@ export function buildLocalBatchPolishProposal(
   const profile = doc.targetProfile || DEFAULT_TARGET_PROFILE;
   const framework = audit.recommendedMethodology;
 
-  const allBullets = [
-    ...doc.experience.flatMap((exp) =>
-      exp.bullets.map((b) => ({
-        bulletId: b.id,
-        contextTitle: `${exp.company} · ${exp.role}`,
-        text: b.text,
-      }))
-    ),
-    ...doc.projects.flatMap((proj) =>
-      proj.bullets.map((b) => ({
-        bulletId: b.id,
-        contextTitle: proj.name,
-        text: b.text,
-      }))
-    ),
-  ];
-
-  const diagMap = new Map(audit.bulletDiagnostics.map((d) => [d.bulletId, d]));
-  const lowScoreTargets = allBullets
-    .map((b) => ({ ...b, score: diagMap.get(b.bulletId)?.score ?? 80 }))
-    .sort((a, b) => a.score - b.score)
-    .slice(0, maxBullets);
-
+  const factAnswers = extractVerifiedFactAnswers(doc.verifiedFacts);
   const detailedUpdates: BatchBulletDiffItem[] = [];
   const bulletUpdates: BatchPolishPayload['bulletUpdates'] = [];
 
-  for (const item of lowScoreTargets) {
+  for (const { bullet, entryTitle } of getCoachingBullets(doc, audit)) {
+    if (detailedUpdates.length >= maxBullets) break;
     const sug = buildLocalDeterministicRewriteSuggestion({
-      bulletText: item.text,
+      bulletText: bullet.text,
       targetProfile: profile,
       framework,
       locale: doc.locale,
     });
-    if (sug.rewrittenText !== normalizeBulletText(item.text)) {
-      const normalizedOrig = normalizeBulletText(item.text);
-      const riskAudit = auditAiBulletProposal({
-        originalText: normalizedOrig,
-        rewrittenText: sug.rewrittenText,
-        verifiedFacts: extractVerifiedFactAnswers(doc.verifiedFacts),
-      });
-      bulletUpdates.push({
-        bulletId: item.bulletId,
+    const normalizedOrig = normalizeRewriteBullet(bullet.text);
+    if (sug.rewrittenText && sug.rewrittenText !== normalizedOrig) {
+      const riskAudit = verifyEditedCandidate(normalizedOrig, sug.rewrittenText, factAnswers);
+      const update = {
+        bulletId: bullet.id,
         rewrittenText: sug.rewrittenText,
         frameworkApplied: framework,
         rationale: sug.rationale,
-      });
+        missingMetricHint: sug.missingMetricHint,
+      };
+      bulletUpdates.push(update);
       detailedUpdates.push({
-        bulletId: item.bulletId,
-        contextTitle: item.contextTitle,
+        ...update,
+        contextTitle: entryTitle,
         originalText: normalizedOrig,
-        rewrittenText: sug.rewrittenText,
-        frameworkApplied: framework,
-        rationale: sug.rationale,
         diffTokens: sug.diffTokens,
         riskWarnings: riskAudit.warnings.map((w) => w.message),
         unverifiedNumbers: riskAudit.unverifiedNumbers,
@@ -980,13 +976,15 @@ export function buildLocalBatchPolishProposal(
   }
 
   // Clean cliché self-evaluation words from summary locally
-  const cleanedSummary = doc.basics.summary
-    .replace(/性格开朗[，,、]?|吃苦耐劳[，,、]?|学习能力强[，,、]?|抗压能力强[，,、]?|认真负责[，,、]?/g, '')
+  const summaryWithoutPlaceholders = removeMetricPlaceholders(doc.basics.summary);
+  const cleanedSummary = summaryWithoutPlaceholders.text
+    .replace(/(?:^|[，,、；;])\s*(?:性格开朗|吃苦耐劳|学习能力强|抗压能力强|认真负责)(?=\s*(?:[，,、；;。.!?！？]|$))/g, '')
     .replace(/[，,]{2,}/g, '，')
-    .replace(/^[，,、\s]+/, '')
+    .replace(/^[，,、；;。.!?！？\s]+/, '')
     .trim();
   const polishedSummary =
-    cleanedSummary.length >= 20 ? cleanedSummary : doc.basics.summary;
+    cleanedSummary.length >= 20 ? cleanedSummary : summaryWithoutPlaceholders.text;
+  const summaryRisk = verifyEditedCandidate(doc.basics.summary, polishedSummary, factAnswers);
 
   return {
     polishedSummary,
@@ -1001,6 +999,10 @@ export function buildLocalBatchPolishProposal(
     latencyMs: 1,
     originalSummary: doc.basics.summary,
     summaryDiffTokens: computeReadableDiff(doc.basics.summary, polishedSummary),
+    summaryMissingMetricHint: summaryWithoutPlaceholders.hints[0],
+    summaryRiskWarnings: summaryRisk.warnings.map((warning) => warning.message),
+    summaryUnverifiedNumbers: summaryRisk.unverifiedNumbers,
+    summaryDefaultChecked: summaryRisk.defaultChecked && Boolean(polishedSummary),
     detailedUpdates,
   };
 }

@@ -7,7 +7,7 @@
 import { ResumeDocument, normalizeDateToken } from '../core/resumeSchema';
 
 export interface AiRiskWarning {
-  code: 'UNVERIFIED_NUMBER';
+  code: 'UNVERIFIED_NUMBER' | 'OWNERSHIP_ESCALATION' | 'UNFILLED_PLACEHOLDER';
   claim: string;
   message: string;
   severity: 'high' | 'medium';
@@ -75,17 +75,34 @@ const TECH_VERSION_EXEMPTION_REGEX =
   /\b(?:python|vue|react|angular|next(?:\.js)?|nuxt|node(?:\.js)?|java|jdk|jre|go|golang|rust|c\+\+|typescript|javascript|es|html|css|http|https|oauth|tls|ssl|ipv|mysql|postgresql|postgres|redis|kafka|docker|k8s|kubernetes|gpt|claude|qwen|glm|llama|deepseek|gemini|vite|webpack|tailwind|spring(?:\s+boot)?|cuda|tensorrt|ios|android|wcag|iso|rfc|cet|web|es|ts|php|ruby|swift|kotlin|dotnet|\.net|webpack|rollup|graphql|grpc|protobuf|linux|ubuntu|centos|windows|macos)\s*[/._-]?\s*v?\d+(?:\.\d+)*(?:[a-z])?\b/gi;
 
 const STANDALONE_SEMVER_REGEX = /\bv\d+(?:\.\d+)+\b/gi;
-const PLACEHOLDER_BRACKET_REGEX = /\[(?:待补充指标|metric)[^\]]*\]/gi;
+const PLACEHOLDER_LABEL = /(?:待补充(?:指标)?|待填(?:写)?|待确认|metric\b|todo\b|tbd\b)/i;
+export const METRIC_PLACEHOLDER_REGEX = new RegExp(`[\\[［【]\\s*${PLACEHOLDER_LABEL.source}[^\\]］】]*[\\]］】]`, 'gi');
+
+export function getMetricPlaceholderHint(placeholder: string): string {
+  return placeholder.slice(1, -1).replace(new RegExp(`^\\s*${PLACEHOLDER_LABEL.source}\\s*[:：]?\\s*`, 'i'), '').trim();
+}
 const B2B_B2C_EXEMPTION_REGEX = /\b(?:b2b|b2c|c2c|o2o|2b|2c|0[-到至]1)\b/gi;
 const DATE_EXEMPTION_REGEX =
-  /(?:^|[^\d])(?:19\d{2}|20\d{2}|2100)(?:(?:年(?:\d{1,2}月)?(?:\d{1,2}日)?)|(?:[./-]\d{1,2}(?:[./-]\d{1,2})?))?(?=$|[^\d%％kKmMwW万亿倍xX])/g;
+  /(?<![\d.,¥$€])(?:19\d{2}|20\d{2}|2100)(?:\s*年(?:\d{1,2}月)?(?:\d{1,2}日)?|[./-](?:0?[1-9]|1[0-2])(?:[./-]\d{1,2})?)(?![\d%万亿倍])/g;
 
 // Numeric claim patterns covering percentages, currency, performance metrics, scale, multiples, and counts.
 const NUMERIC_CLAIM_REGEX =
-  /(?:[¥￥$€]\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:万亿|万|亿|千|百|[kKmMwWbB](?![a-zA-Z]))?)|(?:\b(?:P9[059]|SLA|NPS|ROI|AUC|NDCG|F1|Top)\s*(?:<=|>=|≤|≥|<|>|达|约|为|降至|提至|提升至)?\s*\d+(?:\.\d+)?\s*(?:%|％|个?百分点|ms|s(?![a-zA-Z])|pt|pp)?)|(?:前\s*\d+(?:\.\d+)?\s*[%％])|(?:\d+(?:,\d{3})*(?:\.\d+)?\s*\+?\s*(?:%|％|个?百分点|pp(?![a-zA-Z])|pt(?![a-zA-Z])|ms(?![a-zA-Z])|s(?![a-zA-Z])|秒|分钟|小时|QPS|TPS|RPM|RPS|FPS|万亿元|万元|亿元|千元|美元|人民币|元|倍|x(?![a-zA-Z])|GB|TB|MB|万亿|万|亿|千|[kKwWmMbB](?![a-zA-Z])|G(?![a-zA-Z])|Stars|天|周|个月|月|年|次|人团队|人|个|条|家|套|款|项|份|篇|台|节点|实例|业务线|模块|组件|页面|客户|用户|日活|月活))/gi;
+  /(?:[¥￥$€]\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:万亿|万|亿|千|百|[kKmMwWbB](?![a-zA-Z]))?)|(?:\b(?:P9[059]|SLA|NPS|ROI|AUC|NDCG|F1|Top)\s*(?:<=|>=|≤|≥|<|>|达|约|为|降至|提至|提升至)?\s*\d+(?:\.\d+)?\s*(?:%|％|个?百分点|ms|s(?![a-zA-Z])|pt|pp)?)|(?:前\s*\d+(?:\.\d+)?\s*[%％])|(?:\d+(?:,\d{3})*(?:\.\d+)?\s*\+?\s*(?:(?:%|％|个?百分点|秒|分钟|小时|万亿元|万元|亿元|千元|美元|人民币|元|倍|万亿|万|亿|千|天|周|个月|月|年|次|人团队|人员|人数|人|个|条|家|套|款|项|份|篇|台|节点|实例|业务线|模块|组件|页面|客户|用户|日活|月活)|(?:percent(?:age points?)?|pp|pt|ms|s|qps|tps|rpm|rps|fps|x|gb|tb|mb|stars?|years?|months?|weeks?|days?|users?|customers?|clients?|people|employees?|members?|engineers?|teams?|projects?|services?|modules?|pages?|[kwmbg])(?![a-zA-Z])))/gi;
 
 const ARROW_COMPARISON_REGEX =
   /(\d+(?:\.\d+)?)\s*(ms|s|%|％|个?百分点|万|亿|k|K|m|M|w|W|倍|x|X|秒|分钟|小时)?\s*(?:->|→|降至|降到|提至|提升至)\s*(\d+(?:\.\d+)?)\s*(ms|s|%|％|个?百分点|万|亿|k|K|m|M|w|W|倍|x|X|秒|分钟|小时)?/gi;
+
+const OWNERSHIP_PATTERNS = [
+  /(?:独立|独自|单独)(?:负责|承担|完成|交付|主导|设计|开发|落地|推进)|全权负责|\b(?:solely|single[- ]?handedly|independently|sole owner)\b/gi,
+  /主导|牵头|统筹|带领|领导(?!交办)|总负责|负责人|\b(?:led|spearhead(?:ed|s|ing)?|headed|owned|(?:team|technical|project) lead|(?:lead|leading|managed) (?:a |the )?(?:team|project|migration|initiative))\b/gi,
+];
+const SUPPORT_PREFIX = /(?:协助|帮助|配合|参与)(?:的)?(?:团队|上级|同事)?\s*$|(?:团队|上级|同事)(?:曾|正在|负责)?\s*$|\b(?:assist(?:ed|ing)?|help(?:ed|ing)?|support(?:ed|ing)?|team|manager|who)(?:\s+(?:in|with|to|the|their|our|a|team)){0,3}\s*$/i;
+
+function ownershipClaims(text: string, pattern: RegExp): string[] {
+  return [...text.matchAll(pattern)]
+    .filter((match) => match[0] !== 'LED' && !SUPPORT_PREFIX.test(text.slice(0, match.index)))
+    .map((match) => match[0]);
+}
 
 type NumberClaimFamily =
   | 'percent'
@@ -127,16 +144,12 @@ function getScaleFactor(unit: string): number | null {
 
 function maskExemptSpans(text: string): string {
   // Replace exempted spans with spaces of equal length so surrounding text remains cleanly tokenized.
-  let masked = text.replace(PLACEHOLDER_BRACKET_REGEX, (m) => ' '.repeat(m.length));
+  let masked = text.normalize('NFKC').replace(METRIC_PLACEHOLDER_REGEX, (m) => ' '.repeat(m.length));
   masked = masked.replace(TECH_VERSION_EXEMPTION_REGEX, (m) => ' '.repeat(m.length));
   masked = masked.replace(STANDALONE_SEMVER_REGEX, (m) => ' '.repeat(m.length));
   masked = masked.replace(B2B_B2C_EXEMPTION_REGEX, (m) => ' '.repeat(m.length));
 
-  // Mask calendar years 1900-2100 unless immediately followed by a quantity/metric unit.
-  masked = masked.replace(DATE_EXEMPTION_REGEX, (match) => {
-    const leadChar = /^\d/.test(match) ? '' : match[0];
-    return `${leadChar}${' '.repeat(match.length - leadChar.length)}`;
-  });
+  masked = masked.replace(DATE_EXEMPTION_REGEX, (m) => ' '.repeat(m.length));
 
   return masked;
 }
@@ -192,11 +205,12 @@ function classifyCanonicalClaim(norm: string): {
   }
 
   // 2. Percent (% / 百分点 / pp / pt)
-  const percentMatch = core.match(/^(\d+(?:\.\d+)?)\+?(%|个?百分点|pp|pt)$/i);
+  const percentMatch = core.match(/^(\d+(?:\.\d+)?)\+?(%|percent|个?百分点|percentagepoints?|pp|pt)$/i);
   if (percentMatch) {
     const num = Number.parseFloat(percentMatch[1]);
     if (Number.isFinite(num)) {
-      return { family: 'percent', normalizedValue: formatCanonicalNumber(num) };
+      const unit = /^(?:%|percent)$/.test(percentMatch[2]) ? '%' : 'pp';
+      return { family: 'percent', normalizedValue: `${unit}:${formatCanonicalNumber(num)}` };
     }
   }
 
@@ -263,12 +277,17 @@ function classifyCanonicalClaim(norm: string): {
 
   // 8. Count (人 / 个 / 项 / 家 / 次 / 台 / 天 / 周 / 月 / 年 及同类计数词)
   const countMatch = core.match(
-    /^(\d+(?:\.\d+)?)\+?(人团队|个月|业务线|stars|人|个|条|家|套|款|项|份|篇|台|次|天|周|月|年|节点|实例|模块|组件|页面|客户|用户|日活|月活)$/i
+    /^(\d+(?:\.\d+)?)\+?(人团队|人员|人数|人|个月|业务线|个|条|家|套|款|项|份|篇|台|次|天|周|月|年|节点|实例|模块|组件|页面|客户|用户|日活|月活|stars?|years?|months?|weeks?|days?|users?|customers?|clients?|people|employees?|members?|engineers?|teams?|projects?|services?|modules?|pages?)$/i
   );
   if (countMatch) {
     const num = Number.parseFloat(countMatch[1]);
     if (Number.isFinite(num)) {
-      return { family: 'count', normalizedValue: formatCanonicalNumber(num) };
+      const rawUnit = countMatch[2].toLowerCase().replace(/s$/, '');
+      const unit = ({ 人团队: '人', 人员: '人', 人数: '人', 个月: '月',
+        year: '年', month: '月', week: '周', day: '天', user: '用户', customer: '客户', client: '客户',
+        people: '人', module: '模块', page: '页面',
+      } as Record<string, string>)[rawUnit] ?? rawUnit;
+      return { family: 'count', normalizedValue: `${unit}:${formatCanonicalNumber(num)}` };
     }
   }
 
@@ -339,6 +358,13 @@ export function extractNumericClaims(text: string): string[] {
     }
   }
 
+  // Bare throughput and English counts still need provenance, but labels such as P99 are not claims.
+  const withoutClaims = masked
+    .replace(NUMERIC_CLAIM_REGEX, (m) => ' '.repeat(m.length))
+    .replace(ARROW_COMPARISON_REGEX, (m) => ' '.repeat(m.length))
+    .replace(/\b(?:P9[059]|F1)\b/gi, (match) => ' '.repeat(match.length));
+  for (const match of withoutClaims.matchAll(/\d+(?:,\d{3})*(?:\.\d+)?/g)) pushClaim(match[0]);
+
   return results;
 }
 
@@ -356,23 +382,11 @@ function buildGroundedKeySet(text: string): Set<string> {
     }
   }
 
-  // Only record genuinely unitless bare numbers as `plain:${val}` after masking out all unit-bearing claims.
-  const masked = maskExemptSpans(text);
-  const withoutUnitClaims = masked
-    .replace(NUMERIC_CLAIM_REGEX, (m) => ' '.repeat(m.length))
-    .replace(ARROW_COMPARISON_REGEX, (m) => ' '.repeat(m.length));
-  for (const m of withoutUnitClaims.matchAll(/\d+(?:,\d{3})*(?:\.\d+)?/g)) {
-    const val = Number.parseFloat(m[0].replace(/,/g, ''));
-    if (Number.isFinite(val)) {
-      grounded.add(`plain:${formatCanonicalNumber(val)}`);
-    }
-  }
   return grounded;
 }
 
 /**
- * Audits a single AI bullet rewrite against originalText + user-supplied verifiedFacts.
- * Any newly introduced numeric claim triggers an `UNVERIFIED_NUMBER` warning and forces `defaultChecked: false`.
+ * Checks claims against the original wording and user-verified figures, for both bullets and summaries.
  */
 export function auditAiBulletProposal(input: BulletRiskAuditInput): BulletRiskAuditResult {
   const factsText = normalizeVerifiedFactsText(input.verifiedFacts);
@@ -399,7 +413,28 @@ export function auditAiBulletProposal(input: BulletRiskAuditInput): BulletRiskAu
     }
   }
 
-  const hasHardRisk = unverifiedNumbers.length > 0;
+  for (const pattern of OWNERSHIP_PATTERNS) {
+    const original = ownershipClaims(input.originalText, pattern);
+    const rewritten = ownershipClaims(input.rewrittenText, pattern);
+    if (rewritten.length <= original.length) continue;
+    const claim = rewritten.find((word) => !original.includes(word)) ?? rewritten[original.length];
+    warnings.push({
+      code: 'OWNERSHIP_ESCALATION',
+      claim,
+      severity: 'high',
+      message: `改写新增了原文未支撑的职责表述「${claim}」，请保留真实的个人贡献与协作边界。`,
+    });
+  }
+  for (const claim of new Set(input.rewrittenText.match(METRIC_PLACEHOLDER_REGEX) ?? [])) {
+    warnings.push({
+      code: 'UNFILLED_PLACEHOLDER',
+      claim,
+      severity: 'high',
+      message: '正文仍有未填写的指标占位，请删除或替换为已核实的数据。',
+    });
+  }
+
+  const hasHardRisk = warnings.length > 0;
   return {
     passed: !hasHardRisk,
     hasHardRisk,
@@ -409,6 +444,14 @@ export function auditAiBulletProposal(input: BulletRiskAuditInput): BulletRiskAu
     originalNumbers,
     rewrittenNumbers,
   };
+}
+
+export function verifyEditedCandidate(
+  originalText: string,
+  editedText: string,
+  verifiedFacts?: string[],
+): BulletRiskAuditResult {
+  return auditAiBulletProposal({ originalText, rewrittenText: editedText, verifiedFacts });
 }
 
 function normText(s: string | undefined): string {
@@ -610,19 +653,13 @@ export function auditAiFullProposal(input: FullProposalAuditInput): FullProposal
     }
   }
 
-  // 5. Numeric hallucination scan across summary and all bullets
-  const docBaselineFacts = [
-    beforeDoc.basics.summary,
-    beforeDoc.basics.yearsOfExperience || '',
-    ...beforeDoc.experience.flatMap((e) => e.bullets.map((b) => b.text)),
-    ...beforeDoc.projects.flatMap((p) => [p.summary || '', ...p.bullets.map((b) => b.text)]),
-    normalizeVerifiedFactsText(input.verifiedFacts),
-  ];
+  // A figure in a different bullet is not evidence for a new claim in the summary.
+  const verifiedFacts = input.verifiedFacts ?? beforeDoc.verifiedFacts?.map((fact) => fact.answer);
 
   const summaryCheck = auditAiBulletProposal({
     originalText: beforeDoc.basics.summary,
     rewrittenText: afterDoc.basics.summary,
-    verifiedFacts: docBaselineFacts,
+    verifiedFacts,
   });
   for (const w of summaryCheck.warnings) {
     warnings.push({ ...w, targetPath: 'basics.summary' });
@@ -642,7 +679,7 @@ export function auditAiFullProposal(input: FullProposalAuditInput): FullProposal
       const res = auditAiBulletProposal({
         originalText: orig,
         rewrittenText: b.text,
-        verifiedFacts: input.verifiedFacts,
+        verifiedFacts,
       });
       for (const w of res.warnings) {
         warnings.push({
@@ -655,12 +692,18 @@ export function auditAiFullProposal(input: FullProposalAuditInput): FullProposal
   }
 
   for (const proj of afterDoc.projects) {
+    const summary = auditAiBulletProposal({
+      originalText: beforeDoc.projects.find((item) => item.id === proj.id)?.summary ?? '',
+      rewrittenText: proj.summary,
+      verifiedFacts,
+    });
+    for (const w of summary.warnings) warnings.push({ ...w, targetPath: `projects.${proj.id}.summary` });
     for (const b of proj.bullets) {
       const orig = beforeBulletMap.get(b.id) ?? '';
       const res = auditAiBulletProposal({
         originalText: orig,
         rewrittenText: b.text,
-        verifiedFacts: input.verifiedFacts,
+        verifiedFacts,
       });
       for (const w of res.warnings) {
         warnings.push({
