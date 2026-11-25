@@ -45,6 +45,24 @@ export interface BatchJdQueueUpgradeContext {
   masterDocId: string;
 }
 
+export type CreateTailoredDocResult =
+  | string
+  | {
+      docId: string;
+      created: boolean;
+    }
+  | null;
+
+function normalizeCreateTailoredResult(
+  result: CreateTailoredDocResult,
+): { docId: string; created: boolean } | null {
+  if (!result) return null;
+  if (typeof result === 'string') {
+    return { docId: result, created: true };
+  }
+  return result.docId ? { docId: result.docId, created: result.created } : null;
+}
+
 export interface BatchJdQueueModalProps {
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
@@ -64,7 +82,7 @@ export interface BatchJdQueueModalProps {
       jdText: string;
       recommendedPreviewTemplateId?: string;
     },
-  ) => string | null;
+  ) => CreateTailoredDocResult;
   onOpenDocument?: (docId: string, recommendedPreviewTemplateId?: string) => void;
   onOpenUpgrade?: (context?: BatchJdQueueUpgradeContext) => void;
 }
@@ -575,17 +593,21 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
         allowProTemplate: isPro,
         injectMasterEvidence: true,
       });
-      const docId = onCreateTailoredDoc(derived.doc, {
-        company: item.company,
-        roleTitle: item.roleTitle,
-        jdText: item.jdText,
-        recommendedPreviewTemplateId: derived.recommendedPreviewTemplateId,
-      });
-      if (docId) {
-        createdMap.set(item.id, docId);
+      const createResult = normalizeCreateTailoredResult(
+        onCreateTailoredDoc(derived.doc, {
+          company: item.company,
+          roleTitle: item.roleTitle,
+          jdText: item.jdText,
+          recommendedPreviewTemplateId: derived.recommendedPreviewTemplateId,
+        }),
+      );
+      if (createResult) {
+        createdMap.set(item.id, createResult.docId);
         createdCount += 1;
         totalRecoveredEvidence += derived.recoveredEvidenceCount;
-        if (Number.isFinite(slotsLeft)) slotsLeft -= 1;
+        if (createResult.created && Number.isFinite(slotsLeft)) {
+          slotsLeft -= 1;
+        }
       } else {
         skippedCount += 1;
         blockedIds.push(id);

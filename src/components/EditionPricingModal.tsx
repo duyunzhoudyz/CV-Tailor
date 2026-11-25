@@ -771,7 +771,7 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
             <RiInformationLine className="mt-0.5 size-4 shrink-0" aria-hidden />
             <p className="min-w-0 flex-1">
               <span className="font-medium">核销服务暂时不可达，请稍后重试：</span>
-              当前无法连接授权核销接口（可能为临时网络波动）。你的授权码不会被消耗，请检查网络连接后再次点击「校验并激活授权」。
+              当前无法连接授权核销接口（可能为临时网络波动）。你的授权码不会被消耗，请检查网络连接后再次点击「立即激活」。
             </p>
           </div>
         ) : null}
@@ -850,10 +850,10 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
           ) : (
             <div className="grid grid-cols-1 gap-3 lg:grid-cols-[240px_1fr]">
               {/* Step 1: Acquire License Key */}
-              <div className="flex flex-col justify-between gap-2.5 rounded-2xl border border-separator-border bg-background-primary-default p-3">
+              <div className="flex min-w-0 flex-col justify-between gap-2.5 rounded-2xl border border-separator-border bg-background-primary-default p-3">
                 <div className="space-y-1">
                   <div className="flex items-center gap-1.5 text-caption-1-semibold text-text-primary">
-                    <span className="inline-flex size-5 items-center justify-center rounded-full bg-accent-600 font-mono text-caption-2-semibold text-text-white">
+                    <span className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-accent-600 font-mono text-caption-2-semibold text-text-white">
                       1
                     </span>
                     <span>获取单次授权码</span>
@@ -871,7 +871,7 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
                     size="small"
                     leadingIcon={RiExternalLinkLine}
                     onClick={() => window.open(activeStoreUrl, '_blank', 'noopener,noreferrer')}
-                    className="w-full"
+                    className="w-full shrink-0 whitespace-nowrap"
                   >
                     前往 16688 下单
                   </Button>
@@ -881,18 +881,18 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
                     size="small"
                     leadingIcon={RiStore2Line}
                     onClick={() => void handleCopyStoreKeyword()}
-                    className="w-full"
+                    className="w-full shrink-0 whitespace-nowrap"
                   >
                     复制 16688 商品名
                   </Button>
                 )}
               </div>
 
-              {/* Step 2: Single-Row Activation Input */}
-              <div className="flex flex-col justify-between gap-2.5 rounded-2xl border border-separator-border bg-background-primary-default p-3">
+              {/* Step 2: Two-Column Inputs + Full-Width Activation CTA (Zero Clipping on 1024px–1440px) */}
+              <div className="flex min-w-0 flex-col justify-between gap-2.5 rounded-2xl border border-separator-border bg-background-primary-default p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 text-caption-1-semibold text-text-primary">
-                    <span className="inline-flex size-5 items-center justify-center rounded-full bg-accent-600 font-mono text-caption-2-semibold text-text-white">
+                    <span className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-accent-600 font-mono text-caption-2-semibold text-text-white">
                       2
                     </span>
                     <span>输入授权码立即解锁</span>
@@ -912,33 +912,38 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
                   ) : null}
                 </div>
 
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
-                  <Input
-                    label="商业版授权码"
-                    size="small"
-                    spellCheck={false}
-                    value={keyInput}
-                    onChange={setKeyInput}
-                    placeholder="JJ-PRO-L-XXXX-XXXX…"
-                    inputClassName="font-mono text-body-2-regular"
-                  />
-                  <Input
-                    label="绑定手机号 / 邮箱"
-                    size="small"
-                    spellCheck={false}
-                    value={ownerInput}
-                    onChange={setOwnerInput}
-                    placeholder="用于换机核验…"
-                  />
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <Input
+                      label="商业版授权码"
+                      size="small"
+                      className="min-w-0"
+                      spellCheck={false}
+                      value={keyInput}
+                      onChange={setKeyInput}
+                      placeholder="JJ-PRO-L-XXXX-XXXX…"
+                      inputClassName="font-mono text-body-2-regular"
+                    />
+                    <Input
+                      label="绑定手机号 / 邮箱"
+                      size="small"
+                      className="min-w-0"
+                      spellCheck={false}
+                      value={ownerInput}
+                      onChange={setOwnerInput}
+                      placeholder="用于换机核验…"
+                    />
+                  </div>
                   <Button
                     variant="primary"
                     size="small"
                     disabled={submitting}
                     leadingIcon={RiLockUnlockLine}
+                    aria-label={submitting ? '核销中…' : '校验并激活授权（立即激活）'}
                     onClick={() => void handleActivateKey()}
-                    className="w-full sm:w-auto"
+                    className="w-full shrink-0 whitespace-nowrap"
                   >
-                    {submitting ? '核销中…' : '校验并激活授权'}
+                    {submitting ? '核销中…' : '立即激活'}
                   </Button>
                 </div>
               </div>
@@ -982,6 +987,7 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
                     <Input
                       label="原授权码"
                       size="small"
+                      className="min-w-0"
                       spellCheck={false}
                       value={keyInput}
                       onChange={setKeyInput}
@@ -991,6 +997,7 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
                     <Input
                       label="原绑定手机号 / 邮箱"
                       size="small"
+                      className="min-w-0"
                       spellCheck={false}
                       value={ownerInput}
                       onChange={setOwnerInput}
@@ -999,6 +1006,7 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
                     <Input
                       label="恢复口令"
                       size="small"
+                      className="min-w-0"
                       spellCheck={false}
                       value={recoveryInput}
                       onChange={setRecoveryInput}

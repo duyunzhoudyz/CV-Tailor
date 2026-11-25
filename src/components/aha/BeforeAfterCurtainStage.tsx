@@ -530,16 +530,11 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
     [beforeDoc, afterDoc, locale],
   );
 
-  // Display exact raw scores from auditResumeDocument without artificial clamping
-  const beforeScore = useMemo(
-    () => Math.round(auditResumeDocument(beforeDoc).overallScore),
-    [beforeDoc],
-  );
-
-  const afterScore = useMemo(
-    () => Math.round(auditResumeDocument(afterDoc).overallScore),
-    [afterDoc],
-  );
+  // Display exact raw audit metrics from auditResumeDocument without artificial clamping
+  const beforeAudit = useMemo(() => auditResumeDocument(beforeDoc), [beforeDoc]);
+  const afterAudit = useMemo(() => auditResumeDocument(afterDoc), [afterDoc]);
+  const beforeScore = Math.round(beforeAudit.overallScore);
+  const afterScore = Math.round(afterAudit.overallScore);
 
   const afterRatio = (100 - splitPercent) / 100;
   const liveScore = Math.round(beforeScore + (afterScore - beforeScore) * afterRatio);
@@ -624,17 +619,59 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
     }
   };
 
-  const beforeAnnotations = isEn
-    ? [
-        { id: 'weak', label: 'Weak verbs ×3', top: '26%', tone: 'rose' as const },
-        { id: 'metric', label: 'Missing metrics', top: '53%', tone: 'orange' as const },
-        { id: 'overflow', label: 'Page 2 overflow 22mm', top: '80%', tone: 'yellow' as const },
-      ]
-    : [
-        { id: 'weak', label: '弱动词 ×3', top: '26%', tone: 'rose' as const },
-        { id: 'metric', label: '缺量化结果', top: '53%', tone: 'orange' as const },
-        { id: 'overflow', label: '第 2 页溢出 22mm', top: '80%', tone: 'yellow' as const },
-      ];
+  const beforeAnnotations = useMemo(() => {
+    const weakVerbCount = beforeAudit.bulletDiagnostics.filter((b) => b.startsWithWeakVerb).length;
+    const beforeMethodScore = Math.round(
+      beforeAudit.dimensions.find((dim) => dim.key === 'methodology')?.score ?? beforeScore,
+    );
+    const afterMethodScore = Math.round(
+      afterAudit.dimensions.find((dim) => dim.key === 'methodology')?.score ?? afterScore,
+    );
+    const methodGap = Math.max(0, afterMethodScore - beforeMethodScore);
+    const fillPct = beforeAudit.estimatedPageFillPercent;
+    const isOverflowRisk = beforeAudit.pageFitStatus === 'overflow-risk';
+
+    return [
+      {
+        id: 'weak',
+        label:
+          weakVerbCount > 0
+            ? isEn
+              ? `Weak openings ×${weakVerbCount}`
+              : `弱动词起笔 ×${weakVerbCount}`
+            : isEn
+              ? `${beforeAudit.actionableChecklist.length} audit findings`
+              : `待修诊断 ×${beforeAudit.actionableChecklist.length}`,
+        top: '26%',
+        tone: 'rose' as const,
+      },
+      {
+        id: 'methodology',
+        label:
+          methodGap > 0
+            ? isEn
+              ? `Structure ${beforeMethodScore} (−${methodGap} pts)`
+              : `方法论 ${beforeMethodScore} 分（低 ${methodGap} 分）`
+            : isEn
+              ? `Audit score ${beforeScore}`
+              : `综合体检 ${beforeScore} 分`,
+        top: '53%',
+        tone: 'orange' as const,
+      },
+      {
+        id: 'density',
+        label: isOverflowRisk
+          ? isEn
+            ? `1-col fill ${fillPct}% · Overflow risk`
+            : `单栏篇幅 ${fillPct}% · 超页风险`
+          : isEn
+            ? `Plain 1-col · ${fillPct}% fill`
+            : `单栏朴素排版 · 密度 ${fillPct}%`,
+        top: '80%',
+        tone: 'yellow' as const,
+      },
+    ];
+  }, [beforeAudit, afterAudit, beforeScore, afterScore, isEn]);
 
   const splitRoundedPct = Math.round(splitPercent);
   const revealedAfterPct = 100 - splitRoundedPct;
@@ -729,14 +766,21 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
                 className={cx(
                   'flex min-w-0 cursor-pointer flex-col items-start rounded-xl border px-2.5 py-1.5 text-start transition-colors duration-150 motion-reduce:transition-none outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
                   selected
-                    ? 'border-accent-500 bg-status-blue-background/55 text-text-primary'
+                    ? 'border-accent-500 bg-status-blue-background/70 text-text-primary'
                     : 'border-separator-border bg-background-secondary-default/75 text-text-secondary hover:border-border-button-hover hover:bg-background-primary-hover',
                 )}
               >
                 <span className="w-full truncate text-caption-1-semibold text-text-primary">
                   {isEn ? tpl.englishCode.replace(' Pro', '') : tpl.name.split(' · ')[0]}
                 </span>
-                <span className="mt-0.5 w-full truncate text-caption-2-regular text-text-secondary">
+                <span
+                  className={cx(
+                    'mt-0.5 w-full truncate',
+                    selected
+                      ? 'text-caption-2-medium text-status-blue-text'
+                      : 'text-caption-2-regular text-text-secondary',
+                  )}
+                >
                   {isEn ? craft.en : craft.zh}
                 </span>
               </button>
