@@ -358,8 +358,11 @@ describe('P2-1 Native OOXML Three-Skeleton DOCX Export', () => {
     expect(maskedDoc.basics.fullName).toBe('林**');
     expect(maskedDoc.basics.phone).toBe('138-****-8000');
     expect(maskedDoc.basics.email).toBe('li***@example.com');
+    expect(maskedDoc.basics.location).toBe('');
     expect(maskedDoc.basics.hasAvatar).toBe(false);
     expect(maskedDoc.experience[0].company).toBe('某知名互联网企业 A');
+    expect(maskedDoc.experience[0].location).toBe('');
+    expect(maskedDoc.education[0].location).toBe('');
 
     // 中文脱敏导出
     const zhMasked = await unpackDocx(
@@ -374,6 +377,8 @@ describe('P2-1 Native OOXML Three-Skeleton DOCX Export', () => {
     expect(zhMasked.documentXml).not.toContain('linzhiyuan@example.com');
     expect(zhMasked.documentXml).not.toContain('字节跳动科技有限公司');
     expect(zhMasked.documentXml).not.toContain('linzhiyuan.dev');
+    expect(zhMasked.documentXml).not.toContain('上海 · 徐汇区');
+    expect(zhMasked.documentXml).not.toContain('徐汇区');
     expect(zhMasked.documentXml).not.toContain('<w:drawing>');
     expect(zhMasked.zip.file('word/media/avatar.png')).toBeNull();
     expect(zhMasked.zip.file('word/media/avatar.jpg')).toBeNull();

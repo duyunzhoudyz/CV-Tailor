@@ -4,7 +4,13 @@ import { buildLocalInterviewPrepPack } from '../methodology/interviewPrepEngine'
 import { analyzeJdGapWithMaster, isExperienceEvidence, type JdGapAnalysisReport, type MasterEvidenceMatch } from '../methodology/jdGapAnalyzer';
 import type { ResumeAuditResult } from '../methodology/resumeOptimizer';
 import { getTemplateById } from '../templates/templateCatalog';
-import { buildSafeExportBasename, createResumePrivacyRedactor, exportToDocxBlob } from './importExport';
+import {
+  buildSafeExportBasename,
+  createResumePrivacyRedactor,
+  createResumePrivacyRedactorWithOptions,
+  exportToDocxBlob,
+  maskDocumentForPrivacy,
+} from './importExport';
 import type { ResumeDocument } from './resumeSchema';
 import { diffResumeDocuments } from './versionDiff';
 
@@ -41,6 +47,32 @@ export interface JobDeliveryPackPreview {
 
 const PDF_EXPORT_NOTE = 'ZIP 仅含 1 份 DOCX 和 3 份 Markdown，不含 PDF；矢量 PDF 请走打印通道单独导出。';
 const APPLICATION_MOTIVATION = '[待填：目标公司与岗位动机]';
+const previewSourceParamsMap = new WeakMap<JobDeliveryPackPreview, JobDeliveryPackParams>();
+
+function buildEmployerAliasReplacer(rawDoc: ResumeDocument, maskedDoc: ResumeDocument): (text: string) => string {
+  const pairs: Array<[string, string]> = [];
+  rawDoc.experience.forEach((exp, idx) => {
+    const rawCompany = exp.company.trim();
+    const maskedCompany = maskedDoc.experience[idx]?.company.trim();
+    if (rawCompany && maskedCompany && rawCompany !== maskedCompany) {
+      pairs.push([rawCompany, maskedCompany]);
+    }
+    const rawEnCompany = rawDoc.enTranslation?.experience?.[exp.id]?.company?.trim();
+    const maskedEnCompany = maskedDoc.enTranslation?.experience?.[exp.id]?.company?.trim();
+    if (rawEnCompany && maskedEnCompany && rawEnCompany !== maskedEnCompany) {
+      pairs.push([rawEnCompany, maskedEnCompany]);
+    }
+  });
+  if (pairs.length === 0) return (text) => text;
+  pairs.sort((a, b) => b[0].length - a[0].length);
+  return (text: string) => {
+    let output = text;
+    for (const [rawCompany, maskedCompany] of pairs) {
+      output = output.split(rawCompany).join(maskedCompany);
+    }
+    return output;
+  };
+}
 
 function deliveryFiles(basename: string) {
   return [
@@ -63,9 +95,14 @@ export function buildJobDeliveryPackPreview(params: JobDeliveryPackParams): JobD
   const { currentDoc, baselineDoc, masterDoc, activeTemplateId, audit, jdGap, redacted = false } = params;
   const comparison = baselineDoc ?? masterDoc;
   const diff = comparison ? diffResumeDocuments(comparison, currentDoc) : null;
-  const scrub = createResumePrivacyRedactor(currentDoc, ...(baselineDoc ? [baselineDoc] : []), ...(masterDoc ? [masterDoc] : []));
-  // Markdown notes intentionally omit contact details in both modes; the Word resume follows the chosen mode.
-  const inline = (text: string) => scrub(text).replace(/\s+/g, ' ').trim();
+  const allDocs = [currentDoc, ...(baselineDoc ? [baselineDoc] : []), ...(masterDoc ? [masterDoc] : [])];
+  const maskedCurrentDoc = redacted ? maskDocumentForPrivacy(currentDoc) : currentDoc;
+  const replaceEmployers = redacted ? buildEmployerAliasReplacer(currentDoc, maskedCurrentDoc) : (text: string) => text;
+  const scrub = redacted
+    ? createResumePrivacyRedactor(...allDocs)
+    : createResumePrivacyRedactorWithOptions(allDocs, { includeEmployers: false, includeLocations: false });
+  // Markdown notes omit personal contact details in both modes; redacted mode enforces full employer/location/body privacy parity with DOCX.
+  const inline = (text: string) => scrub(replaceEmployers(text)).replace(/\s+/g, ' ').trim();
   const md = (text: string) => escapeInlineMarkdown(inline(text));
 
   const role = currentDoc.targetRole.trim() || jdGap.inferredMeta.role;
@@ -139,7 +176,7 @@ export function buildJobDeliveryPackPreview(params: JobDeliveryPackParams): JobD
     '', '感谢您审阅我的申请，期待进一步交流。', '',
   ].join('\n');
 
-  const interview = buildLocalInterviewPrepPack({ ...currentDoc, targetRole: role }, audit);
+  const interview = buildLocalInterviewPrepPack({ ...maskedCurrentDoc, targetRole: role }, audit);
   const interviewPrepMarkdown = [
     '# 面试追问提纲', '', `岗位：${md(targetLabel)}`, '',
     '以下为练习题；请区分个人贡献与团队成果，用可核实的事实作答。', '',
@@ -175,12 +212,14 @@ export function buildJobDeliveryPackPreview(params: JobDeliveryPackParams): JobD
     redacted ? '已开启脱敏；请在外发前复核自由文本中的其他敏感信息。' : '未开启脱敏；DOCX 会保留简历身份和联系方式。',
   ];
 
-  return Object.freeze({
+  const preview = Object.freeze({
     targetLabel, activeTemplateId, activeTemplateName, redacted, changeReceiptMarkdown, changeSummary,
     coverLetterMarkdown, interviewPrepMarkdown, readinessWarnings: Object.freeze(readinessWarnings),
     includedFiles: Object.freeze(deliveryFiles(buildSafeExportBasename(currentDoc, redacted)).map((file) => Object.freeze(file))),
     pdfExportNote: PDF_EXPORT_NOTE,
   });
+  previewSourceParamsMap.set(preview, params);
+  return preview;
 }
 
 export async function exportJobDeliveryPackZip(
@@ -200,15 +239,33 @@ export async function exportJobDeliveryPackZip(
     reader.onerror = () => reject(reader.error);
     reader.readAsArrayBuffer(docx);
   });
-  const scrub = redacted ? createResumePrivacyRedactor(doc) : (value: string) => value;
-  const receipt = template.id === pack.activeTemplateId ? pack.changeReceiptMarkdown
-    : pack.changeReceiptMarkdown.replace(/^- 当前版式：.*$/m, () => `- 当前版式：${escapeInlineMarkdown(template.name)}`);
+
+  const sourceParams = previewSourceParamsMap.get(pack);
+  const effectivePack =
+    redacted && !pack.redacted && sourceParams
+      ? buildJobDeliveryPackPreview({
+          ...sourceParams,
+          currentDoc: doc,
+          activeTemplateId: template.id,
+          activeTemplateName: template.name,
+          redacted: true,
+        })
+      : pack;
+  const extraDocs = sourceParams
+    ? [
+        ...(sourceParams.baselineDoc ? [sourceParams.baselineDoc] : []),
+        ...(sourceParams.masterDoc ? [sourceParams.masterDoc] : []),
+      ]
+    : [];
+  const scrub = redacted ? createResumePrivacyRedactor(doc, ...extraDocs) : (value: string) => value;
+  const receipt = template.id === effectivePack.activeTemplateId ? effectivePack.changeReceiptMarkdown
+    : effectivePack.changeReceiptMarkdown.replace(/^- 当前版式：.*$/m, () => `- 当前版式：${escapeInlineMarkdown(template.name)}`);
   const zip = new JSZip();
   const fileOptions = { date: new Date('2000-01-01T00:00:00Z') };
   zip.file(resumeFile.filename, docxBytes, fileOptions);
   zip.file(receiptFile.filename, scrub(receipt), fileOptions);
-  zip.file(letterFile.filename, scrub(pack.coverLetterMarkdown), fileOptions);
-  zip.file(interviewFile.filename, scrub(pack.interviewPrepMarkdown), fileOptions);
+  zip.file(letterFile.filename, scrub(effectivePack.coverLetterMarkdown), fileOptions);
+  zip.file(interviewFile.filename, scrub(effectivePack.interviewPrepMarkdown), fileOptions);
   return {
     blob: await zip.generateAsync({ type: 'blob', mimeType: 'application/zip', compression: 'DEFLATE' }),
     filename: `${basename}-Delivery-Pack.zip`,

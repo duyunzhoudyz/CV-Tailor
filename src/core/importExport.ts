@@ -424,32 +424,322 @@ export function buildSafeExportBasename(doc: ResumeDocument, redacted = false): 
     ? 'TailorCV-Resume' : basename;
 }
 
-export function createResumePrivacyRedactor(...docs: ResumeDocument[]): (text: string) => string {
+export interface PrivacyRedactorOptions {
+  includeEmployers?: boolean;
+  includeLocations?: boolean;
+}
+
+const KNOWN_2_DIGIT_COUNTRY_CODES = new Set([
+  '20', '27', '30', '31', '32', '33', '34', '36', '39',
+  '40', '41', '43', '44', '45', '46', '47', '48', '49',
+  '51', '52', '53', '54', '55', '56', '57', '58',
+  '60', '61', '62', '63', '64', '65', '66',
+  '81', '82', '84', '86', '90', '91', '92', '93', '94', '95', '98',
+]);
+
+const GENERIC_COMPANY_STEMS = new Set([
+  '科技', '数据', '智能', '信息', '网络', '软件', '系统', '平台', '技术', '集团', '公司', '企业',
+  'tech', 'technology', 'technologies', 'data', 'cloud', 'digital', 'software', 'systems', 'group', 'labs', 'corp',
+]);
+
+const GENERIC_LOCATION_TOKENS = new Set([
+  'remote', 'hybrid', 'onsite', 'online', 'china', 'usa', 'uk', 'us',
+  '远程', '远程办公', '中国', '海外', '线上',
+]);
+
+const MASKED_PLACEHOLDER_PATTERNS = [
+  /^某知名互联网企业\s+[A-Z0-9]+$/i,
+  /^Company\s+[A-Z0-9]+$/i,
+  /^\[已脱敏\]$/,
+  /^(?:某同学|Candidate\s+A|\*{3,}|.{1}\*{2,})$/i,
+];
+
+function isAlreadyMaskedToken(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.includes('***')) return true;
+  return MASKED_PLACEHOLDER_PATTERNS.some((pattern) => pattern.test(trimmed));
+}
+
+function normalizeWithOriginMap(text: string): { normalized: string; starts: number[]; ends: number[] } {
+  let normalized = '';
+  const starts: number[] = [];
+  const ends: number[] = [];
+  const chars = Array.from(text);
+  let offset = 0;
+
+  for (let i = 0; i < chars.length; ) {
+    const start = offset;
+    let cluster = chars[i];
+    offset += chars[i].length;
+    i += 1;
+    while (i < chars.length && /\p{M}/u.test(chars[i])) {
+      cluster += chars[i];
+      offset += chars[i].length;
+      i += 1;
+    }
+    const end = offset;
+    const normCluster = cluster.normalize('NFKC');
+    for (let j = 0; j < normCluster.length; j += 1) {
+      starts.push(start);
+      ends.push(end);
+    }
+    normalized += normCluster;
+  }
+
+  return { normalized, starts, ends };
+}
+
+function buildPhoneRedactionPatterns(rawPhone: string): string[] {
+  const normalizedPhone = (rawPhone || '').normalize('NFKC').trim();
+  if (!normalizedPhone || isAlreadyMaskedToken(normalizedPhone)) return [];
+
+  const hasIntlPrefix = /^(?:\+|00)/.test(normalizedPhone);
+  const rawDigits = normalizedPhone.replace(/\D/g, '');
+  const compactDigits = normalizedPhone.replace(/\(\s*0\s*\)/g, '').replace(/\D/g, '');
+  const digitCandidates = [...new Set([rawDigits, compactDigits].filter((d) => d.length >= 7))];
+  if (digitCandidates.length === 0) return [];
+
+  const nsnSet = new Set<string>();
+  const addNsn = (candidate: string) => {
+    if (candidate.length >= 7) {
+      nsnSet.add(candidate);
+      if (candidate.startsWith('0') && candidate.length >= 8) {
+        nsnSet.add(candidate.slice(1));
+      }
+    }
+  };
+
+  for (const digits of digitCandidates) {
+    nsnSet.add(digits);
+    const intlBody = digits.startsWith('00') && digits.length >= 9 ? digits.slice(2) : digits;
+    const treatAsIntl = hasIntlPrefix || digits.startsWith('00');
+
+    if (treatAsIntl) {
+      if ((intlBody.startsWith('1') || intlBody.startsWith('7')) && intlBody.length - 1 >= 7) {
+        addNsn(intlBody.slice(1));
+      } else if (KNOWN_2_DIGIT_COUNTRY_CODES.has(intlBody.slice(0, 2)) && intlBody.length - 2 >= 7) {
+        addNsn(intlBody.slice(2));
+      } else if (intlBody.length - 3 >= 7) {
+        addNsn(intlBody.slice(3));
+      }
+      if (intlBody !== digits) {
+        nsnSet.add(intlBody);
+      }
+    } else {
+      // Also support bare numbers stored with leading country code without '+' (e.g. 8613800138000 or 14155550198)
+      if (/^86(?=1\d{10}$)/.test(digits)) {
+        addNsn(digits.slice(2));
+      } else if (/^1(?=\d{10}$)/.test(digits)) {
+        addNsn(digits.slice(1));
+      } else if (KNOWN_2_DIGIT_COUNTRY_CODES.has(digits.slice(0, 2)) && digits.length >= 11) {
+        addNsn(digits.slice(2));
+      }
+      if (digits.startsWith('0') && digits.length >= 8) {
+        addNsn(digits.slice(1));
+      }
+    }
+  }
+
+  const sep = '[\\s().–—\\-·•/]*';
+  const sortedNumbers = [...nsnSet].sort((a, b) => b.length - a.length);
+  return sortedNumbers.map((number) => {
+    const body = number.split('').join(sep);
+    return `(?<!\\d)(?:(?:\\+|00)${sep}\\d{1,3}${sep}(?:\\(${sep}0${sep}\\)${sep})?|0${sep})?${body}(?!\\d)`;
+  });
+}
+
+function collectUrlVariants(rawUrl: string | undefined): string[] {
+  const normalized = (rawUrl || '').normalize('NFKC').trim();
+  if (!normalized || isAlreadyMaskedToken(normalized)) return [];
+  const results = [normalized];
+  const stripped = normalized
+    .replace(/^https?:\/\//i, '')
+    .replace(/^www\./i, '')
+    .replace(/\/+$/, '');
+  if (stripped.length >= 4 && stripped !== normalized) {
+    results.push(stripped);
+  }
+  return results;
+}
+
+function collectEmployerVariants(rawCompany: string | undefined): string[] {
+  const normalized = (rawCompany || '').normalize('NFKC').trim();
+  if (!normalized || isAlreadyMaskedToken(normalized)) return [];
+  const results = [normalized];
+  const strippedZh = normalized
+    .replace(/(?:信息技术|网络科技|智能科技|数据科技|电子科技|科技|信息|网络|软件|控股|有限)?(?:责任)?(?:股份)?有限公司$/, '')
+    .replace(/集团$/, '')
+    .trim();
+  if (
+    strippedZh &&
+    strippedZh !== normalized &&
+    Array.from(strippedZh).length >= 2 &&
+    !GENERIC_COMPANY_STEMS.has(strippedZh.toLowerCase())
+  ) {
+    results.push(strippedZh);
+  }
+  const strippedEn = normalized
+    .replace(/[,\s]+(?:inc\.?|ltd\.?|llc\.?|corp\.?|corporation|co\.?,?\s*ltd\.?|technologies|technology|limited)$/i, '')
+    .trim();
+  if (
+    strippedEn &&
+    strippedEn !== normalized &&
+    strippedEn.length >= 4 &&
+    !GENERIC_COMPANY_STEMS.has(strippedEn.toLowerCase())
+  ) {
+    results.push(strippedEn);
+  }
+  return results;
+}
+
+function collectLocationVariants(rawLocation: string | undefined): string[] {
+  const normalized = (rawLocation || '').normalize('NFKC').trim();
+  if (!normalized || isAlreadyMaskedToken(normalized)) return [];
+  const results = [normalized];
+  const parts = normalized
+    .split(/[\s·•,，/|\\-]+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  for (const part of parts) {
+    const lower = part.toLowerCase();
+    if (GENERIC_LOCATION_TOKENS.has(lower)) continue;
+    const isCjk = /[\u4e00-\u9fff]/.test(part);
+    if ((isCjk && Array.from(part).length >= 2) || (!isCjk && part.length >= 4)) {
+      results.push(part);
+    }
+  }
+  return results;
+}
+
+export function createResumePrivacyRedactorWithOptions(
+  docs: ResumeDocument[],
+  options: PrivacyRedactorOptions = {}
+): (text: string) => string {
+  const includeEmployers = options.includeEmployers !== false;
+  const includeLocations = options.includeLocations !== false;
   const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const unique = (values: Array<string | undefined>) => [...new Set(values.map((value) => value?.trim() ?? '').filter(Boolean))]
-    .sort((a, b) => b.length - a.length);
-  const identities = unique(docs.flatMap(({ basics, enTranslation }) => [
-    basics.fullName, enTranslation?.basics?.fullName, basics.email, basics.phone, basics.website, basics.github,
-  ])).map((value) => {
-    const pattern = value.split(/\s+/).map(escape).join('\\s+');
-    return /^[a-z]+$/i.test(value) ? `(?<![a-z])${pattern}(?![a-z])` : pattern;
-  });
-  const phones = unique(docs.map(({ basics }) => basics.phone.replace(/\D/g, ''))).flatMap((digits) => {
-    if (digits.length < 7) return [];
-    const national = digits.replace(/^(?:86(?=1\d{10}$)|1(?=\d{10}$))/, '');
-    return [...new Set([digits, national])].map((number) => `(?<!\\d)\\+?${number.split('').join('[\\s().–—-]*')}(?!\\d)`);
-  });
-  const contacts = /[\w.%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+/gi;
-  const knownIdentity = [...phones, ...identities];
-  const known = knownIdentity.length ? new RegExp(knownIdentity.join('|'), 'gi') : null;
-  return (text) => {
-    const withoutEmail = text.replace(contacts, '[已脱敏]');
-    return known ? withoutEmail.replace(known, '[已脱敏]') : withoutEmail;
+
+  const literalEntries = new Map<string, { raw: string; flexibleSep: boolean }>();
+  const addLiteral = (raw: string | undefined, flexibleSep = false) => {
+    const cleaned = (raw || '').normalize('NFKC').trim();
+    if (!cleaned || isAlreadyMaskedToken(cleaned)) return;
+    const key = cleaned.toLowerCase();
+    const existing = literalEntries.get(key);
+    if (!existing || (flexibleSep && !existing.flexibleSep)) {
+      literalEntries.set(key, { raw: cleaned, flexibleSep });
+    }
+  };
+
+  for (const doc of docs) {
+    addLiteral(doc.basics.fullName);
+    addLiteral(doc.enTranslation?.basics?.fullName);
+    addLiteral(doc.basics.email);
+    addLiteral(doc.basics.phone);
+    for (const v of collectUrlVariants(doc.basics.website)) addLiteral(v);
+    for (const v of collectUrlVariants(doc.basics.github)) addLiteral(v);
+    for (const proj of doc.projects) {
+      for (const v of collectUrlVariants(proj.link)) addLiteral(v);
+    }
+
+    if (includeEmployers) {
+      for (const exp of doc.experience) {
+        for (const v of collectEmployerVariants(exp.company)) addLiteral(v);
+      }
+      if (doc.enTranslation?.experience) {
+        for (const expEn of Object.values(doc.enTranslation.experience)) {
+          for (const v of collectEmployerVariants(expEn.company)) addLiteral(v);
+        }
+      }
+    }
+
+    if (includeLocations) {
+      for (const v of collectLocationVariants(doc.basics.location)) addLiteral(v, true);
+      for (const v of collectLocationVariants(doc.enTranslation?.basics?.location)) addLiteral(v, true);
+      for (const exp of doc.experience) {
+        for (const v of collectLocationVariants(exp.location)) addLiteral(v, true);
+      }
+      if (doc.enTranslation?.experience) {
+        for (const expEn of Object.values(doc.enTranslation.experience)) {
+          for (const v of collectLocationVariants(expEn.location)) addLiteral(v, true);
+        }
+      }
+      for (const edu of doc.education) {
+        for (const v of collectLocationVariants(edu.location)) addLiteral(v, true);
+      }
+      if (doc.enTranslation?.education) {
+        for (const eduEn of Object.values(doc.enTranslation.education)) {
+          for (const v of collectLocationVariants(eduEn.location)) addLiteral(v, true);
+        }
+      }
+    }
+  }
+
+  const sortedLiterals = [...literalEntries.values()].sort((a, b) => b.raw.length - a.raw.length);
+  const literalPatterns = sortedLiterals.map(({ raw, flexibleSep }) => {
+    const pattern = flexibleSep
+      ? raw.split(/[\s·•,，/|\\-]+/).filter(Boolean).map(escape).join('[\\s·•,，/|\\\\-]*')
+      : raw.split(/\s+/).map(escape).join('\\s+');
+    if (!pattern) return '';
+    return /^[a-z]+$/i.test(raw) ? `(?<![a-z])${pattern}(?![a-z])` : pattern;
+  }).filter(Boolean);
+
+  const phonePatterns = [...new Set(docs.flatMap(({ basics }) => buildPhoneRedactionPatterns(basics.phone)))];
+  const emailPattern = '(?<![a-z0-9._%+-])[a-z0-9._%+-]+@[a-z0-9-]+(?:\\.[a-z0-9-]+)+';
+  const combinedParts = [emailPattern, ...phonePatterns, ...literalPatterns];
+  const combinedRegex = new RegExp(combinedParts.join('|'), 'gi');
+
+  return (text: string) => {
+    if (!text) return text;
+    const { normalized, starts, ends } = normalizeWithOriginMap(text);
+    const spans: Array<{ start: number; end: number }> = [];
+    combinedRegex.lastIndex = 0;
+
+    let match: RegExpExecArray | null;
+    while ((match = combinedRegex.exec(normalized)) !== null) {
+      if (match[0].length === 0) {
+        combinedRegex.lastIndex += 1;
+        continue;
+      }
+      const origStart = starts[match.index];
+      const origEnd = ends[match.index + match[0].length - 1];
+      if (origStart !== undefined && origEnd !== undefined && origEnd > origStart) {
+        spans.push({ start: origStart, end: origEnd });
+      }
+    }
+
+    if (spans.length === 0) return text;
+    spans.sort((a, b) => a.start - b.start || b.end - a.end);
+
+    const merged: Array<{ start: number; end: number }> = [];
+    for (const span of spans) {
+      const prev = merged[merged.length - 1];
+      if (prev && span.start <= prev.end) {
+        prev.end = Math.max(prev.end, span.end);
+      } else {
+        merged.push({ ...span });
+      }
+    }
+
+    let result = '';
+    let cursor = 0;
+    for (const span of merged) {
+      result += text.slice(cursor, span.start) + '[已脱敏]';
+      cursor = span.end;
+    }
+    result += text.slice(cursor);
+    return result;
   };
 }
 
+export function createResumePrivacyRedactor(...docs: ResumeDocument[]): (text: string) => string {
+  return createResumePrivacyRedactorWithOptions(docs, {
+    includeEmployers: true,
+    includeLocations: true,
+  });
+}
+
 function maskPrivateName(name: string, locale: ResumeLocale): string {
-  const clean = (name || '').trim();
+  const clean = (name || '').normalize('NFKC').trim();
   if (Array.from(clean).length < 2) return locale === 'en-US' ? 'Candidate A' : '某同学';
   if (/^[\u4e00-\u9fa5]/.test(clean)) return `${clean[0]}**`;
   const firstChar = clean[0] || 'C';
@@ -457,7 +747,7 @@ function maskPrivateName(name: string, locale: ResumeLocale): string {
 }
 
 function maskPrivatePhone(phone: string): string {
-  const clean = (phone || '').trim();
+  const clean = (phone || '').normalize('NFKC').trim();
   if (!clean) return '';
   if (/(\d{3})\D?(\d{4})\D?(\d{4})/.test(clean)) {
     return clean.replace(/(\d{3})\D?(\d{4})\D?(\d{4})/, '$1-****-$3');
@@ -467,7 +757,7 @@ function maskPrivatePhone(phone: string): string {
 }
 
 function maskPrivateEmail(email: string): string {
-  const clean = (email || '').trim();
+  const clean = (email || '').normalize('NFKC').trim();
   if (!clean) return '';
   if (!clean.includes('@')) return '***';
   const [user, ...domainParts] = clean.split('@');
@@ -483,24 +773,67 @@ function maskCompanyName(company: string, idx: number, locale: ResumeLocale): st
 }
 
 /**
- * 与预览画布「已脱敏」口径一致的文档脱敏投影：
- * 姓名、手机、邮箱、个人链接、公司名与头像统一隔离，避免导出泄露敏感隐私。
+ * 与预览画布「已脱敏」口径一致的全文档脱敏投影：
+ * 姓名、手机、邮箱、个人链接、雇主公司名、居住地/工作地/学校所在地与头像统一脱敏，
+ * 并对摘要、经历要点、项目、技能、自定义章节及英文翻译做全正文递归擦除。
  */
 export function maskDocumentForPrivacy(doc: ResumeDocument): ResumeDocument {
   const normalized = normalizeResumeDocument(doc);
   const locale = normalized.locale || 'zh-CN';
+  const redact = createResumePrivacyRedactor(normalized);
+  const redactOpt = (value: string | undefined) => (value === undefined ? undefined : redact(value));
+
   const maskedExpIdToIndex = new Map<string, number>();
   const maskedExperience = normalized.experience.map((exp, idx) => {
     maskedExpIdToIndex.set(exp.id, idx);
     return {
       ...exp,
       company: maskCompanyName(exp.company, idx, locale),
+      role: redact(exp.role),
+      department: redact(exp.department || ''),
+      location: '',
+      techStack: exp.techStack.map(redact),
+      bullets: exp.bullets.map((bullet) => ({
+        ...bullet,
+        text: redact(bullet.text),
+      })),
     };
   });
 
   const maskedProjects = normalized.projects.map((proj) => ({
     ...proj,
+    name: redact(proj.name),
+    role: redact(proj.role),
     link: '',
+    summary: redact(proj.summary || ''),
+    techStack: proj.techStack.map(redact),
+    bullets: proj.bullets.map((bullet) => ({
+      ...bullet,
+      text: redact(bullet.text),
+    })),
+  }));
+
+  const maskedSkills = normalized.skills.map((group) => ({
+    ...group,
+    category: redact(group.category),
+    items: group.items.map(redact),
+  }));
+
+  const maskedEducation = normalized.education.map((edu) => ({
+    ...edu,
+    school: redact(edu.school),
+    degree: redact(edu.degree),
+    major: redact(edu.major),
+    location: '',
+    gpa: redact(edu.gpa || ''),
+    honors: redact(edu.honors || ''),
+  }));
+
+  const maskedCertifications = normalized.certifications.map(redact);
+  const maskedCustomSections = (normalized.customSections || []).map((section) => ({
+    ...section,
+    title: redact(section.title),
+    items: section.items.map(redact),
   }));
 
   const en = normalized.enTranslation;
@@ -513,6 +846,10 @@ export function maskDocumentForPrivacy(doc: ResumeDocument): ResumeDocument {
               fullName: en.basics.fullName
                 ? maskPrivateName(en.basics.fullName, 'en-US')
                 : en.basics.fullName,
+              headline: redactOpt(en.basics.headline),
+              location: '',
+              yearsOfExperience: redactOpt(en.basics.yearsOfExperience),
+              summary: redactOpt(en.basics.summary),
             }
           : undefined,
         experience: en.experience
@@ -526,9 +863,78 @@ export function maskDocumentForPrivacy(doc: ResumeDocument): ResumeDocument {
                     company: expEn.company
                       ? maskCompanyName(expEn.company, idx, 'en-US')
                       : expEn.company,
+                    role: redactOpt(expEn.role),
+                    department: redactOpt(expEn.department),
+                    location: '',
+                    techStack: expEn.techStack?.map(redact),
+                    bullets: expEn.bullets
+                      ? Object.fromEntries(
+                          Object.entries(expEn.bullets).map(([bId, text]) => [bId, redact(text)])
+                        )
+                      : undefined,
                   },
                 ];
               })
+            )
+          : undefined,
+        projects: en.projects
+          ? Object.fromEntries(
+              Object.entries(en.projects).map(([projId, projEn]) => [
+                projId,
+                {
+                  ...projEn,
+                  name: redactOpt(projEn.name),
+                  role: redactOpt(projEn.role),
+                  summary: redactOpt(projEn.summary),
+                  techStack: projEn.techStack?.map(redact),
+                  bullets: projEn.bullets
+                    ? Object.fromEntries(
+                        Object.entries(projEn.bullets).map(([bId, text]) => [bId, redact(text)])
+                      )
+                    : undefined,
+                },
+              ])
+            )
+          : undefined,
+        skills: en.skills
+          ? Object.fromEntries(
+              Object.entries(en.skills).map(([skId, skEn]) => [
+                skId,
+                {
+                  ...skEn,
+                  category: redactOpt(skEn.category),
+                  items: skEn.items?.map(redact),
+                },
+              ])
+            )
+          : undefined,
+        education: en.education
+          ? Object.fromEntries(
+              Object.entries(en.education).map(([eduId, eduEn]) => [
+                eduId,
+                {
+                  ...eduEn,
+                  school: redactOpt(eduEn.school),
+                  degree: redactOpt(eduEn.degree),
+                  major: redactOpt(eduEn.major),
+                  location: '',
+                  gpa: redactOpt(eduEn.gpa),
+                  honors: redactOpt(eduEn.honors),
+                },
+              ])
+            )
+          : undefined,
+        certifications: en.certifications?.map(redact),
+        customSections: en.customSections
+          ? Object.fromEntries(
+              Object.entries(en.customSections).map(([csId, csEn]) => [
+                csId,
+                {
+                  ...csEn,
+                  title: redactOpt(csEn.title),
+                  items: csEn.items?.map(redact),
+                },
+              ])
             )
           : undefined,
       }
@@ -536,17 +942,50 @@ export function maskDocumentForPrivacy(doc: ResumeDocument): ResumeDocument {
 
   return {
     ...normalized,
+    title: redact(normalized.title),
+    targetRole: redact(normalized.targetRole),
+    unmappedNotes: redact(normalized.unmappedNotes || ''),
+    importMeta: undefined,
+    verifiedFacts: normalized.verifiedFacts?.map((fact) => ({
+      ...fact,
+      question: redact(fact.question),
+      answer: redact(fact.answer),
+    })),
+    interviewPrep: normalized.interviewPrep
+      ? {
+          ...normalized.interviewPrep,
+          targetRole: redact(normalized.interviewPrep.targetRole),
+          intro1Min: redact(normalized.interviewPrep.intro1Min),
+          intro3Min: redact(normalized.interviewPrep.intro3Min),
+          questions: normalized.interviewPrep.questions.map((q) => ({
+            ...q,
+            question: redact(q.question),
+            intent: redact(q.intent),
+            starAnswer: redact(q.starAnswer),
+            followUps: q.followUps.map(redact),
+          })),
+          forcedKeywordNotes: normalized.interviewPrep.forcedKeywordNotes.map(redact),
+        }
+      : undefined,
     basics: {
       ...normalized.basics,
       fullName: maskPrivateName(normalized.basics.fullName, locale),
+      headline: redact(normalized.basics.headline),
       phone: maskPrivatePhone(normalized.basics.phone),
       email: maskPrivateEmail(normalized.basics.email),
+      location: '',
       github: '',
       website: '',
+      yearsOfExperience: redact(normalized.basics.yearsOfExperience || ''),
+      summary: redact(normalized.basics.summary),
       hasAvatar: false,
     },
     experience: maskedExperience,
     projects: maskedProjects,
+    skills: maskedSkills,
+    education: maskedEducation,
+    certifications: maskedCertifications,
+    customSections: maskedCustomSections,
     enTranslation: maskedEnTranslation,
     layout: {
       ...normalized.layout,
@@ -809,7 +1248,7 @@ export async function exportToDocxBlob(
   const normalized = options?.privacyMask
     ? maskDocumentForPrivacy(baseNormalized)
     : baseNormalized;
-  const redact = options?.privacyMask ? createResumePrivacyRedactor(doc) : undefined;
+  const redact = options?.privacyMask ? createResumePrivacyRedactor(baseNormalized) : undefined;
   const locale = normalized.locale || 'zh-CN';
   const en = normalized.enTranslation;
   const manifest = getTemplateManifest(normalized.layout.templateId);
@@ -962,7 +1401,7 @@ export async function exportToDocxBlob(
   const contactItems = [
     normalized.basics.phone,
     normalized.basics.email,
-    resolveLocalizedStr(normalized.basics.location, en?.basics?.location, locale),
+    options?.privacyMask ? '' : resolveLocalizedStr(normalized.basics.location, en?.basics?.location, locale),
     resolveLocalizedStr(normalized.basics.yearsOfExperience || '', en?.basics?.yearsOfExperience, locale),
     normalized.basics.github,
     normalized.basics.website,

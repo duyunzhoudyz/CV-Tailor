@@ -132,8 +132,8 @@ export interface InstantCoachingCandidate {
 }
 
 const METRIC_PLACEHOLDER_WITH_BRIDGE = new RegExp(
-  `(?:(?:^|[，,；;])\\s*(?:最终交付|根治瓶颈并达成|达成|实现|带来|delivering|achieving|cutting)?\\s*)?${METRIC_PLACEHOLDER_REGEX.source}`,
-  'gi',
+  `(?:(?:^|[，,；;])\\s*(?:最终交付|根治瓶颈并达成|达成|实现|带来|提升|降低|降至|[dD]elivering|[aA]chieving|[cC]utting)?\\s*)?(?:${METRIC_PLACEHOLDER_REGEX.source})`,
+  'g',
 );
 
 function normalizeRewriteBullet(text: string): string {
@@ -149,7 +149,10 @@ function removeMetricPlaceholders(text: string): { text: string; hints: string[]
   if (!matches) return { text, hints: [] };
   const hints = matches.map(getMetricPlaceholderHint).filter(Boolean);
   const cleaned = text.replace(METRIC_PLACEHOLDER_WITH_BRIDGE, '')
-    .replace(/\s+([，,；;。.!?！？])/g, '$1').replace(/^[，,；;。.!?！？\s]+/, '').trim();
+    .replace(/\s+([，,；;。.!?！？])/g, '$1')
+    .replace(/[，,；;]\s*([。.!?！？])/g, '$1')
+    .replace(/^[，,；;。.!?！？\s]+/, '')
+    .trim();
   return { text: cleaned, hints };
 }
 
@@ -846,7 +849,10 @@ export function buildLocalDeterministicRewriteSuggestion(params: {
         .replace(/^helped out with\b/i, 'Helped with')
         .replace(/^(assisted in|participated in|helped with) the development of\s+/i, '$1 developing ')
         .replace(/\bon a daily basis\b/gi, 'daily')
-    : cleaned.text.replace(/^(参与|协助|配合|帮助)(?:了(?!解|结)|开展了?|进行了?)(?!性)/, '$1')
+    : cleaned.text.replace(
+          /^(参与|协助|配合|帮助)(?:开展了?|进行了?|了(?!不起|解|结|却|断|然|如|无|得|事|望|账|局|悟|手|债|清|毕|当|愿|难)(?=[\u4e00-\u9fffA-Za-z0-9]{2,}))(?!性)/,
+          '$1'
+        )
         .replace(/^曾经接触过/, '接触过')
         .replace(/(?:日常)?开发(?:和|与)维护工作/g, (phrase) => phrase.startsWith('日常') ? '日常开发与维护' : '开发与维护')
         .replace(/^写了不少/, '编写了不少');

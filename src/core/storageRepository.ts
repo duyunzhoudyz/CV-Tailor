@@ -112,13 +112,51 @@ export interface ResumeDocMeta {
   role: ResumeDocRole;
   parentId?: string;
   targetJobTitle?: string;
+  sourceQueueItemId?: string;
   createdAt: string;
   updatedAt: string;
 }
 
 export type ResumeDocMetaPatch = Partial<
-  Pick<ResumeDocMeta, 'title' | 'role' | 'parentId' | 'targetJobTitle' | 'createdAt' | 'updatedAt'>
+  Pick<
+    ResumeDocMeta,
+    'title' | 'role' | 'parentId' | 'targetJobTitle' | 'sourceQueueItemId' | 'createdAt' | 'updatedAt'
+  >
 >;
+
+export interface CreateManagedResumeSafeOptions {
+  metaPatch?: ResumeDocMetaPatch;
+  activate?: ActiveResumeSaveOptions;
+  sourceContext?: {
+    parentId?: string;
+    sourceQueueItemId?: string;
+    targetJd?: string;
+    targetRole?: string;
+  };
+}
+
+export type CreateManagedResumeSafeResult =
+  | {
+      ok: true;
+      created: true;
+      id: string;
+      doc: ResumeDocument;
+      reassignedId: boolean;
+    }
+  | {
+      ok: true;
+      created: false;
+      id: string;
+      existingDoc: ResumeDocument;
+      existingMeta?: ResumeDocMeta;
+      reassignedId: false;
+    }
+  | {
+      ok: false;
+      created: false;
+      error: StorageWriteErrorCode;
+      message?: string;
+    };
 
 export interface StoredResumeSnapshot {
   id: string;
@@ -728,6 +766,9 @@ function sanitizeDocMeta(raw: unknown): ResumeDocMeta | null {
   if (typeof obj.targetJobTitle === 'string' && obj.targetJobTitle.trim()) {
     meta.targetJobTitle = obj.targetJobTitle.trim();
   }
+  if (typeof obj.sourceQueueItemId === 'string' && obj.sourceQueueItemId.trim()) {
+    meta.sourceQueueItemId = obj.sourceQueueItemId.trim();
+  }
   return meta;
 }
 
@@ -826,6 +867,10 @@ export function saveResumeDocumentById(
     metaPatch && 'targetJobTitle' in metaPatch
       ? metaPatch.targetJobTitle?.trim() || undefined
       : existing?.targetJobTitle || validated.targetRole || undefined;
+  const nextSourceQueueItemId =
+    metaPatch && 'sourceQueueItemId' in metaPatch
+      ? metaPatch.sourceQueueItemId?.trim() || undefined
+      : existing?.sourceQueueItemId;
 
   const nextMeta: ResumeDocMeta = {
     id: trimmedId,
@@ -835,6 +880,7 @@ export function saveResumeDocumentById(
     updatedAt: metaPatch?.updatedAt || now,
     ...(nextParentId ? { parentId: nextParentId } : {}),
     ...(nextTargetJobTitle ? { targetJobTitle: nextTargetJobTitle } : {}),
+    ...(nextSourceQueueItemId ? { sourceQueueItemId: nextSourceQueueItemId } : {}),
   };
 
   if (existingIdx >= 0) {
@@ -859,6 +905,203 @@ export function saveResumeDocumentById(
   }
   return { ok: true };
 }
+
+function normalizeSourceText(text: string | undefined): string {
+  return (text || '').trim().replace(/\s+/g, ' ');
+}
+
+function isSameManagedDerivationSource(
+  existingDoc: ResumeDocument,
+  existingMeta: ResumeDocMeta | undefined,
+  incomingDoc: ResumeDocument,
+  options?: CreateManagedResumeSafeOptions
+): boolean {
+  const expectedParentId =
+    options?.sourceContext?.parentId?.trim() || options?.metaPatch?.parentId?.trim() || '';
+  const expectedQueueItemId =
+    options?.sourceContext?.sourceQueueItemId?.trim() ||
+    options?.metaPatch?.sourceQueueItemId?.trim() ||
+    '';
+  const expectedJd = normalizeSourceText(options?.sourceContext?.targetJd ?? incomingDoc.targetJd);
+  const expectedRole = normalizeSourceText(options?.sourceContext?.targetRole ?? incomingDoc.targetRole);
+  const incomingRole = options?.metaPatch?.role ?? (expectedParentId ? 'tailored' : undefined);
+
+  // Never treat an existing master document as a derived tailored copy.
+  if (existingMeta?.role === 'master' && incomingRole === 'tailored') {
+    return false;
+  }
+
+  // Explicit parentId or queueItemId disagreement means an ID collision from a different source.
+  if (expectedParentId && existingMeta?.parentId && existingMeta.parentId !== expectedParentId) {
+    return false;
+  }
+  if (
+    expectedQueueItemId &&
+    existingMeta?.sourceQueueItemId &&
+    existingMeta.sourceQueueItemId !== expectedQueueItemId
+  ) {
+    return false;
+  }
+
+  // Exact queue item binding match (even if the user later edited body, title, or JD).
+  if (
+    expectedQueueItemId &&
+    existingMeta?.sourceQueueItemId &&
+    existingMeta.sourceQueueItemId === expectedQueueItemId
+  ) {
+    return true;
+  }
+
+  const existingJd = normalizeSourceText(existingDoc.targetJd);
+  const existingRole = normalizeSourceText(existingDoc.targetRole || existingMeta?.targetJobTitle);
+
+  // Same master parent + consistent JD / role binding (or deterministic master-hash ID prefix without conflicting JD).
+  if (expectedParentId && existingMeta?.parentId === expectedParentId) {
+    if (expectedJd && existingJd && expectedJd === existingJd) return true;
+    if (!expectedJd && !existingJd && (!expectedRole || !existingRole || expectedRole === existingRole)) {
+      return true;
+    }
+    const masterPrefix = `tailored-${computeDeterministicHash(expectedParentId).toString(16)}-`;
+    if (
+      existingDoc.id.startsWith(masterPrefix) &&
+      (!expectedRole || !existingRole || expectedRole === existingRole)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  // Unindexed or parentless legacy copy with identical JD binding.
+  if (!expectedParentId && !existingMeta?.parentId && expectedJd && existingJd === expectedJd) {
+    return true;
+  }
+
+  return false;
+}
+
+function allocateUniqueManagedDocId(baseId: string, existingIds: Set<string>): string {
+  const cleanBase = baseId.trim() || 'tailored';
+  for (let attempt = 0; attempt < 32; attempt += 1) {
+    const suffix = createStableId('copy').replace(/^copy-/, '');
+    const candidate = `${cleanBase}-${suffix}`;
+    if (!existingIds.has(candidate) && safeGetItem(getDocItemKey(candidate)) === null) {
+      return candidate;
+    }
+  }
+  return createStableId('tailored');
+}
+
+/**
+ * Non-destructive create-only managed document write:
+ * - If `doc.id` already exists with the same derivation source (same master/JD/queue binding),
+ *   returns `{ ok: true, created: false, id, existingDoc }` without overwriting user edits or avatar.
+ * - If `doc.id` collides with a clearly different source, allocates a fresh unique ID and writes to it.
+ */
+export function saveManagedResumeIfAbsent(
+  doc: ResumeDocument,
+  options?: CreateManagedResumeSafeOptions
+): CreateManagedResumeSafeResult {
+  let validated: ResumeDocument;
+  try {
+    validated = migrateResumeDocument(doc);
+  } catch (err) {
+    return {
+      ok: false,
+      created: false,
+      error: 'VALIDATION_FAILED',
+      message: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  const requestedId = validated.id.trim() || createStableId('tailored');
+  const list = listResumeDocuments();
+  const existingMeta = list.find((item) => item.id === requestedId);
+  const existingDoc = loadResumeDocumentById(requestedId);
+
+  const mergedMetaPatch: ResumeDocMetaPatch = {
+    ...options?.metaPatch,
+    ...(options?.sourceContext?.parentId && !options?.metaPatch?.parentId
+      ? { parentId: options.sourceContext.parentId }
+      : {}),
+    ...(options?.sourceContext?.sourceQueueItemId && !options?.metaPatch?.sourceQueueItemId
+      ? { sourceQueueItemId: options.sourceContext.sourceQueueItemId }
+      : {}),
+    ...(options?.sourceContext?.targetRole && !options?.metaPatch?.targetJobTitle
+      ? { targetJobTitle: options.sourceContext.targetRole }
+      : {}),
+  };
+
+  if (existingDoc) {
+    if (isSameManagedDerivationSource(existingDoc, existingMeta, validated, options)) {
+      if (!existingMeta) {
+        // Restore missing index pointer without touching the existing document payload or avatar.
+        const now = new Date().toISOString();
+        const repairedMeta: ResumeDocMeta = {
+          id: existingDoc.id,
+          title: existingDoc.title || '未命名简历',
+          role: mergedMetaPatch.role ?? (list.length === 0 ? 'master' : 'tailored'),
+          createdAt: existingDoc.updatedAt || now,
+          updatedAt: existingDoc.updatedAt || now,
+          ...(mergedMetaPatch.parentId ? { parentId: mergedMetaPatch.parentId } : {}),
+          ...(existingDoc.targetRole?.trim() ? { targetJobTitle: existingDoc.targetRole.trim() } : {}),
+          ...(mergedMetaPatch.sourceQueueItemId
+            ? { sourceQueueItemId: mergedMetaPatch.sourceQueueItemId }
+            : {}),
+        };
+        writeDocIndex([...list, repairedMeta]);
+      }
+      return {
+        ok: true,
+        created: false,
+        id: existingDoc.id,
+        existingDoc,
+        existingMeta,
+        reassignedId: false,
+      };
+    }
+
+    const existingIds = new Set(list.map((item) => item.id));
+    existingIds.add(requestedId);
+    const uniqueId = allocateUniqueManagedDocId(requestedId, existingIds);
+    const reassignedDoc: ResumeDocument = { ...validated, id: uniqueId };
+    const saveRes = saveResumeDocumentById(uniqueId, reassignedDoc, mergedMetaPatch, options?.activate);
+    if (!saveRes.ok) {
+      return {
+        ok: false,
+        created: false,
+        error: saveRes.error,
+        message: saveRes.message,
+      };
+    }
+    return {
+      ok: true,
+      created: true,
+      id: uniqueId,
+      doc: reassignedDoc,
+      reassignedId: true,
+    };
+  }
+
+  const targetDoc: ResumeDocument = validated.id === requestedId ? validated : { ...validated, id: requestedId };
+  const saveRes = saveResumeDocumentById(requestedId, targetDoc, mergedMetaPatch, options?.activate);
+  if (!saveRes.ok) {
+    return {
+      ok: false,
+      created: false,
+      error: saveRes.error,
+      message: saveRes.message,
+    };
+  }
+  return {
+    ok: true,
+    created: true,
+    id: requestedId,
+    doc: targetDoc,
+    reassignedId: false,
+  };
+}
+
+export const createManagedResumeSafe = saveManagedResumeIfAbsent;
 
 export function deleteResumeDocumentById(id: string): boolean {
   const trimmedId = id.trim();
