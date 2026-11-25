@@ -315,9 +315,24 @@ export function buildTailoredDocumentFromJd(masterResume: ResumeDocument, item: 
   const doc = cloneTailoredResume(masterResume, item, createStableId('tailored'), new Date().toISOString());
   return {
     doc,
-    meta: { title: doc.title, role: 'tailored', parentId: masterResume.id, targetJobTitle: doc.targetRole, updatedAt: doc.updatedAt },
+    meta: {
+      title: doc.title,
+      role: 'tailored',
+      parentId: masterResume.id,
+      targetJobTitle: doc.targetRole,
+      sourceQueueItemId: item.id,
+      updatedAt: doc.updatedAt,
+    },
     masterRecoverableKeywords: [...(item.result?.masterRecoverableKeywords ?? [])],
   };
+}
+
+export interface TailoredResumeSourceMeta {
+  parentId: string;
+  sourceQueueItemId: string;
+  company: string;
+  roleTitle: string;
+  jdHash: string;
 }
 
 export interface TailoredResumeDerivation {
@@ -326,6 +341,7 @@ export interface TailoredResumeDerivation {
   recommendedPreviewTemplateId: string;
   recoveredEvidenceCount: number;
   recoveredNotes: string[];
+  sourceMeta: TailoredResumeSourceMeta;
 }
 
 /** Local, repeatable derivation. The caller controls the edition-gated library write. */
@@ -374,7 +390,17 @@ export function deriveTailoredResumeFromQueueItem(
     : [];
 
   return {
-    doc, appliedTemplateId: applied.id, recommendedPreviewTemplateId: recommended.id,
-    recoveredEvidenceCount: recoveredNotes.length, recoveredNotes,
+    doc,
+    appliedTemplateId: applied.id,
+    recommendedPreviewTemplateId: recommended.id,
+    recoveredEvidenceCount: recoveredNotes.length,
+    recoveredNotes,
+    sourceMeta: {
+      parentId: masterDoc.id,
+      sourceQueueItemId: item.id,
+      company: item.company.trim(),
+      roleTitle: item.roleTitle.trim(),
+      jdHash: computeDeterministicHash(item.jdText.trim()).toString(16).padStart(8, '0'),
+    },
   };
 }

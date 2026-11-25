@@ -332,16 +332,74 @@ export function buildHighlightedSegments(
   return segments;
 }
 
+const PURE_ASCII_SHORT_TERM_REGEX = /^[A-Za-z]{1,2}$/;
+
+const GO_COMMON_ENGLISH_PHRASE_REGEX =
+  /\b(?:ready\s+to\s+go|good\s+to\s+go|on\s+the\s+go|way\s+to\s+go|let\s+go|go\s*-\s*to|go\s+to|go\s+live|go\s+through|go\s+beyond|go\s+ahead|go\s+back|go\s+on|go\s+out|go\s+into|go\s+over|go\s+with|go\s+from|go\s+up|go\s+down|go\s*\/\s*no\s*-\s*go|no\s*-\s*go)\b/gi;
+
+const GO_TECH_CONTEXT_PATTERNS: readonly RegExp[] = [
+  /(?<![A-Za-z0-9])Go\s*(?:语言|协程|微服务|服务|后端|开发|框架|生态|工程|代码|项目|程序|SDK|runtime|module|mod|1\.\d+)(?![A-Za-z0-9])/i,
+  /(?<![A-Za-z0-9-])Go(?=\s*[/+]|(?:\s+(?:and|&|with)\s+(?:Gin|Echo|Fiber|Kratos|gRPC|Protobuf|Kubernetes|K8s|Docker|Redis|Kafka|MySQL|PostgreSQL|Rust|Java|Python|C\+\+|TypeScript|Node\.js)\b))/,
+  /(?:基于|使用|采用|精通|熟悉|熟练|掌握|用)\s*Go(?![A-Za-z0-9+#-])/,
+  /\b(?:[Ww]ritten\s+in|[Bb]uilt\s+(?:in|with)|[Dd]eveloped\s+(?:in|with)|[Ss]ervices?\s+in|[Mm]icroservices?\s+in|[Bb]ackend\s+in|[Uu]sing)\s+Go(?![A-Za-z0-9+#-])/,
+  /(?<=[\u4e00-\u9fff、，,/+(（\s])Go(?=[\u4e00-\u9fff、，,/+)）])/,
+  /(?<=[\u4e00-\u9fff])Go(?=\s+(?:与|和|及|开发|构建|实现|重构|服务|后端))/,
+  /(?<![A-Za-z0-9-])Go(?=\s*\((?:1\.\d+|Gin|gRPC|Protobuf|Golang))/,
+];
+
+function matchesGoTechContext(corpus: string, isSkillToken: boolean): boolean {
+  const trimmed = corpus.trim();
+  if (!trimmed) return false;
+  if (isSkillToken && /^Go(?:\s+\d+(?:\.\d+)*)?$/i.test(trimmed)) {
+    return true;
+  }
+  const stripped = trimmed.replace(GO_COMMON_ENGLISH_PHRASE_REGEX, (m) => ' '.repeat(m.length));
+  return GO_TECH_CONTEXT_PATTERNS.some((pattern) => pattern.test(stripped));
+}
+
+function matchesStrictShortUppercaseAscii(corpus: string, term: string): boolean {
+  const upper = term.trim().toUpperCase();
+  const escaped = escapeRegexLiteral(upper);
+  return new RegExp(`(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9+#])`).test(corpus);
+}
+
 function matchesKeywordOrSynonyms(
   corpus: string,
   keyword: string,
-  roleCategory?: RoleCategory
+  roleCategory?: RoleCategory,
+  sourceType?: MasterEvidenceMatch['sourceType']
 ): boolean {
-  if (containsBoundaryAwareKeyword(corpus, keyword)) return true;
+  const trimmedKw = keyword.trim();
+  const lowerKw = trimmedKw.toLowerCase();
+  const isSkillSource = sourceType === 'skill';
+  const isProseEvidence = sourceType === 'experience' || sourceType === 'project';
+
+  if (lowerKw === 'go') {
+    if (matchesGoTechContext(corpus, isSkillSource)) return true;
+  } else if (containsBoundaryAwareKeyword(corpus, trimmedKw)) {
+    return true;
+  }
+
   if (!roleCategory) return false;
   const profile = getRoleCategoryProfile(roleCategory);
-  const aliases = profile.synonyms[keyword.toLowerCase()] || profile.synonyms[keyword] || [];
-  return aliases.some((alias) => containsBoundaryAwareKeyword(corpus, alias));
+  const aliases = profile.synonyms[lowerKw] || profile.synonyms[trimmedKw] || [];
+  return aliases.some((alias) => {
+    const cleanAlias = alias.trim();
+    const lowerAlias = cleanAlias.toLowerCase();
+    if (!cleanAlias || lowerAlias === lowerKw) return false;
+
+    if (lowerAlias === 'go') {
+      // Never treat casual English phrases ("ready to go", "go-to") as Golang evidence.
+      return matchesGoTechContext(corpus, isSkillSource);
+    }
+
+    if (PURE_ASCII_SHORT_TERM_REGEX.test(cleanAlias) && isProseEvidence) {
+      // Short (< 3) ASCII synonyms require explicit uppercase technical token in prose evidence.
+      return matchesStrictShortUppercaseAscii(corpus, cleanAlias);
+    }
+
+    return containsBoundaryAwareKeyword(corpus, cleanAlias);
+  });
 }
 
 function collectEvidenceSources(doc: ResumeDocument): MasterEvidenceMatch[] {
@@ -444,7 +502,12 @@ export function analyzeJdGapWithMaster(params: {
 
   for (const kw of extractedKeywords) {
     const matches = (source: MasterEvidenceMatch) =>
-      matchesKeywordOrSynonyms(source.snippet.replace(METRIC_PLACEHOLDER_REGEX, ''), kw, roleCategory);
+      matchesKeywordOrSynonyms(
+        source.snippet.replace(METRIC_PLACEHOLDER_REGEX, ''),
+        kw,
+        roleCategory,
+        source.sourceType
+      );
     const currentMatches = currentSources.filter(matches);
     const provenSources = currentMatches.filter(isExperienceEvidence);
     const masterMatches = masterSources.filter(matches);
