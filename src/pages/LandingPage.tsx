@@ -33,7 +33,6 @@ import {
   BeforeAfterCurtainStage,
   FLAGSHIP_CRAFT_TAGS,
   HERO_FLAGSHIP_TEMPLATES,
-  saveAtsHandoffPreviewTemplate,
   setPendingAtsFileHandoff,
 } from '@/components/aha/BeforeAfterCurtainStage';
 import {
@@ -65,7 +64,7 @@ export interface LandingPageProps {
     templateId?: string;
     accentColor?: string;
   }) => void;
-  onOpenAts: () => void;
+  onOpenAts: (previewTemplateId?: string) => void;
   initialTemplateId?: string;
   hasExistingLocalData?: boolean;
   isDark?: boolean;
@@ -760,8 +759,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   );
 
   const handleOpenAtsWithTemplate = () => {
-    saveAtsHandoffPreviewTemplate(activeTemplateId);
-    onOpenAts();
+    onOpenAts(activeTemplateId);
   };
 
   const handleDirectDropFile = (file: File) => {
@@ -780,7 +778,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       previewTemplateId: activeTemplateId,
       previewAccentColor: activeAccentHex,
     });
-    onOpenAts();
+    onOpenAts(activeTemplateId);
   };
 
   const scrollToSection = (sectionId: string) => {
@@ -825,7 +823,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           <div className="flex min-w-0 items-center gap-6">
             <button
               type="button"
-              onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+              onClick={() => {
+                const prefersReduced =
+                  typeof window !== 'undefined' &&
+                  window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+                window.scrollTo({ top: 0, behavior: prefersReduced ? 'auto' : 'smooth' });
+              }}
               className="inline-flex shrink-0 cursor-pointer items-center rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring focus-visible:ring-offset-2"
               aria-label={t('common.brand')}
             >
@@ -1115,7 +1118,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   event.preventDefault();
                   setDropActive(true);
                 }}
-                onDragLeave={() => setDropActive(false)}
+                onDragLeave={(event) => {
+                  const nextTarget = event.relatedTarget as Node | null;
+                  if (nextTarget && event.currentTarget.contains(nextTarget)) return;
+                  setDropActive(false);
+                }}
                 onDrop={(event) => {
                   event.preventDefault();
                   setDropActive(false);

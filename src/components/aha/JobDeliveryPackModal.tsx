@@ -30,6 +30,13 @@ import type { ResumeAuditReport } from '@/methodology/resumeAuditEngine';
 
 export type JobDeliveryPackTab = 'receipt' | 'cover-letter' | 'interview';
 
+export interface DeliveryPackAutoExportTask {
+  requestId: string;
+  docId: string;
+  redacted: boolean;
+  templateId: string;
+}
+
 export interface JobDeliveryPackModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -42,11 +49,12 @@ export interface JobDeliveryPackModalProps {
   allowJobDeliveryPack: boolean;
   initialRedacted?: boolean;
   initialTab?: JobDeliveryPackTab;
-  /** Incrementing nonce triggers an immediate ZIP export once Pro is active (for post-redemption auto-resume). */
-  autoExportNonce?: number;
-  onTriggerPrintPdf: () => void;
+  /** Atomic one-shot post-upgrade auto-export task; consumed and cleared by App on claim. */
+  autoExportTask?: DeliveryPackAutoExportTask | null;
+  onConsumeAutoExportTask?: (requestId: string) => void;
+  onTriggerPrintPdf: (redacted: boolean) => void;
   onExportFreeDocx: (redacted: boolean) => void;
-  onOpenUpgrade: () => void;
+  onOpenUpgrade: (context: { redacted: boolean; activeTab: JobDeliveryPackTab }) => void;
 }
 
 function triggerZipDownload(filename: string, blob: Blob) {
@@ -162,7 +170,8 @@ export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
   allowJobDeliveryPack,
   initialRedacted = false,
   initialTab = 'receipt',
-  autoExportNonce = 0,
+  autoExportTask = null,
+  onConsumeAutoExportTask,
   onTriggerPrintPdf,
   onExportFreeDocx,
   onOpenUpgrade,
@@ -172,19 +181,47 @@ export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
   const isEn = locale === 'en-US';
 
   const [activeTab, setActiveTab] = useState<JobDeliveryPackTab>(initialTab);
-  const [redacted, setRedacted] = useState<boolean>(initialRedacted);
+  const [redacted, setRedacted] = useState<boolean>(
+    autoExportTask && autoExportTask.docId === currentDoc.id
+      ? autoExportTask.redacted
+      : initialRedacted
+  );
   const [exportingZip, setExportingZip] = useState(false);
   const [copiedTab, setCopiedTab] = useState<JobDeliveryPackTab | null>(null);
 
   const receiptFade = useScrollFade();
   const coverLetterFade = useScrollFade();
   const interviewFade = useScrollFade();
-  const handledAutoExportNonceRef = useRef(0);
+  const handledAutoExportRequestIdRef = useRef<string | null>(null);
+  const isOpenRef = useRef(isOpen);
+  isOpenRef.current = isOpen;
+  const currentDocIdRef = useRef(currentDoc.id);
+  const exportSeqRef = useRef(0);
+
+  // Invalidate any in-flight ZIP bundle if modal closes or active document switches
+  useEffect(() => {
+    if (!isOpen || currentDocIdRef.current !== currentDoc.id) {
+      exportSeqRef.current += 1;
+      setExportingZip(false);
+    }
+    currentDocIdRef.current = currentDoc.id;
+  }, [isOpen, currentDoc.id]);
+
+  useEffect(() => {
+    return () => {
+      isOpenRef.current = false;
+      exportSeqRef.current += 1;
+    };
+  }, []);
 
   useEffect(() => {
     if (isOpen) {
       setActiveTab(initialTab);
-      setRedacted(initialRedacted);
+      const effectiveInitialRedacted =
+        autoExportTask && autoExportTask.docId === currentDoc.id
+          ? autoExportTask.redacted
+          : initialRedacted;
+      setRedacted(effectiveInitialRedacted);
       setCopiedTab(null);
       receiptFade.reset();
       coverLetterFade.reset();
@@ -194,6 +231,8 @@ export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
     isOpen,
     initialTab,
     initialRedacted,
+    autoExportTask,
+    currentDoc.id,
     receiptFade.reset,
     coverLetterFade.reset,
     interviewFade.reset,
@@ -249,38 +288,110 @@ export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
     [isEn]
   );
 
-  const handleDownloadZip = useCallback(async () => {
-    if (!allowJobDeliveryPack || exportingZip) return;
-    setExportingZip(true);
-    try {
-      const result = await exportJobDeliveryPackZip(pack, currentDoc, {
-        redacted,
-        templateId: activeTemplateId,
-      });
-      triggerZipDownload(result.filename, result.blob);
-      toast.success(
-        isEn
-          ? `Downloaded ${result.filename}`
-          : `已打包下载岗位投递包：${result.filename}`
-      );
-    } catch {
-      toast.error(isEn ? 'Failed to bundle ZIP; please retry' : '打包投递包失败，请重试');
-    } finally {
-      setExportingZip(false);
-    }
-  }, [activeTemplateId, allowJobDeliveryPack, currentDoc, exportingZip, isEn, pack, redacted]);
+  const handleDownloadZip = useCallback(
+    async (overrides?: {
+      redacted?: boolean;
+      templateId?: string;
+      doc?: ResumeDocument;
+    }) => {
+      if (!allowJobDeliveryPack || exportingZip) return;
+      const seq = ++exportSeqRef.current;
+      const frozenDoc = overrides?.doc ?? currentDoc;
+      const frozenDocId = frozenDoc.id;
+      const frozenRedacted = overrides?.redacted ?? redacted;
+      const frozenTemplateId = overrides?.templateId ?? activeTemplateId;
+      const packToExport =
+        frozenDoc === currentDoc &&
+        frozenRedacted === redacted &&
+        frozenTemplateId === activeTemplateId
+          ? pack
+          : buildJobDeliveryPackPreview({
+              currentDoc: frozenDoc,
+              baselineDoc,
+              masterDoc,
+              activeTemplateId: frozenTemplateId,
+              activeTemplateName,
+              audit,
+              jdGap,
+              redacted: frozenRedacted,
+            });
+
+      setExportingZip(true);
+      try {
+        const result = await exportJobDeliveryPackZip(packToExport, frozenDoc, {
+          redacted: frozenRedacted,
+          templateId: frozenTemplateId,
+        });
+        // Cancel download silently if modal was closed or user switched documents while bundling
+        if (
+          exportSeqRef.current !== seq ||
+          !isOpenRef.current ||
+          currentDocIdRef.current !== frozenDocId
+        ) {
+          return;
+        }
+        triggerZipDownload(result.filename, result.blob);
+        toast.success(
+          isEn
+            ? `Downloaded ${result.filename}`
+            : `已打包下载岗位投递包：${result.filename}`
+        );
+      } catch {
+        if (
+          exportSeqRef.current !== seq ||
+          !isOpenRef.current ||
+          currentDocIdRef.current !== frozenDocId
+        ) {
+          return;
+        }
+        toast.error(isEn ? 'Failed to bundle ZIP; please retry' : '打包投递包失败，请重试');
+      } finally {
+        if (exportSeqRef.current === seq) {
+          setExportingZip(false);
+        }
+      }
+    },
+    [
+      activeTemplateId,
+      activeTemplateName,
+      allowJobDeliveryPack,
+      audit,
+      baselineDoc,
+      currentDoc,
+      exportingZip,
+      isEn,
+      jdGap,
+      masterDoc,
+      pack,
+      redacted,
+    ]
+  );
 
   useEffect(() => {
     if (
       isOpen &&
       allowJobDeliveryPack &&
-      autoExportNonce > 0 &&
-      handledAutoExportNonceRef.current !== autoExportNonce
+      autoExportTask &&
+      autoExportTask.docId === currentDoc.id &&
+      handledAutoExportRequestIdRef.current !== autoExportTask.requestId
     ) {
-      handledAutoExportNonceRef.current = autoExportNonce;
-      void handleDownloadZip();
+      handledAutoExportRequestIdRef.current = autoExportTask.requestId;
+      setRedacted(autoExportTask.redacted);
+      onConsumeAutoExportTask?.(autoExportTask.requestId);
+      void handleDownloadZip({
+        redacted: autoExportTask.redacted,
+        templateId: autoExportTask.templateId,
+        doc: currentDoc,
+      });
     }
-  }, [allowJobDeliveryPack, autoExportNonce, handleDownloadZip, isOpen]);
+  }, [
+    allowJobDeliveryPack,
+    autoExportTask,
+    currentDoc,
+    handleDownloadZip,
+    isOpen,
+    onConsumeAutoExportTask,
+  ]);
 
   return (
     <Modal
@@ -577,7 +688,7 @@ export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
               leadingIcon={RiPrinterLine}
               onClick={() => {
                 onClose();
-                onTriggerPrintPdf();
+                onTriggerPrintPdf(redacted);
               }}
               className="w-full sm:w-auto"
             >
@@ -616,7 +727,7 @@ export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
               variant="primary"
               size="medium"
               leadingIcon={RiVipCrownLine}
-              onClick={onOpenUpgrade}
+              onClick={() => onOpenUpgrade({ redacted, activeTab })}
               className="w-full sm:w-auto"
             >
               {isEn

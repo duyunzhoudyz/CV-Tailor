@@ -14,11 +14,22 @@ import { auditResumeDocument } from '@/methodology/resumeAuditEngine';
 import { analyzeJdGapWithMaster } from '@/methodology/jdGapAnalyzer';
 import { computeReadableDiff, type BatchPolishResult } from '@/methodology/resumeOptimizer';
 import { saveBatchJdQueue, type BatchJdItem } from '@/methodology/batchJdQueue';
-import {
-  BatchJdQueueModal,
-  QUEUE_DERIVED_PREVIEW_TEMPLATE_KEY,
-} from '@/components/BatchJdQueueModal';
+import { BatchJdQueueModal } from '@/components/BatchJdQueueModal';
 import { BatchReviewModal } from '@/components/BatchReviewModal';
+import {
+  BeforeAfterCurtainStage,
+  buildAfterFlagshipDocument,
+  buildBeforeDraftDocument,
+  verifyCurtainBeforeAfterPairs,
+} from '@/components/aha/BeforeAfterCurtainStage';
+import { LandingPage } from '@/pages/LandingPage';
+import {
+  AtsXrayInspector,
+  buildSimulatedInterleavedLines,
+  getEffectiveSectionOrder,
+  resolveMultiColumnSplitSpec,
+} from '@/templates/AtsXrayInspector';
+import { getTemplateManifest } from '@/templates/renderer/templateManifest';
 import { DocumentHubDrawer, DOCHUB_DRAFT_STORAGE_KEY } from '@/components/DocumentHubDrawer';
 import { ResumeImportModal } from '@/components/ResumeImportModal';
 import { EnglishTranslationModal } from '@/components/EnglishTranslationModal';
@@ -187,11 +198,19 @@ describe('Route B Wave 2 Modal & Panel Upgrades', () => {
     expect(screen.getByText(/母版经历\/项目正文已有 1 项实证可零编造带回/)).toBeInTheDocument();
     expect(screen.getByText(/仅母版技能栏\/摘要提及 \(1\)/)).toBeInTheDocument();
 
-    // 5. Deriving invokes callback and persists recommended preview template in sessionStorage
+    // 5. Deriving invokes callback with per-doc recommendedPreviewTemplateId and never pollutes global sessionStorage
     const createButtons = screen.getAllByRole('button', { name: '创建定向版' });
     await user.click(createButtons[0]);
     expect(onCreateTailoredDoc).toHaveBeenCalledTimes(1);
-    expect(sessionStorage.getItem(QUEUE_DERIVED_PREVIEW_TEMPLATE_KEY)).toBe('deedy-modern-pro');
+    expect(onCreateTailoredDoc).toHaveBeenCalledWith(
+      expect.any(Object),
+      expect.objectContaining({
+        company: '星河支付',
+        roleTitle: '高级前端架构师',
+        recommendedPreviewTemplateId: 'deedy-modern-pro',
+      }),
+    );
+    expect(sessionStorage.length).toBe(0);
   });
 
   it('BatchReviewModal: renders green Risk Guard trust bar when clean, toggles Diff/Preview, and supports in-place editing with live verifyEditedCandidate re-verification', async () => {
@@ -300,6 +319,12 @@ describe('Route B Wave 2 Modal & Panel Upgrades', () => {
     );
 
     expect(screen.getByRole('alert')).toHaveTextContent('Risk Guard 已拦截 1 处');
+
+    // P0-01: Unverified red item checkbox MUST be disabled and cannot be checked or submitted before inline fix passes
+    const allCheckboxes = screen.getAllByRole('checkbox');
+    const riskyCheckbox = allCheckboxes[allCheckboxes.length - 1];
+    expect(riskyCheckbox).toBeDisabled();
+    expect(riskyCheckbox).not.toBeChecked();
 
     // Open in-place editor
     await user.click(screen.getByRole('button', { name: '就地修正数字/措辞' }));
@@ -712,5 +737,202 @@ describe('Route B Wave 2 Modal & Panel Upgrades', () => {
     await user.click(screen.getByRole('button', { name: '生成离线基础面试提纲' }));
     expect(await screen.findByText('1 分钟电梯自我介绍')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '导出 Markdown' })).toBeInTheDocument();
+  });
+
+  it('[Grok P1+P2] BeforeAfterCurtainStage enforces real pairwise Risk Guard, raw audit scores, aligned keyboard slider direction, clamped knob, and LandingPage reduced-motion + dragleave guard', async () => {
+    // 1. Pairwise verifyEditedCandidate passes for both zh-CN and en-US with zero metric transplantation or ownership escalation
+    const beforeZh = buildBeforeDraftDocument('zh-CN');
+    const afterZh = buildAfterFlagshipDocument('zh-CN', 'executive-ivory-pro', '#7C2D36');
+    const beforeEn = buildBeforeDraftDocument('en-US');
+    const afterEn = buildAfterFlagshipDocument('en-US', 'executive-ivory-pro', '#7C2D36');
+    expect(verifyCurtainBeforeAfterPairs(beforeZh, afterZh, 'zh-CN').passed).toBe(true);
+    expect(verifyCurtainBeforeAfterPairs(beforeEn, afterEn, 'en-US').passed).toBe(true);
+
+    const afterZhExp1 = afterZh.experience[0]?.bullets.map((b) => b.text).join(' ') || '';
+    const afterZhExp1RewrittenBullets = [
+      afterZh.experience[0]?.bullets[0]?.text || '',
+      afterZh.experience[0]?.bullets[2]?.text || '',
+    ].join(' ');
+    const afterEnExp1 = afterEn.enTranslation?.experience?.[afterEn.experience[0].id]?.bullets
+      ? Object.values(afterEn.enTranslation.experience[afterEn.experience[0].id].bullets!).join(' ')
+      : '';
+
+    expect(afterZhExp1).not.toContain('18万日活');
+    expect(afterZhExp1).not.toContain('90+');
+    expect(afterZhExp1).not.toContain('零故障');
+    // The 2 originally "负责/配合" and "参与" bullets must NOT escalate to "主导/推动"
+    expect(afterZhExp1RewrittenBullets).not.toMatch(/主导|推动/);
+    expect(afterEnExp1).not.toContain('180K');
+    expect(afterEnExp1).not.toContain('zero-incident');
+    expect(afterEnExp1).not.toMatch(/\bArchitected\b/i);
+
+    const rawBeforeScore = Math.round(auditResumeDocument(beforeZh).overallScore);
+    const rawAfterScore = Math.round(auditResumeDocument(afterZh).overallScore);
+
+    render(
+      <I18nProvider>
+        <BeforeAfterCurtainStage
+          locale="zh-CN"
+          activeTemplateId="executive-ivory-pro"
+          activeAccentHex="#7C2D36"
+          onSelectTemplate={vi.fn()}
+          onSelectAccent={vi.fn()}
+          onUseTemplate={vi.fn()}
+          useTemplateLabel="在工作台使用此模板"
+        />
+      </I18nProvider>,
+    );
+
+    // 2. Risk Guard badge shown only because pairwise verification passes, and raw audit scores are rendered directly
+    expect(screen.getByTestId('hero-curtain-risk-guard-badge')).toBeInTheDocument();
+    expect(screen.getByText(`${rawBeforeScore} → ${rawAfterScore}`)).toBeInTheDocument();
+
+    // 3. Keyboard direction matches aria-valuenow: ArrowRight increases value, ArrowLeft decreases value, and knob stays clamped [6%, 94%]
+    const slider = screen.getByRole('slider');
+    const initialVal = Number(slider.getAttribute('aria-valuenow'));
+    fireEvent.keyDown(slider, { key: 'ArrowRight' });
+    const afterRight = Number(slider.getAttribute('aria-valuenow'));
+    expect(afterRight).toBeGreaterThan(initialVal);
+
+    fireEvent.keyDown(slider, { key: 'ArrowLeft' });
+    const afterLeft = Number(slider.getAttribute('aria-valuenow'));
+    expect(afterLeft).toBeLessThan(afterRight);
+
+    fireEvent.keyDown(slider, { key: 'Home' });
+    expect(Number(slider.getAttribute('aria-valuenow'))).toBe(0);
+    expect(slider).toHaveStyle({ left: '6%' });
+
+    fireEvent.keyDown(slider, { key: 'End' });
+    expect(Number(slider.getAttribute('aria-valuenow'))).toBe(100);
+    expect(slider).toHaveStyle({ left: '94%' });
+
+    cleanup();
+
+    // 4. LandingPage brand scroll-to-top obeys prefers-reduced-motion: reduce & dragleave ignores child transitions
+    const scrollToSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const originalMatchMedia = window.matchMedia;
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.includes('prefers-reduced-motion'),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+
+    try {
+      render(
+        <I18nProvider>
+          <LandingPage
+            onEnterStudio={vi.fn()}
+            onOpenAts={vi.fn()}
+            hasExistingLocalData={false}
+            isDark={false}
+            onToggleDark={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: '简匠 TailorCV' }));
+      expect(scrollToSpy).toHaveBeenCalledWith({ top: 0, behavior: 'auto' });
+
+      const dropZone = screen.getByTestId('landing-direct-drop-strip');
+      const childInside = dropZone.querySelector('span') || dropZone.firstElementChild!;
+      fireEvent.dragOver(dropZone, { dataTransfer: { files: [] } });
+      expect(dropZone.className).toContain('bg-status-blue-background/45');
+      // Dragging onto a child inside dropZone must NOT flicker/clear highlight
+      const leaveToChild = new MouseEvent('dragleave', {
+        bubbles: true,
+        relatedTarget: childInside,
+      });
+      fireEvent(dropZone, leaveToChild);
+      expect(dropZone.className).toContain('bg-status-blue-background/45');
+      // Leaving outside dropZone clears highlight
+      const leaveOutside = new MouseEvent('dragleave', {
+        bubbles: true,
+        relatedTarget: document.body,
+      });
+      fireEvent(dropZone, leaveOutside);
+      expect(dropZone.className).not.toContain('bg-status-blue-background/45');
+    } finally {
+      if (originalMatchMedia) {
+        vi.stubGlobal('matchMedia', originalMatchMedia);
+      } else {
+        vi.unstubAllGlobals();
+      }
+    }
+  });
+
+  it('[Codex P1-09] AtsXrayInspector honors omitted sections in sectionOrder and reflects real manifest column partitions across templates', () => {
+    const doc = structuredClone(DEFAULT_RESUME_DOCUMENT);
+    doc.layout.sectionOrder = ['summary', 'experience', 'skills', 'education'];
+    expect(doc.projects.length).toBeGreaterThan(0);
+
+    // Omitted 'projects' must NOT be re-appended
+    const ordered = getEffectiveSectionOrder(doc);
+    expect(ordered).toEqual(['summary', 'experience', 'skills', 'education']);
+
+    const deedyManifest = getTemplateManifest('deedy-modern-pro');
+    const growthManifest = getTemplateManifest('product-growth-pro');
+    const deedySplit = resolveMultiColumnSplitSpec(deedyManifest, ordered);
+    const growthSplit = resolveMultiColumnSplitSpec(growthManifest, ordered);
+    expect(deedySplit.leftSections).toEqual(['skills', 'education']);
+    expect(growthSplit.leftSections).toEqual(['summary', 'experience']);
+    expect(deedySplit.leftSections).not.toEqual(growthSplit.leftSections);
+
+    const deedyLines = buildSimulatedInterleavedLines(doc, deedyManifest, ordered, false);
+    const growthLines = buildSimulatedInterleavedLines(doc, growthManifest, ordered, false);
+    expect(deedyLines).not.toEqual(growthLines);
+
+    const audit = auditResumeDocument(doc);
+    const { rerender } = render(
+      <I18nProvider>
+        <AtsXrayInspector
+          document={doc}
+          audit={audit}
+          activeTemplateId="ats-standard"
+          onLocateSection={vi.fn()}
+          onAdoptKeyword={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    // Honest sketch label and omitted projects absent from linear output
+    expect(screen.getByText(/版式结构线性化示意（非商业 ATS 实测）/)).toBeInTheDocument();
+    expect(screen.queryByText(/=== 核心项目 ===/)).not.toBeInTheDocument();
+
+    // Switching to deedy-modern-pro vs product-growth-pro updates column partition caption to match manifest
+    rerender(
+      <I18nProvider>
+        <AtsXrayInspector
+          document={doc}
+          audit={audit}
+          activeTemplateId="deedy-modern-pro"
+          onLocateSection={vi.fn()}
+          onAdoptKeyword={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    fireEvent.click(screen.getByText('双栏串栏模拟'));
+    const deedyCaption = screen.getByTestId('ats-column-partition-caption').textContent || '';
+    expect(deedyCaption).toContain('左栏');
+    expect(deedyCaption).toContain('技能');
+
+    rerender(
+      <I18nProvider>
+        <AtsXrayInspector
+          document={doc}
+          audit={audit}
+          activeTemplateId="product-growth-pro"
+          onLocateSection={vi.fn()}
+          onAdoptKeyword={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    const growthCaption = screen.getByTestId('ats-column-partition-caption').textContent || '';
+    expect(growthCaption).not.toBe(deedyCaption);
+    expect(growthCaption).toContain('经历');
   });
 });

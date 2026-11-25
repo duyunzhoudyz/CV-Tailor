@@ -78,8 +78,8 @@ const REVIEW_COPY: Record<UiLocale, ReviewCopy> = {
     riskCleanBanner: 'Risk Guard 已核验 · 0 处未核实数字与职责夸大',
     riskCleanSub: '所有精修项均严格忠于原文与已核实事实，可直接勾选采纳。',
     riskAlertTitle: (count) =>
-      `Risk Guard 已拦截 ${count} 处疑似新增未核实数字或职责夸大，已自动设为默认不勾选`,
-    riskAlertSub: '可点击卡片内「就地修正数字/措辞」改回真实数据并实时复验，通过后即可绿灯采纳。',
+      `Risk Guard 已拦截 ${count} 处疑似新增未核实数字或职责夸大，标红项已锁定勾选`,
+    riskAlertSub: '请点击卡片内「就地修正数字/措辞」改回真实数据并实时复验，通过后才可勾选采纳。',
     summaryTitle: '个人优势',
     summaryChip: '摘要',
     riskChip: 'Risk Guard · 拦截待核实',
@@ -96,7 +96,7 @@ const REVIEW_COPY: Record<UiLocale, ReviewCopy> = {
     livePassedBadge: 'Risk Guard 实时复验通过 · 已绿灯放行',
     liveBlockedBadge: (count) => `仍有 ${count} 项风险待修正`,
     unverifiedNumsPrefix: (nums) =>
-      `Risk Guard：检测到原文及已核实事实中未出现的新数字：${nums.join('、')}，默认不勾选，可就地修正或人工核实后再采纳`,
+      `Risk Guard：检测到原文及已核实事实中未出现的新数字：${nums.join('、')}，请就地修正并通过实时复验后再采纳`,
     rationalePrefix: '优化说明：',
     emptyBullets:
       '本次未匹配到需改写的经历要点（当前要点已达标，或模型返回的条目 ID 未对齐，可重试或单条精修）。',
@@ -110,9 +110,9 @@ const REVIEW_COPY: Record<UiLocale, ReviewCopy> = {
     riskCleanBanner: 'Risk Guard verified · 0 unverified figures or ownership inflation',
     riskCleanSub: 'Every rewrite stays grounded in your original text and verified facts.',
     riskAlertTitle: (count) =>
-      `Risk Guard flagged ${count} item(s) with unverified numbers or ownership escalation (unchecked by default)`,
+      `Risk Guard flagged ${count} item(s) with unverified numbers or ownership escalation (selection locked until fixed)`,
     riskAlertSub:
-      'Use "Fix figures / wording" on any flagged card to adjust in place and re-verify in real time.',
+      'Use "Fix figures / wording" on any flagged card to adjust in place and pass real-time verification before selecting.',
     summaryTitle: 'Executive Summary',
     summaryChip: 'Summary',
     riskChip: 'Risk Guard · Flagged',
@@ -129,7 +129,7 @@ const REVIEW_COPY: Record<UiLocale, ReviewCopy> = {
     livePassedBadge: 'Risk Guard live check passed · cleared to adopt',
     liveBlockedBadge: (count) => `${count} issue(s) remaining`,
     unverifiedNumsPrefix: (nums) =>
-      `Risk Guard detected new figure(s) not present in original text or verified facts: ${nums.join(', ')}. Fix in place or verify before adopting.`,
+      `Risk Guard detected new figure(s) not present in original text or verified facts: ${nums.join(', ')}. Fix in place and pass verification before adopting.`,
     rationalePrefix: 'Rationale: ',
     emptyBullets:
       'No experience bullets needed rewrites in this batch (already strong, or try single-bullet coaching).',
@@ -197,11 +197,21 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
 
   useEffect(() => {
     if (proposal) {
-      setApplySummary(proposal.summaryDefaultChecked !== false);
+      const initialSummaryRisk =
+        proposal.summaryDefaultChecked === false ||
+        Boolean(proposal.summaryUnverifiedNumbers && proposal.summaryUnverifiedNumbers.length > 0) ||
+        Boolean(proposal.summaryRiskWarnings && proposal.summaryRiskWarnings.length > 0);
+      setApplySummary(!initialSummaryRisk && proposal.summaryDefaultChecked !== false);
       setSelectedIds(
         new Set(
           proposal.detailedUpdates
-            .filter((u) => u.defaultChecked !== false)
+            .filter((u) => {
+              const hasInitialRisk =
+                u.defaultChecked === false ||
+                Boolean(u.unverifiedNumbers && u.unverifiedNumbers.length > 0) ||
+                Boolean(u.riskWarnings && u.riskWarnings.length > 0);
+              return !hasInitialRisk && u.defaultChecked !== false;
+            })
             .map((u) => u.bulletId),
         ),
       );
@@ -257,6 +267,7 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
     return {
       item,
       auditOverride,
+      initialHasRisk,
       hasRisk,
       unverifiedNumbers,
       riskWarnings,
@@ -302,12 +313,16 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
     setVerifiedAudits((prev) => ({ ...prev, [key]: check }));
     if (key === '__summary__') {
       setEditedSummary(trimmed);
-      if (autoSelectIfClean && check.passed) {
+      if (!check.passed) {
+        setApplySummary(false);
+      } else if (autoSelectIfClean) {
         setApplySummary(true);
       }
     } else {
       setEditedBullets((prev) => ({ ...prev, [key]: trimmed }));
-      if (autoSelectIfClean && check.passed) {
+      if (!check.passed) {
+        toggleBullet(key, false);
+      } else if (autoSelectIfClean) {
         toggleBullet(key, true);
       }
     }
@@ -323,12 +338,19 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
     });
     if (key === '__summary__') {
       setEditedSummary(undefined);
+      if (summaryInitialRisk) {
+        setApplySummary(false);
+      }
     } else {
       setEditedBullets((prev) => {
         const next = { ...prev };
         delete next[key];
         return next;
       });
+      const match = bulletStates.find((entry) => entry.item.bulletId === key);
+      if (match?.initialHasRisk) {
+        toggleBullet(key, false);
+      }
     }
     if (editingKey === key) {
       setEditingKey(null);
@@ -442,14 +464,24 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
     );
   };
 
-  const selectedCount = (applySummary ? 1 : 0) + selectedIds.size;
+  const effectiveApplySummary = !summaryHasRisk && applySummary;
+  const effectiveSelectedBulletIds = bulletStates
+    .filter((entry) => !entry.hasRisk && selectedIds.has(entry.item.bulletId))
+    .map((entry) => entry.item.bulletId);
+  const selectedCount = (effectiveApplySummary ? 1 : 0) + effectiveSelectedBulletIds.length;
 
   const handleSubmitSelection = () => {
+    const cleanEditedBullets: Record<string, string> = {};
+    for (const id of effectiveSelectedBulletIds) {
+      if (editedBullets[id] !== undefined) {
+        cleanEditedBullets[id] = editedBullets[id];
+      }
+    }
     const payload: BatchReviewSelection = {
-      applySummary,
-      selectedBulletIds: Array.from(selectedIds),
-      ...(editedSummary !== undefined ? { editedSummary } : {}),
-      ...(Object.keys(editedBullets).length > 0 ? { editedBullets } : {}),
+      applySummary: effectiveApplySummary,
+      selectedBulletIds: effectiveSelectedBulletIds,
+      ...(effectiveApplySummary && editedSummary !== undefined ? { editedSummary } : {}),
+      ...(Object.keys(cleanEditedBullets).length > 0 ? { editedBullets: cleanEditedBullets } : {}),
     };
     onApplySelected(payload);
   };
@@ -511,7 +543,14 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
               )}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <Checkbox isSelected={applySummary} onChange={setApplySummary}>
+                <Checkbox
+                  isSelected={effectiveApplySummary}
+                  isDisabled={summaryHasRisk}
+                  onChange={(next) => {
+                    if (summaryHasRisk) return;
+                    setApplySummary(next);
+                  }}
+                >
                   <span className="text-body-medium text-text-primary">{copy.summaryTitle}</span>
                 </Checkbox>
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -623,8 +662,12 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <Checkbox
-                          isSelected={checked}
-                          onChange={(next) => toggleBullet(item.bulletId, next)}
+                          isSelected={!hasRisk && checked}
+                          isDisabled={hasRisk}
+                          onChange={(next) => {
+                            if (hasRisk) return;
+                            toggleBullet(item.bulletId, next);
+                          }}
                         >
                           <span className="text-body-2-medium text-text-primary">
                             {item.contextTitle}
@@ -723,7 +766,7 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
         <Button
           variant="primary"
           leadingIcon={RiCheckLine}
-          disabled={!applySummary && selectedIds.size === 0}
+          disabled={selectedCount === 0}
           onClick={handleSubmitSelection}
         >
           {copy.adoptSelected(selectedCount)}
