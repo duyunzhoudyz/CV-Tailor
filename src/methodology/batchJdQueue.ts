@@ -99,7 +99,8 @@ export function parseBulkJdInput(rawText: string): BatchJdItem[] {
     const bodyMeta = extractJobMetadataFromJd(text);
     const content = text.split('\n');
     const firstLineMeta = extractJobMetadataFromJd(content[0]);
-    const hasInferredHeading = content.length > 1 && firstLineMeta.company && jobTitleHint.test(firstLineMeta.role);
+    const hasInferredHeading = content.length > 1 && firstLineMeta.company &&
+      (classifyRoleTitle(firstLineMeta.role) || jobTitleHint.test(firstLineMeta.role));
     let bodyStart = hasInferredHeading ? 1 : 0;
     while (bodyStart < content.length && (!content[bodyStart].trim() || content[bodyStart]
       .split(/[|｜]/).every((part) => metadataLabel.test(part.trim())))) {
@@ -121,17 +122,17 @@ export function parseBulkJdInput(rawText: string): BatchJdItem[] {
 type TitleCategory = RoleCategory | 'academic' | 'finance' | 'campus';
 
 const roleTitlePatterns: ReadonlyArray<readonly [TitleCategory, RegExp]> = [
-  ['product', /产品(?:经理|负责人|总监|专员|专家|岗)|商业化|商业经理|\b(?:product (?:manager|lead|owner|director)|head of product)\b/i],
+  ['product', /产品(?:主管|负责人|专家|总监|经理|运营|专员|岗)|(?:商业|策略|增长)产品|商业化|商业经理|\b(?:product (?:manager|lead|owner|director)|head of product)\b/i],
   ['frontend', /前端|客户端|全栈|\b(?:front[ -]?end|full[ -]?stack|web (?:developer|engineer|architect))\b/i],
-  ['design', /设计师|交互设计|视觉设计|\b(?:designer|ux)\b/i],
-  ['operations', /运营|增长营销|\b(?:marketing|operations)\b/i],
+  ['design', /设计|\b(?:designer|ux)\b/i],
+  ['operations', /增长|运营|市场|品牌|\b(?:growth|marketing|operations)\b/i],
   ['ai-algorithm', /(?:算法|机器学习|人工智能|大模型|\b(?:ai|ml|llm))\s*(?:工程|架构|开发|专家|岗)|\b(?:(?:ai|ml|llm|machine learning) (?:engineer|architect|developer)|data scientist)\b/i],
-  ['backend', /后端|服务端|架构师|基础架构|研发(?:工程|架构|岗|$)|软件工程|工程师|\b(?:back[ -]?end|devops|sre|engineer|developer|architect)\b/i],
+  ['backend', /后端|服务端|架构|研发|软件工程|测试|运维|数据|工程师|\b(?:back[ -]?end|devops|sre|engineer|developer|architect)\b/i],
   ['finance', /投行|投资银行|金融|咨询|投研|财务|会计|\b(?:investment bank(?:ing|er)?|finance|financial|consultant|consulting|accountant)\b/i],
+  ['general-function', /法务|人力|\b(?:hr|legal|recruiter|human resources)\b/i],
   ['campus', /管培|校招|应届生|\b(?:management trainee|campus recruit(?:ment)?|graduate trainee)\b/i],
   ['management', /管理岗|总监|副总裁|首席(?!科学家|研究员)|高管|负责人|\b(?:director|vp|cto|ceo)\b/i],
   ['academic', /研究员|科学家|科研(?:岗|人员|助理)?|学术研究|博士|教职|教授|\b(?:researcher|research scientist|ph\.?\s*d\.?|doctorate|post[ -]?doc(?:toral)?|professor|faculty)\b/i],
-  ['general-function', /人力资源|\b(?:recruiter|human resources)\b/i],
 ];
 const researchOutput = /论文|发表|\b(?:SCI|CCF|papers?|publications?|publish(?:ed|ing)?)\b/i;
 const researchContext = /期刊|学术|课题|实验室|科研|\b(?:journals?|academic|research|lab(?:orator(?:y|ies))?)\b/i;

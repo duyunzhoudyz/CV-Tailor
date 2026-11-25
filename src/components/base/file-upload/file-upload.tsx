@@ -10,6 +10,7 @@ import {
   RiUploadCloud2Line,
 } from "@remixicon/react";
 import { cx } from "@/utils/cx";
+import { translateUi, useOptionalI18n } from "@/core/i18n";
 
 /**
  * Figma sources: Board UI → "Upload file" (node 4105:25269),
@@ -130,17 +131,19 @@ export function FileUpload({
   maxBytes = DEFAULT_MAX_BYTES,
   immediate = true,
   isBusy = false,
-  promptPrefix = "拖拽简历文件到此处，或",
-  selectActionLabel = "点击选择文件",
-  supportedHintPrefix = "支持格式：",
+  promptPrefix,
+  selectActionLabel,
+  supportedHintPrefix,
   renderFileIcon,
   className,
 }: FileUploadProps) {
   const localize = useTemplateCopy();
+  const locale = useOptionalI18n()?.locale ?? "zh-CN";
+  const t = (key: string, params?: Record<string, string>) => translateUi(locale, `import.modal.${key}`, params);
   const [phase, setPhase] = useState<UploadPhase>("idle");
   const [progress, setProgress] = useState(0);
   const [file, setFile] = useState<File | null>(null);
-  const [rejection, setRejection] = useState<string | null>(null);
+  const [rejection, setRejection] = useState<"uploadInvalidType" | "uploadTooLarge" | null>(null);
   const [dragOver, setDragOver] = useState(false);
 
   const inputRef = useRef<HTMLInputElement>(null);
@@ -167,12 +170,12 @@ export function FileUpload({
   const startUpload = (nextFile: File) => {
     const extension = extensionFor(nextFile.name);
     if (!allowedExtensions.map((value) => value.toLowerCase()).includes(extension)) {
-      setRejection(`仅支持 ${allowedExtensions.map((value) => value.toUpperCase()).join(" / ")} 格式文件`);
+      setRejection("uploadInvalidType");
       timers.current.push(setTimeout(() => setRejection(null), 3200));
       return;
     }
     if (nextFile.size > maxBytes) {
-      setRejection(`文件体积超过上限（最大 ${formatFileSize(maxBytes)}）`);
+      setRejection("uploadTooLarge");
       timers.current.push(setTimeout(() => setRejection(null), 3200));
       return;
     }
@@ -220,13 +223,14 @@ export function FileUpload({
     .filter((extension) => extension.toLowerCase() !== "jpeg")
     .map((extension) => extension.toUpperCase())
     .join(", ");
+  const size = formatFileSize(maxBytes);
 
   return localize(
     <div
       ref={boxRef}
       role="button"
       tabIndex={busy ? -1 : 0}
-      aria-label="上传简历文件"
+      aria-label={t("uploadAreaLabel")}
       onClick={() => !busy && inputRef.current?.click()}
       onKeyDown={(event) => {
         if (!busy && (event.key === "Enter" || event.key === " ")) {
@@ -256,7 +260,7 @@ export function FileUpload({
       <input
         ref={inputRef}
         type="file"
-        aria-label="选择要上传的简历文件"
+        aria-label={t("uploadInputLabel")}
         accept={allowedExtensions.map((extension) => `.${extension}`).join(",")}
         className="sr-only"
         tabIndex={-1}
@@ -344,14 +348,14 @@ export function FileUpload({
               rejection ? "text-text-error-primary" : "text-text-secondary",
             )}
           >
-            {rejection ?? (
+            {rejection ? t(rejection, { formats: allowedLabel, size }) : (
               <>
-                {promptPrefix} <span className="text-accent-500">{selectActionLabel}</span>
+                {promptPrefix ?? t("uploadPromptPrefix")} <span className="text-accent-500">{selectActionLabel ?? t("uploadSelectAction")}</span>
               </>
             )}
           </p>
           <p className="t-stagger-line t-stagger-line--3 text-body-2-regular text-text-tertiary">
-            {supportedHintPrefix}{allowedLabel}（最大 {formatFileSize(maxBytes)}）
+            {t("uploadSupported", { prefix: supportedHintPrefix ?? t("uploadSupportedPrefix"), formats: allowedLabel, size })}
           </p>
         </div>
       </div>
@@ -376,7 +380,7 @@ export function FileUpload({
               staggerLine(uploadingLine),
             )}
           >
-            正在解析 {file ? formatFileSize(file.size) : ""}…
+            {t("uploadParsing", { size: file ? formatFileSize(file.size) : "" })}
           </p>
           <p
             className={cx(
@@ -384,7 +388,7 @@ export function FileUpload({
               staggerLine(completeLine),
             )}
           >
-            文件读取完成
+            {t("uploadComplete")}
           </p>
         </div>
       </div>

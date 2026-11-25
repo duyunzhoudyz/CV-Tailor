@@ -158,14 +158,13 @@ function resolveModalTargetIdentity(
   return buildByokTargetIdentity(protocol, candidate);
 }
 
-function createAbortableFetch(signal: AbortSignal): typeof fetch {
-  return (input, init) => {
-    const mergedSignal =
-      init?.signal && typeof AbortSignal.any === 'function'
-        ? AbortSignal.any([init.signal, signal])
-        : init?.signal ?? signal;
-    return fetch(input, { ...init, signal: mergedSignal });
-  };
+function englishVisionReason({ supported, source, httpStatus }: VisionCapabilityResult): string {
+  const key = source === 'user-override' ? (supported ? 'overrideVision' : 'overrideText')
+    : source === 'cache' ? 'cached'
+    : source === 'live-probe' ? (supported ? 'supported' : 'unsupported')
+    : httpStatus === undefined ? 'network'
+    : httpStatus === 400 || httpStatus === 422 ? 'unconfirmed' : 'temporary';
+  return translateUi('en-US', `byok.modal.visionReason.${key}`, { status: httpStatus ?? '' });
 }
 
 export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
@@ -181,6 +180,14 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
       i18n ? i18n.t(key, params) : translateUi('zh-CN', key, params),
     [i18n]
   );
+  const describeDiagnosticError = useCallback((error: unknown, fallback: string) => {
+    if (error instanceof ByokClientError) {
+      return uiLocale === 'en-US'
+        ? { message: t(`byok.modal.error.${error.code}`), fixHint: t(`byok.modal.error.${error.code}.hint`) }
+        : { message: error.message, fixHint: error.actionableFix };
+    }
+    return { message: uiLocale === 'zh-CN' && error instanceof Error ? error.message : t(fallback) };
+  }, [t, uiLocale]);
 
   const [draft, setDraft] = useState<ByokConfig>(() => normalizeDraft(config));
   const [showKey, setShowKey] = useState(false);
@@ -218,16 +225,14 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
 
   const abortAllPendingRequests = useCallback(() => {
     requestEpochRef.current += 1;
-    diagnosticSeqRef.current += 1;
+    manualFetchSeqRef.current += 1;
+    invalidateDiagnostics();
     autoFetchControllerRef.current?.abort();
     autoFetchControllerRef.current = null;
     manualFetchControllerRef.current?.abort();
     manualFetchControllerRef.current = null;
-    connectivityControllerRef.current?.abort();
-    connectivityControllerRef.current = null;
     setFetchingModels(false);
-    setTesting(false);
-  }, []);
+  }, [invalidateDiagnostics]);
 
   useEffect(() => {
     if (isOpen) {
@@ -376,18 +381,7 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
         ) {
           return;
         }
-        if (err instanceof ByokClientError) {
-          setProbeResult({
-            status: 'error',
-            message: err.message,
-            fixHint: err.actionableFix,
-          });
-        } else {
-          setProbeResult({
-            status: 'error',
-            message: err instanceof Error ? err.message : t('byok.modal.fetchModelsFailed'),
-          });
-        }
+        setProbeResult({ status: 'error', ...describeDiagnosticError(err, 'byok.modal.fetchModelsFailed') });
       } finally {
         if (manualFetchControllerRef.current === controller) {
           manualFetchControllerRef.current = null;
@@ -395,7 +389,7 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
         }
       }
     },
-    [t]
+    [describeDiagnosticError, t]
   );
 
   // Auto-fetch available models shortly after user finishes entering a valid Base URL + API Key (or local Ollama)
@@ -589,7 +583,8 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
   };
 
   const handleCloudProxyFallbackChange = (allowed: boolean) => {
-    invalidateDiagnostics();
+    if (allowed) invalidateDiagnostics();
+    else abortAllPendingRequests();
     const prev = draftRef.current;
     const targetIdentity = resolveModalTargetIdentity(prev.protocol, prev.baseUrl);
     if (targetIdentity) {
@@ -627,7 +622,6 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
     const targetIdentity = resolveModalTargetIdentity(targetProtocol, normalizedConfig.baseUrl);
     const targetModel = normalizedConfig.model.trim();
     const targetVisionOverride = normalizedConfig.visionOverride ?? 'auto';
-    const abortableFetch = createAbortableFetch(controller.signal);
 
     setTesting(true);
     setProbeResult({ status: 'idle', message: '' });
@@ -646,7 +640,7 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
     };
 
     try {
-      const res = await testByokConnection(normalizedConfig, abortableFetch);
+      const res = await testByokConnection(normalizedConfig, fetch, controller.signal);
       if (isStale()) return;
 
       if (!res.ok) {
@@ -669,7 +663,7 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
       });
       if (isStale()) return;
       try {
-        const vision = await probeVisionCapability(normalizedConfig, abortableFetch, {
+        const vision = await probeVisionCapability(normalizedConfig, fetch, {
           bypassCache: true,
           signal: controller.signal,
         });
@@ -681,18 +675,7 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
       }
     } catch (err) {
       if (isStale()) return;
-      if (err instanceof ByokClientError) {
-        setProbeResult({
-          status: 'error',
-          message: err.message,
-          fixHint: err.actionableFix,
-        });
-      } else {
-        setProbeResult({
-          status: 'error',
-          message: err instanceof Error ? err.message : t('byok.modal.testErrorFallback'),
-        });
-      }
+      setProbeResult({ status: 'error', ...describeDiagnosticError(err, 'byok.modal.testErrorFallback') });
     } finally {
       if (connectivityControllerRef.current === controller) {
         connectivityControllerRef.current = null;
@@ -1128,7 +1111,7 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
                     : t('byok.modal.visionChipTextOnly')}
                 </Chip>
                 <span className="text-caption-1-regular text-text-secondary">
-                  {visionProbe.reason}
+                  {uiLocale === 'en-US' ? englishVisionReason(visionProbe) : visionProbe.reason}
                 </span>
               </div>
             ) : null}

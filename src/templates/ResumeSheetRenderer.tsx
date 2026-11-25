@@ -1774,6 +1774,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
     return (
       <A4PageCanvas
         manifest={manifest}
+        docId={doc.id}
         layout={doc.layout}
         accentColor={accent}
         contentKey={contentKey}
@@ -1909,6 +1910,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
     return (
       <A4PageCanvas
         manifest={manifest}
+        docId={doc.id}
         layout={doc.layout}
         accentColor={accent}
         contentKey={contentKey}
@@ -2034,6 +2036,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
     return (
       <A4PageCanvas
         manifest={manifest}
+        docId={doc.id}
         layout={doc.layout}
         accentColor={accent}
         contentKey={contentKey}
@@ -2164,6 +2167,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
     return (
       <A4PageCanvas
         manifest={manifest}
+        docId={doc.id}
         layout={doc.layout}
         accentColor={accent}
         contentKey={contentKey}
@@ -2305,6 +2309,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
     return (
       <A4PageCanvas
         manifest={manifest}
+        docId={doc.id}
         layout={doc.layout}
         accentColor={accent}
         contentKey={contentKey}
@@ -2426,6 +2431,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
     return (
       <A4PageCanvas
         manifest={manifest}
+        docId={doc.id}
         layout={doc.layout}
         accentColor={accent}
         contentKey={contentKey}
@@ -2600,6 +2606,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
   return (
     <A4PageCanvas
       manifest={manifest}
+      docId={doc.id}
       layout={doc.layout}
       accentColor={accent}
       contentKey={contentKey}

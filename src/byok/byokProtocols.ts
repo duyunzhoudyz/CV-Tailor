@@ -168,7 +168,7 @@ export function getModelReply(protocol: CanonicalByokProtocol, data: ProviderRep
       const parts = candidate?.content?.parts;
       const block = data.promptFeedback?.blockReason;
       const finish = candidate?.finishReason;
-      if (block) blockedReason = block;
+      if (block && block !== 'BLOCK_REASON_UNSPECIFIED') blockedReason = block;
       if (finish && GEMINI_BLOCKED.has(finish)) blockedReason ??= finish;
       else if (finish && finish !== 'STOP' && finish !== 'FINISH_REASON_UNSPECIFIED') incompleteReason = finish;
       text = partsText(parts);

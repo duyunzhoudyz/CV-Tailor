@@ -177,7 +177,7 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
       });
       setPreview(result);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : t('import.modal.parseFileError'));
+      setErrorMsg(uiLocale === 'zh-CN' && err instanceof Error ? err.message : t('import.modal.parseFileError'));
     } finally {
       setParsing(false);
     }
@@ -293,9 +293,6 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
                   isBusy={parsing}
                   allowedExtensions={['pdf', 'docx', 'doc', 'json', 'md', 'txt']}
                   maxBytes={10 * 1024 * 1024}
-                  promptPrefix={t('import.modal.uploadPromptPrefix')}
-                  selectActionLabel={t('import.modal.uploadSelectAction')}
-                  supportedHintPrefix={t('import.modal.uploadSupportedPrefix')}
                   onUploadComplete={handleFileReady}
                 />
               </TabPanel>

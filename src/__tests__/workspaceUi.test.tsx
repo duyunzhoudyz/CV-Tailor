@@ -1,15 +1,18 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { generateKeyPairSync, sign } from 'node:crypto';
 import { App } from '../App';
 import { AppErrorBoundary } from '../components/ErrorBoundary';
 import { ByokSettingsModal } from '../components/ByokSettingsModal';
 import { BatchJdQueueModal } from '../components/BatchJdQueueModal';
+import { toast } from '../components/base/toast/toast';
 import * as byokClient from '../byok/byokClient';
 import * as batchJdQueue from '../methodology/batchJdQueue';
 import * as printChannel from '../templates/renderer/printChannel';
 import * as licenseService from '../core/licenseService';
+import * as documentParser from '../core/documentParser';
 import { I18nProvider } from '../core/i18n';
 import { DEFAULT_RESUME_DOCUMENT } from '../core/sampleResumes';
 import {
@@ -29,6 +32,73 @@ import {
   saveResumeDocumentById,
 } from '../core/storageRepository';
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+
+function fixtureResume(id: string, title: string, fullName: string) {
+  const doc = structuredClone(DEFAULT_RESUME_DOCUMENT);
+  return { ...doc, id, title, basics: { ...doc.basics, fullName }, layout: { ...doc.layout, templateId: 'ats-standard' } };
+}
+
+const customGateway: byokClient.ByokConfig = {
+  ...byokClient.DEFAULT_BYOK_CONFIG,
+  presetId: 'openai-gateway',
+  protocol: 'openai-chat-completions',
+  baseUrl: 'https://diagnostic.example/v1',
+  apiKey: 'test-only-diagnostic-key',
+  model: 'diagnostic-model',
+  allowCloudProxyFallback: true,
+};
+
+function connectivityResponse() {
+  return Response.json({ model: customGateway.model, choices: [{ message: { content: '{"ok":true}' }, finish_reason: 'stop' }] });
+}
+
+function seedFullLibrary() {
+  const a = fixtureResume('indexed-a', '母版一号', '吴母版');
+  const b = fixtureResume('indexed-b', '定向二号', '吴定向');
+  ensureDefaultMasterIndex(a);
+  saveResumeDocumentById(b.id, b, { role: 'tailored', parentId: a.id });
+  return { a, b };
+}
+
+const licenseStorageKey = 'rmp_license_state_v1';
+
+function testLicenseSigner() {
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  const deviceId = licenseService.getOrCreateDeviceId();
+  const code = 'JJ-PRO-M-SCHED-0001';
+  vi.stubEnv('VITE_LICENSE_ED25519_PUBLIC_KEY', publicKey.export({ type: 'spki', format: 'pem' }).toString());
+  return {
+    code,
+    signTicket: (exp: number, expiresAt: string | null = null) => {
+      const iat = Math.floor(Date.now() / 1000) - 60;
+      const payload = Buffer.from(JSON.stringify({ code, deviceId, iat, exp, alg: 'Ed25519', expiresAt })).toString('base64url');
+      return `${payload}.${sign(null, Buffer.from(payload), privateKey).toString('base64url')}`;
+    },
+  };
+}
+
+async function beginQuotaImport(user: ReturnType<typeof userEvent.setup>, entry: 'landing' | 'ats' | 'studio') {
+  if (entry === 'landing') {
+    await user.click(await screen.findByRole('button', { name: /应届硕博校招/ }));
+  } else if (entry === 'ats') {
+    await user.click(await screen.findByRole('button', { name: /一键加载示例简历 \+ JD/ }));
+    await user.click((await screen.findAllByRole('button', { name: /一键带入工作台深度精修/ }))[0]);
+  } else {
+    await user.click(screen.getByRole('button', { name: '导入' }));
+    await user.click(await screen.findByRole('tab', { name: '粘贴文本' }));
+    await user.click(screen.getByRole('button', { name: '填入示例' }));
+    await user.click(screen.getByRole('button', { name: '解析并生成诊断报告' }));
+    await user.click(await screen.findByRole('button', { name: '确认导入并体检' }));
+  }
+  return screen.findByRole('dialog', { name: '免费版文档库已达上限（2 份）' });
+}
+
 describe('resumemaker-pro Web Workspace Integration', () => {
   beforeEach(() => {
     localStorage.clear();
@@ -40,7 +110,10 @@ describe('resumemaker-pro Web Workspace Integration', () => {
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
     localStorage.clear();
     sessionStorage.clear();
     document.documentElement.classList.remove('dark');
@@ -902,9 +975,10 @@ describe('resumemaker-pro Web Workspace Integration', () => {
 
     // 1. Landing sample with ONLY last_good (no active, no doc_index) -> archives original before switching
     const origLanding = buildLastGoodOnlyDoc('last-good-landing-orig', '钱唯一');
+    const origLandingRaw = JSON.stringify(createStorageEnvelope(origLanding));
     localStorage.setItem(
       ACTIVE_RESUME_LAST_GOOD_KEY,
-      JSON.stringify(createStorageEnvelope(origLanding))
+      origLandingRaw
     );
     expect(localStorage.getItem(ACTIVE_RESUME_KEY)).toBeNull();
     expect(localStorage.getItem(DOC_INDEX_KEY)).toBeNull();
@@ -921,14 +995,16 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     expect(docsAfterLanding).toHaveLength(2);
     expect(docsAfterLanding.some((d) => d.id === origLanding.id)).toBe(true);
     expect(loadResumeDocumentById(origLanding.id)?.basics.fullName).toBe('钱唯一');
+    expect(localStorage.getItem(ACTIVE_RESUME_LAST_GOOD_KEY)).toBe(origLandingRaw);
     view1.unmount();
 
     // 2. Standalone ATS import with ONLY last_good -> archives original before importing
     localStorage.clear();
     const origAts = buildLastGoodOnlyDoc('last-good-ats-orig', '孙孤本');
+    const origAtsRaw = JSON.stringify(createStorageEnvelope(origAts));
     localStorage.setItem(
       ACTIVE_RESUME_LAST_GOOD_KEY,
-      JSON.stringify(createStorageEnvelope(origAts))
+      origAtsRaw
     );
     window.location.hash = '#/ats';
     const view2 = render(<App />);
@@ -943,6 +1019,7 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     expect(docsAfterAts).toHaveLength(2);
     expect(docsAfterAts.some((d) => d.id === origAts.id)).toBe(true);
     expect(loadResumeDocumentById(origAts.id)?.basics.fullName).toBe('孙孤本');
+    expect(localStorage.getItem(ACTIVE_RESUME_LAST_GOOD_KEY)).toBe(origAtsRaw);
     view2.unmount();
 
     // 3. If archiving the last_good original fails (QuotaExceededError), abort overwrite & keep last_good intact
@@ -973,68 +1050,130 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     setItemSpy.mockRestore();
   }, 15000);
 
-  it('[rev2A P1-10] never creates a 3rd index entry when 2 docs exist alongside an unregistered active doc on Keep or Replace', async () => {
+  it.each(['landing', 'ats', 'studio'] as const)('[R3 P0-01] %s blocks replacement and keeps the unindexed original editable', async (entry) => {
     const user = userEvent.setup();
-    const seedFullIndexWithOrphanActive = () => {
-      localStorage.clear();
-      const doc1 = {
-        ...structuredClone(DEFAULT_RESUME_DOCUMENT),
-        id: 'full-doc-1',
-        title: '母版一号',
-        basics: { ...DEFAULT_RESUME_DOCUMENT.basics, fullName: '吴母版' },
-      };
-      const doc2 = {
-        ...structuredClone(DEFAULT_RESUME_DOCUMENT),
-        id: 'full-doc-2',
-        title: '定向二号',
-        basics: { ...DEFAULT_RESUME_DOCUMENT.basics, fullName: '吴定向' },
-      };
-      const orphanActive = {
-        ...structuredClone(DEFAULT_RESUME_DOCUMENT),
-        id: 'orphan-unindexed-active',
-        title: '未登记活动稿',
-        basics: { ...DEFAULT_RESUME_DOCUMENT.basics, fullName: '吴未登记' },
-      };
-      ensureDefaultMasterIndex(doc1);
-      saveResumeDocumentById(doc2.id, doc2, { role: 'tailored', parentId: doc1.id, title: doc2.title });
-      saveActiveResume(orphanActive);
-      expect(listResumeDocuments()).toHaveLength(2);
-    };
+    const { a, b } = seedFullLibrary();
+    const original = fixtureResume('unindexed-original', '本地原稿', '未登记原稿姓名');
+    const originalRaw = JSON.stringify(createStorageEnvelope(original));
+    // Cover a backup-only original, an unindexed active, and a backup behind a valid indexed active.
+    if (entry === 'landing') localStorage.removeItem(ACTIVE_RESUME_KEY);
+    if (entry === 'ats') localStorage.setItem(ACTIVE_RESUME_KEY, originalRaw);
+    if (entry !== 'ats') localStorage.setItem(ACTIVE_RESUME_LAST_GOOD_KEY, originalRaw);
+    const originalSlot = entry === 'ats' ? ACTIVE_RESUME_KEY : ACTIVE_RESUME_LAST_GOOD_KEY;
+    window.location.hash = entry === 'landing' ? '#/' : `#/${entry}`;
+    render(<App />);
 
-    // 1. Keep existing -> enters Studio without Studio boot appending a 3rd entry
-    seedFullIndexWithOrphanActive();
-    window.location.hash = '#/ats';
-    const view1 = render(<App />);
-    await user.click(await screen.findByRole('button', { name: /一键加载示例简历 \+ JD/ }));
-    const importBtns1 = await screen.findAllByRole('button', { name: /一键带入工作台深度精修/ });
-    await user.click(importBtns1[0]);
-    expect(await screen.findByText(/免费版文档库已达上限（2 份）/)).toBeInTheDocument();
+    const conflict = within(await beginQuotaImport(user, entry));
+    expect(conflict.getByText(/检测到未入库本地原稿.*导出备份.*释放 1 个文档槽/)).toBeVisible();
+    expect(conflict.queryByRole('button', { name: /替换/ })).not.toBeInTheDocument();
+    expect(localStorage.getItem(originalSlot)).toBe(originalRaw);
+    expect(localStorage.getItem(SNAPSHOTS_KEY)).toBeNull();
+    expect(loadResumeDocumentById(a.id)?.basics.fullName).toBe(a.basics.fullName);
+    expect(loadResumeDocumentById(b.id)?.basics.fullName).toBe(b.basics.fullName);
 
-    await user.click(screen.getByRole('button', { name: '继续现有简历' }));
-    await waitFor(() => {
-      expect(window.location.hash).toBe('#/studio');
+    await user.click(conflict.getByRole('button', { name: '继续编辑本地原稿' }));
+    expect(await screen.findByRole('heading', { name: original.basics.fullName })).toBeInTheDocument();
+    expect(loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc.id).toBe(original.id);
+    expect(listResumeDocuments().map(({ id }) => id)).toEqual([a.id, b.id]);
+  }, 15000);
+
+  it('[R3 P0-01] keeps last_good byte-for-byte if the archive item writes but the index write fails', async () => {
+    const original = fixtureResume('unindexed-backup', '唯一原稿', '仅备份姓名');
+    const originalRaw = JSON.stringify(createStorageEnvelope(original));
+    localStorage.setItem(ACTIVE_RESUME_LAST_GOOD_KEY, originalRaw);
+    const write = Storage.prototype.setItem;
+    const errorToast = vi.spyOn(toast, 'error');
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      if (key === DOC_INDEX_KEY) throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      write.call(this, key, value);
     });
-    expect(listResumeDocuments()).toHaveLength(2);
-    expect(loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc.basics.fullName).toBe('吴未登记');
-    view1.unmount();
+    window.location.hash = '#/';
+    render(<App />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: /应届硕博校招/ }));
+    expect(errorToast).toHaveBeenCalledWith(expect.stringContaining('归档失败'));
+    expect(window.location.hash).toBe('#/');
+    expect(localStorage.getItem(ACTIVE_RESUME_LAST_GOOD_KEY)).toBe(originalRaw);
+    expect(localStorage.getItem(ACTIVE_RESUME_KEY)).toBeNull();
+    expect(localStorage.getItem(DOC_ITEM_PREFIX + original.id)).toBeNull();
+    expect(listResumeDocuments()).toEqual([]);
+  });
 
-    // 2. Replace -> explicitly targets existing indexed doc (定向二号) and keeps library strictly at 2
-    seedFullIndexWithOrphanActive();
+  it('[R3 P1-R3-02] commits the Studio baseline only after a successful explicit replacement at quota', async () => {
+    const user = userEvent.setup();
+    const { a, b } = seedFullLibrary();
+    render(<App />);
+
+    const conflict = within(await beginQuotaImport(user, 'studio'));
+    expect(loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc.basics.fullName).toBe(a.basics.fullName);
+    expect(localStorage.getItem(SNAPSHOTS_KEY)).toBeNull();
+    expect(conflict.getByRole('button', { name: '继续现有简历' })).toBeEnabled();
+    expect(conflict.getByRole('button', { name: /升级 Pro/ })).toBeEnabled();
+    const replace = conflict.getByRole('button', { name: '替换当前活动稿' });
+    const watched = [ACTIVE_RESUME_KEY, ACTIVE_RESUME_LAST_GOOD_KEY, DOC_INDEX_KEY, DOC_ITEM_PREFIX + a.id];
+    const before = watched.map((key) => localStorage.getItem(key));
+    const setItem = Storage.prototype.setItem;
+    const writes = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      if (key === ACTIVE_RESUME_LAST_GOOD_KEY) throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      setItem.call(this, key, value);
+    });
+    await user.click(replace);
+    expect(watched.map((key) => localStorage.getItem(key))).toEqual(before);
+    expect(localStorage.getItem(SNAPSHOTS_KEY)).toBeNull();
+    expect(replace).toBeVisible();
+
+    writes.mockRestore();
+    await user.click(replace);
+
+    const active = loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc;
+    expect(active.id).toBe(a.id);
+    expect(active.basics.fullName).not.toBe(a.basics.fullName);
+    expect(loadResumeDocumentById(a.id)?.basics.fullName).toBe(active.basics.fullName);
+    expect(loadResumeDocumentById(b.id)?.basics.fullName).toBe(b.basics.fullName);
+    expect(listResumeDocuments().map(({ id }) => id)).toEqual([a.id, b.id]);
+    expect(localStorage.getItem(SNAPSHOTS_KEY)).toContain('老简历基线');
+  });
+
+  it('[R3 P0-01] rechecks both recovery slots when a previously allowed replacement is confirmed', async () => {
+    const user = userEvent.setup();
+    const { a } = seedFullLibrary();
     window.location.hash = '#/ats';
     render(<App />);
-    await user.click(await screen.findByRole('button', { name: /一键加载示例简历 \+ JD/ }));
-    const importBtns2 = await screen.findAllByRole('button', { name: /一键带入工作台深度精修/ });
-    await user.click(importBtns2[0]);
-    const replaceBtn = await screen.findByRole('button', { name: /替换「定向二号」/ });
-    await user.click(replaceBtn);
+    const conflict = within(await beginQuotaImport(user, 'ats'));
+    const replace = conflict.getByRole('button', { name: '替换当前活动稿' });
+    const original = fixtureResume('new-recovery-draft', '另一份原稿', '未入库恢复稿');
+    const backup = JSON.stringify(createStorageEnvelope(original));
+    localStorage.setItem(ACTIVE_RESUME_LAST_GOOD_KEY, backup);
+    await user.click(replace);
+    expect(conflict.getByText(/检测到未入库本地原稿/)).toBeVisible();
+    expect(conflict.queryByRole('button', { name: /替换/ })).not.toBeInTheDocument();
+    expect(localStorage.getItem(ACTIVE_RESUME_LAST_GOOD_KEY)).toBe(backup);
+    expect(loadResumeDocumentById(a.id)?.basics.fullName).toBe(a.basics.fullName);
+  });
 
-    await waitFor(() => {
-      expect(window.location.hash).toBe('#/studio');
-    });
-    const docsAfterReplace = listResumeDocuments();
-    expect(docsAfterReplace).toHaveLength(2);
-    expect(docsAfterReplace.map((d) => d.id).sort()).toEqual(['full-doc-1', 'full-doc-2']);
-    expect(loadResumeDocumentById('full-doc-2')?.basics.fullName).toBe('林知远');
+  it('[R3 P0-01] archives the original in the freed slot and permits only the other indexed draft to be replaced', async () => {
+    const { a, b } = seedFullLibrary();
+    const original = fixtureResume('protected-to-archive', '待归档原稿', '保留原稿姓名');
+    saveActiveResume(original);
+    const user = userEvent.setup();
+    render(<App />);
+    const protectedConflict = within(await beginQuotaImport(user, 'studio'));
+    await user.click(protectedConflict.getByRole('button', { name: '继续编辑本地原稿' }));
+    await user.click(screen.getByRole('button', { name: /简历库/ }));
+    await user.click(await screen.findByRole('button', { name: `删除简历 ${b.title}` }));
+    await user.click(await screen.findByRole('button', { name: '确认删除' }));
+    expect(listResumeDocuments().map(({ id }) => id)).toEqual([a.id]);
+    await user.click(screen.getByRole('button', { name: '关闭文档库抽屉' }));
+
+    const conflict = within(await beginQuotaImport(user, 'studio'));
+    expect(listResumeDocuments().map(({ id }) => id)).toEqual([a.id, original.id]);
+    expect(loadResumeDocumentById(original.id)?.basics.fullName).toBe(original.basics.fullName);
+    expect(conflict.getAllByRole('button', { name: /替换/ })).toHaveLength(1);
+    await user.click(conflict.getByRole('button', { name: `替换「${a.title}」` }));
+    expect(loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc.id).toBe(a.id);
+    expect(loadResumeDocumentById(original.id)?.basics.fullName).toBe(original.basics.fullName);
+    expect(localStorage.getItem(DOC_ITEM_PREFIX + b.id)).toBeNull();
+    expect(localStorage.getItem(ACTIVE_RESUME_LAST_GOOD_KEY)).toContain(original.id);
   }, 15000);
 
   it('[rev2A P0-02, P1-05, P1-08 & rev2B P1-02, P2-03] isolates BYOK keys on path case change, invalidates diagnostics on model edit, and gates custom cloud relay', async () => {
@@ -1205,6 +1344,181 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     );
   }, 15000);
 
+  it.each(['connection', 'vision'] as const)('[R3 P1-05] withdrawing consent aborts both model lists and the pending %s request before any relay', async (diagnostic) => {
+    const user = userEvent.setup();
+    vi.useFakeTimers();
+    const requests: Array<{ kind: string; signal: AbortSignal | null | undefined; response: ReturnType<typeof deferred<Response>> }> = [];
+    const fetchImpl = vi.fn<typeof fetch>((input, init) => {
+      const url = String(input);
+      if (url === '/api/byok-proxy') return Promise.resolve(new Response(null, { status: 502 }));
+      const kind = url.endsWith('/models') ? 'models' : String(init?.body).includes('data:image/png;') ? 'vision' : 'connection';
+      if (diagnostic === 'vision' && kind === 'connection') return Promise.resolve(connectivityResponse());
+      const response = deferred<Response>();
+      requests.push({ kind, response, signal: init?.signal });
+      return response.promise;
+    });
+    vi.stubGlobal('fetch', fetchImpl);
+    render(<ByokSettingsModal isOpen config={customGateway} onSave={vi.fn()} onClose={vi.fn()} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(650); });
+    vi.useRealTimers();
+    expect(requests.map(({ kind }) => kind)).toEqual(['models']);
+
+    await user.click(screen.getByRole('button', { name: '拉取模型' }));
+    await user.click(screen.getByRole('button', { name: '测试连通' }));
+    expect(requests.map(({ kind }) => kind)).toEqual(['models', 'models', diagnostic]);
+    expect(requests.every(({ signal }) => signal?.aborted === false)).toBe(true);
+    const checkbox = screen.getByRole('checkbox', { name: /允许自定义端点.*云中继/ });
+    expect(checkbox).toBeChecked();
+    await user.click(checkbox);
+    expect(checkbox).not.toBeChecked();
+    expect(requests.every(({ signal }) => signal?.aborted === true)).toBe(true);
+
+    // Simulate a fetch implementation that reports CORS failure only after the UI has revoked consent.
+    await act(async () => { requests.forEach(({ response }) => response.reject(new TypeError('CORS'))); });
+    expect(fetchImpl.mock.calls.some(([input]) => input === '/api/byok-proxy')).toBe(false);
+    expect(screen.getByRole('button', { name: '拉取模型' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '测试连通' })).toBeEnabled();
+  });
+
+  it('[R3 P2-02] renders English upload hints, accessible names, rejection and parsing messages inside Studio import', async () => {
+    localStorage.setItem('rmp_ui_lang_v1', 'en-US');
+    const parse = deferred<documentParser.ParsedResumeImportPreview>();
+    vi.spyOn(documentParser, 'parseResumeFile').mockReturnValueOnce(parse.promise);
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole('button', { name: 'Import' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Import & diagnose existing résumé' }));
+    const upload = dialog.getByRole('button', { name: 'Upload résumé file' });
+    const uploadInput = dialog.getByLabelText('Choose a résumé file to upload');
+    expect(within(upload).getByText('Supported PDF, DOCX, DOC, JSON, MD, TXT (max 10 MB)')).toBeVisible();
+    expect(within(upload).getByText('choose a file')).toBeVisible();
+    expect(upload.textContent).not.toMatch(/\p{Script=Han}/u);
+
+    fireEvent.change(uploadInput, { target: { files: [new File(['test'], 'resume.exe')] } });
+    expect(within(upload).getByText('Only PDF, DOCX, DOC, JSON, MD, TXT files are supported.')).toBeVisible();
+    const tooLarge = new File(['test'], 'resume.pdf');
+    Object.defineProperty(tooLarge, 'size', { value: 10 * 1024 * 1024 + 1 });
+    fireEvent.change(uploadInput, { target: { files: [tooLarge] } });
+    expect(within(upload).getByText('File exceeds the size limit (max 10 MB).')).toBeVisible();
+
+    fireEvent.change(uploadInput, { target: { files: [new File(['test'], 'resume.txt')] } });
+    expect(within(upload).getByText('Parsing 1 KB…')).toBeVisible();
+    await act(async () => { parse.reject(new Error('测试用中文解析失败')); });
+    expect(dialog.getByRole('alert')).toHaveTextContent('Could not parse file. Try pasting the résumé text instead.');
+  });
+
+  it('[R3 P2-02] localizes real BYOK authentication errors and vision diagnostics in English', async () => {
+    localStorage.setItem('rmp_ui_lang_v1', 'en-US');
+    const user = userEvent.setup();
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input, init) => {
+      if (String(input).endsWith('/models')) return new Response(null, { status: 401 });
+      if (String(init?.body).includes('data:image/png;')) return new Response(null, { status: 429 });
+      return connectivityResponse();
+    }));
+    render(<I18nProvider><ByokSettingsModal isOpen config={customGateway} onSave={vi.fn()} onClose={vi.fn()} /></I18nProvider>);
+    await user.click(screen.getByRole('button', { name: 'Fetch models' }));
+    expect(await screen.findByText('Model authentication failed.')).toBeVisible();
+    expect(screen.getByText('Check your API key, provider quota, and protocol.')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Test connection' }));
+    expect(await screen.findByText('The vision test returned HTTP 429. Showing an estimate based on the model.')).toBeVisible();
+    expect(screen.queryByText(/实测遇临时状态|模型鉴权失败/)).not.toBeInTheDocument();
+  });
+
+  it.each(['document', 'template'] as const)('[R3 P1-02] the real print iframe keeps the original sheet when the %s changes during font loading', async (change) => {
+    const { a, b } = seedFullLibrary();
+    const user = userEvent.setup();
+    const fonts = deferred<void>();
+    const oldFonts = Object.getOwnPropertyDescriptor(document, 'fonts');
+    Object.defineProperty(document, 'fonts', { configurable: true, value: { ready: fonts.promise } });
+    const realPrint = printChannel.printResumeInIsolatedIframe;
+    const channel = vi.spyOn(printChannel, 'printResumeInIsolatedIframe')
+      .mockImplementation((options) => realPrint({ ...options, fontTimeoutMs: 60_000 }));
+    const nativePrint = vi.spyOn(window, 'print').mockImplementation(() => {});
+    const printFrame = vi.fn();
+    const append = document.body.appendChild.bind(document.body);
+    vi.spyOn(document.body, 'appendChild').mockImplementation((node) => {
+      const appended = append(node);
+      if (node instanceof HTMLIFrameElement && node.hasAttribute('data-resume-print-iframe')) {
+        const frame = node.contentWindow!;
+        frame.focus = () => {};
+        frame.print = () => {
+          const sheet = frame.document.querySelector<HTMLElement>('[data-resume-sheet]');
+          printFrame(frame.document.title, sheet?.dataset.docId, sheet?.dataset.templateId, sheet?.textContent);
+          window.dispatchEvent(new Event('afterprint'));
+        };
+      }
+      return appended;
+    });
+
+    try {
+      render(<App />);
+      await user.click(screen.getByRole('button', { name: '导出 PDF' }));
+      expect(channel).toHaveBeenCalledTimes(1);
+      expect(printFrame).not.toHaveBeenCalled();
+
+      if (change === 'document') {
+        await user.click(screen.getByRole('button', { name: /简历库/ }));
+        await user.click(await screen.findByRole('button', { name: '切换编辑' }));
+        expect(document.getElementById('resume-a4-sheet')).toHaveAttribute('data-doc-id', b.id);
+      } else {
+        await user.click(screen.getByRole('radio', { name: /模板与精排/ }));
+        await user.click((await screen.findAllByRole('button', { name: /^试穿$/ }))[0]);
+        expect(await screen.findByText(/Pro 试穿中/)).toBeInTheDocument();
+        expect(document.getElementById('resume-a4-sheet')).not.toHaveAttribute('data-template-id', 'ats-standard');
+      }
+
+      await act(async () => { fonts.resolve(); });
+      expect(printFrame).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining(a.basics.fullName), a.id, 'ats-standard', expect.stringContaining(a.basics.fullName),
+      );
+      expect(printFrame.mock.calls[0][3]).not.toContain(b.basics.fullName);
+      expect(nativePrint).not.toHaveBeenCalled();
+    } finally {
+      fonts.resolve();
+      if (oldFonts) Object.defineProperty(document, 'fonts', oldFonts);
+      else Reflect.deleteProperty(document, 'fonts');
+    }
+  }, 15000);
+
+  it.each([ACTIVE_RESUME_KEY, ACTIVE_RESUME_LAST_GOOD_KEY])('[R3 P1-16] rolls back deletion if writing the replacement to %s fails', async (failingSlot) => {
+    const { a, b } = seedFullLibrary();
+    const user = userEvent.setup();
+    const errorToast = vi.spyOn(toast, 'error');
+    const infoToast = vi.spyOn(toast, 'info');
+    const view = render(<App />);
+    const watchedStorageKeys = [DOC_INDEX_KEY, DOC_ITEM_PREFIX + a.id, ACTIVE_RESUME_KEY, ACTIVE_RESUME_LAST_GOOD_KEY];
+    const before = watchedStorageKeys.map((key) => localStorage.getItem(key));
+    const setItem = Storage.prototype.setItem;
+    const writes = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      if (key === failingSlot && (JSON.parse(value).data?.id === b.id)) {
+        throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      }
+      setItem.call(this, key, value);
+    });
+
+    await user.click(screen.getByRole('button', { name: /简历库/ }));
+    const confirmDelete = async () => {
+      await user.click(await screen.findByRole('button', { name: `删除简历 ${a.title}` }));
+      await user.click(await screen.findByRole('button', { name: '确认删除' }));
+    };
+    await confirmDelete();
+    expect(errorToast).toHaveBeenCalledWith('本地存储空间已满，未删除原简历');
+    expect(infoToast).not.toHaveBeenCalledWith('已删除该简历版本');
+    expect(watchedStorageKeys.map((key) => localStorage.getItem(key))).toEqual(before);
+
+    writes.mockRestore();
+    await confirmDelete();
+    expect(infoToast).toHaveBeenCalledExactlyOnceWith('已删除该简历版本');
+    act(() => { window.dispatchEvent(new Event('pagehide')); });
+    view.unmount();
+    render(<App />);
+    expect(await screen.findByRole('heading', { name: b.basics.fullName })).toBeInTheDocument();
+    expect(listResumeDocuments().map(({ id }) => id)).toEqual([b.id]);
+    expect(localStorage.getItem(DOC_ITEM_PREFIX + a.id)).toBeNull();
+    expect(JSON.parse(localStorage.getItem(ACTIVE_RESUME_KEY)!).data.id).toBe(b.id);
+    expect(JSON.parse(localStorage.getItem(ACTIVE_RESUME_LAST_GOOD_KEY)!).data.id).toBe(b.id);
+  }, 15000);
+
   it('[rev2B P1-01, rev2A P1-13 & P1-16] handles Undo-before-leave, write-failure retry on pagehide, and deleting active doc without resurrection', async () => {
     const user = userEvent.setup();
 
@@ -1324,87 +1638,78 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     expect(localStorage.getItem(ACTIVE_RESUME_LAST_GOOD_KEY)).not.toContain('即将删除脏草稿');
   }, 15000);
 
-  it('[rev2A P1-01 & rev2B P2] schedules foreground license expiry renewal, preserves token across offline expiry for online recovery, restores Import tab/focus, and translates en-US chrome + mobile exports', async () => {
-    const user = userEvent.setup();
+  it('[R3 P1-01a] consumes online queued during an expiry check and applies the same-ticket renewal', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2030-02-03T04:05:06Z'));
     const nowSec = Math.floor(Date.now() / 1000);
-    const makeSignedLikeToken = (expSec: number, sig: string) => {
-      const payloadJson = JSON.stringify({
-        code: 'JJ-PRO-M-SCHED-0001',
-        deviceId: licenseService.getOrCreateDeviceId(),
-        iat: nowSec - 60,
-        exp: expSec,
-        alg: 'Ed25519',
-        expiresAt: null,
-      });
-      const b64 = btoa(payloadJson).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-      return `${b64}.${sig}`;
-    };
-
-    const shortLivedToken = makeSignedLikeToken(nowSec + 1, 'sigInitial');
-    const renewedToken = makeSignedLikeToken(nowSec + 7 * 86400, 'sigRenewed');
-
-    const verifyBootSpy = vi
-      .spyOn(licenseService, 'verifyBootLicenseState')
-      .mockImplementation((state) => state);
+    const { code, signTicket } = testLicenseSigner();
+    const shortLivedToken = signTicket(nowSec + 1);
+    const renewedToken = signTicket(nowSec + 3_600);
+    const expiryCheck = deferred<licenseService.DeviceVerification>();
+    const onlineRenewal = deferred<licenseService.DeviceVerification>();
     const verifyTokenSpy = vi
       .spyOn(licenseService, 'verifyCurrentDeviceToken')
-      // 1st call (boot): valid without immediate rotation
       .mockResolvedValueOnce({ valid: true })
-      // 2nd call (scheduled at exp): offline expiry -> downgrade to community, preserve deviceToken
-      .mockResolvedValueOnce({
-        valid: false,
-        reason: 'TICKET_EXPIRED',
-        preserveTokenForOnlineRecovery: true,
-        message: '离线票据到期',
-      })
-      // 3rd call (online event): online recovery succeeds with renewed ticket
-      .mockResolvedValueOnce({
-        valid: true,
-        renewedDeviceToken: renewedToken,
-      });
+      .mockReturnValueOnce(expiryCheck.promise)
+      .mockReturnValueOnce(onlineRenewal.promise);
+    localStorage.setItem(licenseStorageKey, JSON.stringify({
+      tier: 'pro', plan: 'monthly', licenseKey: code, deviceToken: shortLivedToken, sandboxPreviewEnabled: false,
+    }));
 
-    localStorage.setItem(
-      'rmp_license_state_v1',
-      JSON.stringify({
-        tier: 'pro',
-        plan: 'monthly',
-        licenseKey: 'JJ-PRO-M-SCHED-0001',
-        deviceToken: shortLivedToken,
-        sandboxPreviewEnabled: false,
-      })
-    );
+    await act(async () => { render(<App />); });
+    expect(verifyTokenSpy).toHaveBeenCalledExactlyOnceWith(shortLivedToken);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(verifyTokenSpy).toHaveBeenCalledTimes(2);
+    act(() => { window.dispatchEvent(new Event('online')); });
+    expect(verifyTokenSpy).toHaveBeenCalledTimes(2);
 
-    window.location.hash = '#/studio';
-    render(<App />);
-
-    // Boot verification runs once
-    await waitFor(() => {
-      expect(verifyTokenSpy).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      expiryCheck.resolve({ valid: false, reason: 'TICKET_EXPIRED', preserveTokenForOnlineRecovery: true });
     });
+    expect(verifyTokenSpy).toHaveBeenCalledTimes(3);
+    expect(verifyTokenSpy).toHaveBeenLastCalledWith(shortLivedToken);
+    expect(JSON.parse(localStorage.getItem(licenseStorageKey)!)).toMatchObject({ tier: 'community', deviceToken: shortLivedToken });
 
-    // Foreground scheduler triggers automatically at expiry (~1s) and pauses Pro while preserving deviceToken
-    await waitFor(
-      () => {
-        expect(verifyTokenSpy).toHaveBeenCalledTimes(2);
-        const stored = JSON.parse(localStorage.getItem('rmp_license_state_v1') || '{}');
-        expect(stored.tier).toBe('community');
-        expect(stored.deviceToken).toBe(shortLivedToken);
-      },
-      { timeout: 4000 }
-    );
+    await act(async () => { onlineRenewal.resolve({ valid: true, renewedDeviceToken: renewedToken }); });
+    expect(JSON.parse(localStorage.getItem(licenseStorageKey)!)).toMatchObject({ tier: 'pro', deviceToken: renewedToken });
+  });
 
-    // Network comes back online -> automatic recovery renews ticket and restores Pro
-    act(() => {
+  it.each(['signed deadline', 'stored deadline', 'offline pause'] as const)('[R3 P1-01b] clears the token at the earliest purchase end: %s', async (source) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2030-02-03T04:05:06Z'));
+    const now = Date.now();
+    const nowSec = now / 1000;
+    const deadline = new Date(now + 2_000).toISOString();
+    const later = new Date(now + 60_000).toISOString();
+    const { code, signTicket } = testLicenseSigner();
+    const deviceToken = signTicket(nowSec + (source === 'offline pause' ? -1 : 3_600), source === 'stored deadline' ? later : deadline);
+    const bootCheck = deferred<licenseService.DeviceVerification>();
+    const verify = vi.spyOn(licenseService, 'verifyCurrentDeviceToken').mockReturnValueOnce(bootCheck.promise);
+    localStorage.setItem(licenseStorageKey, JSON.stringify({
+      tier: source === 'offline pause' ? 'community' : 'pro', plan: 'monthly', licenseKey: code,
+      deviceToken, expiresAt: source === 'stored deadline' ? deadline : later, sandboxPreviewEnabled: false,
+    }));
+
+    await act(async () => { render(<App />); });
+    expect(verify).toHaveBeenCalledExactlyOnceWith(deviceToken);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_999); });
+    expect(JSON.parse(localStorage.getItem(licenseStorageKey)!).deviceToken).toBe(deviceToken);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    const ended = JSON.parse(localStorage.getItem(licenseStorageKey)!);
+    expect(ended.tier).toBe('community');
+    expect(ended).not.toHaveProperty('deviceToken');
+
+    await act(async () => {
+      bootCheck.resolve({ valid: true, renewedDeviceToken: signTicket(nowSec + 7_200, later) });
       window.dispatchEvent(new Event('online'));
     });
-    await waitFor(() => {
-      expect(verifyTokenSpy).toHaveBeenCalledTimes(3);
-      const stored = JSON.parse(localStorage.getItem('rmp_license_state_v1') || '{}');
-      expect(stored.tier).toBe('pro');
-      expect(stored.deviceToken).toBe(renewedToken);
-    });
+    expect(verify).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(localStorage.getItem(licenseStorageKey)!)).toEqual(ended);
+  });
 
-    verifyBootSpy.mockRestore();
+  it('[rev2B P2] restores Import tab/focus, and translates en-US chrome + mobile exports', async () => {
+    const user = userEvent.setup();
+    render(<App />);
 
     // Import modal -> Paste tab -> BYOK -> close BYOK -> stays on Paste tab with text & restores focus; close Import returns focus to Import trigger
     const importBtn = screen.getByRole('button', { name: '导入' });

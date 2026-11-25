@@ -467,7 +467,7 @@ describe('P0-3 Four-Layer Renderer, Pagination Engine & Print Hardening', () => 
     sourceSheet.remove();
     createSpy.mockRestore();
 
-    // 缺失 [data-resume-sheet="true"] 时真实回退 window.print()
+    // A missing sheet must not fall back to printing whatever the live page contains.
     const windowPrintSpy = vi.fn();
     const originalWindowPrint = window.print;
     Object.defineProperty(window, 'print', {
@@ -483,13 +483,41 @@ describe('P0-3 Four-Layer Renderer, Pagination Engine & Print Hardening', () => 
         fontTimeoutMs: 100,
       });
       expect(fallbackRes.usedIframe).toBe(false);
-      expect(windowPrintSpy).toHaveBeenCalledTimes(1);
+      expect(windowPrintSpy).not.toHaveBeenCalled();
     } finally {
       Object.defineProperty(window, 'print', {
         value: originalWindowPrint,
         configurable: true,
         writable: true,
       });
+    }
+  });
+
+  it.each([
+    { expectedDocId: 'other-resume' },
+    { expectedTemplateId: 'sidebar-ink-pro' },
+    { expectedDocId: 'resume-a', expectedTemplateId: 'ats-standard' },
+  ])('cancels a mismatched or untagged sheet before waiting for fonts: %j', async (expected) => {
+    const sheet = document.createElement('div');
+    if (Object.keys(expected).length === 1) {
+      sheet.dataset.docId = 'resume-a';
+      sheet.dataset.templateId = 'ats-standard';
+    }
+    const nativePrint = vi.spyOn(window, 'print').mockImplementation(() => {});
+    const originalFonts = Object.getOwnPropertyDescriptor(document, 'fonts');
+    const fontReady = vi.fn(() => Promise.resolve());
+    Object.defineProperty(document, 'fonts', { configurable: true, value: Object.defineProperty({}, 'ready', { get: fontReady }) });
+    try {
+      await expect(printResumeInIsolatedIframe({ sheetElement: sheet, ...expected })).resolves.toEqual({
+        usedIframe: false, fontTimedOut: false,
+      });
+      expect(fontReady).not.toHaveBeenCalled();
+      expect(nativePrint).not.toHaveBeenCalled();
+      expect(document.querySelector('[data-resume-print-iframe]')).toBeNull();
+    } finally {
+      nativePrint.mockRestore();
+      if (originalFonts) Object.defineProperty(document, 'fonts', originalFonts);
+      else Reflect.deleteProperty(document, 'fonts');
     }
   });
 

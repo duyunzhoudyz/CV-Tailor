@@ -156,6 +156,37 @@ describe.each(protocols)('$protocol', (entry) => {
 
 describe('BYOK protocol compatibility edges', () => {
   it.each([
+    ['BLOCK_REASON_UNSPECIFIED', 'STOP', null],
+    ['BLOCK_REASON_UNSPECIFIED', 'FINISH_REASON_UNSPECIFIED', 'INCOMPLETE_RESPONSE'],
+    ...['SAFETY', 'RECITATION', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'OTHER'].map(
+      (reason) => [reason, 'STOP', 'CONTENT_BLOCKED'] as const
+    ),
+  ] as const)('interprets Gemini block reason %s with finish reason %s', async (blockReason, finishReason, errorCode) => {
+    const config = configFor(protocols.find((item) => item.protocol === 'gemini-generate-content')!);
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({
+      promptFeedback: { blockReason },
+      candidates: [{ finishReason, content: { parts: [{ text: 'result' }] } }],
+    }));
+    const result = invokeByokModel(config, request, fetchImpl);
+    if (errorCode) await expect(result).rejects.toMatchObject({ code: errorCode });
+    else await expect(result).resolves.toMatchObject({ rawText: 'result' });
+  });
+
+  it('rechecks custom proxy consent after an already-started direct request fails', async () => {
+    const customConfig = { ...configFor(protocols[0]), allowCloudProxyFallback: true };
+    let failDirect!: (error: Error) => void;
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(() => new Promise((_resolve, reject) => {
+      failDirect = reject;
+    }));
+    const result = fetchAvailableByokModels(customConfig, fetchImpl);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    customConfig.allowCloudProxyFallback = false;
+    failDirect(new TypeError('Direct connection failed'));
+    await expect(result).rejects.toMatchObject({ code: 'CORS_OR_NETWORK' });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
     ['openai-chat-completions', { choices: [{ delta: { content: 'partial' } }] }],
     ['openai-responses', { type: 'response.output_text.delta', delta: 'partial' }],
     ['anthropic-messages', { type: 'content_block_delta', delta: { type: 'text_delta', text: 'partial' } }],

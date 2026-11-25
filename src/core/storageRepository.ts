@@ -324,6 +324,11 @@ function safeRemoveItem(key: string): void {
   }
 }
 
+function restoreStorageItem(key: string, previous: string | null): void {
+  if (previous === null) safeRemoveItem(key);
+  else safeSetItem(key, previous);
+}
+
 function buildPreview(rawText: string): string {
   const compact = rawText.replace(/\s+/g, ' ').trim();
   if (compact.length <= CORRUPT_PREVIEW_MAX_LEN) return compact;
@@ -476,11 +481,13 @@ function syncIndexedDocumentQuietly(
   writeDocIndex(list);
 }
 
-/**
- * Dual-slot rolling save for the active resume.
- * Keeps multi-doc index item synchronized when `doc.id` is registered, and treats a `last_good` write failure as a soft warning.
- */
-export function saveActiveResume(doc: ResumeDocument): StorageWriteResult {
+export type ActiveResumeSaveOptions = { lastGood?: 'required' | 'preserve' };
+
+/** Rolling autosave is best effort; destructive switches can require both slots. */
+export function saveActiveResume(
+  doc: ResumeDocument,
+  { lastGood }: ActiveResumeSaveOptions = {}
+): StorageWriteResult {
   let validated: ResumeDocument;
   try {
     validated = migrateResumeDocument(doc);
@@ -494,20 +501,26 @@ export function saveActiveResume(doc: ResumeDocument): StorageWriteResult {
 
   const envelope = createStorageEnvelope(validated);
   const serialized = JSON.stringify(envelope);
+  const previousPrimary = lastGood === 'required' ? safeGetItem(ACTIVE_RESUME_KEY) : null;
+  const backup = lastGood === undefined ? readRecoverableResumeSlot(ACTIVE_RESUME_LAST_GOOD_KEY) : null;
+  // An unindexed backup can be the only copy of a different draft, even if active is valid.
+  const preserveBackup = lastGood === 'preserve' || Boolean(
+    backup && backup.id !== validated.id && !listResumeDocuments().some((meta) => meta.id === backup.id)
+  );
 
   const primaryRes = safeSetItem(ACTIVE_RESUME_KEY, serialized);
   if (!primaryRes.ok) {
     return primaryRes;
   }
 
-  const backupRes = safeSetItem(ACTIVE_RESUME_LAST_GOOD_KEY, serialized);
-  syncIndexedDocumentQuietly(validated, serialized, envelope.updatedAt);
-
-  if (!backupRes.ok) {
-    return { ok: true, warning: 'LAST_GOOD_SKIPPED' };
+  const backupRes = preserveBackup ? undefined : safeSetItem(ACTIVE_RESUME_LAST_GOOD_KEY, serialized);
+  if (backupRes?.ok === false && lastGood === 'required') {
+    restoreStorageItem(ACTIVE_RESUME_KEY, previousPrimary);
+    return backupRes;
   }
 
-  return { ok: true };
+  syncIndexedDocumentQuietly(validated, serialized, envelope.updatedAt);
+  return backupRes?.ok === false ? { ok: true, warning: 'LAST_GOOD_SKIPPED' } : { ok: true };
 }
 
 function findExistingCorruptBackupMatch(
@@ -534,7 +547,10 @@ function findExistingCorruptBackupMatch(
 /**
  * Idempotently persists deferred corrupt cold-backup and primary-slot healing from a read-only `loadActiveResume(..., { heal: false })`.
  */
-export function commitActiveResumeRecovery(result: LoadActiveResumeResult): CommitRecoveryResult {
+export function commitActiveResumeRecovery(
+  result: LoadActiveResumeResult,
+  { healPrimary = true }: { healPrimary?: boolean } = {}
+): CommitRecoveryResult {
   const plan = pendingActiveRecoveryPlans.get(result);
   if (!plan) {
     return { committed: false, corruptBackup: result.corruptBackup };
@@ -565,7 +581,7 @@ export function commitActiveResumeRecovery(result: LoadActiveResumeResult): Comm
   }
 
   let writeResult: StorageWriteResult | undefined;
-  if (plan.shouldHealPrimary) {
+  if (healPrimary && plan.shouldHealPrimary) {
     // Only heal when the slot has not already been replaced by a newer save.
     const currentPrimary = safeGetItem(ACTIVE_RESUME_KEY);
     const shouldWrite = !plan.corrupt || currentPrimary === plan.corrupt.rawText;
@@ -764,7 +780,8 @@ export function loadResumeDocumentById(id: string): ResumeDocument | null {
 export function saveResumeDocumentById(
   id: string,
   doc: ResumeDocument,
-  metaPatch?: ResumeDocMetaPatch
+  metaPatch?: ResumeDocMetaPatch,
+  activate?: ActiveResumeSaveOptions
 ): StorageWriteResult {
   const trimmedId = id.trim();
   if (!trimmedId) {
@@ -783,7 +800,10 @@ export function saveResumeDocumentById(
   }
 
   const itemEnvelope = createStorageEnvelope(validated);
-  const itemRes = safeSetItem(getDocItemKey(trimmedId), JSON.stringify(itemEnvelope));
+  const itemKey = getDocItemKey(trimmedId);
+  const previousItem = safeGetItem(itemKey);
+  const previousIndex = activate ? safeGetItem(DOC_INDEX_KEY) : null;
+  const itemRes = safeSetItem(itemKey, JSON.stringify(itemEnvelope));
   if (!itemRes.ok) {
     return itemRes;
   }
@@ -825,9 +845,18 @@ export function saveResumeDocumentById(
 
   const indexRes = writeDocIndex(list);
   if (!indexRes.ok) {
+    restoreStorageItem(itemKey, previousItem);
     return indexRes;
   }
 
+  if (activate) {
+    const activeRes = saveActiveResume(validated, activate);
+    if (!activeRes.ok) {
+      restoreStorageItem(itemKey, previousItem);
+      restoreStorageItem(DOC_INDEX_KEY, previousIndex);
+      return activeRes;
+    }
+  }
   return { ok: true };
 }
 
@@ -840,9 +869,6 @@ export function deleteResumeDocumentById(id: string): boolean {
   const itemKey = getDocItemKey(trimmedId);
   const existedInStorage = safeGetItem(itemKey) !== null;
 
-  if (existedInStorage) {
-    safeRemoveItem(itemKey);
-  }
   if (existedInIndex) {
     const cleanedList: ResumeDocMeta[] = filtered.map((item) => {
       if (item.parentId !== trimmedId) return item;
@@ -856,34 +882,42 @@ export function deleteResumeDocumentById(id: string): boolean {
         role: 'master',
       };
     }
-    writeDocIndex(cleanedList);
+    if (!writeDocIndex(cleanedList).ok) return false;
+  }
+  if (existedInStorage) {
+    safeRemoveItem(itemKey);
+    if (safeGetItem(itemKey) !== null) {
+      if (existedInIndex) writeDocIndex(list);
+      return false;
+    }
   }
   return existedInIndex || existedInStorage;
 }
 
-/**
- * Pure read-only inspection of the `active` and `last_good` slots for any valid recoverable resume
- * without mutating localStorage or creating cold backups.
- */
-export function readRecoverableActiveResume(): {
+function readRecoverableResumeSlot(key: string): ResumeDocument | null {
+  const raw = safeGetItem(key);
+  const parsed = raw === null ? null : parseResumeFromRawText(raw);
+  return parsed?.ok ? parsed.doc : null;
+}
+
+interface RecoverableResumeSlot {
   doc: ResumeDocument;
   source: 'active' | 'last_good';
-} | null {
-  const primaryRaw = safeGetItem(ACTIVE_RESUME_KEY);
-  if (primaryRaw !== null) {
-    const primaryParsed = parseResumeFromRawText(primaryRaw);
-    if (primaryParsed.ok) {
-      return { doc: primaryParsed.doc, source: 'active' };
-    }
-  }
-  const lastGoodRaw = safeGetItem(ACTIVE_RESUME_LAST_GOOD_KEY);
-  if (lastGoodRaw !== null) {
-    const lastGoodParsed = parseResumeFromRawText(lastGoodRaw);
-    if (lastGoodParsed.ok) {
-      return { doc: lastGoodParsed.doc, source: 'last_good' };
-    }
-  }
-  return null;
+}
+
+export function readRecoverableActiveResume(): RecoverableResumeSlot | null {
+  const primary = readRecoverableResumeSlot(ACTIVE_RESUME_KEY);
+  if (primary) return { doc: primary, source: 'active' };
+  const backup = readRecoverableResumeSlot(ACTIVE_RESUME_LAST_GOOD_KEY);
+  return backup ? { doc: backup, source: 'last_good' } : null;
+}
+
+/** Inspect both slots: a valid primary does not rule out a different recoverable backup. */
+export function readRecoverableResumeSlots(): RecoverableResumeSlot[] {
+  const first = readRecoverableActiveResume();
+  if (!first) return [];
+  const backup = first.source === 'active' ? readRecoverableResumeSlot(ACTIVE_RESUME_LAST_GOOD_KEY) : null;
+  return backup ? [first, { doc: backup, source: 'last_good' }] : [first];
 }
 
 /**
@@ -919,7 +953,8 @@ export function ensureDefaultMasterIndex(
   }
 
   // Keep legacy single-doc active slot synchronized with the active document
-  saveActiveResume(validated);
+  const backup = readRecoverableResumeSlot(ACTIVE_RESUME_LAST_GOOD_KEY);
+  saveActiveResume(validated, { lastGood: backup && backup.id !== validated.id ? 'preserve' : undefined });
   return listResumeDocuments();
 }
 

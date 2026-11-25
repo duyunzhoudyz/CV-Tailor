@@ -356,6 +356,7 @@ export interface VisionCapabilityResult {
   checkedAt: number;
   cached: boolean;
   reason: string;
+  httpStatus?: number;
 }
 
 interface VisionCacheEntry {
@@ -495,6 +496,7 @@ export async function probeVisionCapability(
       } catch {
         detail = '';
       }
+      signal.throwIfAborted();
       if (VISION_UNSUPPORTED_ERROR_PATTERN.test(detail)) {
         const reason = `实测返回 HTTP ${response.status} 且提示不支持图片/多模态输入`;
         if (cacheKey) writeVisionCacheEntry(cacheKey, { supported: false, checkedAt: nowMs, reason });
@@ -504,6 +506,7 @@ export async function probeVisionCapability(
           checkedAt: nowMs,
           cached: Boolean(cacheKey),
           reason,
+          httpStatus: response.status,
         };
       }
       return {
@@ -512,6 +515,7 @@ export async function probeVisionCapability(
         checkedAt: nowMs,
         cached: false,
         reason: `实测返回 HTTP ${response.status} 但未明确指向多模态限制，不写入负缓存`,
+        httpStatus: response.status,
       };
     }
 
@@ -522,6 +526,7 @@ export async function probeVisionCapability(
       checkedAt: nowMs,
       cached: false,
       reason: `实测遇临时状态 HTTP ${response.status}，不写入负缓存，按默认启发式提示`,
+      httpStatus: response.status,
     };
   } catch {
     return {
@@ -596,7 +601,7 @@ interface ByokTarget {
   protocol: CanonicalByokProtocol;
   baseUrl: string;
   directOnly: boolean;
-  allowCloudProxyFallback: boolean;
+  canUseCloudProxyFallback: () => boolean;
   auth: Record<string, string>;
 }
 
@@ -640,8 +645,8 @@ function prepareTarget(config: ByokConnectionConfig): ByokTarget {
   if (!key && !directOnly) {
     throw new ByokClientError('MISSING_KEY', '尚未填写模型 API Key', '请在模型配置中填入 API Key，或选择本地 Ollama。');
   }
-  const allowCloudProxyFallback = !directOnly &&
-    (config.allowCloudProxyFallback === true || isVerifiedOfficialPublicPresetEndpoint(protocol, raw));
+  const officialPreset = isVerifiedOfficialPublicPresetEndpoint(protocol, raw);
+  const optedIn = config.allowCloudProxyFallback === true;
   let baseUrl = `${url.origin}${normalizeByokBasePath(url.pathname)}`;
   if (protocol === 'ollama-chat') baseUrl = baseUrl.replace(/\/v1$/, '');
   if (protocol === 'gemini-generate-content') baseUrl = baseUrl.replace(/\/v1beta$/, '');
@@ -655,7 +660,9 @@ function prepareTarget(config: ByokConnectionConfig): ByokTarget {
   } else if (key) {
     auth.authorization = `Bearer ${key}`;
   }
-  return { protocol, baseUrl, directOnly, allowCloudProxyFallback, auth };
+  const canUseCloudProxyFallback = () => !directOnly &&
+    (officialPreset || (optedIn && config.allowCloudProxyFallback === true));
+  return { protocol, baseUrl, directOnly, canUseCloudProxyFallback, auth };
 }
 
 async function fetchWithCorsProxyFallback(
@@ -676,6 +683,7 @@ async function fetchWithCorsProxyFallback(
       headers: { ...target.auth, ...contentType, ...accept, ...directBrowser },
       body: payload === undefined ? undefined : JSON.stringify(payload),
     });
+    signal?.throwIfAborted();
     if (direct.type !== 'opaque' && direct.status !== 0) return direct;
   } catch (err) {
     if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) throw err;
@@ -683,14 +691,16 @@ async function fetchWithCorsProxyFallback(
   signal?.throwIfAborted();
   if (target.directOnly) throw networkError(target);
   if (target.baseUrl.startsWith('http:')) throw httpsRequiredError();
-  if (!target.allowCloudProxyFallback) {
+  if (!target.canUseCloudProxyFallback()) {
     throw new ByokClientError('CORS_OR_NETWORK', '无法直连自定义端点，云中继未启用。',
       '请检查 Base URL、网络及跨域设置；确认信任该端点后，可显式开启云中继。');
   }
-  return fetchImpl('/api/byok-proxy', {
+  const relayed = await fetchImpl('/api/byok-proxy', {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...accept }, signal,
     body: JSON.stringify({ baseUrl: target.baseUrl, path, method, headers: target.auth, payload, stream }),
   });
+  signal?.throwIfAborted();
+  return relayed;
 }
 
 function makeRequestSignal(timeout: AbortSignal, signal?: AbortSignal): AbortSignal {
@@ -991,7 +1001,8 @@ export function invokeByokModelStream(
 
 export async function testByokConnection(
   config: ByokConfig,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal
 ): Promise<{ ok: boolean; latencyMs: number; modelEcho: string }> {
   const res = await invokeByokModel(
     config,
@@ -999,6 +1010,7 @@ export async function testByokConnection(
       systemPrompt: 'You are a connectivity probe. Reply with exact JSON: {"ok":true}',
       userPrompt: 'Return {"ok":true}',
       deterministicSeedInput: 'connectivity-probe-v1',
+      signal,
     },
     fetchImpl
   );

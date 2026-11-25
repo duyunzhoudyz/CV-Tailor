@@ -280,6 +280,18 @@ export function getDeviceTokenExpiryMs(deviceToken: string): number | null {
   return exp !== null && Number.isSafeInteger(exp * 1000) ? exp * 1000 : null;
 }
 
+/** The earlier purchase deadline wins; claims here are only used to stop privileges, not grant them. */
+export function getPurchaseExpiryMs({ deviceToken, expiresAt }: Pick<LicenseState, 'deviceToken' | 'expiresAt'>): number | null {
+  const deadline = (date: string | null | undefined) => {
+    if (date == null) return Infinity;
+    const ms = Date.parse(date);
+    return Number.isFinite(ms) ? ms : -Infinity;
+  };
+  const ticketExpiresAt = deviceToken ? parseTicketPayload(deviceToken)?.expiresAt : null;
+  const earliest = Math.min(deadline(ticketExpiresAt), deadline(expiresAt));
+  return earliest === Infinity ? null : earliest;
+}
+
 export interface DeviceVerification {
   valid: boolean;
   reason?: string;

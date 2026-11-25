@@ -3,6 +3,9 @@ import { A4_HEIGHT_MM, DEFAULT_PX_PER_MM, applyDomPaginationPass, sanitizePrinta
 
 export interface PrintChannelOptions {
   sheetSelector?: string;
+  sheetElement?: HTMLElement;
+  expectedTemplateId?: string;
+  expectedDocId?: string;
   documentTitle?: string;
   fontTimeoutMs?: number;
   stylesheetTimeoutMs?: number;
@@ -176,13 +179,16 @@ function buildIsolatedPrintOverrideCss(): string {
  * 1) 带超时门禁等待字体就绪（永不因弱网或字体挂起卡死）；
  * 2) 在隐藏 iframe 中创建一次性干净克隆并清洗 &nbsp;/零宽字符；
  * 3) 注入精确 A4 @page 与色彩保真规则后调用 iframe.contentWindow.print()；
- * 4) 打印结束后自动回收 iframe；不可用环境安全回退 window.print()。
+ * 4) 打印结束后自动回收 iframe；不可用时取消，避免原生打印读取活动画布。
  */
 export async function printResumeInIsolatedIframe(
   options: PrintChannelOptions = {}
 ): Promise<PrintChannelResult> {
   const {
     sheetSelector = DEFAULT_SHEET_SELECTOR,
+    sheetElement,
+    expectedTemplateId,
+    expectedDocId,
     documentTitle,
     fontTimeoutMs = DEFAULT_FONT_TIMEOUT_MS,
     stylesheetTimeoutMs = DEFAULT_STYLESHEET_TIMEOUT_MS,
@@ -191,18 +197,18 @@ export async function printResumeInIsolatedIframe(
   if (typeof window === 'undefined' || typeof document === 'undefined' || !document.body) {
     return { usedIframe: false, fontTimedOut: false };
   }
-  let fontTimedOut = await waitForDocumentFonts(document, fontTimeoutMs);
-
   const sheetEl =
+    sheetElement ||
     document.querySelector<HTMLElement>(sheetSelector) ||
     document.getElementById('resume-a4-sheet');
 
-  if (!sheetEl) {
-    if (typeof window.print === 'function') {
-      window.print();
-    }
-    return { usedIframe: false, fontTimedOut };
+  const clonedSheet = sheetEl?.cloneNode(true) as HTMLElement | undefined;
+  if (!clonedSheet ||
+      (expectedTemplateId !== undefined && clonedSheet.dataset.templateId !== expectedTemplateId) ||
+      (expectedDocId !== undefined && clonedSheet.dataset.docId !== expectedDocId)) {
+    return { usedIframe: false, fontTimedOut: false };
   }
+  let fontTimedOut = await waitForDocumentFonts(document, fontTimeoutMs);
 
   const iframe = document.createElement('iframe');
   iframe.setAttribute('aria-hidden', 'true');
@@ -223,9 +229,6 @@ export async function printResumeInIsolatedIframe(
 
   if (!iframeWin || !iframeDoc || typeof iframeWin.print !== 'function') {
     iframe.remove();
-    if (typeof window.print === 'function') {
-      window.print();
-    }
     return { usedIframe: false, fontTimedOut };
   }
 
@@ -241,8 +244,6 @@ export async function printResumeInIsolatedIframe(
   overrideStyle.textContent = buildIsolatedPrintOverrideCss();
   iframeDoc.head.appendChild(overrideStyle);
 
-  // 仅在隔离打印通道做一次干净拷贝，不污染主页面 DOM
-  const clonedSheet = sheetEl.cloneNode(true) as HTMLElement;
   clonedSheet
     .querySelectorAll('.no-print, .a4-mm-ruler, .a4-physical-page-divider, .a4-page-break-guide')
     .forEach((node) => node.remove());
@@ -288,9 +289,6 @@ export async function printResumeInIsolatedIframe(
     iframeWin.print();
   } catch {
     cleanup();
-    if (typeof window.print === 'function') {
-      window.print();
-    }
     return { usedIframe: false, fontTimedOut };
   }
 

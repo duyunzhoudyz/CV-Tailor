@@ -55,16 +55,19 @@ import {
 } from './core/bilingualTranslator';
 import {
   getDeviceTokenExpiryMs,
+  getPurchaseExpiryMs,
   verifyBootLicenseState,
   verifyCurrentDeviceToken,
 } from './core/licenseService';
 import { navigateToRoute, useAppRoute } from './core/appRouter';
 import { I18nProvider, useI18n, useOptionalI18n } from './core/i18n';
 import {
+  type ActiveResumeSaveOptions,
   CorruptBackupRecord,
   LoadActiveResumeResult,
   LoadSnapshotsResult,
   ResumeDocMeta,
+  type ResumeDocMetaPatch,
   StorageWriteResult,
   commitActiveResumeRecovery,
   commitSnapshotsRecovery,
@@ -77,6 +80,7 @@ import {
   loadResumeDocumentById,
   loadSnapshotsSafe,
   readRecoverableActiveResume,
+  readRecoverableResumeSlots,
   saveActiveResume,
   saveAvatarBlob,
   saveResumeDocumentById,
@@ -259,12 +263,22 @@ function computeAutoFitZoomPercent(stageWidth: number, horizontalPaddingPx?: num
 }
 
 interface PendingQuotaImport {
-  source: 'landing-sample' | 'ats-import';
+  source: 'landing-sample' | 'ats-import' | 'studio-import';
   doc: ResumeDocument;
   label: string;
   presetId?: string;
   baselineScore?: number;
   successMessage: string;
+  protectsUnindexedDraft?: boolean;
+}
+
+function unindexedRecoveryDrafts(index: ResumeDocMeta[]): ResumeDocument[] {
+  const seen = new Set(index.map(({ id }) => id));
+  return readRecoverableResumeSlots().flatMap(({ doc }) => {
+    if (seen.has(doc.id)) return [];
+    seen.add(doc.id);
+    return [doc];
+  });
 }
 
 interface DocHistoryState {
@@ -462,7 +476,7 @@ const AppInner: React.FC = () => {
     return matched ? matched.id : 'custom-imported';
   });
 
-  const [licenseState, setLicenseState] = useState<LicenseState>(() => {
+  const [licenseState, setRenderedLicenseState] = useState<LicenseState>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_LICENSE_KEY);
       if (raw) {
@@ -568,7 +582,15 @@ const AppInner: React.FC = () => {
   const translationAbortRef = useRef<AbortController | null>(null);
   const bootLicenseToastSentRef = useRef(false);
   const licenseStateRef = useRef(licenseState);
-  licenseStateRef.current = licenseState;
+  const setLicenseState = useCallback((next: LicenseState) => {
+    licenseStateRef.current = next;
+    setRenderedLicenseState(next);
+    try {
+      localStorage.setItem(STORAGE_LICENSE_KEY, JSON.stringify(next));
+    } catch {
+      // Storage errors cannot keep the current tab in Pro.
+    }
+  }, []);
   const lastLicenseVerifyAtRef = useRef(0);
   const licenseVerifyInFlightRef = useRef(false);
   const pendingLicenseRecheckRef = useRef<'scheduled' | 'online' | null>(null);
@@ -609,6 +631,15 @@ const AppInner: React.FC = () => {
     previewScrollFade.reset();
   }, [previewMode, resumeDoc.id, previewScrollFade.reset]);
 
+  const clearExpiredPurchase = useCallback((state: LicenseState, now: number) => {
+    const deadline = getPurchaseExpiryMs(state);
+    if (deadline === null || now < deadline) return false;
+    setLicenseState({ ...state, tier: 'community', deviceToken: undefined });
+    bootLicenseToastSentRef.current = true;
+    toast.error('购买的 Pro 授权已到期，已切回免费基础版');
+    return true;
+  }, [setLicenseState]);
+
   // Verify boot license state, renew sliding 7-day device ticket online (boot / visibility / scheduled / online),
   // preserve expired signed tickets for online recovery while clearing explicitly rejected/invalid ones.
   const runOnlineLicenseCheck = useCallback(
@@ -623,6 +654,7 @@ const AppInner: React.FC = () => {
       if (isDevSandbox || (current.tier !== 'pro' && !isRecoveryEligible)) return;
 
       const now = Date.now();
+      if (clearExpiredPurchase(current, now)) return;
       const expiryMs = current.deviceToken ? getDeviceTokenExpiryMs(current.deviceToken) : null;
       const isAtOrPastExpiry = expiryMs !== null && now >= expiryMs;
 
@@ -635,7 +667,7 @@ const AppInner: React.FC = () => {
         return;
       }
       if (licenseVerifyInFlightRef.current) {
-        if (trigger === 'online' || trigger === 'scheduled') {
+        if (trigger === 'online' || (trigger === 'scheduled' && !pendingLicenseRecheckRef.current)) {
           pendingLicenseRecheckRef.current = trigger;
         }
         return;
@@ -646,11 +678,6 @@ const AppInner: React.FC = () => {
         const verified = verifyBootLicenseState(current);
         if (verified.tier !== 'pro' || !verified.deviceToken) {
           setLicenseState(verified);
-          try {
-            localStorage.setItem(STORAGE_LICENSE_KEY, JSON.stringify(verified));
-          } catch {
-            // ignore storage errors
-          }
           if (!bootLicenseToastSentRef.current) {
             bootLicenseToastSentRef.current = true;
             toast.error('本地 Pro 授权凭证缺失或离线验签未通过，已自动切回免费基础版');
@@ -668,12 +695,7 @@ const AppInner: React.FC = () => {
         .then((res) => {
           const latest = licenseStateRef.current;
           // Ignore stale verification if user replaced or cleared license while request was in flight
-          if (latest.deviceToken !== tokenBeingChecked) {
-            return;
-          }
-          if (latest.tier !== 'pro' && !isRecoveryEligible) {
-            return;
-          }
+          if (latest.deviceToken !== tokenBeingChecked || clearExpiredPurchase(latest, Date.now())) return;
           if (res.valid) {
             const nextToken = res.renewedDeviceToken || latest.deviceToken;
             const restoredFromOfflineExpiry = latest.tier !== 'pro';
@@ -683,12 +705,8 @@ const AppInner: React.FC = () => {
                 tier: 'pro',
                 deviceToken: nextToken,
               };
+              if (clearExpiredPurchase(renewed, Date.now())) return;
               setLicenseState(renewed);
-              try {
-                localStorage.setItem(STORAGE_LICENSE_KEY, JSON.stringify(renewed));
-              } catch {
-                // ignore storage errors
-              }
               if (restoredFromOfflineExpiry) {
                 bootLicenseToastSentRef.current = false;
                 toast.success('网络已恢复，Pro 授权票据已自动续签');
@@ -701,17 +719,7 @@ const AppInner: React.FC = () => {
             // Offline ticket grace expired without server rejection: disable Pro immediately,
             // but retain the signed deviceToken so the `online` listener can renew automatically.
             if (latest.tier !== 'community') {
-              const paused: LicenseState = {
-                ...latest,
-                tier: 'community',
-                deviceToken: latest.deviceToken,
-              };
-              setLicenseState(paused);
-              try {
-                localStorage.setItem(STORAGE_LICENSE_KEY, JSON.stringify(paused));
-              } catch {
-                // ignore
-              }
+              setLicenseState({ ...latest, tier: 'community' });
             }
             if (!bootLicenseToastSentRef.current) {
               bootLicenseToastSentRef.current = true;
@@ -728,11 +736,6 @@ const AppInner: React.FC = () => {
             deviceToken: undefined,
           };
           setLicenseState(downgraded);
-          try {
-            localStorage.setItem(STORAGE_LICENSE_KEY, JSON.stringify(downgraded));
-          } catch {
-            // ignore
-          }
           if (!bootLicenseToastSentRef.current) {
             bootLicenseToastSentRef.current = true;
             toast.error(res.message || '授权已在其他设备迁移或已过期，当前已切回免费基础版');
@@ -747,7 +750,7 @@ const AppInner: React.FC = () => {
           }
         });
     },
-    []
+    [clearExpiredPurchase, setLicenseState]
   );
 
   useEffect(() => {
@@ -768,64 +771,40 @@ const AppInner: React.FC = () => {
     };
   }, [runOnlineLicenseCheck]);
 
-  // Foreground expiry scheduler: proactively renews Pro tickets ahead of/at `exp` without waiting for tab switch
+  // Stop paid access at the earlier deadline, even if renewal is in flight or paused offline.
   useEffect(() => {
-    const isDevSandbox = isSandboxPreviewAllowed() && licenseState.sandboxPreviewEnabled;
-    if (licenseState.tier !== 'pro' || isDevSandbox || !licenseState.deviceToken) return;
+    const { deviceToken, sandboxPreviewEnabled, tier } = licenseState;
+    if (!deviceToken || (isSandboxPreviewAllowed() && sandboxPreviewEnabled)) return;
 
-    const expiryMs = getDeviceTokenExpiryMs(licenseState.deviceToken);
-    if (expiryMs === null) return;
+    const ticketExpMs = tier === 'pro' ? getDeviceTokenExpiryMs(deviceToken) : null;
+    const purchaseExpiresAtMs = getPurchaseExpiryMs(licenseState);
+    const purchaseDeadline = purchaseExpiresAtMs ?? Infinity;
+    const effectiveDeadlineMs = Math.min(ticketExpMs ?? Infinity, purchaseDeadline);
+    const now = Date.now();
+    const leadTargetMs = ticketExpMs !== null && ticketExpMs < purchaseDeadline
+      ? ticketExpMs - LICENSE_RENEWAL_LEAD_MS : Infinity;
+    let timerId: ReturnType<typeof setTimeout> | undefined;
 
-    let timerId: ReturnType<typeof setTimeout> | null = null;
-    let cancelled = false;
-    let leadAttempted = false;
-
-    const scheduleNext = () => {
-      if (cancelled) return;
-      const now = Date.now();
-      const leadTargetMs = expiryMs - LICENSE_RENEWAL_LEAD_MS;
-      let targetMs: number;
-      if (!leadAttempted && leadTargetMs > now) {
-        targetMs = leadTargetMs;
-      } else if (expiryMs > now) {
-        targetMs = expiryMs;
-      } else {
-        // Already past expiry on effect start: the boot/visibility/online check already handles it
-        return;
-      }
-
-      const remainingMs = Math.max(0, targetMs - now);
-      const safeDelayMs = Math.min(remainingMs, MAX_SAFE_TIMEOUT_MS);
+    const schedule = (targetMs: number) => {
+      if (targetMs === Infinity) return;
       timerId = setTimeout(() => {
-        timerId = null;
-        if (cancelled) return;
-        if (Date.now() < targetMs) {
-          scheduleNext();
+        if (licenseStateRef.current !== licenseState) return;
+        const now = Date.now();
+        if (now < targetMs) {
+          schedule(targetMs);
           return;
         }
-        if (targetMs === leadTargetMs) {
-          leadAttempted = true;
-        }
+        if (clearExpiredPurchase(licenseState, now)) return;
         runOnlineLicenseCheck('scheduled');
-        if (targetMs < expiryMs) {
-          scheduleNext();
-        }
-      }, safeDelayMs);
+        schedule(now < effectiveDeadlineMs ? effectiveDeadlineMs : purchaseDeadline);
+      }, Math.min(Math.max(0, targetMs - Date.now()), MAX_SAFE_TIMEOUT_MS));
     };
 
-    scheduleNext();
-    return () => {
-      cancelled = true;
-      if (timerId !== null) {
-        clearTimeout(timerId);
-      }
-    };
-  }, [
-    licenseState.tier,
-    licenseState.deviceToken,
-    licenseState.sandboxPreviewEnabled,
-    runOnlineLicenseCheck,
-  ]);
+    schedule(leadTargetMs > now && leadTargetMs < effectiveDeadlineMs
+      ? leadTargetMs
+      : effectiveDeadlineMs > now ? effectiveDeadlineMs : purchaseDeadline);
+    return () => clearTimeout(timerId);
+  }, [licenseState, clearExpiredPurchase, runOnlineLicenseCheck]);
 
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const latestResumeDocRef = useRef(resumeDoc);
@@ -851,25 +830,27 @@ const AppInner: React.FC = () => {
     }
   }, []);
 
-  const commitActiveDocNow = useCallback((doc: ResumeDocument): StorageWriteResult => {
+  const markActiveDocCommitted = useCallback((doc: ResumeDocument) => {
+    saveWriteFailureNotifiedRef.current = false;
+    if (pendingSaveDocRef.current?.id === doc.id) {
+      pendingSaveDocRef.current = null;
+    }
+    lastCommittedDocRef.current = doc;
+    setHasStoredLocalData(true);
+    setDocIndex(listResumeDocuments());
+  }, []);
+
+  const commitActiveDocNow = useCallback((doc: ResumeDocument, options?: ActiveResumeSaveOptions): StorageWriteResult => {
     if (deletedDocIdsRef.current.has(doc.id)) {
       if (pendingSaveDocRef.current?.id === doc.id) {
         pendingSaveDocRef.current = null;
       }
       return { ok: true };
     }
-    const res = saveActiveResume(doc);
-    if (res.ok) {
-      saveWriteFailureNotifiedRef.current = false;
-      if (pendingSaveDocRef.current === doc || pendingSaveDocRef.current?.id === doc.id) {
-        pendingSaveDocRef.current = null;
-      }
-      lastCommittedDocRef.current = doc;
-      setHasStoredLocalData(true);
-      setDocIndex(listResumeDocuments());
-    }
+    const res = saveActiveResume(doc, options);
+    if (res.ok) markActiveDocCommitted(doc);
     return res;
-  }, []);
+  }, [markActiveDocCommitted]);
 
   const flushPendingActiveSave = useCallback(
     (options?: { silent?: boolean }): StorageWriteResult | null => {
@@ -886,11 +867,7 @@ const AppInner: React.FC = () => {
       }
       const res = saveActiveResume(dirty);
       if (res.ok) {
-        saveWriteFailureNotifiedRef.current = false;
-        pendingSaveDocRef.current = null;
-        lastCommittedDocRef.current = dirty;
-        setHasStoredLocalData(true);
-        setDocIndex(listResumeDocuments());
+        markActiveDocCommitted(dirty);
       } else if (!options?.silent && !saveWriteFailureNotifiedRef.current) {
         saveWriteFailureNotifiedRef.current = true;
         toast.error(
@@ -901,7 +878,7 @@ const AppInner: React.FC = () => {
       }
       return res;
     },
-    [cancelAutosaveTimer]
+    [cancelAutosaveTimer, markActiveDocCommitted]
   );
 
   // Commit deferred cold-backup/healing and register default master index once Studio is entered (StrictMode-safe).
@@ -1144,14 +1121,6 @@ const AppInner: React.FC = () => {
       flushNow();
     };
   }, [cancelAutosaveTimer]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_LICENSE_KEY, JSON.stringify(licenseState));
-    } catch {
-      // ignore
-    }
-  }, [licenseState]);
 
   useEffect(() => {
     if (!snapshotsDidMountRef.current) {
@@ -1443,33 +1412,56 @@ const AppInner: React.FC = () => {
   };
 
   const handleDeleteDocument = (docId: string) => {
-    if (docIndex.length <= 1) return;
-    cancelAutosaveTimer();
+    const index = listResumeDocuments();
+    if (index.length <= 1 || !index.some(({ id }) => id === docId)) return;
+    const deletingActive = docId === resumeDoc.id;
+    const backup = readRecoverableResumeSlots().find(({ source }) => source === 'last_good');
+    const replacesBackup = backup?.doc.id === docId;
+    const nextActive = deletingActive
+      ? index.filter(({ id }) => id !== docId).map(({ id }) => loadResumeDocumentById(id)).find(Boolean)
+      : replacesBackup ? resumeDoc : null;
+    if ((deletingActive || replacesBackup) && !nextActive) {
+      toast.error('未找到可切换的简历，已取消删除');
+      return;
+    }
+    if (deletingActive && backup && !replacesBackup && !index.some(({ id }) => id === backup.doc.id)) {
+      toast.error(t('studio.quota.protectUnindexed'));
+      return;
+    }
+    if (nextActive) {
+      const result = saveActiveResume(nextActive, { lastGood: 'required' });
+      if (result.ok !== true) {
+        toast.error(result.error === 'QUOTA_EXCEEDED'
+          ? '本地存储空间已满，未删除原简历'
+          : '写入替补简历失败，未删除原简历');
+        return;
+      }
+    }
+    if (!deleteResumeDocumentById(docId)) {
+      if (nextActive) saveActiveResume(resumeDoc);
+      toast.error('简历库写入失败，未删除原简历');
+      return;
+    }
+
     deletedDocIdsRef.current.add(docId);
     if (pendingSaveDocRef.current?.id === docId) {
+      cancelAutosaveTimer();
       pendingSaveDocRef.current = null;
     }
-    deleteResumeDocumentById(docId);
     void deleteAvatarBlob(docId);
-    const remaining = listResumeDocuments();
-    setDocIndex(remaining);
-    if (docId === resumeDoc.id) {
+    if (deletingActive && nextActive) {
+      cancelAutosaveTimer();
       resetTransientDocState();
-      const fallbackMeta = remaining[0];
-      const nextActive =
-        (fallbackMeta && loadResumeDocumentById(fallbackMeta.id)) || DEFAULT_RESUME_DOCUMENT;
       deletedDocIdsRef.current.delete(nextActive.id);
       pendingSaveDocRef.current = null;
       lastCommittedDocRef.current = nextActive;
-      commitActiveDocNow(nextActive);
+      saveWriteFailureNotifiedRef.current = false;
       dispatchDoc({ type: 'RESET', next: nextActive });
       const matchedPreset = SAMPLE_PRESETS.find((p) => p.document.id === nextActive.id);
       setActivePresetId(matchedPreset ? matchedPreset.id : 'custom-imported');
       setBaselineScore(null);
-      setDocIndex(
-        ensureDefaultMasterIndex(nextActive, { maxDocuments: capabilities.maxManagedDocuments })
-      );
     }
+    setDocIndex(listResumeDocuments());
     toast.info('已删除该简历版本');
   };
 
@@ -1514,7 +1506,7 @@ const AppInner: React.FC = () => {
         templateId: allowedTemplateId,
       },
     });
-    commitNewExternalDocument({
+    requestDocumentImport({
       source: 'landing-sample',
       doc: nextDoc,
       label: preset.label,
@@ -1551,49 +1543,18 @@ const AppInner: React.FC = () => {
   };
 
   const handleConfirmOldResumeImport = (preview: ParsedResumeImportPreview) => {
-    const flushRes = flushPendingActiveSave();
-    if (flushRes && !flushRes.ok) {
-      return;
-    }
-    resetTransientDocState();
     const importedDoc = preview.document;
     const tpl = getTemplateById(importedDoc.layout.templateId);
     const safeTplId =
       tpl.tier === 'pro' && !capabilities.allowProTemplates ? 'ats-standard' : tpl.id;
 
-    const finalDoc: ResumeDocument = {
-      ...importedDoc,
-      layout: {
-        ...importedDoc.layout,
-        templateId: safeTplId,
-      },
-    };
-    deletedDocIdsRef.current.delete(finalDoc.id);
-
-    const baselineSnap: StoredSnapshot = {
-      id: createStableId('baseline'),
-      label: `老简历基线 · ${preview.sourceFileName}`,
-      savedAt: new Date().toISOString(),
-      fingerprint: getResumeContentFingerprint(finalDoc),
-      overallScore: preview.initialAudit.overallScore,
-      isBaseline: true,
-      document: stripHeavyImportTextForSnapshot(normalizeResumeDocument(finalDoc)),
-    };
-    setSnapshots((prev) => {
-      const nonBaselines = prev.filter((s) => !s.isBaseline);
-      return [baselineSnap, ...nonBaselines.slice(0, Math.max(0, capabilities.maxStoredSnapshots - 1))];
+    requestDocumentImport({
+      source: 'studio-import',
+      doc: { ...importedDoc, layout: { ...importedDoc.layout, templateId: safeTplId } },
+      label: preview.sourceFileName,
+      baselineScore: preview.initialAudit.overallScore,
+      successMessage: `老简历初诊 ${preview.initialAudit.overallScore} 分，已锁基线`,
     });
-    setBaselineScore(preview.initialAudit.overallScore);
-    setActivePresetId('custom-imported');
-    dispatchDoc({ type: 'RESET', next: finalDoc });
-    const nextIndex = ensureDefaultMasterIndex(finalDoc, {
-      maxDocuments: capabilities.maxManagedDocuments,
-    });
-    setDocIndex(nextIndex);
-    commitActiveDocNow(finalDoc);
-    setHasStoredLocalData(true);
-    setLeftTab('clinic');
-    toast.success(`老简历初诊 ${preview.initialAudit.overallScore} 分，已锁基线`);
   };
 
   const handleSaveSnapshot = (customLabel: string) => {
@@ -1887,158 +1848,153 @@ const AppInner: React.FC = () => {
     setPhysicalMetrics(next);
   }, []);
 
-  const commitNewExternalDocument = useCallback(
-    (params: {
-      source: 'landing-sample' | 'ats-import';
-      doc: ResumeDocument;
-      label: string;
-      presetId?: string;
-      baselineScore?: number;
-      successMessage: string;
-    }) => {
-      const flushRes = flushPendingActiveSave();
-      if (flushRes && !flushRes.ok) {
-        toast.error('当前未保存草稿写入失败，已中止覆盖以保护原稿，请先导出备份');
+  const commitImportedDocument = useCallback((params: PendingQuotaImport, doc: ResumeDocument, meta: ResumeDocMetaPatch) => {
+    const preserveBackup = readRecoverableResumeSlots().some(({ source, doc: backup }) =>
+      source === 'last_good' && backup.id !== doc.id
+    );
+    if (initialLoad.recoveredFromCorruption) {
+      commitActiveResumeRecovery(initialLoad, { healPrimary: false });
+    }
+    const result = saveResumeDocumentById(doc.id, doc, meta, { lastGood: preserveBackup ? 'preserve' : 'required' });
+    if (!result.ok) {
+      toast.error('导入未完成，请检查本地存储空间');
+      return false;
+    }
+    deletedDocIdsRef.current.delete(doc.id);
+    markActiveDocCommitted(doc);
+    resetTransientDocState();
+    setActivePresetId(params.presetId ?? 'custom-imported');
+    setBaselineScore(params.baselineScore ?? null);
+    if (params.source === 'studio-import' && params.baselineScore !== undefined) {
+      const baselineSnap: StoredSnapshot = {
+        id: createStableId('baseline'),
+        label: `老简历基线 · ${params.label}`,
+        savedAt: new Date().toISOString(),
+        fingerprint: getResumeContentFingerprint(doc),
+        overallScore: params.baselineScore,
+        isBaseline: true,
+        document: stripHeavyImportTextForSnapshot(normalizeResumeDocument(doc)),
+      };
+      setSnapshots((prev) => [baselineSnap, ...prev.filter((s) => !s.isBaseline)
+        .slice(0, Math.max(0, capabilities.maxStoredSnapshots - 1))]);
+    }
+    dispatchDoc({ type: 'RESET', next: doc });
+    setLeftTab(params.source === 'studio-import' ? 'clinic' : 'editor');
+    setMobilePane('workbench');
+    navigateToRoute('studio');
+    toast.success(params.successMessage);
+    return true;
+  }, [capabilities.maxStoredSnapshots, initialLoad, markActiveDocCommitted, resetTransientDocState]);
+
+  const requestDocumentImport = useCallback(
+    (params: PendingQuotaImport) => {
+      const currentIndex = listResumeDocuments();
+      const maxDocs = getEffectiveCapabilities(licenseStateRef.current).maxManagedDocuments;
+      const originals = unindexedRecoveryDrafts(currentIndex);
+      if (originals.length > 0 && currentIndex.length + originals.length > maxDocs) {
+        setDocIndex(currentIndex);
+        setQuotaReplaceTargetId('');
+        setPendingQuotaImport({ ...params, protectsUnindexedDraft: true });
         return;
       }
 
-      if (initialLoad.recoveredFromCorruption) {
-        commitActiveResumeRecovery(initialLoad);
-      }
-
-      let existingDocs = listResumeDocuments();
-      const recoverable = readRecoverableActiveResume();
-
-      // Preserve any unregistered recoverable original (including last_good-only recovery) before switching active.
-      if (recoverable && !existingDocs.some((d) => d.id === recoverable.doc.id)) {
-        if (existingDocs.length < capabilities.maxManagedDocuments) {
-          const archiveRole = existingDocs.some((d) => d.role === 'master') ? 'tailored' : 'master';
-          const archiveParent =
-            archiveRole === 'tailored' ? existingDocs.find((d) => d.role === 'master') : undefined;
-          const archiveRes = saveResumeDocumentById(recoverable.doc.id, recoverable.doc, {
-            role: archiveRole,
-            parentId: archiveParent?.id,
-            title: recoverable.doc.title,
-            targetJobTitle: recoverable.doc.targetRole || undefined,
-          });
-          if (!archiveRes.ok) {
-            toast.error('现有可恢复原稿归档失败，已中止覆盖，请先导出 JSON 备份后再试');
-            return;
-          }
-          existingDocs = listResumeDocuments();
-          setDocIndex(existingDocs);
-          setHasStoredLocalData(true);
+      let existingDocs = currentIndex;
+      for (const original of originals) {
+        const master = existingDocs.find((d) => d.role === 'master');
+        const archiveRes = saveResumeDocumentById(original.id, original, {
+          role: master ? 'tailored' : 'master',
+          parentId: master?.id,
+        });
+        existingDocs = listResumeDocuments();
+        setDocIndex(existingDocs);
+        if (!archiveRes.ok || !existingDocs.some(({ id }) => id === original.id) ||
+            JSON.stringify(loadResumeDocumentById(original.id)) !== JSON.stringify(original)) {
+          toast.error('现有可恢复原稿归档失败，已中止覆盖，请先导出 JSON 备份后再试');
+          return;
         }
+        setHasStoredLocalData(true);
       }
 
-      if (existingDocs.length >= capabilities.maxManagedDocuments) {
-        const activeInIndex = existingDocs.find((d) => d.id === latestResumeDocRef.current.id);
+      const existing = currentIndex.find(({ id }) => id === params.doc.id);
+      if (!existing && existingDocs.length >= maxDocs) {
+        const activeInIndex = currentIndex.find((d) => d.id === latestResumeDocRef.current.id);
         const defaultTarget =
           activeInIndex ??
-          existingDocs.find((d) => d.role === 'tailored') ??
-          existingDocs[existingDocs.length - 1];
+          currentIndex.find((d) => d.role === 'tailored') ??
+          currentIndex[currentIndex.length - 1];
         setDocIndex(existingDocs);
         setQuotaReplaceTargetId(defaultTarget?.id ?? '');
         setPendingQuotaImport(params);
         return;
       }
 
-      const role = existingDocs.some((d) => d.role === 'master') ? 'tailored' : 'master';
+      const flushRes = flushPendingActiveSave();
+      if (flushRes && !flushRes.ok) return;
       const parentMaster = existingDocs.find((d) => d.role === 'master');
-      deletedDocIdsRef.current.delete(params.doc.id);
-      const saveRes = saveResumeDocumentById(params.doc.id, params.doc, {
-        role,
-        parentId: role === 'tailored' ? parentMaster?.id : undefined,
+      commitImportedDocument(params, params.doc, {
+        role: existing?.role ?? (parentMaster ? 'tailored' : 'master'),
+        parentId: existing ? existing.parentId : parentMaster?.id,
         title: params.doc.title,
         targetJobTitle: params.doc.targetRole || undefined,
       });
-      if (!saveRes.ok) {
-        toast.error('保存新文档失败，请检查浏览器本地存储空间');
-        return;
-      }
-
-      resetTransientDocState();
-      setActivePresetId(params.presetId ?? 'custom-imported');
-      setBaselineScore(params.baselineScore ?? null);
-      dispatchDoc({ type: 'RESET', next: params.doc });
-      commitActiveDocNow(params.doc);
-      setDocIndex(listResumeDocuments());
-      setLeftTab('editor');
-      setMobilePane('workbench');
-      navigateToRoute('studio');
-      if (params.successMessage) {
-        toast.success(params.successMessage);
-      }
     },
-    [
-      capabilities.maxManagedDocuments,
-      commitActiveDocNow,
-      flushPendingActiveSave,
-      initialLoad,
-      resetTransientDocState,
-    ]
+    [commitImportedDocument, flushPendingActiveSave]
   );
 
   const handleResolveQuotaKeepExisting = useCallback(() => {
+    const original = pendingQuotaImport?.protectsUnindexedDraft && unindexedRecoveryDrafts(listResumeDocuments())[0];
+    if (original && original.id !== latestResumeDocRef.current.id) {
+      const flushRes = flushPendingActiveSave();
+      if (flushRes && !flushRes.ok) return;
+      if (!commitActiveDocNow(original, { lastGood: 'preserve' }).ok) {
+        toast.error('打开本地原稿失败，请检查本地存储空间');
+        return;
+      }
+      resetTransientDocState();
+      setActivePresetId('custom-imported');
+      setBaselineScore(null);
+      dispatchDoc({ type: 'RESET', next: original });
+    }
     setPendingQuotaImport(null);
     setQuotaReplaceTargetId('');
     navigateToRoute('studio');
-  }, []);
+  }, [commitActiveDocNow, flushPendingActiveSave, pendingQuotaImport, resetTransientDocState]);
 
   const handleResolveQuotaReplaceCurrent = useCallback(() => {
-    if (!pendingQuotaImport) return;
+    if (!pendingQuotaImport || !quotaReplaceTargetId) return;
     const pending = pendingQuotaImport;
+    const currentDocs = listResumeDocuments();
+    if (unindexedRecoveryDrafts(currentDocs).length > 0) {
+      setPendingQuotaImport({ ...pending, protectsUnindexedDraft: true });
+      return;
+    }
     const flushRes = flushPendingActiveSave();
     if (flushRes && !flushRes.ok) {
       return;
     }
 
-    const currentDocs = listResumeDocuments();
-    const existingMeta =
-      currentDocs.find((d) => d.id === quotaReplaceTargetId) ??
-      currentDocs.find((d) => d.id === latestResumeDocRef.current.id);
+    const existingMeta = currentDocs.find((d) => d.id === quotaReplaceTargetId);
     if (!existingMeta) {
       toast.error('未找到可替换的已登记简历，请先在简历库中清理或升级 Pro');
       return;
     }
 
-    setPendingQuotaImport(null);
-    setQuotaReplaceTargetId('');
     const replacedDoc: ResumeDocument = normalizeResumeDocument({
       ...pending.doc,
       id: existingMeta.id,
       updatedAt: new Date().toISOString(),
     });
-    deletedDocIdsRef.current.delete(replacedDoc.id);
-
-    const saveRes = saveResumeDocumentById(existingMeta.id, replacedDoc, {
+    const committed = commitImportedDocument(pending, replacedDoc, {
       role: existingMeta.role,
       parentId: existingMeta.parentId,
       title: replacedDoc.title,
       targetJobTitle: replacedDoc.targetRole || undefined,
     });
-    if (!saveRes.ok) {
-      toast.error('替换当前文档失败，请检查浏览器本地存储空间');
-      return;
+    if (committed) {
+      setPendingQuotaImport(null);
+      setQuotaReplaceTargetId('');
     }
-
-    resetTransientDocState();
-    setActivePresetId(pending.presetId ?? 'custom-imported');
-    setBaselineScore(pending.baselineScore ?? null);
-    dispatchDoc({ type: 'RESET', next: replacedDoc });
-    commitActiveDocNow(replacedDoc);
-    setDocIndex(listResumeDocuments());
-    setLeftTab('editor');
-    setMobilePane('workbench');
-    navigateToRoute('studio');
-    toast.success(pending.successMessage || `已替换为「${replacedDoc.title}」`);
-  }, [
-    commitActiveDocNow,
-    flushPendingActiveSave,
-    pendingQuotaImport,
-    quotaReplaceTargetId,
-    resetTransientDocState,
-  ]);
+  }, [commitImportedDocument, flushPendingActiveSave, pendingQuotaImport, quotaReplaceTargetId]);
 
   const handleResolveQuotaUpgrade = useCallback(() => {
     setPendingQuotaImport(null);
@@ -2099,7 +2055,7 @@ const AppInner: React.FC = () => {
             },
           });
 
-          commitNewExternalDocument({
+          requestDocumentImport({
             source: 'landing-sample',
             doc: nextDoc,
             label: preset.label,
@@ -2111,7 +2067,7 @@ const AppInner: React.FC = () => {
       }
       navigateToRoute('studio');
     },
-    [capabilities.allowProTemplates, commitNewExternalDocument, updateResumeDoc]
+    [capabilities.allowProTemplates, requestDocumentImport, updateResumeDoc]
   );
 
   const handleImportFromStandaloneAts = useCallback(
@@ -2131,7 +2087,7 @@ const AppInner: React.FC = () => {
         },
       });
       const initialAudit = auditResumeDocument(finalDoc);
-      commitNewExternalDocument({
+      requestDocumentImport({
         source: 'ats-import',
         doc: finalDoc,
         label: finalDoc.title || finalDoc.basics.fullName || 'ATS 导入简历',
@@ -2142,7 +2098,7 @@ const AppInner: React.FC = () => {
           : `已导入解析简历至工作台（初诊 ${initialAudit.overallScore} 分）`,
       });
     },
-    [capabilities.allowProTemplates, commitNewExternalDocument]
+    [capabilities.allowProTemplates, requestDocumentImport]
   );
 
   const handleCreateTailoredFromBatchQueue = useCallback(
@@ -2476,15 +2432,14 @@ const AppInner: React.FC = () => {
         }
 
         // Verify the rendered A4 sheet and active document still match the frozen export target before cloning
-        const liveSheet = sheetRef.current || document.getElementById('resume-a4-sheet');
-        const renderedTplId = liveSheet?.getAttribute('data-template-id');
-        const renderedTpl = renderedTplId ? getTemplateById(renderedTplId) : null;
+        const liveSheet = sheetRef.current;
         const allowProNow = getEffectiveCapabilities(licenseStateRef.current).allowProTemplates;
         if (
           !liveSheet ||
           latestResumeDocRef.current.id !== frozenDocId ||
-          (renderedTplId && renderedTplId !== frozenTargetTemplateId) ||
-          (!allowProNow && renderedTpl?.tier === 'pro')
+          liveSheet.dataset.docId !== frozenDocId ||
+          liveSheet.dataset.templateId !== frozenTargetTemplateId ||
+          (!allowProNow && frozenTargetTemplate.tier === 'pro')
         ) {
           toast.info(t('studio.export.pdfAbortedMismatch'));
           return;
@@ -2494,10 +2449,17 @@ const AppInner: React.FC = () => {
         const safeTitle = `${frozenFullName}-${frozenTargetTemplate.name}`;
         const result = await printResumeInIsolatedIframe({
           documentTitle: safeTitle,
+          sheetElement: liveSheet,
+          expectedDocId: frozenDocId,
+          expectedTemplateId: frozenTargetTemplateId,
         });
-        if (result.fontTimedOut) {
+        if (!result.usedIframe) {
+          toast.info(t('studio.export.pdfUnavailable'));
+        } else if (result.fontTimedOut) {
           toast.info('部分字体加载较慢，已回退系统稳态字体以保证折行一致');
         }
+      } catch {
+        toast.info(t('studio.export.pdfUnavailable'));
       } finally {
         setExportFallbackTemplateId(null);
         pdfExportInFlightRef.current = false;
@@ -2515,9 +2477,8 @@ const AppInner: React.FC = () => {
     t,
   ]);
 
-  const quotaActiveInIndex = docIndex.find((d) => d.id === resumeDoc.id) ?? null;
   const quotaReplaceTargetMeta =
-    docIndex.find((d) => d.id === quotaReplaceTargetId) ?? quotaActiveInIndex ?? null;
+    docIndex.find((d) => d.id === quotaReplaceTargetId) ?? null;
 
   const quotaConflictModal = pendingQuotaImport ? (
     <Modal
@@ -2538,35 +2499,25 @@ const AppInner: React.FC = () => {
       />
       <ModalBody>
         <p className="text-body-2-regular text-text-secondary">
-          {quotaActiveInIndex
-            ? uiLocale === 'en-US'
-              ? `Your library currently stores ${docIndex.length}/${capabilities.maxManagedDocuments} résumés. Replacing the active draft updates your current document slot without creating a 3rd record.`
-              : `当前免费基础版文档库已存 ${docIndex.length}/${capabilities.maxManagedDocuments} 份简历。选择「替换当前活动稿」将仅覆盖当前活动槽位，不会突破免费配额上限。`
+          {pendingQuotaImport.protectsUnindexedDraft
+            ? t('studio.quota.protectUnindexed')
             : quotaReplaceTargetMeta
-              ? uiLocale === 'en-US'
-                ? `Your library already has ${docIndex.length}/${capabilities.maxManagedDocuments} indexed résumés. Replacing "${quotaReplaceTargetMeta.title}" updates that existing slot without creating a 3rd record; keeping your existing résumé opens Studio without adding a 3rd entry.`
-                : `当前免费基础版文档库已存 ${docIndex.length}/${capabilities.maxManagedDocuments} 份已登记简历（当前活动稿未在索引中）。选择「替换「${quotaReplaceTargetMeta.title}」」将覆盖该已有索引槽位，选择「继续现有简历」也不会新增第 3 条索引记录。`
-              : uiLocale === 'en-US'
-                ? `Your library has reached ${docIndex.length}/${capabilities.maxManagedDocuments} résumés. Upgrade to Pro or clear a slot in the library first.`
-                : `当前文档库已达 ${docIndex.length}/${capabilities.maxManagedDocuments} 份上限，请先清理简历库或升级 Pro。`}
+              ? t('studio.quota.replaceExplanation', { title: quotaReplaceTargetMeta.title })
+              : t('studio.quota.clearSlot')}
         </p>
       </ModalBody>
       <ModalFooter className="flex-wrap sm:justify-between">
         <Button variant="secondary" onClick={handleResolveQuotaKeepExisting}>
-          {t('studio.quota.keepExisting')}
+          {t(pendingQuotaImport.protectsUnindexedDraft ? 'studio.quota.keepUnindexed' : 'studio.quota.keepExisting')}
         </Button>
         <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="secondary"
-            disabled={!quotaReplaceTargetMeta}
-            onClick={handleResolveQuotaReplaceCurrent}
-          >
-            {quotaActiveInIndex
-              ? t('studio.quota.replaceCurrent')
-              : quotaReplaceTargetMeta
-                ? t('studio.quota.replaceNamed', { title: quotaReplaceTargetMeta.title })
-                : t('studio.quota.replaceCurrent')}
-          </Button>
+          {quotaReplaceTargetMeta && !pendingQuotaImport.protectsUnindexedDraft ? (
+            <Button variant="secondary" onClick={handleResolveQuotaReplaceCurrent}>
+              {quotaReplaceTargetMeta.id === resumeDoc.id
+                ? t('studio.quota.replaceCurrent')
+                : t('studio.quota.replaceNamed', { title: quotaReplaceTargetMeta.title })}
+            </Button>
+          ) : null}
           <Button
             variant="primary"
             leadingIcon={RiVipCrownLine}

@@ -15,6 +15,7 @@ import {
 
 export interface A4PageCanvasProps {
   manifest: TemplateRenderManifest;
+  docId: string;
   layout: TemplateLayoutCssInput;
   accentColor?: string | null;
   contentKey?: string;
@@ -49,6 +50,7 @@ function areMetricsEqual(a: PhysicalPageMetrics | null, b: PhysicalPageMetrics):
  */
 export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
   manifest,
+  docId,
   layout,
   accentColor,
   contentKey,
@@ -217,6 +219,7 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
       id="resume-a4-sheet"
       data-resume-sheet="true"
       data-template-id={manifest.id}
+      data-doc-id={docId}
       data-layout-shell={manifest.shell}
       data-layout-variant={manifest.layoutVariant}
       data-compact-level={Math.round(layout.compactLevel ?? 0)}
