@@ -2,7 +2,7 @@
 
 # BYOK 模型接入指南（5 大协议 + 12 预设 + Ollama 离线）
 
-TailorCV（简匠）采用纯粹的 **BYOK（Bring Your Own Key）** 架构：仓库不预置模型私钥、不经中间商加价、不在服务端留存你的 API Key 或简历正文。确定性六维体检与独立 `#/ats` 页面**无需任何 API Key**；仅在使用 AI 改写、3 问深挖、整份英译或 Pro 面试弹药库时才需要配置模型。
+CV-Tailor（简小匠，官网：[https://cv-tailor.win](https://cv-tailor.win)）采用纯粹的 **BYOK（Bring Your Own Key）** 架构：仓库不预置模型私钥、不经中间商加价、不在服务端留存你的 API Key 或简历正文。确定性六维体检与独立 `#/ats` 页面**无需任何 API Key**；仅在使用 AI 改写、3 问深挖、整份英译或 Pro 面试弹药库时才需要配置模型。
 
 全部协议与预设均以源码 [`src/byok/byokProtocols.ts`](../src/byok/byokProtocols.ts) 和 [`src/byok/byokClient.ts`](../src/byok/byokClient.ts) 为准，并由 `npm run docs:check` 持续校验防漂移。
 
@@ -43,7 +43,7 @@ TailorCV（简匠）采用纯粹的 **BYOK（Bring Your Own Key）** 架构：�
 | `openai-gateway` | **自定义 OpenAI 兼容网关** | 国际 / 网关 | `openai-chat-completions` | `https://api.openai.com/v1`（按需替换为自建或企业网关） | `gpt-4.1-mini`（推荐：`deepseek-chat` 或任意兼容模型） | 仅填写你信任的 HTTPS 端点；不支持内网/元数据 IP 通过云端代理访问 | 对应服务商或自建网关 |
 | `ollama` | **Ollama 本地模型** | 本地离线 | `ollama-chat` | `http://localhost:11434` | `qwen3:14b`（推荐：`deepseek-r1:14b`、`llama3.3:8b`） | 浏览器直连本机回环地址，**不经过云端代理**，需配置 `OLLAMA_ORIGINS` | `https://ollama.com` |
 
-> **GitHub Pages 纯静态镜像提示**：GitHub Pages 没有 `/api/byok-proxy` Serverless 函数。使用纯静态镜像时，请选择原生放行浏览器 CORS 的服务商（如 DeepSeek、通义千问、智谱、硅基流动、OpenAI、Anthropic、Gemini）或本机 Ollama；若依赖需中继的网关，请部署至 Vercel。
+> **纯静态镜像提示**：GitHub Pages（以及未挂载 API Functions / Worker 路由的纯静态 Cloudflare Pages）没有 `/api/byok-proxy` 接口。使用纯静态站点时，请选择原生放行浏览器 CORS 的服务商（如 DeepSeek、通义千问、智谱、硅基流动、OpenAI、Anthropic、Gemini）或本机 Ollama；若依赖需中继的网关，请部署至带 Workers/Functions API 的 Cloudflare 或 Vercel。
 
 ---
 
@@ -58,7 +58,7 @@ ollama pull qwen3:14b
 
 ### 2. 配置跨域来源并重启服务
 
-> **安全建议**：优先填写准确的站点来源，例如 `https://your-domain.vercel.app,http://localhost:5173`；`*` 只用于临时本地排查，不建议长期开放。
+> **安全建议**：优先填写准确的站点来源，例如 `https://cv-tailor.win,http://localhost:5173`；`*` 只用于临时本地排查，不建议长期开放。
 
 - **Windows（PowerShell 临时启动）**：
   ```powershell

@@ -130,13 +130,13 @@ describe('resumemaker-pro Core Determinism, BYOK & Methodology Suite', () => {
     expect(proCaps.allowFullBatchRewrite).toBe(true);
     expect(proCaps.maxStoredSnapshots).toBe(30);
 
-    // Verify expanded template catalog contains 4 community + 17 pro templates (21 total, incl. 5 signature flagships) and updated ¥8/¥28 pricing
+    // Verify expanded template catalog contains 4 community + 17 pro templates (21 total, incl. 5 signature flagships) and updated ¥8.8/¥28.8 pricing
     const commTemplates = RESUME_TEMPLATES.filter((t) => t.tier === 'community');
     const proTemplates = RESUME_TEMPLATES.filter((t) => t.tier === 'pro');
     expect(commTemplates).toHaveLength(4);
     expect(proTemplates).toHaveLength(17);
-    expect(PRO_PRICING_PLANS.monthly.price).toBe(8);
-    expect(PRO_PRICING_PLANS.lifetime.price).toBe(28);
+    expect(PRO_PRICING_PLANS.monthly.price).toBe(8.8);
+    expect(PRO_PRICING_PLANS.lifetime.price).toBe(28.8);
     expect(SAMPLE_PRESETS.length).toBeGreaterThanOrEqual(4);
   });
 

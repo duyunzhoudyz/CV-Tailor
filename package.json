@@ -1,9 +1,9 @@
 {
-  "name": "tailorcv",
+  "name": "cv-tailor",
   "version": "1.0.0",
   "private": true,
   "license": "MIT",
-  "description": "Methodology-driven, model-agnostic BYOK web resume optimizer with precision A4 print typography and open-core templates.",
+  "description": "CV-Tailor — Methodology-driven, model-agnostic BYOK web resume optimizer with precision A4 print typography and open-core templates.",
   "type": "module",
   "engines": {
     "node": ">=22.13.0",
@@ -13,7 +13,7 @@
     "type": "git",
     "url": "git+https://github.com/duyunzhoudyz/tailorcv.git"
   },
-  "homepage": "https://github.com/duyunzhoudyz/tailorcv#readme",
+  "homepage": "https://cv-tailor.win",
   "bugs": {
     "url": "https://github.com/duyunzhoudyz/tailorcv/issues"
   },

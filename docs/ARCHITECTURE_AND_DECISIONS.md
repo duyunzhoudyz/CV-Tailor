@@ -2,14 +2,14 @@
 
 # 架构设计与关键决策记录（Architecture & ADR）
 
-本文档记录 **TailorCV（简匠）** 的产品定位、系统分层架构、开源项目对标拆解，以及覆盖 **P0 → P3** 的完整工程架构决策记录（ADR-01 ~ ADR-11）。
+本文档记录 **CV-Tailor（简小匠）**（官网：[https://cv-tailor.win](https://cv-tailor.win)）的产品定位、系统分层架构、开源项目对标拆解，以及覆盖 **P0 → P3** 的完整工程架构决策记录（ADR-01 ~ ADR-11）。
 
 ---
 
 ## 一、产品定位与系统架构总览
 
 ### 1.1 核心定位
-**TailorCV（简匠）** 是一个 **Local-First 纯 Web SPA + 轻量无状态 Vercel Serverless** 专业简历工作台，同时兼容 **Vercel 主站**与 **GitHub Pages 纯静态镜像**双部署形态，围绕「**一份全量母版（Master）→ 多份岗位定向版（Tailored）→ 可检索 A4 导出与面试准备**」构建闭环：
+**CV-Tailor（简小匠）** 是一个 **Local-First 纯 Web SPA + 轻量无状态边缘/Serverless** 专业简历工作台，同时兼容 **Cloudflare Pages（`cv-tailor.win`）**、**Vercel 全栈部署**与 **GitHub Pages 纯静态镜像**三种部署形态，围绕「**一份全量母版（Master）→ 多份岗位定向版（Tailored）→ 可检索 A4 导出与面试准备**」构建闭环：
 
 - **三入口双兼容路由（`src/core/appRouter.ts`）**：官网 Landing Page（`#/`）、主工作台（`#/studio`）与独立免登录 ATS 免费体检台（`#/ats`），支持中英双语 UI（`src/core/i18n.tsx`）；
 - **确定性六维体检引擎**：纯函数词法与结构分析，按 8 类求职阶段动态配置 6 维权重（ATS 结构、方法论深度、量化密度、行动动词、版面均衡、目标 JD 对齐度），零大模型依赖、相同输入得分恒定一致；内置 4 套典型求职场景示例（社招研发、应届硕博、商业化 PM、离职空窗期复出）；
@@ -58,7 +58,7 @@ flowchart TB
 
 ## 二、开源标杆对标与差异
 
-| 开源标杆项目 | 核心优势 | TailorCV 的借鉴点 | TailorCV 的架构差异 |
+| 开源标杆项目 | 核心优势 | CV-Tailor 的借鉴点 | CV-Tailor 的架构差异 |
 | --- | --- | --- | --- |
 | **Reactive Resume** (`reactive-resume`) | 结构化 JSON Schema、无损切换模板、JSON Resume 互转、无水印基础导出 | 数据与视图彻底解耦、开放标准互操作、无水印导出承诺 | 去掉 PostgreSQL + MinIO 重后端与求职看板，采用 Local-First SPA + 轻量无状态 API，支持 GitHub Pages 与 Vercel 双部署 |
 | **Resume Matcher** (`srbhr/Resume-Matcher`) | 母版简历 → 目标 JD 定向裁剪链路、确定性评分、JD 双向高亮、区分「母版已有词 vs 真实缺口」、批量 JD 队列 | 吸收母版→定向版主链路、零幻觉母版缺口分级、确定性规则透明权重、高密度工程模板与批量 JD 队列 | 不依赖 Python FastAPI + Playwright + Docker 本地后端，纯前端零安装实时计算，并叠加四大方法论诊室、词级 Diff 与 5 协议浏览器直连 BYOK |
@@ -118,7 +118,7 @@ flowchart TB
 - **方案**：
   - `src/byok/byokProtocols.ts` 与 `src/byok/byokClient.ts` 升级为 **5 大规范协议**（`openai-chat-completions`、`openai-responses`、`anthropic-messages`、`ollama-chat`、`gemini-generate-content`）与 12 个开箱预设，彻底移除历史硬编码第三方商业中转，旧协议配置自动无损迁移；
   - `api/byok-proxy.ts` 引入 `fetchPinned` 将校验通过的 DNS 解析 IP 绑定到单次 `http/https.request` 的自定义 `lookup`（同时保留 `Host` 与 TLS `servername`），根治 DNS Rebinding TOCTOU；增加 Origin/Referer 白名单校验（支持 `BYOK_PROXY_ALLOWED_ORIGINS` 与 `BYOK_PROXY_TRUST_FORWARDED_HOST`）、`4MB` 请求/流式响应上限与基于 `api/_http.ts` 的 IP 限流（代理 `60/min`，授权 `12/min`）；
-  - `vercel.json` 补齐 `Content-Security-Policy`、`Strict-Transport-Security`、`X-Frame-Options: DENY` 等安全头；`scripts/lint-check.mjs` 与 `scripts/docs-check.mjs` 纳入 CI 阻断敏感密钥、违规中转与文档漂移。
+  - `public/_headers`（Cloudflare Pages）与 `vercel.json`（Vercel）统一补齐 `Content-Security-Policy`、`Strict-Transport-Security`、`X-Frame-Options: DENY` 等安全头；`scripts/lint-check.mjs` 与 `scripts/docs-check.mjs` 纳入 CI 阻断敏感密钥、违规中转与文档漂移。
 
 ### ADR-11：P3 增长与体验闭环——独立 ATS、批量 JD 队列、R2 切片字体与双语路由（M2 / M3）
 - **方案**：

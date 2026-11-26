@@ -2,17 +2,17 @@
 
 # 常见问题与故障排查（FAQ）
 
-本页汇总使用、部署、导入导出与数据恢复过程中的高频问题。
+本页汇总 **CV-Tailor（简小匠）** 在使用、部署、导入导出与数据恢复过程中的高频问题。
 
 ---
 
 ## 一、部署形态与版本边界
 
-### 1. Vercel 部署和 GitHub Pages 纯静态镜像有什么区别？
-两者的核心纯前端能力完全一致，差异仅在 Serverless API：
+### 1. Cloudflare Pages（`cv-tailor.win`）、Vercel 与 GitHub Pages 纯静态镜像有什么区别？
+三者的核心纯前端能力完全一致，差异仅在 Serverless API 承载方式：
 
-- **两边完全一致**：官网 `#/`、主工作台 `#/studio`、独立 `#/ats` 体检页、六维确定性体检、PDF/DOCX 导入与 CMap 熔断、多 JD 批量队列、4 套免费模板与 17 套 Pro 模板实时试穿、矢量 PDF 打印、原生 OOXML `.docx` / JSON Resume / Markdown 导出、以及支持浏览器 CORS 直连的 BYOK 模型与本地 Ollama。
-- **仅 Vercel（或带 Node API 服务的部署）支持**：
+- **三端完全一致**：官网 `#/`、主工作台 `#/studio`、独立 `#/ats` 体检页、六维确定性体检、PDF/DOCX 导入与 CMap 熔断、多 JD 批量队列、4 套免费模板与 17 套 Pro 模板实时试穿、矢量 PDF 打印、原生 OOXML `.docx` / JSON Resume / Markdown 导出、以及支持浏览器 CORS 直连的 BYOK 模型与本地 Ollama。
+- **需搭配 API 运行时（Cloudflare Pages Functions / Workers、Vercel Serverless 或自托管 Node）支持**：
   - `/api/byok-proxy`：为不支持浏览器 CORS 预检的第三方或海外模型网关提供无日志中继；
   - `/api/license`：Pro 单次卡密核销、设备绑定与换机迁移（需要配置 Upstash Redis 与签名密钥）。
 
@@ -36,7 +36,7 @@
 | **进阶能力** | 支持跨版本字段/词级 Diff 与定向补回母版经历；支持多 JD 批量队列一键派生 | 记录保存时间、内容指纹与当时 6 维体检总分 |
 
 ### 4. 清理浏览器缓存会丢简历吗？出现「存储损坏恢复」横幅怎么办？
-- **本地存储范围**：TailorCV 默认不建云端简历库，全部简历与配置保存在浏览器的 `localStorage`，证件照保存在 IndexedDB（`jianjiang_assets_v1`）。清理浏览器的「站点数据 / Cookie 与其他网站数据」会清空本地简历，因此**强烈建议在重要节点点击「导出 JSON」做离线备份**。
+- **本地存储范围**：CV-Tailor 默认不建云端简历库，全部简历与配置保存在浏览器的 `localStorage`，证件照保存在 IndexedDB（`jianjiang_assets_v1`）。清理浏览器的「站点数据 / Cookie 与其他网站数据」会清空本地简历，因此**强烈建议在重要节点点击「导出 JSON」做离线备份**。
 - **双槽防丢与冷备恢复**：每次保存活跃简历时，系统会先校验结构并写入带校验和的 `StorageEnvelope` 主槽（`rmp_active_resume_v1`），成功后再同步推进兜底槽（`rmp_active_resume_last_good_v1`）。若主槽因浏览器异常断电或插件干扰损坏：
   1. 系统会自动把损坏的原始文本原样归档至冷备槽（`rmp_corrupt_backup_*`，最多保留 3 份）供下载抢救；
   2. 同时自动回滚加载 `last_good` 完好版本并展示顶部恢复提示横幅，不会白屏或静默丢稿。
@@ -46,7 +46,7 @@
 ## 三、导入、导出与打印
 
 ### 5. 导入旧 PDF 时触发「PDF 字体编码异常 / CMap 乱码熔断」怎么办？
-许多设计软件、在线截图工具或老旧 WPS 导出的 PDF 缺失标准 `ToUnicode CMap` 映射表，直接解析会产生大量私用区字符（PUA）或不可读乱码。TailorCV 检测到乱码比例超阈值后会主动熔断，防止脏字符污染你的母版简历。
+许多设计软件、在线截图工具或老旧 WPS 导出的 PDF 缺失标准 `ToUnicode CMap` 映射表，直接解析会产生大量私用区字符（PUA）或不可读乱码。CV-Tailor 检测到乱码比例超阈值后会主动熔断，防止脏字符污染你的母版简历。
 
 解决方法（任选其一）：
 1. **优先**：用原文档编辑工具重新导出为 `.docx` 后再导入（Word 结构最清晰、零字形映射问题）；
@@ -54,7 +54,7 @@
 3. **扫描件 / 图片型 PDF**：在「模型配置」接入支持视觉多模态的模型（详见 [`docs/BYOK_PROVIDERS.md`](./BYOK_PROVIDERS.md)），开启视觉直读解析。
 
 ### 6. 导出 PDF 时如何避免出现浏览器页眉网址、页脚日期，或深色侧栏颜色丢失？
-TailorCV 使用隔离 `<iframe>` 原生矢量打印通道以保证输出 PDF 100% 可被 ATS 检索复制。在浏览器弹出的打印对话框中，请核对以下 5 项设置：
+CV-Tailor 使用隔离 `<iframe>` 原生矢量打印通道以保证输出 PDF 100% 可被 ATS 检索复制。在浏览器弹出的打印对话框中，请核对以下 5 项设置：
 
 - **目标打印机**：选择「另存为 PDF / Save as PDF」
 - **纸张尺寸**：`A4`（`210mm × 297mm`）
@@ -63,7 +63,7 @@ TailorCV 使用隔离 `<iframe>` 原生矢量打印通道以保证输出 PDF 100
 - **更多设置**：**取消勾选「页眉和页脚」**，并**勾选「背景图形（Background graphics）」**（否则深色侧栏、色带与浅色胶囊底色会被浏览器打印默认隐藏）
 
 ### 7. 为什么导出 Word（`.docx`）时，部分复杂视觉特效与 PDF 略有差异？
-Word（WordprocessingML / OOXML）与浏览器 CSS 渲染引擎天然不同。TailorCV 的 `.docx` 导出器采用原生 OOXML 三骨架（单栏 / 顶栏横幅 / 双栏表格）精确还原页边距、右对齐制表位时间轴、段前防断页（`keepNext`/`keepLines`）与等比头像，确保猎头和 HR 在 Microsoft Word / WPS 中可直接编辑且不乱版；若投递不需要 Word 源文件，**始终优先投递原生矢量 PDF**。
+Word（WordprocessingML / OOXML）与浏览器 CSS 渲染引擎天然不同。CV-Tailor 的 `.docx` 导出器采用原生 OOXML 三骨架（单栏 / 顶栏横幅 / 双栏表格）精确还原页边距、右对齐制表位时间轴、段前防断页（`keepNext`/`keepLines`）与等比头像，确保猎头和 HR 在 Microsoft Word / WPS 中可直接编辑且不乱版；若投递不需要 Word 源文件，**始终优先投递原生矢量 PDF**。
 
 ---
 

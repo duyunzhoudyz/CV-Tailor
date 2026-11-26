@@ -415,13 +415,13 @@ export interface DocxExportOptions {
 }
 
 export function buildSafeExportBasename(doc: ResumeDocument, redacted = false): string {
-  if (redacted) return 'TailorCV-Anonymous-Resume';
+  if (redacted) return 'CV-Tailor-Anonymous-Resume';
   const cleaned = doc.basics.fullName.normalize('NFKC')
     .replace(/[<>:"/\\|?*\p{Cc}\p{Cf}]/gu, '-')
     .replace(/^[.\s]+|[.\s]+$/g, '');
   const basename = Array.from(cleaned).slice(0, 55).join('').replace(/[.\s]+$/g, '');
   return !basename || /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(basename)
-    ? 'TailorCV-Resume' : basename;
+    ? 'CV-Tailor-Resume' : basename;
 }
 
 export interface PrivacyRedactorOptions {

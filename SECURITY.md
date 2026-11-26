@@ -1,6 +1,6 @@
 # 安全策略 / Security Policy
 
-TailorCV（简匠）直接处理求职者的个人履历信息与用户自带的大模型 API Key。我们将隐私隔离、最小暴露与纵深防御视为核心工程底线。
+CV-Tailor（简小匠，官方主站：[https://cv-tailor.win](https://cv-tailor.win)）直接处理求职者的个人履历信息与用户自带的大模型 API Key。我们将隐私隔离、最小暴露与纵深防御视为核心工程底线。
 
 ---
 
@@ -18,7 +18,7 @@ TailorCV（简匠）直接处理求职者的个人履历信息与用户自带的
 如发现安全漏洞（尤其是 SSRF 绕过、XSS / API Key 泄露、授权绕过、Prompt 注入绕过、依赖高危漏洞等），**请勿在公开 Issue 或 Discussion 中披露**，请通过以下私密通道联系维护者：
 
 - **首选通道**：[GitHub Security Advisories](https://github.com/duyunzhoudyz/tailorcv/security/advisories/new)（仓库页面 `Security -> Report a vulnerability`）
-- **备选邮箱（占位联系地址）**：`security@tailorcv.dev`
+- **官方安全邮箱**：`security@cv-tailor.win`
 
 提交报告时请尽量包含：受影响路径或接口、最小复现步骤、影响范围评估以及（如有）建议修复方向。
 
@@ -68,5 +68,5 @@ TailorCV（简匠）直接处理求职者的个人履历信息与用户自带的
 - 经 `wrapUntrustedData` 包裹于单次随机 8 位十六进制 Nonce 围栏（`<untrusted_<label>_<nonce>>...</untrusted_<label>_<nonce>>`），并转义文本内试图伪造或闭合 `<untrusted_*>` 的标签；
 - 系统提示词末尾注入 `buildUntrustedDataGuard` 强隔离指令，将围栏内容严格限定为被动待处理数据，配合 Zod Schema 与 Post-LLM Risk Guard 防止指令越狱与指标编造。
 
-### 3.6 浏览器安全响应头（`vercel.json`）
-Vercel 部署默认对静态页面下发 `Content-Security-Policy`（限制 `script-src 'self'`、`object-src 'none'`、`frame-ancestors 'none'`）、`Strict-Transport-Security`、`X-Frame-Options: DENY`、`X-Content-Type-Options: nosniff` 与 `Referrer-Policy: strict-origin-when-cross-origin`。
+### 3.6 浏览器安全响应头（`public/_headers` & `vercel.json`）
+Cloudflare Pages（通过 [`public/_headers`](./public/_headers)）与 Vercel（通过 [`vercel.json`](./vercel.json)）均对静态页面下发统一的 `Content-Security-Policy`（限制 `script-src 'self'`、`object-src 'none'`、`frame-ancestors 'none'`）、`Strict-Transport-Security`、`X-Frame-Options: DENY`、`X-Content-Type-Options: nosniff` 与 `Referrer-Policy: strict-origin-when-cross-origin`。

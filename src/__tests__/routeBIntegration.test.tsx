@@ -96,7 +96,7 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
       expect(printSpy).toHaveBeenCalledTimes(1);
     });
     // Redacted PDF title uses TailorCV-Anonymous-Resume (zero candidate real name leak!)
-    expect(printSpy.mock.calls[0]?.[0]?.documentTitle).toContain('TailorCV-Anonymous-Resume');
+    expect(printSpy.mock.calls[0]?.[0]?.documentTitle).toContain('CV-Tailor-Anonymous-Resume');
     expect(printSpy.mock.calls[0]?.[0]?.documentTitle).not.toContain('林知远');
 
     // Pro try-on view MUST still be preserved after free export finishes!
@@ -145,8 +145,8 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
     expect(within(pricingDialog).getByTestId('pricing-contextual-banner')).toHaveTextContent(
       '深空微光 · 前沿 AI 旗舰'
     );
-    expect(within(pricingDialog).getByText('¥8')).toBeInTheDocument();
-    expect(within(pricingDialog).getByText('¥28')).toBeInTheDocument();
+    expect(within(pricingDialog).getByText('¥8.8')).toBeInTheDocument();
+    expect(within(pricingDialog).getByText('¥28.8')).toBeInTheDocument();
     // Zero "3.5个月回本" & zero Fork self-sabotage box
     expect(pricingDialog.textContent).not.toContain('3.5 个月');
     expect(pricingDialog.textContent).not.toContain('欢迎开发者自行 Fork');
@@ -313,7 +313,7 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
       </I18nProvider>
     );
 
-    expect(screen.getByText('TailorCV-Anonymous-Resume.docx')).toBeInTheDocument();
+    expect(screen.getByText('CV-Tailor-Anonymous-Resume.docx')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '同步打印矢量 PDF' }));
     expect(onPrint).toHaveBeenCalledWith(true);
     expect(docxSpy).not.toHaveBeenCalled();
@@ -546,7 +546,7 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
     await waitFor(() => {
       expect(capturedPrints).toHaveLength(1);
     });
-    expect(capturedPrints[0].title).toContain('TailorCV-Anonymous-Resume');
+    expect(capturedPrints[0].title).toContain('CV-Tailor-Anonymous-Resume');
     expect(capturedPrints[0].title).not.toContain('林知远');
     expect(capturedPrints[0].domText).not.toContain('林知远');
     expect(capturedPrints[0].domText).not.toContain('audit@example.test');
@@ -573,7 +573,7 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
       expect(capturedPrints).toHaveLength(2);
     });
     expect(capturedPrints[1].title).toContain('林知远');
-    expect(capturedPrints[1].title).not.toContain('TailorCV-Anonymous-Resume');
+    expect(capturedPrints[1].title).not.toContain('CV-Tailor-Anonymous-Resume');
     expect(capturedPrints[1].domText).toContain('林知远');
   }, 30000);
 

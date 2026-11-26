@@ -1,99 +1,60 @@
-import React, { useId } from 'react';
+import React from 'react';
 import { cx } from '@/utils/cx';
 
-export const BRAND_NAME_ZH = '简匠';
-export const BRAND_NAME_EN = 'TailorCV';
+export const BRAND_NAME_ZH = '简小匠';
+export const BRAND_NAME_EN = 'CV-Tailor';
+export const BRAND_DOMAIN = 'cv-tailor.win';
+export const BRAND_SITE_URL = 'https://cv-tailor.win';
 export const BRAND_TAGLINE = '一母多投 · 本地优先简历精排工作台';
 export const BRAND_REPO_URL = 'https://github.com/duyunzhoudyz/tailorcv';
-export const BRAND_SECURITY_EMAIL = 'security@tailorcv.dev';
+export const BRAND_SECURITY_EMAIL = 'security@cv-tailor.win';
+
+function resolveBrandAssetUrl(relativePath: string): string {
+  const base = import.meta.env.BASE_URL || '/';
+  const normalizedBase = base.endsWith('/') ? base : `${base}/`;
+  return `${normalizedBase}${relativePath.replace(/^\/+/, '')}`;
+}
 
 export interface BrandLogoMarkProps {
   className?: string;
 }
 
 /**
- * Editorial pressroom emblem for TailorCV (简匠):
- * precision A4 sheet silhouette with folded corner, alignment rules, and registration dot.
+ * Square emblem for CV-Tailor (简小匠) backed by the custom vector favicon asset
+ * (viewBox 0 0 512 512 with full-bleed rounded dark badge, crisp in both light & dark themes).
  */
 export const BrandLogoMark: React.FC<BrandLogoMarkProps> = ({
   className = 'size-8 shrink-0',
-}) => {
-  const gradId = useId();
-
-  return (
-    <svg
-      viewBox="0 0 64 64"
-      fill="none"
-      className={cx('shrink-0', className)}
-      aria-hidden="true"
-    >
-      <defs>
-        <linearGradient
-          id={gradId}
-          x1="8"
-          y1="6"
-          x2="56"
-          y2="58"
-          gradientUnits="userSpaceOnUse"
-        >
-          <stop offset="0%" stopColor="var(--color-accent-700)" />
-          <stop offset="100%" stopColor="var(--color-accent-500)" />
-        </linearGradient>
-      </defs>
-      <rect width="64" height="64" rx="16" fill={`url(#${gradId})`} />
-      {/* Subtle pressroom inner frame */}
-      <rect
-        x="2"
-        y="2"
-        width="60"
-        height="60"
-        rx="14"
-        stroke="var(--color-text-white)"
-        strokeOpacity="0.18"
-        strokeWidth="1.5"
-      />
-      {/* A4 paper contour with dog-ear fold */}
-      <path
-        d="M21 15.5h15.5l8.5 8.5v22a2.5 2.5 0 0 1-2.5 2.5H21A2.5 2.5 0 0 1 18.5 46V18a2.5 2.5 0 0 1 2.5-2.5Z"
-        stroke="var(--color-text-white)"
-        strokeWidth="2.6"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M36.5 15.5V24H45"
-        stroke="var(--color-text-white)"
-        strokeWidth="2.6"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      {/* Structured typesetting lines */}
-      <path
-        d="M24.5 29.5h14M24.5 36h10M24.5 42h6.5"
-        stroke="var(--color-accent-100)"
-        strokeWidth="2.5"
-        strokeLinecap="round"
-      />
-      {/* Precision registration dot */}
-      <circle cx="40.5" cy="41.5" r="3.5" fill="var(--color-accent-200)" />
-    </svg>
-  );
-};
+}) => (
+  <img
+    src={resolveBrandAssetUrl('brand/cv-tailor-favicon.svg')}
+    alt=""
+    aria-hidden="true"
+    decoding="async"
+    draggable={false}
+    className={cx(
+      'shrink-0 rounded-lg object-contain shadow-xs ring-1 ring-border-button-default/60 select-none',
+      className,
+    )}
+  />
+);
 
 export interface BrandWordmarkProps {
-  /** Compact mode hides the Chinese secondary badge on tight headers if desired. */
+  /** Show compact Chinese sub-badge (简小匠) beside the horizontal SVG mark when space permits. */
   showChineseBadge?: boolean;
-  /** Hide the Chinese secondary badge below sm breakpoint to protect narrow mobile headers. */
+  /** Hide the Chinese sub-badge below sm breakpoint to protect narrow mobile headers. */
   hideChineseBadgeOnMobile?: boolean;
-  /** Render compact 28px mark vs default 32px mark. */
+  /** Compact height (h-9) for 52px toolbars vs default (h-10) for 64px editorial headers. */
   size?: 'sm' | 'md';
-  /** Optional subtitle below brand name on wide surfaces. */
+  /** Optional subtitle below brand lockup on wide surfaces. */
   subtitle?: string;
   className?: string;
 }
 
 /**
- * Non-wrapping brand lockup for TailorCV (简匠).
- * Enforces shrink-0 + whitespace-nowrap so tight 1024px toolbars never break the name across lines.
+ * Non-wrapping horizontal brand lockup for CV-Tailor (简小匠).
+ * Uses transparent horizontal SVGs (viewBox 0 0 2000 560; artwork spans ~48.6% height,
+ * so h-9 / h-10 yields ~17.5px / 19.4px optical glyph height) with zero-flicker dark mode swap.
  */
 export const BrandWordmark: React.FC<BrandWordmarkProps> = ({
   showChineseBadge = true,
@@ -101,23 +62,34 @@ export const BrandWordmark: React.FC<BrandWordmarkProps> = ({
   size = 'md',
   subtitle,
   className,
-}) => (
-  <span
-    className={cx(
-      'inline-flex shrink-0 items-center gap-2.5 whitespace-nowrap select-none',
-      className,
-    )}
-  >
-    <BrandLogoMark className={size === 'sm' ? 'size-7 shrink-0' : 'size-8 shrink-0'} />
-    <span className="inline-flex shrink-0 flex-col leading-none">
+}) => {
+  const logoHeightClass = size === 'sm' ? 'h-9' : 'h-10';
+
+  return (
+    <span
+      className={cx(
+        'inline-flex shrink-0 flex-col justify-center whitespace-nowrap select-none',
+        className,
+      )}
+    >
       <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap">
-        <span
-          translate="no"
-          className={cx(
-            'shrink-0 whitespace-nowrap tracking-tight text-text-primary',
-            size === 'sm' ? 'text-body-semibold' : 'text-headline-semibold',
-          )}
-        >
+        <img
+          src={resolveBrandAssetUrl('brand/cv-tailor-horizontal-dark.svg')}
+          alt=""
+          aria-hidden="true"
+          decoding="async"
+          draggable={false}
+          className={cx('block w-auto shrink-0 object-contain dark:hidden', logoHeightClass)}
+        />
+        <img
+          src={resolveBrandAssetUrl('brand/cv-tailor-horizontal-white.svg')}
+          alt=""
+          aria-hidden="true"
+          decoding="async"
+          draggable={false}
+          className={cx('hidden w-auto shrink-0 object-contain dark:block', logoHeightClass)}
+        />
+        <span className="sr-only" translate="no">
           {BRAND_NAME_EN}
         </span>
         {showChineseBadge ? (
@@ -137,5 +109,45 @@ export const BrandWordmark: React.FC<BrandWordmarkProps> = ({
         </span>
       ) : null}
     </span>
-  </span>
-);
+  );
+};
+
+export interface BrandVerticalLockupProps {
+  /** Visual height preset for footers, about panels, or empty states. */
+  size?: 'sm' | 'md' | 'lg';
+  className?: string;
+}
+
+/**
+ * Stacked vertical brand lockup for CV-Tailor (viewBox 0 0 1600 1000; artwork spans ~65.4% height).
+ */
+export const BrandVerticalLockup: React.FC<BrandVerticalLockupProps> = ({
+  size = 'md',
+  className,
+}) => {
+  const heightClass = size === 'sm' ? 'h-14' : size === 'lg' ? 'h-24' : 'h-18';
+
+  return (
+    <span className={cx('inline-flex shrink-0 items-center select-none', className)}>
+      <img
+        src={resolveBrandAssetUrl('brand/cv-tailor-vertical-dark.svg')}
+        alt=""
+        aria-hidden="true"
+        decoding="async"
+        draggable={false}
+        className={cx('block w-auto shrink-0 object-contain dark:hidden', heightClass)}
+      />
+      <img
+        src={resolveBrandAssetUrl('brand/cv-tailor-vertical-white.svg')}
+        alt=""
+        aria-hidden="true"
+        decoding="async"
+        draggable={false}
+        className={cx('hidden w-auto shrink-0 object-contain dark:block', heightClass)}
+      />
+      <span className="sr-only" translate="no">
+        {BRAND_NAME_EN}
+      </span>
+    </span>
+  );
+};

@@ -2,7 +2,7 @@
 
 # 质量门禁与自动化测试矩阵手册（Quality Gates & Testing Guide）
 
-本文档面向开源贡献者与自托管运维人员，系统说明 **TailorCV（简匠）** 的 6 项 CI 自动化门禁、全部 Vitest 测试套件覆盖范围，以及 UI / A4 打印回归自检清单。实时构建与测试状态以仓库顶部的 [CI & Pages](https://github.com/duyunzhoudyz/tailorcv/actions/workflows/ci-deploy.yml) 流水线为准。
+本文档面向开源贡献者与自托管运维人员，系统说明 **CV-Tailor（简小匠）**（官网：[https://cv-tailor.win](https://cv-tailor.win)）的 6 项 CI 自动化门禁、全部 Vitest 测试套件覆盖范围，以及 UI / A4 打印回归自检清单。实时构建与测试状态以仓库顶部的 [CI & Pages](https://github.com/duyunzhoudyz/tailorcv/actions/workflows/ci-deploy.yml) 流水线为准。
 
 ---
 
@@ -14,7 +14,7 @@
 | --- | --- | --- |
 | **1. 严格类型检查** | `npm run typecheck` | 运行 `tsc --noEmit`，覆盖 `src/`、`api/` 与 `vite.config.ts`，要求 0 Error |
 | **2. 静态规范检查** | `npm run lint` | 运行 `scripts/lint-check.mjs`：校验 BoardUI 语义色预算（防止新增裸色阶）、阻断真实 API Key/密钥泄露、阻断违规第三方中转与 `console.log`/`debugger` 调试残留 |
-| **3. 文档防漂移检查** | `npm run docs:check` | 运行 `scripts/docs-check.mjs`：校验 `templateCatalog.ts` 与 `docs/TEMPLATES_AND_METHODOLOGY.md` 模板 ID 集合完全一致、5 协议与 12 预设全覆盖 `docs/BYOK_PROVIDERS.md`、代码消费的全部环境变量全覆盖 `.env.example`、必需治理文档齐全且无断链 |
+| **3. 文档防漂移检查** | `npm run docs:check` | 运行 `scripts/docs-check.mjs`：校验 `templateCatalog.ts` 与 `docs/TEMPLATES_AND_METHODOLOGY.md` 模板 ID 集合完全一致、5 协议与 12 预设全覆盖 `docs/BYOK_PROVIDERS.md`、代码消费的全部环境变量全覆盖 `.env.example`、核心品牌与部署资产（`public/favicon.svg`、`public/_headers`、`public/brand/*`）非空、必需治理文档齐全且无断链 |
 | **4. 自动化单测与集成测试** | `npm test` | 运行 `vitest run`（`jsdom` + Testing Library），覆盖全部 16 个测试文件 |
 | **5. 生产静态构建** | `npm run build` | 运行 `tsc -b && vite build`，校验路由代码分割、`pdfjs-dist` 资产拷贝与产物构建零错误 |
 | **6. PDF.js 资产完整性** | `npm run check:pdf-assets` | 运行 `scripts/lint-check.mjs --pdf-assets`，核验 `dist/pdfjs/cmaps`（`>= 160` 个 `.bcmap`）与 `dist/pdfjs/standard_fonts`（`>= 14` 个字体文件）完整就绪，防止中文 CID PDF 导入乱码 |

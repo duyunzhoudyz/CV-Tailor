@@ -2,13 +2,13 @@
 
 # 模板开发、行业词库与 JSON Resume 互操作指南
 
-本文面向希望为 **TailorCV（简匠）** 贡献新 A4 简历模板、扩充行业 ATS 词库，或对接 `JSON Resume` 开放标准的社区贡献者与开发者。
+本文面向希望为 **CV-Tailor（简小匠）**（官网：[https://cv-tailor.win](https://cv-tailor.win)）贡献新 A4 简历模板、扩充行业 ATS 词库，或对接 `JSON Resume` 开放标准的社区贡献者与开发者。
 
 ---
 
 ## 一、新增 1 套 A4 模板的 4 步清单
 
-TailorCV 采用「声明式元数据（Catalog）+ 布局契约（Manifest）+ 渲染壳层（Renderer）」三层解耦架构，任意模板切换均 100% 保留用户字段。新增 1 套模板只需完成以下 4 步：
+CV-Tailor 采用「声明式元数据（Catalog）+ 布局契约（Manifest）+ 渲染壳层（Renderer）」三层解耦架构，任意模板切换均 100% 保留用户字段。新增 1 套模板只需完成以下 4 步：
 
 ### 第 1 步：在 `src/templates/templateCatalog.ts` 注册模板元数据
 1. 将新布局变体名加入 `TemplateLayoutVariant` 联合类型；
@@ -63,11 +63,11 @@ TailorCV 采用「声明式元数据（Catalog）+ 布局契约（Manifest）+ �
 
 ## 三、JSON Resume 开放标准字段映射说明
 
-TailorCV 在 [`src/core/importExport.ts`](../src/core/importExport.ts) 中内置了与 [JSON Resume v1 (`schema.json`)](https://jsonresume.org/schema/) 的双向互操作函数（`exportToJsonResume` 与 `importFromJsonPayload`），确保用户随时可无锁定迁入或迁出数据。
+CV-Tailor 在 [`src/core/importExport.ts`](../src/core/importExport.ts) 中内置了与 [JSON Resume v1 (`schema.json`)](https://jsonresume.org/schema/) 的双向互操作函数（`exportToJsonResume` 与 `importFromJsonPayload`），确保用户随时可无锁定迁入或迁出数据。
 
 ### 字段映射对照表
 
-| TailorCV (`ResumeDocument`) | JSON Resume v1 (`JsonResumeStandard`) | 互转说明与细节 |
+| CV-Tailor (`ResumeDocument`) | JSON Resume v1 (`JsonResumeStandard`) | 互转说明与细节 |
 | --- | --- | --- |
 | `basics.fullName` | `basics.name` | 按当前 `locale` 解析中/英/双语文本 |
 | `basics.headline` | `basics.label` | 导入时同步初始化 `targetRole` |
@@ -84,5 +84,5 @@ TailorCV 在 [`src/core/importExport.ts`](../src/core/importExport.ts) 中内置
 | `customSections[]` | `publications[].name` | **无损往返编码**：导出时将自定义区块格式化为 `"[<区块标题>] <条目内容>"` 写入 `publications`；导入时通过 `/^\[([^\]]+)\]\s*(.+)$/` 还原回 `customSections`（无标签条目归入「发表论文与扩展成果」） |
 
 ### 已知差异与无损建议
-- **专有字段**：JSON Resume v1 标准本身不包含 TailorCV 的版式配置（`layout`）、目标岗位 JD（`targetJd`）、方法论标签（`methodologyTag`）、双语平行译文（`enTranslation`）和本地证件照（IndexedDB）。
-- **迁移建议**：跨浏览器迁移完整 TailorCV 工作状态时，请导出原生 **TailorCV JSON**（包含完整 `ResumeDocument` Schema）；向 Reactive Resume、RenderCV 等第三方生态迁移时，请导出 **JSON Resume v1**。
+- **专有字段**：JSON Resume v1 标准本身不包含 CV-Tailor 的版式配置（`layout`）、目标岗位 JD（`targetJd`）、方法论标签（`methodologyTag`）、双语平行译文（`enTranslation`）和本地证件照（IndexedDB）。
+- **迁移建议**：跨浏览器迁移完整 CV-Tailor 工作状态时，请导出原生 **CV-Tailor JSON**（包含完整 `ResumeDocument` Schema）；向 Reactive Resume、RenderCV 等第三方生态迁移时，请导出 **JSON Resume v1**。

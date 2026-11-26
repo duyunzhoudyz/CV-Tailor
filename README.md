@@ -2,27 +2,38 @@
 
 简体中文 | [English](./README.en.md)
 
-# TailorCV（简匠）
+<p>
+  <a href="https://cv-tailor.win">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./public/brand/cv-tailor-horizontal-white.svg" />
+      <source media="(prefers-color-scheme: light)" srcset="./public/brand/cv-tailor-horizontal-dark.svg" />
+      <img alt="CV-Tailor" src="./public/brand/cv-tailor-horizontal-dark.svg" width="320" />
+    </picture>
+  </a>
+</p>
+
+# CV-Tailor（简小匠）
 
 **一份母版，面向不同岗位定制可检索的 A4 简历。**
 
 本地优先（Local-First）Web 简历工作台 · 确定性六维 ATS 体检 · 5 协议 BYOK · 原生矢量 PDF 与 OOXML `.docx`
 
+[![Official Site](https://img.shields.io/badge/Website-cv--tailor.win-0F172A.svg)](https://cv-tailor.win)
 [![CI & Pages](https://github.com/duyunzhoudyz/tailorcv/actions/workflows/ci-deploy.yml/badge.svg)](https://github.com/duyunzhoudyz/tailorcv/actions/workflows/ci-deploy.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Node.js](https://img.shields.io/badge/Node-%3E%3D22.13.0-339933.svg?logo=node.js&logoColor=white)](./.nvmrc)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6.svg?logo=typescript&logoColor=white)](./tsconfig.json)
-[![Live Demo](https://img.shields.io/badge/Live_Demo-Vercel_%7C_GitHub_Pages-111827.svg)](#部署与在线体验)
+[![Deploy](https://img.shields.io/badge/Deploy-Cloudflare_Pages_%7C_Vercel_%7C_GitHub_Pages-111827.svg)](#部署与在线体验)
 
-[快速开始](#快速开始) · [在线路由](#应用路由入口) · [BYOK 协议](#byok-五大协议支持) · [Free vs Pro](#免费基础版-vs-商业增强版-pro) · [部署差异](#vercel-vs-github-pages-能力差异) · [文档导航](#项目文档导航)
+[官方主站](https://cv-tailor.win) · [快速开始](#快速开始) · [在线路由](#应用路由入口) · [BYOK 协议](#byok-五大协议支持) · [Free vs Pro](#免费基础版-vs-商业增强版-pro) · [部署差异](#部署平台能力差异) · [文档导航](#项目文档导航)
 
 </div>
 
 ---
 
-TailorCV（简匠）是一个免注册、默认本地存储的纯 Web 简历工作台。它围绕「**全量母版（Master）→ 岗位定向版（Tailored）**」工作流设计：先用纯函数规则引擎完成六维 ATS 体检与 JD 缺口分析，再按需接入你自己的大模型密钥（BYOK）进行防编造改写与双语翻译，最终以真实 `210mm × 297mm` 物理标尺输出可检索矢量 PDF 与原生 OOXML Word 文档。
+**CV-Tailor（简小匠）**（官网：[https://cv-tailor.win](https://cv-tailor.win)）是一个免注册、默认本地存储的纯 Web 简历工作台。它围绕「**全量母版（Master）→ 岗位定向版（Tailored）**」工作流设计：先用纯函数规则引擎完成六维 ATS 体检与 JD 缺口分析，再按需接入你自己的大模型密钥（BYOK）进行防编造改写与双语翻译，最终以真实 `210mm × 297mm` 物理标尺输出可检索矢量 PDF 与原生 OOXML Word 文档。
 
-> **开源与商业透明声明（MIT + 官方托管 Pro）**：本仓库全部源码以 [MIT 协议](./LICENSE) 开源，支持个人自由自部署、学习与二次开发；官方托管站点的 Pro 订阅（¥8/月 或 ¥28 永久买断）对应免运维托管、授权核销与持续模板维护支持。详见 [LICENSING.md](./LICENSING.md)。
+> **开源与商业透明声明（MIT + 官方托管 Pro）**：本仓库全部源码以 [MIT 协议](./LICENSE) 开源，支持个人自由自部署、学习与二次开发；官方托管站点的 Pro 订阅（¥8.8/月 或 ¥28.8 永久买断）对应免运维托管、授权核销与持续模板维护支持。详见 [LICENSING.md](./LICENSING.md)。
 
 ---
 
@@ -62,17 +73,18 @@ npm run dev
 
 [![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fduyunzhoudyz%2Ftailorcv)
 
-- **Vercel 主站部署**：导入仓库即可构建完整功能（含 `/api/byok-proxy` 无日志中继与 `/api/license` 核销接口）。
+- **Cloudflare Pages 官方主站（`https://cv-tailor.win`）**：连接仓库构建 `dist/`，自动应用 [`public/_headers`](./public/_headers) 安全响应头与静态长期缓存，并可按需配合 Cloudflare Pages Functions / Workers 与 Cloudflare R2 切片字体联动。
+- **Vercel 全栈部署**：导入仓库即可开箱构建完整功能（含 `/api/byok-proxy` 无日志中继与 `/api/license` 核销接口）。
 - **GitHub Pages 静态镜像**：推送 `main` 分支并在仓库 `Settings -> Pages` 选择 **GitHub Actions**，自动发布纯静态镜像（采用 Hash 路由，零 404）。
-- 详细环境变量与密钥配置见 [`docs/DEPLOYMENT.md`](./docs/DEPLOYMENT.md) 与 [`.env.example`](./.env.example)。
+- 详细环境变量、Cloudflare `cv-tailor.win` 接入与密钥配置见 [`docs/DEPLOYMENT.md`](./docs/DEPLOYMENT.md) 与 [`.env.example`](./.env.example)。
 
 ---
 
 ## 应用路由入口
 
-前端路由（`src/core/appRouter.ts`）同时兼容 Vercel 路径重写与 GitHub Pages 子路径 Hash 访问：
+前端路由（`src/core/appRouter.ts`）同时兼容 Cloudflare Pages / Vercel 路径重写与 GitHub Pages 子路径 Hash 访问：
 
-| 入口路径（Hash） | Vercel 兼容路径 | 用途说明 | 是否需要登录 / Key |
+| 入口路径（Hash） | Cloudflare / Vercel 兼容路径 | 用途说明 | 是否需要登录 / Key |
 | --- | --- | --- | --- |
 | `#/` | `/` | 官网 Landing Page，含实时 A4 模板交互预览、能力总览与场景示例直达 | 免登录 / 无需 Key |
 | `#/studio` | `/studio` | 主工作台：双栏编辑、一母多投文档库、多 JD 批量队列、BYOK 精修、A4 印前与导出 | 免登录（AI 精修需自带 Key） |
@@ -82,7 +94,7 @@ npm run dev
 
 ## BYOK 五大协议支持
 
-TailorCV 不内置平台模型私钥、不经中间商加价。客户端支持以下 5 种标准协议（兼容旧配置别名 `openai-compatible` / `ollama` 自动迁移），内置 **12 个国内外与本地模型预设**：
+CV-Tailor 不内置平台模型私钥、不经中间商加价。客户端支持以下 5 种标准协议（兼容旧配置别名 `openai-compatible` / `ollama` 自动迁移），内置 **12 个国内外与本地模型预设**：
 
 | 协议 ID（`src/byok/byokProtocols.ts`） | 端点路径 | 鉴权方式 | 典型适配服务 |
 | --- | --- | --- | --- |
@@ -100,7 +112,7 @@ TailorCV 不内置平台模型私钥、不经中间商加价。客户端支持�
 
 全仓源码采用 MIT 许可证开源（详见 [LICENSING.md](./LICENSING.md)）。在官方托管环境中，免费基础版与商业增强版 Pro 边界清晰：
 
-| 能力维度 | 免费基础版（¥0 永久免费） | 商业增强版 Pro（¥8/月 或 ¥28 永久买断） |
+| 能力维度 | 免费基础版（¥0 永久免费） | 商业增强版 Pro（¥8.8/月 或 ¥28.8 永久买断） |
 | --- | --- | --- |
 | **A4 精排模板** | 4 套基础模板无水印导出；**支持在画廊实时试穿预览全部 17 套 Pro 模板** | 解锁全部 21 套模板（含 5 套旗舰系列）无水印导出 |
 | **色板与双字体** | 12 套精选色板 + 全部离线双字体与 5 套配对 + 可选 R2 切片字体 | 全部 24 套色板 + 自定义 Hex 品牌主色自动推导 |
@@ -116,17 +128,17 @@ TailorCV 不内置平台模型私钥、不经中间商加价。客户端支持�
 
 ---
 
-## Vercel vs GitHub Pages 能力差异
+## 部署平台能力差异
 
-| 能力项 | Vercel 主站部署（推荐） | GitHub Pages 纯静态镜像 |
-| --- | --- | --- |
-| 官网 `#/`、主工作台 `#/studio`、独立 `#/ats` 体检 | 完整支持（支持 Path 与 Hash 路由） | 完整支持（自动 Hash 路由，零 404） |
-| 确定性六维体检、PDF/DOCX 导入、CMap 熔断、多 JD 批量队列 | 完整支持（纯前端执行） | 完整支持（纯前端执行） |
-| 无水印矢量 PDF、原生 OOXML `.docx`、JSON / Markdown 导出 | 完整支持 | 完整支持 |
-| 浏览器支持 CORS 直连的 BYOK 厂商与本地 Ollama | 完整支持 | 完整支持 |
-| `/api/byok-proxy`（跨域模型无日志 SSRF 防护中继） | **支持**（DNS 固定 + Origin 校验 + 限流） | 不可用（纯静态无 Serverless 函数） |
-| `/api/license`（Pro 卡密单次核销、设备绑定与换机迁移） | **支持**（需配置 Upstash Redis + 密钥） | 不可用（仅运行社区免费版能力） |
-| `CSP` / `HSTS` / `X-Frame-Options` 安全响应头 | 自动下发（见 `vercel.json`） | 由 GitHub Pages 默认响应头托管 |
+| 能力项 | Cloudflare Pages（`cv-tailor.win`） | Vercel 全栈部署 | GitHub Pages 纯静态镜像 |
+| --- | --- | --- | --- |
+| 官网 `#/`、主工作台 `#/studio`、独立 `#/ats` 体检 | 完整支持（Path 与 Hash 双兼容） | 完整支持（Path 与 Hash 双兼容） | 完整支持（自动 Hash 路由，零 404） |
+| 确定性六维体检、PDF/DOCX 导入、CMap 熔断、多 JD 批量队列 | 完整支持（纯前端执行） | 完整支持（纯前端执行） | 完整支持（纯前端执行） |
+| 无水印矢量 PDF、原生 OOXML `.docx`、JSON / Markdown 导出 | 完整支持 | 完整支持 | 完整支持 |
+| 浏览器支持 CORS 直连的 BYOK 厂商与本地 Ollama | 完整支持 | 完整支持 | 完整支持 |
+| `/api/byok-proxy`（跨域模型无日志 SSRF 防护中继） | 需搭配 Cloudflare Pages Functions / Workers 或反向代理 | **开箱支持**（DNS 固定 + Origin 校验 + 限流） | 不可用（纯静态无 Serverless 函数） |
+| `/api/license`（Pro 卡密单次核销、设备绑定与换机迁移） | 需搭配 Workers / Functions 或绑定后端 API 路由 | **开箱支持**（需配置 Upstash Redis + 密钥） | 不可用（仅运行社区免费版能力） |
+| `CSP` / `HSTS` / `X-Frame-Options` 安全响应头 | 自动下发（见 [`public/_headers`](./public/_headers)） | 自动下发（见 `vercel.json`） | 由 GitHub Pages 默认响应头托管 |
 
 ---
 
@@ -166,7 +178,7 @@ npm run check:pdf-assets # 校验 dist/pdfjs 资产完整性
 | **上手与配置** | [`docs/BYOK_PROVIDERS.md`](./docs/BYOK_PROVIDERS.md) | 5 大协议规范、12 预设端点表、Ollama 跨域配置、视觉探测与报错排查 |
 | | [`docs/TEMPLATES_AND_METHODOLOGY.md`](./docs/TEMPLATES_AND_METHODOLOGY.md) | 21 模板清单（SSOT）、24 色板/双字体规范、四大方法论决策树与 6 维动态权重 |
 | | [`docs/FAQ.md`](./docs/FAQ.md) | 部署差异、试穿预览、文档库 vs 快照、CMap 熔断、打印设置与数据恢复 |
-| **部署与扩展** | [`docs/DEPLOYMENT.md`](./docs/DEPLOYMENT.md) | Vercel / GitHub Pages / 自托管安全清单、15 个环境变量与 Ed25519 发卡运维 |
+| **部署与扩展** | [`docs/DEPLOYMENT.md`](./docs/DEPLOYMENT.md) | Cloudflare Pages (`cv-tailor.win`) / Vercel / GitHub Pages 部署、安全清单、环境变量与 Ed25519 发卡运维 |
 | | [`docs/R2_FONT_SPLIT.md`](./docs/R2_FONT_SPLIT.md) | 可选 Cloudflare R2 + `cn-font-split` 切片字体部署与 2500ms 静默回退机制 |
 | | [`docs/TEMPLATE_AUTHORING.md`](./docs/TEMPLATE_AUTHORING.md) | 新增 A4 模板 4 步清单、贡献行业词库与 JSON Resume 字段映射说明 |
 | **架构与质量** | [`docs/ARCHITECTURE_AND_DECISIONS.md`](./docs/ARCHITECTURE_AND_DECISIONS.md) | 系统架构图、开源项目对标与全量架构决策记录（ADR-01 ~ ADR-11） |
