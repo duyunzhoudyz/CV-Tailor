@@ -301,7 +301,7 @@ describe('Complex Form Controls & Synchronization Regression Suite', () => {
       await user.click(screen.getByRole('tab', { name: '版式、色板与字体微调' }));
       await user.click(screen.getByRole('button', { name: /出版级 R2 切片字体包/ }));
       const urlInput = screen.getByLabelText('自有 Cloudflare R2 域名（可选）');
-      await user.type(urlInput, 'https://fonts.tailorcv.example');
+      await user.type(urlInput, 'https://fonts.cv-tailor.example');
       await user.click(screen.getByRole('button', { name: '保存域名' }));
       await user.click(screen.getByRole('switch', { name: '启用 R2 切片字体包' }));
 

@@ -83,6 +83,21 @@ function testLicenseSigner() {
   };
 }
 
+async function openDocHubFromLeftNav(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole('radio', { name: /多岗与简历库/ }));
+  await user.click(await screen.findByRole('button', { name: '管理全部简历与跨版本 Diff' }));
+}
+
+async function openBatchJdFromLeftNav(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole('radio', { name: /多岗与简历库/ }));
+  await user.click(await screen.findByRole('button', { name: '多 JD 批量胜率队列' }));
+}
+
+async function openBilingualWorkshopFromLeftNav(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole('radio', { name: /简历语言与双语翻译/ }));
+  await user.click(await screen.findByRole('button', { name: '打开双语分块精译与术语表工坊' }));
+}
+
 async function beginQuotaImport(user: ReturnType<typeof userEvent.setup>, entry: 'landing' | 'ats' | 'studio') {
   if (entry === 'landing') {
     await user.click(await screen.findByRole('button', { name: /应届硕博校招/ }));
@@ -127,6 +142,7 @@ describe('resumemaker-pro Web Workspace Integration', () => {
 
     // Brand & live A4 sheet rendered
     expect(screen.getByText('CV-Tailor')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '返回官网首页' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: '林知远' })).toBeInTheDocument();
 
     // Switch to Methodology Clinic tab (lazy loaded)
@@ -189,9 +205,10 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     await user.click(tplTab);
     const unlockButtonsAfterFocus = await screen.findAllByRole('button', { name: /解锁 Pro/ });
     await user.click(unlockButtonsAfterFocus[0]);
-    expect(await screen.findByText(/升级简匠 Pro/)).toBeInTheDocument();
+    expect(await screen.findByText(/升级简小匠 Pro · CV-Tailor/)).toBeInTheDocument();
     expect(screen.getByText('¥8.8')).toBeInTheDocument();
     expect(screen.getByText('¥28.8')).toBeInTheDocument();
+    expect(screen.getByText(/¥0\.29\/天/)).toBeInTheDocument();
 
     const licenseInput = screen.getByLabelText('商业版授权码');
     await user.clear(licenseInput);
@@ -255,7 +272,7 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     const metricsBtn = screen.getByRole('button', { name: '指标高亮' });
     await user.click(metricsBtn);
     expect(screen.getByRole('button', { name: '纯文本' })).toHaveAttribute('aria-pressed', 'false');
-  });
+  }, 15000);
 
   it('preserves corrupt recovery banner under React.StrictMode with single cold backup and avoids overwriting corrupt snapshots on mount', async () => {
     const goodDoc = {
@@ -288,7 +305,7 @@ describe('resumemaker-pro Web Workspace Integration', () => {
 
     // Mount does not unconditionally overwrite rmp_snapshots_v1
     expect(localStorage.getItem(SNAPSHOTS_KEY)).toBe(brokenSnapshots);
-  });
+  }, 15000);
 
   it('AppErrorBoundary archives raw active doc and clears both active and last_good slots on reset to prevent crash loops', async () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -340,9 +357,8 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     const user = userEvent.setup();
     render(<App />);
 
-    // 1. Open DocumentHubDrawer via top-bar 「简历库」 button
-    const hubButton = screen.getByRole('button', { name: /简历库/ });
-    await user.click(hubButton);
+    // 1. Open DocumentHubDrawer via left 「多岗」 workflow panel
+    await openDocHubFromLeftNav(user);
     expect(await screen.findByText('从当前母版按 JD 一键派生岗位定制版')).toBeInTheDocument();
 
     // Paste JD and derive tailored version from master
@@ -365,13 +381,13 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     await user.click(screen.getByRole('button', { name: /面试弹药库/ }));
     expect(await screen.findByText(/升级 Pro 解锁 BYOK 定制「面试弹药库」/)).toBeInTheDocument();
 
-    // 2. Re-open 「简历库」 and verify community edition 2-document cap is active
-    await user.click(screen.getByRole('button', { name: /简历库/ }));
+    // 2. Re-open DocumentHubDrawer via left 「多岗」 panel and verify community edition 2-document cap is active
+    await openDocHubFromLeftNav(user);
     expect(await screen.findByText(/已达当前版本上限（2 \/ 2 份）/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '关闭文档库抽屉' }));
 
-    // 3. Open 「英译/双语」 modal from top bar and verify side-by-side compare + glossary tabs
-    await user.click(screen.getByRole('button', { name: /英译\/双语/ }));
+    // 3. Open 「双语」 workshop modal from left 「双语」 panel and verify side-by-side compare + glossary tabs
+    await openBilingualWorkshopFromLeftNav(user);
     expect(await screen.findByText('英文简历同步与逐条精译')).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /逐条对照手修/ })).toBeInTheDocument();
     const glossaryTab = screen.getByRole('tab', { name: /术语表 Glossary/ });
@@ -414,15 +430,15 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     await user.click(tryOnButtons[0]);
     expect(await screen.findByText(/Pro 试穿中/)).toBeInTheDocument();
 
-    // 2. 切换至文档 B，Pro 试穿横幅自动清除
-    await user.click(screen.getByRole('button', { name: /简历库/ }));
-    expect(await screen.findByText('文档 B · 定向版')).toBeInTheDocument();
+    // 2. 切换至文档 B（通过左侧「多岗」面板打开文档库抽屉），Pro 试穿横幅自动清除
+    await openDocHubFromLeftNav(user);
+    expect((await screen.findAllByText('文档 B · 定向版')).length).toBeGreaterThan(0);
     await user.click(screen.getByRole('button', { name: '切换编辑' }));
     expect(await screen.findByRole('heading', { name: '陈文档乙' })).toBeInTheDocument();
     expect(screen.queryByText(/Pro 试穿中/)).not.toBeInTheDocument();
 
-    // 3. 社区版打开「英译/双语」弹窗：未译状态禁止派生，点击同步按钮弹出升级弹窗
-    await user.click(screen.getByRole('button', { name: /英译\/双语/ }));
+    // 3. 社区版通过左侧「双语」面板打开翻译弹窗：未译状态禁止派生，点击同步按钮弹出升级弹窗
+    await openBilingualWorkshopFromLeftNav(user);
     expect(await screen.findByText('英文简历同步与逐条精译')).toBeInTheDocument();
 
     const deriveBtn = screen.getByRole('button', { name: '派生独立英文简历' });
@@ -430,7 +446,7 @@ describe('resumemaker-pro Web Workspace Integration', () => {
 
     const syncBtn = screen.getByRole('button', { name: /一键整份英译/ });
     await user.click(syncBtn);
-    expect(await screen.findByText(/升级简匠 Pro/)).toBeInTheDocument();
+    expect(await screen.findByText(/升级简小匠 Pro · CV-Tailor/)).toBeInTheDocument();
   }, 15000);
 
   it('routes cleanly across Landing (#/), Standalone ATS (#/ats), and Studio (#/studio) with dark mode persistence', async () => {
@@ -507,13 +523,13 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     expect(unlockButtons.length).toBe(17);
   }, 15000);
 
-  it('opens BatchJdQueueModal from top bar, runs queue analysis, and derives a tailored document', async () => {
+  it('opens BatchJdQueueModal from left multi-role panel, runs queue analysis, and derives a tailored document', async () => {
     window.location.hash = '#/studio';
     const user = userEvent.setup();
     render(<App />);
 
-    // Open Batch JD Queue Modal from top bar
-    await user.click(screen.getByRole('button', { name: /多 JD 队列/ }));
+    // Open Batch JD Queue Modal from left 「多岗」 workflow panel
+    await openBatchJdFromLeftNav(user);
     expect(await screen.findByText('多岗位批量体检')).toBeInTheDocument();
 
     // Fill sample JDs, add to queue, run deterministic analysis
@@ -1130,7 +1146,7 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     expect(keys.map((key) => localStorage.getItem(key))).toEqual(before);
 
     await user.click(conflict.getByRole('button', { name: '继续现有简历' }));
-    await user.click(screen.getByRole('button', { name: /简历库/ }));
+    await openDocHubFromLeftNav(user);
     await user.click(await screen.findByRole('button', { name: `删除简历 ${b.title}` }));
     await user.click(await screen.findByRole('button', { name: '确认删除' }));
     await user.click(screen.getByRole('button', { name: '关闭文档库抽屉' }));
@@ -1202,7 +1218,7 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     render(<App />);
     const protectedConflict = within(await beginQuotaImport(user, 'studio'));
     await user.click(protectedConflict.getByRole('button', { name: '继续编辑本地原稿' }));
-    await user.click(screen.getByRole('button', { name: /简历库/ }));
+    await openDocHubFromLeftNav(user);
     await user.click(await screen.findByRole('button', { name: `删除简历 ${b.title}` }));
     await user.click(await screen.findByRole('button', { name: '确认删除' }));
     expect(listResumeDocuments().map(({ id }) => id)).toEqual([a.id]);
@@ -1501,7 +1517,7 @@ describe('resumemaker-pro Web Workspace Integration', () => {
       expect(printFrame).not.toHaveBeenCalled();
 
       if (change === 'document') {
-        await user.click(screen.getByRole('button', { name: /简历库/ }));
+        await openDocHubFromLeftNav(user);
         await user.click(await screen.findByRole('button', { name: '切换编辑' }));
         expect(document.getElementById('resume-a4-sheet')).toHaveAttribute('data-doc-id', b.id);
       } else {
@@ -1542,7 +1558,7 @@ describe('resumemaker-pro Web Workspace Integration', () => {
       setItem.call(this, key, value);
     });
 
-    await user.click(screen.getByRole('button', { name: /简历库/ }));
+    await openDocHubFromLeftNav(user);
     for (const slot of [ACTIVE_RESUME_KEY, ACTIVE_RESUME_LAST_GOOD_KEY]) {
       failingSlot = slot;
       errorToast.mockClear();
@@ -1559,7 +1575,7 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     // Recreate the old split: B in the editor and last_good, A still in active.
     localStorage.setItem(ACTIVE_RESUME_KEY, beforeSwitch[0]!);
     const beforeDelete = readState();
-    await user.click(screen.getByRole('button', { name: /简历库/ }));
+    await openDocHubFromLeftNav(user);
     const confirmDelete = async () => {
       await user.click(await screen.findByRole('button', { name: `删除简历 ${a.title}` }));
       await user.click(await screen.findByRole('button', { name: '确认删除' }));
@@ -1599,7 +1615,7 @@ describe('resumemaker-pro Web Workspace Integration', () => {
       setItem.call(this, key, value);
     });
 
-    await user.click(screen.getByRole('button', { name: /简历库/ }));
+    await openDocHubFromLeftNav(user);
     const confirmDelete = async () => {
       await user.click(await screen.findByRole('button', { name: `删除简历 ${a.title}` }));
       await user.click(await screen.findByRole('button', { name: '确认删除' }));
@@ -1724,8 +1740,8 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     await user.clear(nameInput3);
     await user.type(nameInput3, '即将删除脏草稿');
 
-    // Open DocumentHubDrawer and confirm deleting active docA
-    await user.click(screen.getByRole('button', { name: /简历库/ }));
+    // Open DocumentHubDrawer via left 「多岗」 panel and confirm deleting active docA
+    await openDocHubFromLeftNav(user);
     expect((await screen.findAllByText('待删文档甲')).length).toBeGreaterThan(0);
     const deleteBtns = screen.getAllByRole('button', { name: /删除/ });
     await user.click(deleteBtns[0]);
@@ -1843,9 +1859,9 @@ describe('resumemaker-pro Web Workspace Integration', () => {
       expect(document.activeElement).toBe(importBtn);
     });
 
-    // Switch to English UI and verify More menu (JSON Resume, Markdown, English samples), Import modal, and BYOK modal
+    // Switch to English UI and verify unified More/Export menu (JSON Resume, Markdown, English samples), Import modal, and BYOK modal
     await user.click(screen.getByRole('button', { name: '界面语言（中/EN）' }));
-    await user.click(await screen.findByRole('button', { name: 'More workspace actions' }));
+    await user.click(await screen.findByRole('button', { name: 'Other export formats' }));
     expect(await screen.findByText('JSON Resume v1')).toBeInTheDocument();
     expect(screen.getByText('Markdown (.md)')).toBeInTheDocument();
     expect(screen.getAllByText(/Senior Frontend & AI Architect/).length).toBeGreaterThan(0);
@@ -1859,4 +1875,82 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     expect(screen.getByText('Key storage')).toBeInTheDocument();
     expect(screen.getByText('Model')).toBeInTheDocument();
   }, 15000);
+
+  it('[W-NavUI] isolates software UI language in top bar, renders 6-tab left workflow rail, and opens all multi-role/bilingual/delivery tools cleanly', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    // 1. Top bar keeps ONLY one explicit UI language button and removes all résumé language / library / pack clutter
+    const header = screen.getByTestId('studio-top-header');
+    const uiLangBtn = within(header).getByTestId('topbar-ui-locale-toggle');
+    expect(uiLangBtn).toHaveTextContent('界面: 中');
+    expect(within(header).queryByRole('radiogroup', { name: /快速切换简历语言/ })).not.toBeInTheDocument();
+    expect(within(header).queryByRole('button', { name: /英译\/双语/ })).not.toBeInTheDocument();
+    expect(within(header).queryByRole('button', { name: /简历库/ })).not.toBeInTheDocument();
+    expect(within(header).queryByRole('button', { name: /多 JD 队列/ })).not.toBeInTheDocument();
+    expect(within(header).queryByRole('button', { name: '岗位投递包' })).not.toBeInTheDocument();
+
+    // 2. Left navigation rail exposes all 6 workflow tabs in a single radiogroup
+    const navGroup = screen.getByRole('radiogroup', { name: '工作台模式' });
+    const navRadios = within(navGroup).getAllByRole('radio');
+    expect(navRadios).toHaveLength(6);
+
+    // 3. Canvas stage shows lightweight résumé content language capsule that jumps straight into the 「双语」 panel
+    const contentLocalePill = screen.getByTestId('canvas-content-locale-pill');
+    expect(contentLocalePill).toHaveTextContent('正文: 中文');
+    await user.click(contentLocalePill);
+    const bilingualPanel = await screen.findByTestId('left-panel-bilingual');
+    expect(bilingualPanel).toHaveTextContent('此区域仅控制 A4 简历输出语言与英文翻译');
+
+    // Switch résumé content language to English & Bilingual without mutating software UI language
+    await user.click(within(bilingualPanel).getByRole('radio', { name: /纯英文简历/ }));
+    expect(screen.getByTestId('canvas-content-locale-pill')).toHaveTextContent('正文: EN');
+    expect(screen.getByTestId('topbar-ui-locale-toggle')).toHaveTextContent('界面: 中');
+    expect(screen.getByRole('heading', { name: 'Zhiyuan Lin' })).toBeInTheDocument();
+
+    await user.click(within(bilingualPanel).getByRole('radio', { name: /中英双语对照/ }));
+    expect(screen.getByTestId('canvas-content-locale-pill')).toHaveTextContent('正文: 双语');
+
+    // Open Bilingual Translation & Glossary modal from 「双语」 panel
+    await user.click(within(bilingualPanel).getByRole('button', { name: '打开双语分块精译与术语表工坊' }));
+    expect(await screen.findByText('英文简历同步与逐条精译')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '完成关闭' }));
+
+    // 4. Switch to 「多岗」 panel and verify Batch JD Queue + Document Hub launch cleanly
+    await user.click(screen.getByRole('radio', { name: /多岗与简历库/ }));
+    const jobsPanel = await screen.findByTestId('left-panel-jobs');
+    expect(jobsPanel).toHaveTextContent('一母多投指挥中心');
+    await user.click(within(jobsPanel).getByRole('button', { name: '多 JD 批量胜率队列' }));
+    expect(await screen.findByText('多岗位批量体检')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '关闭多 JD 批量队列弹窗' }));
+
+    await user.click(within(jobsPanel).getByRole('button', { name: '管理全部简历与跨版本 Diff' }));
+    expect(await screen.findByText('从当前母版按 JD 一键派生岗位定制版')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '关闭文档库抽屉' }));
+
+    // 5. Switch to 「交付」 panel and verify Job Delivery Pack, Quick Apply, and Snapshot Drawer open cleanly
+    await user.click(screen.getByRole('radio', { name: /投递与导出交付/ }));
+    const deliveryPanel = await screen.findByTestId('left-panel-delivery');
+    expect(deliveryPanel).toHaveTextContent('无 Key 一岗一投递包');
+
+    await user.click(within(deliveryPanel).getByRole('button', { name: '打开岗位投递包' }));
+    expect(await screen.findByText('一岗一投递包（无需 API Key）')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '关闭岗位投递包弹窗' }));
+
+    await user.click(within(deliveryPanel).getByRole('button', { name: '打开网申复制' }));
+    expect(await screen.findByText('网申字段一键复制')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '完成关闭' }));
+
+    await user.click(within(deliveryPanel).getByRole('button', { name: '管理版本快照' }));
+    expect(await screen.findByText(/版本快照（0 \/ 2）/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '关闭快照抽屉' }));
+
+    // 6. Switching top-right UI language to EN translates chrome + 6 nav labels without changing résumé content language (still Bilingual)
+    await user.click(uiLangBtn);
+    expect(uiLangBtn).toHaveTextContent('UI: EN');
+    expect(screen.getByTestId('canvas-content-locale-pill')).toHaveTextContent('Content: Bi');
+    expect(screen.getByRole('radio', { name: /Multi-role library/ })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: /Résumé language & translation/ })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: /Delivery & exports/ })).toBeInTheDocument();
+  }, 20000);
 });

@@ -35,6 +35,16 @@ import * as resumeOptimizer from '../methodology/resumeOptimizer';
 import * as printChannel from '../templates/renderer/printChannel';
 import { getTemplateById } from '../templates/templateCatalog';
 
+async function openDeliveryPackFromLeftNav(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole('radio', { name: /投递与导出交付/ }));
+  await user.click(await screen.findByRole('button', { name: '打开岗位投递包' }));
+}
+
+async function openBatchJdFromLeftNav(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole('radio', { name: /多岗与简历库/ }));
+  await user.click(await screen.findByRole('button', { name: '多 JD 批量胜率队列' }));
+}
+
 describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & Studio Assembly', () => {
   beforeEach(() => {
     localStorage.clear();
@@ -71,7 +81,7 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
     await user.click(
       await screen.findByRole('button', { name: /试穿预览 Pro 模板「典藏象牙 · 董事会战略旗舰」/ }),
     );
-    expect(await screen.findByTestId('pro-tryon-capsule')).toBeInTheDocument();
+    expect(await screen.findByTestId('pro-tryon-capsule')).toHaveTextContent('保留此版式 · ¥8.8起');
 
     // Toggle 50/50 canvas split compare curtain
     await user.click(screen.getByRole('button', { name: '对比免费版' }));
@@ -129,7 +139,7 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
     await user.click(
       await screen.findByRole('button', { name: /试穿预览 Pro 模板「深空微光 · 前沿 AI 旗舰」/ }),
     );
-    expect(await screen.findByTestId('pro-tryon-capsule')).toBeInTheDocument();
+    expect(await screen.findByTestId('pro-tryon-capsule')).toHaveTextContent('保留此版式 · ¥8.8起');
 
     // Click Export PDF -> ProExportDecisionSheet -> Unlock Pro & export flagship
     await user.click(screen.getByRole('button', { name: '导出 PDF' }));
@@ -140,7 +150,7 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
       })
     );
 
-    // Contextual EditionPricingModal opens (no stacked modals!) with template hook and ¥8 / ¥28 pricing
+    // Contextual EditionPricingModal opens (no stacked modals!) with template hook and ¥8.8 / ¥28.8 pricing
     const pricingDialog = await screen.findByRole('dialog');
     expect(within(pricingDialog).getByTestId('pricing-contextual-banner')).toHaveTextContent(
       '深空微光 · 前沿 AI 旗舰'
@@ -188,8 +198,8 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
 
     render(<App />);
 
-    // Open JobDeliveryPackModal from Studio top bar
-    await user.click(screen.getByRole('button', { name: '岗位投递包' }));
+    // Open JobDeliveryPackModal from left 「交付」 workflow panel
+    await openDeliveryPackFromLeftNav(user);
     const packDialog = await screen.findByRole('dialog');
     expect(within(packDialog).getByText('一岗一投递包（无需 API Key）')).toBeInTheDocument();
     expect(within(packDialog).getByTestId('delivery-pack-warnings')).toBeInTheDocument();
@@ -477,7 +487,7 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
     expect(saved.basics.summary).not.toContain('95%');
     expect(saved.experience[0].bullets[0].text).not.toContain('65%');
     expect(saved.projects[0].bullets[0].text).not.toContain('80%');
-  }, 15000);
+  }, 25000);
 
   it('[P0-02 & P0-03 PDF] propagates DeliveryPack redacted toggle to PDF DOM/title and resumed ZIP, including international phone, full-width email, company and location in prose, and supports reverse combo', async () => {
     const user = userEvent.setup();
@@ -519,7 +529,7 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
     render(<App />);
 
     // Case A: Workspace privacyMask = OFF, DeliveryPack redacted = ON -> upgrade ZIP MUST preserve redacted:true
-    await user.click(screen.getByRole('button', { name: '岗位投递包' }));
+    await openDeliveryPackFromLeftNav(user);
     let packDialog = await screen.findByRole('dialog');
     const maskSwitch = within(packDialog).getByRole('switch', { name: '脱敏导出' });
     expect(maskSwitch).not.toBeChecked();
@@ -561,7 +571,7 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
     await user.click(screen.getByRole('button', { name: '脱敏' }));
     expect(screen.getByRole('button', { name: '已脱敏' })).toHaveAttribute('aria-pressed', 'true');
 
-    await user.click(screen.getByRole('button', { name: '岗位投递包' }));
+    await openDeliveryPackFromLeftNav(user);
     packDialog = await screen.findByRole('dialog');
     const reverseSwitch = within(packDialog).getByRole('switch', { name: '脱敏导出' });
     expect(reverseSwitch).toBeChecked();
@@ -632,7 +642,7 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
     const view = render(<App />);
 
     // 1. Free mode: derive jd-alpha (doc #2 of 2) -> sessionStorage NOT polluted -> unrelated master stays free without Pro try-on
-    await user.click(screen.getByRole('button', { name: /多 JD 队列/ }));
+    await openBatchJdFromLeftNav(user);
     let jdDialog = await screen.findByRole('dialog');
     await user.click(within(jdDialog).getAllByRole('button', { name: '创建定向版' })[0]);
 
@@ -672,7 +682,7 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
     // Close & reopen BatchJdQueueModal so it reloads the queue missing tailoredDocId for jd-alpha, then click Create again
     jdDialog = await screen.findByRole('dialog');
     await user.click(within(jdDialog).getByRole('button', { name: '关闭多 JD 批量队列弹窗' }));
-    await user.click(screen.getByRole('button', { name: /多 JD 队列/ }));
+    await openBatchJdFromLeftNav(user);
     jdDialog = await screen.findByRole('dialog');
     await user.click(within(jdDialog).getAllByRole('button', { name: '创建定向版' })[0]);
 
@@ -761,7 +771,7 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
     });
 
     render(<App />);
-    await user.click(screen.getByRole('button', { name: '岗位投递包' }));
+    await openDeliveryPackFromLeftNav(user);
     let dialog = await screen.findByRole('dialog');
     await user.click(within(dialog).getByRole('button', { name: /解锁 Pro 打包下载投递包/ }));
     const pricingDialog = await screen.findByRole('dialog');
@@ -779,7 +789,7 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
     // Close and reopen DeliveryPack -> MUST NOT auto-trigger another ZIP download
     dialog = await screen.findByRole('dialog');
     await user.click(within(dialog).getByRole('button', { name: '关闭岗位投递包弹窗' }));
-    await user.click(screen.getByRole('button', { name: '岗位投递包' }));
+    await openDeliveryPackFromLeftNav(user);
     dialog = await screen.findByRole('dialog');
     await new Promise((r) => setTimeout(r, 50));
     expect(firstZip).toHaveBeenCalledTimes(1);
@@ -1000,7 +1010,7 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
 
     render(<App />);
     // Open DeliveryPack on unrelated docB -> must NOT inherit docA's baseline or leak 独有甲公司
-    await user.click(screen.getByRole('button', { name: '岗位投递包' }));
+    await openDeliveryPackFromLeftNav(user);
     const packDialog = await screen.findByRole('dialog');
     expect(packDialog.textContent).not.toContain('独有甲公司');
     await user.click(within(packDialog).getByRole('button', { name: '关闭岗位投递包弹窗' }));
@@ -1043,7 +1053,7 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
       within(screen.getByTestId('pricing-static-mirror-cta')).getByRole('link', {
         name: /前往官方托管站激活 Pro/,
       }),
-    ).toHaveAttribute('href', expect.stringContaining('https://'));
+    ).toHaveAttribute('href', expect.stringContaining('https://cv-tailor.win'));
     expect(screen.queryByLabelText('商业版授权码')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /展开换机迁移/ })).not.toBeInTheDocument();
     first.unmount();

@@ -9,13 +9,13 @@ import {
   RiFileSearchLine,
   RiFileTextLine,
   RiFileUploadLine,
+  RiGlobalLine,
   RiLock2Line,
   RiMoonLine,
   RiRefreshLine,
   RiShieldCheckLine,
   RiSparkling2Line,
   RiSunLine,
-  RiTranslate2,
 } from '@remixicon/react';
 import { Button } from '@/components/base/buttons/button';
 import { IconButton } from '@/components/base/buttons/icon-button';
@@ -863,7 +863,7 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <IconButton
               size="small"
-              icon={RiTranslate2}
+              icon={RiGlobalLine}
               onClick={toggleLocale}
               aria-label={t('common.switchLanguage')}
               className="sm:hidden"
@@ -871,7 +871,7 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
             <Button
               variant="secondary"
               size="small"
-              leadingIcon={RiTranslate2}
+              leadingIcon={RiGlobalLine}
               onClick={toggleLocale}
               aria-label={t('common.switchLanguage')}
               className="hidden sm:inline-flex"

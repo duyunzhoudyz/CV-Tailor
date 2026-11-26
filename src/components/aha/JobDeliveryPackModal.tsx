@@ -731,8 +731,8 @@ export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
               className="w-full sm:w-auto"
             >
               {isEn
-                ? 'Unlock Pro to bundle ZIP (¥8/mo or ¥28 lifetime)'
-                : '解锁 Pro 打包下载投递包（¥8/月 或 ¥28 买断）'}
+                ? 'Unlock Pro to bundle ZIP (¥8.8/mo or ¥28.8 lifetime)'
+                : '解锁 Pro 打包下载投递包（¥8.8/月 或 ¥28.8 买断）'}
             </Button>
           </>
         )}

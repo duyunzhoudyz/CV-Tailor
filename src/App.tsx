@@ -132,11 +132,12 @@ import {
   RiArrowGoForwardLine,
   RiArrowLeftRightLine,
   RiArrowRightLine,
+  RiBriefcase4Line,
+  RiCheckLine,
   RiClipboardLine,
   RiCloseLine,
   RiContractUpDownLine,
-  RiDownloadLine,
-  RiEdit2Line,
+  RiEditLine,
   RiEyeLine,
   RiEyeOffLine,
   RiFileCodeLine,
@@ -144,13 +145,17 @@ import {
   RiFileSearchLine,
   RiFileTextLine,
   RiFileWord2Line,
+  RiGlobalLine,
   RiHistoryLine,
   RiLayoutGridLine,
+  RiLayoutMasonryLine,
   RiMoonLine,
   RiMore2Line,
   RiPrinterLine,
   RiQuestionAnswerLine,
   RiRestartLine,
+  RiSendPlaneLine,
+  RiShieldCheckLine,
   RiSparkling2Line,
   RiStackLine,
   RiStethoscopeLine,
@@ -178,6 +183,7 @@ import {
 } from '@/components/base/segmented-control/segmented-control';
 import { Slider } from '@/components/base/slider/slider';
 import { Chip } from '@/components/base/badges/chip';
+import { ProgressBar } from '@/components/base/progress/progress';
 import { Modal, ModalBody, ModalFooter, ModalHeader } from '@/components/base/modal/modal';
 import { Skeleton } from '@/components/base/skeleton/skeleton';
 import { toast } from '@/components/base/toast/toast';
@@ -249,7 +255,7 @@ const JobDeliveryPackModal = lazy(() =>
   }))
 );
 
-type LeftWorkspaceTab = 'editor' | 'clinic' | 'templates';
+type LeftWorkspaceTab = 'editor' | 'clinic' | 'templates' | 'jobs' | 'bilingual' | 'delivery';
 type RightPreviewMode = 'a4-paper' | 'ats-xray';
 type PreviewLayoutPatch = Partial<
   Pick<ResumeDocument['layout'], 'compactLevel' | 'density' | 'fontScale' | 'accentColor'>
@@ -941,7 +947,6 @@ const AppInner: React.FC = () => {
   const [pendingQuotaImport, setPendingQuotaImport] = useState<PendingQuotaImport | null>(null);
   const [quotaReplaceTargetId, setQuotaReplaceTargetId] = useState<string>('');
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
-  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [isPdfExporting, setIsPdfExporting] = useState(false);
   const pdfExportInFlightRef = useRef(false);
 
@@ -1038,7 +1043,6 @@ const AppInner: React.FC = () => {
   useEffect(() => {
     if (hasAnyModalOrDrawerOpen) {
       setExportMenuOpen(false);
-      setMoreMenuOpen(false);
     }
   }, [hasAnyModalOrDrawerOpen]);
 
@@ -2052,7 +2056,7 @@ const AppInner: React.FC = () => {
       } else if (!capabilities.allowAiBilingualTranslate) {
         toast.info('已切换双语/英文版式，升级 Pro 可一键 AI 全篇精译自定义中文内容');
       } else {
-        toast.info('已切换视图，配置 BYOK Key 后点击「英译/双语」即可一键同步英文内容');
+        toast.info('已切换视图，配置 BYOK Key 后在左侧「双语」面板即可一键同步英文内容');
       }
     }
   };
@@ -2943,7 +2947,6 @@ const AppInner: React.FC = () => {
   const executeDocxExport = useCallback(
     (options?: { forceFreeFallback?: boolean; overrideRedacted?: boolean; overrideDoc?: ResumeDocument }) => {
       setExportMenuOpen(false);
-      setMoreMenuOpen(false);
       const sourceDoc = options?.overrideDoc ?? resumeDoc;
       const allowProNow = getEffectiveCapabilities(licenseStateRef.current).allowProTemplates;
       const savedTpl = getTemplateById(sourceDoc.layout.templateId);
@@ -3003,7 +3006,6 @@ const AppInner: React.FC = () => {
 
   const handleExportDocx = useCallback(() => {
     setExportMenuOpen(false);
-    setMoreMenuOpen(false);
     const allowProNow = getEffectiveCapabilities(licenseStateRef.current).allowProTemplates;
     if (!allowProNow && (Boolean(activePreviewTemplateId) || isSavedTemplateProLocked)) {
       setProExportDecisionFormat('docx');
@@ -3171,7 +3173,6 @@ const AppInner: React.FC = () => {
       'application/json;charset=utf-8'
     );
     setExportMenuOpen(false);
-    setMoreMenuOpen(false);
     toast.success('已导出源码 JSON');
   }, [normalizedDoc, resumeDoc.basics.fullName]);
 
@@ -3182,7 +3183,6 @@ const AppInner: React.FC = () => {
       'application/json;charset=utf-8'
     );
     setExportMenuOpen(false);
-    setMoreMenuOpen(false);
     toast.success('已导出 JSON Resume');
   }, [resumeDoc]);
 
@@ -3193,13 +3193,11 @@ const AppInner: React.FC = () => {
       'text/markdown;charset=utf-8'
     );
     setExportMenuOpen(false);
-    setMoreMenuOpen(false);
     toast.success('已导出 Markdown');
   }, [resumeDoc]);
 
   const handleOpenQuickApply = useCallback(() => {
     setExportMenuOpen(false);
-    setMoreMenuOpen(false);
     setIsQuickApplyOpen(true);
   }, []);
 
@@ -3710,12 +3708,111 @@ const AppInner: React.FC = () => {
     );
   }
 
+  const isEn = uiLocale === 'en-US';
+  const isByokReady = isByokConfigUsable(byokConfig);
+  const activeDocMeta = docIndex.find((d) => d.id === resumeDoc.id);
+  const maxDocsLabel = Number.isFinite(capabilities.maxManagedDocuments)
+    ? String(capabilities.maxManagedDocuments)
+    : '∞';
+  const translationCoveragePct =
+    translationStatus.totalBlockCount > 0
+      ? Math.round((translationStatus.coveredBlockCount / translationStatus.totalBlockCount) * 100)
+      : 0;
+  const contentLocaleBadgeLabel =
+    resumeDoc.locale === 'en-US'
+      ? isEn
+        ? 'Content: EN'
+        : '正文: EN'
+      : resumeDoc.locale === 'bilingual'
+        ? isEn
+          ? 'Content: Bi'
+          : '正文: 双语'
+        : isEn
+          ? 'Content: ZH'
+          : '正文: 中文';
+
+  const quickSwitcherSelectedKey = docIndex.some((d) => d.id === resumeDoc.id)
+    ? `doc:${resumeDoc.id}`
+    : SAMPLE_PRESETS.some((p) => p.id === activePresetId)
+      ? `sample:${activePresetId}`
+      : null;
+
+  const leftNavItems = [
+    {
+      id: 'editor' as const,
+      group: 'create' as const,
+      label: t('studio.nav.edit'),
+      icon: RiEditLine,
+      ariaLabel: t('studio.nav.editAria'),
+    },
+    {
+      id: 'clinic' as const,
+      group: 'create' as const,
+      label: t('studio.nav.clinic'),
+      icon: RiStethoscopeLine,
+      badge: String(auditReport.overallScore),
+      ariaLabel: t('studio.nav.clinicAria', { score: auditReport.overallScore }),
+    },
+    {
+      id: 'templates' as const,
+      group: 'create' as const,
+      label: t('studio.nav.templates'),
+      icon: RiLayoutMasonryLine,
+      badge: String(RESUME_TEMPLATES.length),
+      ariaLabel: t('studio.nav.templatesAria', { count: RESUME_TEMPLATES.length }),
+    },
+    {
+      id: 'jobs' as const,
+      group: 'deliver' as const,
+      label: isEn ? 'Roles' : '多岗',
+      icon: RiBriefcase4Line,
+      badge: String(docIndex.length),
+      ariaLabel: isEn
+        ? `Multi-role library (${docIndex.length})`
+        : `多岗与简历库 (${docIndex.length})`,
+    },
+    {
+      id: 'bilingual' as const,
+      group: 'deliver' as const,
+      label: isEn ? 'Lang' : '双语',
+      icon: RiTranslate2,
+      badge: pendingTranslationCount > 0 ? String(pendingTranslationCount) : undefined,
+      ariaLabel: isEn
+        ? pendingTranslationCount > 0
+          ? `Résumé language & translation (${pendingTranslationCount} pending)`
+          : 'Résumé language & translation'
+        : pendingTranslationCount > 0
+          ? `简历语言与双语翻译 (${pendingTranslationCount} 项待同步)`
+          : '简历语言与双语翻译',
+    },
+    {
+      id: 'delivery' as const,
+      group: 'deliver' as const,
+      label: isEn ? 'Deliver' : '交付',
+      icon: RiSendPlaneLine,
+      badge: snapshots.length > 0 ? String(snapshots.length) : undefined,
+      ariaLabel: isEn
+        ? `Delivery & exports (${snapshots.length} snapshots)`
+        : `投递与导出交付 (${snapshots.length} 份快照)`,
+    },
+  ] as const;
+
+  const openDeliveryPackModal = (tab: JobDeliveryPackTab = 'receipt') => {
+    setDeliveryPackInitialTab(tab);
+    setDeliveryPackInitialRedacted(undefined);
+    setDeliveryPackAutoExportTask(null);
+    setIsDeliveryPackOpen(true);
+  };
+
   return (
     <div className="app-studio-shell flex h-screen flex-col overflow-hidden bg-background-full text-text-primary">
-      {/* Slim Minimalist Top Bar (52px, Aligned 32px Controls, Zero Clipping on 390 / 1024 / 1280 / 1440px) */}
-      <header className="no-print z-30 flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-separator-border bg-background-primary-default px-3">
-        {/* Left: Brand (back to Landing) + Pro + Sample Switcher (2xl+) + Locale (xl+) + Library / Batch JD / Delivery Pack / Bilingual */}
-        <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5">
+      {/* Airy Linear/Figma-style Top Bar (52px, zero language-control confusion, zero crowding at 1024/1280/1440px) */}
+      <header
+        data-testid="studio-top-header"
+        className="no-print z-30 flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-separator-border bg-background-primary-default px-3"
+      >
+        {/* Left: Brand (back to Landing) + Pro Pill + Quick Document / Sample Switcher */}
+        <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-2">
           <button
             type="button"
             onClick={() => {
@@ -3734,7 +3831,7 @@ const AppInner: React.FC = () => {
           </button>
 
           <Button
-            variant={effectiveTier === 'pro' ? 'secondary' : 'secondary'}
+            variant="secondary"
             size="small"
             leadingIcon={RiVipCrownLine}
             aria-label={
@@ -3769,136 +3866,40 @@ const AppInner: React.FC = () => {
               : t('studio.header.upgradePro')}
           </Button>
 
-          <div className="hidden h-4 w-px shrink-0 bg-separator-border 2xl:block" />
+          <div className="hidden h-4 w-px shrink-0 bg-separator-border sm:block" />
 
-          <div className="hidden w-[144px] min-w-0 shrink-0 2xl:block">
+          <div className="hidden w-[164px] min-w-0 shrink-0 sm:block md:w-[196px] xl:w-[230px]">
             <Select
               aria-label={t('studio.header.sampleSwitcher')}
               size="sm"
               triggerClassName="h-8"
-              selectedKey={
-                SAMPLE_PRESETS.some((p) => p.id === activePresetId) ? activePresetId : null
-              }
-              placeholder={t('studio.header.sampleImported')}
-              onSelectionChange={(k) => handleLoadPresetSample(String(k))}
+              selectedKey={quickSwitcherSelectedKey}
+              placeholder={resumeDoc.title || t('studio.header.sampleImported')}
+              onSelectionChange={(k) => {
+                const key = String(k);
+                if (key.startsWith('doc:')) {
+                  handleSwitchDocument(key.slice(4));
+                } else if (key.startsWith('sample:')) {
+                  handleLoadPresetSample(key.slice(7));
+                }
+              }}
             >
+              {docIndex.map((docMeta) => (
+                <SelectItem key={`doc:${docMeta.id}`} id={`doc:${docMeta.id}`}>
+                  {`${docMeta.role === 'master' ? (isEn ? 'Master' : '母版') : isEn ? 'Role' : '定向'} · ${docMeta.title}`}
+                </SelectItem>
+              ))}
               {SAMPLE_PRESETS.map((p) => (
-                <SelectItem key={p.id} id={p.id}>
-                  {t(`studio.sample.${p.id}`)}
+                <SelectItem key={`sample:${p.id}`} id={`sample:${p.id}`}>
+                  {`${isEn ? 'Sample' : '示例'} · ${t(`studio.sample.${p.id}`)}`}
                 </SelectItem>
               ))}
             </Select>
           </div>
-
-          <div className="hidden shrink-0 items-center xl:flex">
-            <SegmentedControl
-              aria-label={t('studio.header.resumeLocale')}
-              className="h-8 items-center p-0.5"
-              selectedKeys={[resumeDoc.locale]}
-              onSelectionChange={(keys) => {
-                const first = Array.from(keys)[0];
-                if (first) handleSwitchLocale(String(first) as ResumeLocale);
-              }}
-            >
-              <SegmentedControlItem id="zh-CN" className="h-7 px-2 py-0 text-caption-1-medium">
-                {t('studio.header.localeZh')}
-              </SegmentedControlItem>
-              <SegmentedControlItem id="en-US" className="h-7 px-2 py-0 text-caption-1-medium">
-                {t('studio.header.localeEn')}
-              </SegmentedControlItem>
-              <SegmentedControlItem id="bilingual" className="h-7 px-2 py-0 text-caption-1-medium">
-                {t('studio.header.localeBi')}
-              </SegmentedControlItem>
-            </SegmentedControl>
-          </div>
-
-          <Button
-            variant="secondary"
-            size="small"
-            leadingIcon={RiFileCopy2Line}
-            onClick={() => setIsDocHubOpen(true)}
-            title={t('studio.header.documentsTitle')}
-            className="hidden shrink-0 whitespace-nowrap md:inline-flex"
-            contentClassName="inline-flex items-center gap-1.5"
-          >
-            <span>{t('studio.header.documents')}</span>
-            <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-md bg-background-tertiary-default px-1.5 text-caption-2-semibold text-text-secondary tabular-nums">
-              {docIndex.length}
-            </span>
-          </Button>
-
-          <Button
-            variant="secondary"
-            size="small"
-            leadingIcon={RiStackLine}
-            onClick={() => setIsBatchJdModalOpen(true)}
-            aria-label={t('studio.header.batchJd')}
-            title={t('studio.header.batchJdTitle')}
-            className="hidden shrink-0 whitespace-nowrap lg:inline-flex"
-            contentClassName="inline-flex items-center gap-1"
-          >
-            <span className="min-[1680px]:hidden">{t('studio.header.batchJdShort')}</span>
-            <span className="hidden min-[1680px]:inline">{t('studio.header.batchJd')}</span>
-          </Button>
-
-          <Button
-            variant="secondary"
-            size="small"
-            leadingIcon={RiArchiveLine}
-            onClick={() => {
-              setDeliveryPackInitialTab('receipt');
-              setDeliveryPackInitialRedacted(undefined);
-              setDeliveryPackAutoExportTask(null);
-              setIsDeliveryPackOpen(true);
-            }}
-            aria-label={t('studio.header.deliveryPack')}
-            title={t('studio.header.deliveryPackTitle')}
-            className="hidden shrink-0 whitespace-nowrap md:inline-flex"
-            contentClassName="inline-flex items-center gap-1"
-          >
-            <span className="min-[1680px]:hidden">{t('studio.header.deliveryPackShort')}</span>
-            <span className="hidden min-[1680px]:inline">{t('studio.header.deliveryPack')}</span>
-          </Button>
-
-          <Button
-            variant={
-              resumeDoc.locale !== 'zh-CN' && pendingTranslationCount > 0 ? 'primary' : 'secondary'
-            }
-            size="small"
-            leadingIcon={RiTranslate2}
-            disabled={isTranslating}
-            onClick={() => setIsEnglishModalOpen(true)}
-            aria-label={
-              pendingTranslationCount > 0
-                ? `${t('studio.header.bilingual')} (${pendingTranslationCount})`
-                : t('studio.header.bilingual')
-            }
-            title={
-              pendingTranslationCount > 0
-                ? t('studio.header.bilingualPendingTitle', { count: pendingTranslationCount })
-                : t('studio.header.bilingualTitle')
-            }
-            className="hidden shrink-0 whitespace-nowrap xl:inline-flex"
-            contentClassName="inline-flex items-center gap-1.5"
-          >
-            <span className="min-[1680px]:hidden">
-              {isTranslating
-                ? t('studio.header.bilingualSyncing')
-                : t('studio.header.bilingualShort')}
-            </span>
-            <span className="hidden min-[1680px]:inline">
-              {isTranslating ? t('studio.header.bilingualSyncing') : t('studio.header.bilingual')}
-            </span>
-            {pendingTranslationCount > 0 ? (
-              <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-md bg-status-yellow-background px-1.5 text-caption-2-semibold text-status-yellow-text tabular-nums">
-                {pendingTranslationCount}
-              </span>
-            ) : null}
-          </Button>
         </div>
 
-        {/* Right: Icon-first Action Cluster + Overflow Menu (<2xl) + Primary Export CTA */}
-        <div className="flex shrink-0 items-center gap-1 2xl:gap-1.5">
+        {/* Right: Undo/Redo + Import + BYOK Status + Unambiguous Software UI Language + Theme + More Exports (...) + Primary Export PDF */}
+        <div className="flex shrink-0 items-center gap-1.5">
           <IconButton
             size="small"
             icon={RiArrowGoBackLine}
@@ -3906,7 +3907,7 @@ const AppInner: React.FC = () => {
             title={`${t('studio.header.undo')} (Ctrl+Z)`}
             disabled={undoStackLength === 0}
             onClick={handleUndo}
-            className="hidden shrink-0 min-[1440px]:inline-flex"
+            className="hidden shrink-0 md:inline-flex"
           />
           <IconButton
             size="small"
@@ -3915,10 +3916,10 @@ const AppInner: React.FC = () => {
             title={`${t('studio.header.redo')} (Ctrl+Shift+Z)`}
             disabled={redoStackLength === 0}
             onClick={handleRedo}
-            className="hidden shrink-0 min-[1440px]:inline-flex"
+            className="hidden shrink-0 md:inline-flex"
           />
 
-          <div className="mx-0.5 hidden h-4 w-px shrink-0 bg-separator-border min-[1440px]:block" />
+          <div className="mx-0.5 hidden h-4 w-px shrink-0 bg-separator-border md:block" />
 
           <Button
             ref={importTriggerRef}
@@ -3939,53 +3940,44 @@ const AppInner: React.FC = () => {
             size="small"
             aria-label={t('studio.header.modelSettingsWithModel', { model: byokConfig.model })}
             onClick={() => setIsByokModalOpen(true)}
-            title={t('studio.header.modelSettingsWithModel', { model: byokConfig.model })}
-            className="hidden shrink-0 whitespace-nowrap sm:inline-flex max-[1679px]:size-8 max-[1679px]:p-0"
-            contentClassName="inline-flex items-center gap-1.5 max-[1679px]:px-0"
+            title={
+              isByokReady
+                ? `${t('studio.header.modelSettingsWithModel', { model: byokConfig.model })} (${isEn ? 'BYOK Ready' : 'BYOK 已就绪'})`
+                : `${t('studio.header.modelSettingsWithModel', { model: byokConfig.model })} (${isEn ? 'No API Key' : '未配置密钥'})`
+            }
+            className="hidden shrink-0 whitespace-nowrap sm:inline-flex"
+            contentClassName="inline-flex items-center gap-1.5 px-0.5"
           >
             <ProviderLogo providerId={byokConfig.presetId} className="size-4 shrink-0" />
-            <span className="hidden max-w-[92px] truncate font-mono text-caption-1-medium min-[1680px]:inline">
+            <span
+              aria-hidden
+              className={cx(
+                'size-1.5 shrink-0 rounded-full',
+                isByokReady ? 'bg-status-lime-text' : 'bg-text-tertiary/60'
+              )}
+            />
+            <span className="hidden max-w-[96px] truncate font-mono text-caption-1-medium xl:inline">
               {byokConfig.model}
             </span>
           </Button>
 
-          <IconButton
-            size="small"
-            icon={RiHistoryLine}
-            aria-label={t('studio.header.snapshotsCount', {
-              count: snapshots.length,
-              max: capabilities.maxStoredSnapshots,
-            })}
-            title={t('studio.header.snapshotsCount', {
-              count: snapshots.length,
-              max: capabilities.maxStoredSnapshots,
-            })}
-            onClick={() => setIsSnapshotDrawerOpen(true)}
-            className="hidden shrink-0 lg:inline-flex"
-          />
-
-          <IconButton
-            size="small"
-            icon={RiFileSearchLine}
-            aria-label={t('studio.header.atsCheck')}
-            title={t('studio.header.atsCheck')}
-            onClick={() => {
-              flushPendingActiveSave();
-              navigateToRoute('ats');
-            }}
-            className="hidden shrink-0 min-[1440px]:inline-flex"
-          />
-
+          {/* The ONLY language control in the top bar: unmistakably scoped to software UI language */}
           <Button
             variant="secondary"
             size="small"
+            leadingIcon={RiGlobalLine}
             onClick={toggleUiLocale}
+            data-testid="topbar-ui-locale-toggle"
             aria-label={t('studio.header.uiLanguage')}
-            title={t('common.switchLanguage')}
-            className="hidden shrink-0 whitespace-nowrap px-2 xl:inline-flex"
+            title={
+              isEn
+                ? 'Switch software UI language (EN / 中). Does not affect résumé content language.'
+                : '切换软件界面语言（中/EN），不影响简历正文语言'
+            }
+            className="shrink-0 whitespace-nowrap px-2"
             contentClassName="px-0 text-caption-1-semibold"
           >
-            {uiLocale === 'en-US' ? 'EN/中' : '中/EN'}
+            {isEn ? 'UI: EN' : '界面: 中'}
           </Button>
 
           <IconButton
@@ -3994,221 +3986,11 @@ const AppInner: React.FC = () => {
             aria-label={isDark ? t('studio.header.toggleLight') : t('studio.header.toggleDark')}
             title={isDark ? t('studio.header.toggleLight') : t('studio.header.toggleDark')}
             onClick={toggleDark}
-            className="hidden shrink-0 lg:inline-flex"
+            className="hidden shrink-0 sm:inline-flex"
           />
 
-          {/* Compact Overflow Menu for Mobile / Tablet / 1024 / 1280 / 1440 (<2xl) */}
-          <div className="inline-flex shrink-0 2xl:hidden">
-            <Dropdown isOpen={moreMenuOpen} onOpenChange={setMoreMenuOpen}>
-              <DropdownTrigger
-                aria-label={t('studio.header.moreActions')}
-                className={cx(
-                  buttonStyles.base,
-                  buttonStyles.size.small,
-                  buttonStyles.variant.secondary,
-                  buttonStyles.iconOnlySize.small,
-                  'shrink-0 rounded-2lg'
-                )}
-              >
-                <RiMore2Line className="size-4" aria-hidden />
-              </DropdownTrigger>
-              <DropdownPopover
-                aria-label={t('studio.header.moreActions')}
-                placement="bottom end"
-                variant="compact"
-              >
-                <DropdownGroup label={t('studio.header.moreToolsGroup')}>
-                  <DropdownItem
-                    onSelect={() => {
-                      setMoreMenuOpen(false);
-                      setIsDocHubOpen(true);
-                    }}
-                  >
-                    <RiFileCopy2Line className="size-4 text-foreground-icon-secondary" />
-                    <span>
-                      {t('studio.header.documents')} ({docIndex.length})
-                    </span>
-                  </DropdownItem>
-                  <DropdownItem
-                    onSelect={() => {
-                      setMoreMenuOpen(false);
-                      setDeliveryPackInitialTab('receipt');
-                      setDeliveryPackInitialRedacted(undefined);
-                      setDeliveryPackAutoExportTask(null);
-                      setIsDeliveryPackOpen(true);
-                    }}
-                  >
-                    <RiArchiveLine className="size-4 text-accent-600" />
-                    <span>{t('studio.header.deliveryPack')}</span>
-                  </DropdownItem>
-                  <DropdownItem
-                    onSelect={() => {
-                      setMoreMenuOpen(false);
-                      setIsBatchJdModalOpen(true);
-                    }}
-                  >
-                    <RiStackLine className="size-4 text-foreground-icon-secondary" />
-                    <span>{t('studio.header.batchJd')}</span>
-                  </DropdownItem>
-                  <DropdownItem
-                    onSelect={() => {
-                      setMoreMenuOpen(false);
-                      setIsEnglishModalOpen(true);
-                    }}
-                  >
-                    <RiTranslate2 className="size-4 text-foreground-icon-secondary" />
-                    <span>
-                      {t('studio.header.bilingual')}
-                      {pendingTranslationCount > 0 ? ` (${pendingTranslationCount})` : ''}
-                    </span>
-                  </DropdownItem>
-                  <DropdownItem
-                    onSelect={() => {
-                      setMoreMenuOpen(false);
-                      setIsByokModalOpen(true);
-                    }}
-                  >
-                    <ProviderLogo providerId={byokConfig.presetId} className="size-4 shrink-0" />
-                    <span className="truncate">
-                      {t('studio.header.modelSettings')} · {byokConfig.model}
-                    </span>
-                  </DropdownItem>
-                  <DropdownItem
-                    onSelect={() => {
-                      setMoreMenuOpen(false);
-                      setIsSnapshotDrawerOpen(true);
-                    }}
-                  >
-                    <RiHistoryLine className="size-4 text-foreground-icon-secondary" />
-                    <span>
-                      {t('studio.header.snapshotsCount', {
-                        count: snapshots.length,
-                        max: capabilities.maxStoredSnapshots,
-                      })}
-                    </span>
-                  </DropdownItem>
-                  <DropdownItem
-                    onSelect={() => {
-                      setMoreMenuOpen(false);
-                      handleUndo();
-                    }}
-                  >
-                    <RiArrowGoBackLine className="size-4 text-foreground-icon-secondary" />
-                    <span>
-                      {undoStackLength === 0
-                        ? t('studio.header.undoEmpty')
-                        : t('studio.header.undo')}
-                    </span>
-                  </DropdownItem>
-                  <DropdownItem
-                    onSelect={() => {
-                      setMoreMenuOpen(false);
-                      handleRedo();
-                    }}
-                  >
-                    <RiArrowGoForwardLine className="size-4 text-foreground-icon-secondary" />
-                    <span>
-                      {redoStackLength === 0
-                        ? t('studio.header.redoEmpty')
-                        : t('studio.header.redo')}
-                    </span>
-                  </DropdownItem>
-                </DropdownGroup>
-
-                <DropdownDivider />
-
-                <DropdownGroup label={t('studio.header.moreSamplesGroup')}>
-                  {SAMPLE_PRESETS.map((p) => (
-                    <DropdownItem
-                      key={p.id}
-                      onSelect={() => {
-                        setMoreMenuOpen(false);
-                        handleLoadPresetSample(p.id);
-                      }}
-                    >
-                      <RiFileTextLine className="size-4 text-foreground-icon-secondary" />
-                      <span className="truncate">{t(`studio.sample.${p.id}`)}</span>
-                    </DropdownItem>
-                  ))}
-                </DropdownGroup>
-
-                <DropdownDivider />
-
-                <DropdownGroup label={t('studio.header.moreNavGroup')}>
-                  <DropdownItem
-                    onSelect={() => {
-                      setMoreMenuOpen(false);
-                      flushPendingActiveSave();
-                      navigateToRoute('ats');
-                    }}
-                  >
-                    <RiFileSearchLine className="size-4 text-foreground-icon-secondary" />
-                    <span>{t('studio.header.atsCheck')}</span>
-                  </DropdownItem>
-                  <DropdownItem
-                    onSelect={() => {
-                      setMoreMenuOpen(false);
-                      toggleUiLocale();
-                    }}
-                  >
-                    <RiTranslate2 className="size-4 text-foreground-icon-secondary" />
-                    <span>{t('common.switchLanguage')}</span>
-                  </DropdownItem>
-                  <DropdownItem
-                    onSelect={() => {
-                      setMoreMenuOpen(false);
-                      toggleDark();
-                    }}
-                  >
-                    {isDark ? (
-                      <RiSunLine className="size-4 text-foreground-icon-secondary" />
-                    ) : (
-                      <RiMoonLine className="size-4 text-foreground-icon-secondary" />
-                    )}
-                    <span>{isDark ? t('studio.header.toggleLight') : t('studio.header.toggleDark')}</span>
-                  </DropdownItem>
-                  <DropdownItem
-                    onSelect={() => {
-                      setMoreMenuOpen(false);
-                      flushPendingActiveSave();
-                      navigateToRoute('landing');
-                    }}
-                  >
-                    <RiLayoutGridLine className="size-4 text-foreground-icon-secondary" />
-                    <span>{t('studio.header.backLanding')}</span>
-                  </DropdownItem>
-                </DropdownGroup>
-
-                <div className="sm:hidden">
-                  <DropdownDivider />
-                  <DropdownGroup label={t('studio.header.exportOther')}>
-                    <DropdownItem onSelect={handleExportDocx}>
-                      <RiFileWord2Line className="size-4 text-accent-600" />
-                      <span>{t('studio.header.exportWord')}</span>
-                    </DropdownItem>
-                    <DropdownItem onSelect={handleOpenQuickApply}>
-                      <RiClipboardLine className="size-4 text-foreground-icon-secondary" />
-                      <span>{t('studio.header.exportQuickApply')}</span>
-                    </DropdownItem>
-                    <DropdownItem onSelect={handleExportSourceJson}>
-                      <RiFileCodeLine className="size-4 text-foreground-icon-secondary" />
-                      <span>{t('studio.header.exportSourceJson')}</span>
-                    </DropdownItem>
-                    <DropdownItem onSelect={handleExportJsonResume}>
-                      <RiFileCodeLine className="size-4 text-foreground-icon-secondary" />
-                      <span>{t('studio.header.exportJsonResume')}</span>
-                    </DropdownItem>
-                    <DropdownItem onSelect={handleExportMarkdown}>
-                      <RiFileTextLine className="size-4 text-foreground-icon-secondary" />
-                      <span>{t('studio.header.exportMarkdown')}</span>
-                    </DropdownItem>
-                  </DropdownGroup>
-                </div>
-              </DropdownPopover>
-            </Dropdown>
-          </div>
-
-          <div className="hidden shrink-0 sm:inline-flex">
+          {/* Single Unified More Exports & Actions Menu (...) */}
+          <div className="inline-flex shrink-0">
             <Dropdown isOpen={exportMenuOpen} onOpenChange={setExportMenuOpen}>
               <DropdownTrigger
                 aria-label={t('studio.header.exportOther')}
@@ -4220,7 +4002,7 @@ const AppInner: React.FC = () => {
                   'shrink-0 rounded-2lg'
                 )}
               >
-                <RiDownloadLine className="size-4" aria-hidden />
+                <RiMore2Line className="size-4" aria-hidden />
               </DropdownTrigger>
               <DropdownPopover
                 aria-label={t('studio.header.exportOther')}
@@ -4231,10 +4013,7 @@ const AppInner: React.FC = () => {
                   <DropdownItem
                     onSelect={() => {
                       setExportMenuOpen(false);
-                      setDeliveryPackInitialTab('receipt');
-                      setDeliveryPackInitialRedacted(undefined);
-                      setDeliveryPackAutoExportTask(null);
-                      setIsDeliveryPackOpen(true);
+                      openDeliveryPackModal('receipt');
                     }}
                   >
                     <RiArchiveLine className="size-4 text-accent-600" />
@@ -4259,6 +4038,104 @@ const AppInner: React.FC = () => {
                   <DropdownItem onSelect={handleExportMarkdown}>
                     <RiFileTextLine className="size-4 text-foreground-icon-secondary" />
                     <span>{t('studio.header.exportMarkdown')}</span>
+                  </DropdownItem>
+                </DropdownGroup>
+
+                <DropdownDivider />
+
+                <DropdownGroup label={t('studio.header.moreSamplesGroup')}>
+                  {SAMPLE_PRESETS.map((p) => (
+                    <DropdownItem
+                      key={p.id}
+                      onSelect={() => {
+                        setExportMenuOpen(false);
+                        handleLoadPresetSample(p.id);
+                      }}
+                    >
+                      <RiFileTextLine className="size-4 text-foreground-icon-secondary" />
+                      <span className="truncate">{t(`studio.sample.${p.id}`)}</span>
+                    </DropdownItem>
+                  ))}
+                </DropdownGroup>
+
+                <DropdownDivider />
+
+                <DropdownGroup label={t('studio.header.moreNavGroup')}>
+                  <DropdownItem
+                    onSelect={() => {
+                      setExportMenuOpen(false);
+                      setIsByokModalOpen(true);
+                    }}
+                    className="sm:hidden"
+                  >
+                    <ProviderLogo providerId={byokConfig.presetId} className="size-4 shrink-0" />
+                    <span className="truncate">
+                      {t('studio.header.modelSettings')} · {byokConfig.model}
+                    </span>
+                  </DropdownItem>
+                  <DropdownItem
+                    onSelect={() => {
+                      setExportMenuOpen(false);
+                      handleUndo();
+                    }}
+                    className="md:hidden"
+                  >
+                    <RiArrowGoBackLine className="size-4 text-foreground-icon-secondary" />
+                    <span>
+                      {undoStackLength === 0
+                        ? t('studio.header.undoEmpty')
+                        : t('studio.header.undo')}
+                    </span>
+                  </DropdownItem>
+                  <DropdownItem
+                    onSelect={() => {
+                      setExportMenuOpen(false);
+                      handleRedo();
+                    }}
+                    className="md:hidden"
+                  >
+                    <RiArrowGoForwardLine className="size-4 text-foreground-icon-secondary" />
+                    <span>
+                      {redoStackLength === 0
+                        ? t('studio.header.redoEmpty')
+                        : t('studio.header.redo')}
+                    </span>
+                  </DropdownItem>
+                  <DropdownItem
+                    onSelect={() => {
+                      setExportMenuOpen(false);
+                      toggleDark();
+                    }}
+                    className="sm:hidden"
+                  >
+                    {isDark ? (
+                      <RiSunLine className="size-4 text-foreground-icon-secondary" />
+                    ) : (
+                      <RiMoonLine className="size-4 text-foreground-icon-secondary" />
+                    )}
+                    <span>
+                      {isDark ? t('studio.header.toggleLight') : t('studio.header.toggleDark')}
+                    </span>
+                  </DropdownItem>
+                  <DropdownItem
+                    onSelect={() => {
+                      setExportMenuOpen(false);
+                      flushPendingActiveSave();
+                      navigateToRoute('ats');
+                    }}
+                  >
+                    <RiFileSearchLine className="size-4 text-foreground-icon-secondary" />
+                    <span>{t('studio.header.atsCheck')}</span>
+                  </DropdownItem>
+                  <DropdownItem
+                    onSelect={() => {
+                      setExportMenuOpen(false);
+                      flushPendingActiveSave();
+                      navigateToRoute('landing');
+                    }}
+                  >
+                    <RiLayoutGridLine className="size-4 text-foreground-icon-secondary" />
+                    <span>{t('studio.header.backLanding')}</span>
                   </DropdownItem>
                 </DropdownGroup>
               </DropdownPopover>
@@ -4298,7 +4175,7 @@ const AppInner: React.FC = () => {
               size="xs"
               onClick={() => {
                 triggerBrowserDownload(
-                  `jianjiang-corrupt-backup-${Date.now()}.txt`,
+                  `cv-tailor-corrupt-backup-${Date.now()}.txt`,
                   corruptRecoveryBanner.backup.rawText,
                   'text/plain;charset=utf-8'
                 );
@@ -4317,109 +4194,98 @@ const AppInner: React.FC = () => {
         </div>
       ) : null}
 
-      {/* 3-Zone Independent-Scroll Studio Shell: Left Icon Rail | Center Focused Editor | Right Pinned A4 Canvas */}
+      {/* 3-Zone Independent-Scroll Studio Shell: Left 6-Item Workflow Rail | Center Focused Workbench | Right Pinned A4 Canvas */}
       <main className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
-        {/* Zone 1: Slim Icon Navigation Rail */}
+        {/* Zone 1: 6-Item Full-Workflow Navigation Rail (Bottom bar on mobile <1024px, Left 68px rail on desktop lg+) */}
         <nav
           aria-label={t('studio.nav.modeLabel')}
-          className="no-print flex shrink-0 items-center justify-around gap-1 border-b border-separator-border bg-background-primary-default px-2 py-1.5 lg:w-[68px] lg:flex-col lg:justify-start lg:gap-2 lg:border-e lg:border-b-0 lg:py-3"
+          className="no-print order-last flex shrink-0 items-center justify-between gap-1 border-t border-separator-border bg-background-primary-default px-2 py-1.5 lg:order-none lg:w-[68px] lg:flex-col lg:justify-start lg:gap-1.5 lg:overflow-y-auto lg:border-e lg:border-t-0 lg:px-1.5 lg:py-2.5"
         >
           <div
             ref={navRadioGroupRef}
             role="radiogroup"
             aria-label={t('studio.nav.modeLabel')}
-            className="flex flex-1 items-center gap-1 lg:flex-none lg:flex-col lg:gap-2"
+            className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto lg:flex-none lg:flex-col lg:gap-1.5 lg:overflow-visible"
           >
-            {(
-              [
-                { id: 'editor' as const, label: t('studio.nav.edit'), icon: RiEdit2Line },
-                {
-                  id: 'clinic' as const,
-                  label: t('studio.nav.clinic'),
-                  icon: RiStethoscopeLine,
-                  badge: String(auditReport.overallScore),
-                },
-                {
-                  id: 'templates' as const,
-                  label: t('studio.nav.templates'),
-                  icon: RiLayoutGridLine,
-                  badge: String(RESUME_TEMPLATES.length),
-                },
-              ] as const
-            ).map((item, idx, list) => {
+            {leftNavItems.map((item, idx) => {
               const active = leftTab === item.id;
               const Icon = item.icon;
+              const showGroupDivider = idx === 3;
               return (
-                <Button
-                  key={item.id}
-                  variant={active ? 'primary' : 'ghost'}
-                  size="small"
-                  role="radio"
-                  aria-checked={active}
-                  tabIndex={active ? 0 : -1}
-                  aria-label={
-                    item.id === 'clinic'
-                      ? t('studio.nav.clinicAria', { score: auditReport.overallScore })
-                      : item.id === 'templates'
-                        ? t('studio.nav.templatesAria', { count: RESUME_TEMPLATES.length })
-                        : t('studio.nav.editAria')
-                  }
-                  onKeyDown={(e) => {
-                    let nextIdx: number | null = null;
-                    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
-                      nextIdx = (idx + 1) % list.length;
-                    } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
-                      nextIdx = (idx - 1 + list.length) % list.length;
-                    } else if (e.key === 'Home') {
-                      nextIdx = 0;
-                    } else if (e.key === 'End') {
-                      nextIdx = list.length - 1;
-                    }
-                    if (nextIdx === null) return;
-                    e.preventDefault();
-                    setLeftTab(list[nextIdx].id);
-                    setMobilePane('workbench');
-                    const radios =
-                      navRadioGroupRef.current?.querySelectorAll<HTMLElement>('[role="radio"]');
-                    radios?.[nextIdx]?.focus();
-                  }}
-                  onClick={() => {
-                    setLeftTab(item.id);
-                    setMobilePane('workbench');
-                  }}
-                  className={cx(
-                    'relative flex h-11 flex-1 flex-col gap-0.5 rounded-xl px-1 lg:h-14 lg:w-14 lg:flex-none',
-                    !active &&
-                      'bg-transparent text-text-secondary hover:bg-background-secondary-hover hover:text-text-primary active:bg-background-secondary-active',
-                    active &&
-                      mobilePane === 'preview' &&
-                      'max-lg:bg-none max-lg:before:hidden max-lg:bg-transparent max-lg:text-text-secondary max-lg:shadow-none max-lg:hover:bg-background-secondary-hover max-lg:hover:text-text-primary max-lg:active:bg-background-secondary-active'
-                  )}
-                  contentClassName="flex flex-col items-center justify-center gap-0.5 px-0"
-                >
-                  <Icon className="size-[18px] shrink-0" aria-hidden />
-                  <span className="text-caption-2-medium leading-none">{item.label}</span>
-                  {'badge' in item && item.badge ? (
-                    <span
-                      className={cx(
-                        'absolute top-1 end-1 rounded-full px-1 font-mono text-caption-2-semibold leading-none tabular-nums',
-                        active
-                          ? cx(
-                              'bg-background-primary-default/20 text-text-white',
-                              mobilePane === 'preview' &&
-                                'max-lg:bg-background-tertiary-default max-lg:text-text-secondary'
-                            )
-                          : 'bg-background-tertiary-default text-text-secondary'
-                      )}
-                    >
-                      {item.badge}
-                    </span>
+                <React.Fragment key={item.id}>
+                  {showGroupDivider ? (
+                    <div
+                      aria-hidden="true"
+                      className="mx-0.5 h-6 w-px shrink-0 bg-separator-border lg:mx-0 lg:my-1 lg:h-px lg:w-9"
+                    />
                   ) : null}
-                </Button>
+                  <Button
+                    variant={active ? 'primary' : 'ghost'}
+                    size="small"
+                    role="radio"
+                    aria-checked={active}
+                    tabIndex={active ? 0 : -1}
+                    aria-label={item.ariaLabel}
+                    onKeyDown={(e) => {
+                      let nextIdx: number | null = null;
+                      if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+                        nextIdx = (idx + 1) % leftNavItems.length;
+                      } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+                        nextIdx = (idx - 1 + leftNavItems.length) % leftNavItems.length;
+                      } else if (e.key === 'Home') {
+                        nextIdx = 0;
+                      } else if (e.key === 'End') {
+                        nextIdx = leftNavItems.length - 1;
+                      }
+                      if (nextIdx === null) return;
+                      e.preventDefault();
+                      setLeftTab(leftNavItems[nextIdx].id);
+                      setMobilePane('workbench');
+                      const radios =
+                        navRadioGroupRef.current?.querySelectorAll<HTMLElement>('[role="radio"]');
+                      radios?.[nextIdx]?.focus();
+                    }}
+                    onClick={() => {
+                      setLeftTab(item.id);
+                      setMobilePane('workbench');
+                    }}
+                    className={cx(
+                      'relative flex h-11 min-w-[52px] shrink-0 flex-1 flex-col gap-0.5 rounded-xl px-1 lg:h-[52px] lg:w-14 lg:min-w-0 lg:flex-none',
+                      !active &&
+                        'bg-transparent text-text-secondary hover:bg-background-secondary-hover hover:text-text-primary active:bg-background-secondary-active',
+                      active &&
+                        mobilePane === 'preview' &&
+                        'max-lg:bg-none max-lg:before:hidden max-lg:bg-transparent max-lg:text-text-secondary max-lg:shadow-none max-lg:hover:bg-background-secondary-hover max-lg:hover:text-text-primary max-lg:active:bg-background-secondary-active'
+                    )}
+                    contentClassName="flex flex-col items-center justify-center gap-0.5 px-0"
+                  >
+                    <Icon className="size-[18px] shrink-0" aria-hidden />
+                    <span className="text-caption-2-medium leading-none">{item.label}</span>
+                    {'badge' in item && item.badge ? (
+                      <span
+                        className={cx(
+                          'absolute top-1 end-1 rounded-full px-1 font-mono text-caption-2-semibold leading-none tabular-nums',
+                          active
+                            ? cx(
+                                'bg-background-primary-default/20 text-text-white',
+                                mobilePane === 'preview' &&
+                                  'max-lg:bg-background-tertiary-default max-lg:text-text-secondary'
+                              )
+                            : item.id === 'bilingual'
+                              ? 'bg-status-yellow-background text-status-yellow-text'
+                              : 'bg-background-tertiary-default text-text-secondary'
+                        )}
+                      >
+                        {item.badge}
+                      </span>
+                    ) : null}
+                  </Button>
+                </React.Fragment>
               );
             })}
           </div>
-          {/* Narrow-screen (<1024px) Preview Canvas Toggle so A4 canvas gets full height */}
+          {/* Narrow-screen (<1024px) Pinned Preview Canvas Toggle so A4 canvas gets full height */}
+          <div aria-hidden="true" className="h-6 w-px shrink-0 bg-separator-border lg:hidden" />
           <Button
             variant={mobilePane === 'preview' ? 'primary' : 'ghost'}
             size="small"
@@ -4427,7 +4293,7 @@ const AppInner: React.FC = () => {
             aria-label={t('studio.nav.previewAria')}
             onClick={() => setMobilePane('preview')}
             className={cx(
-              'relative flex h-11 w-[72px] shrink-0 flex-col gap-0.5 rounded-xl px-1 lg:hidden',
+              'relative flex h-11 w-[58px] shrink-0 flex-col gap-0.5 rounded-xl px-1 lg:hidden',
               mobilePane !== 'preview' &&
                 'bg-transparent text-text-secondary hover:bg-background-secondary-hover hover:text-text-primary active:bg-background-secondary-active'
             )}
@@ -4661,6 +4527,601 @@ const AppInner: React.FC = () => {
               />
             ) : null}
           </Suspense>
+
+          {/* Tab 4: Multi-Role Command Center (一母多投指挥中心) */}
+          {leftTab === 'jobs' ? (
+            <div data-testid="left-panel-jobs" className="space-y-3.5">
+              {/* Summary Card */}
+              <div className="space-y-3 rounded-3xl border border-border-button-default bg-background-primary-default p-4 shadow-2xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <RiBriefcase4Line className="size-4 shrink-0 text-accent-600" aria-hidden />
+                      <h2 className="text-headline-semibold text-text-primary">
+                        {isEn ? 'Multi-Role Command Center' : '一母多投指挥中心'}
+                      </h2>
+                    </div>
+                    <p className="mt-1 text-caption-1-regular text-text-secondary">
+                      {isEn
+                        ? 'Maintain one verified master résumé and branch role-tailored versions per JD.'
+                        : '维护一份真实母版，按目标岗位 JD 派生独立定向版本，零串稿。'}
+                    </p>
+                  </div>
+                  <Chip color="blue" variant="caption" className="shrink-0 font-mono tabular-nums">
+                    {docIndex.length} / {maxDocsLabel}
+                  </Chip>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-separator-border bg-background-secondary-default px-3 py-2.5">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-caption-2-medium text-text-tertiary">
+                        {isEn ? 'Active draft' : '当前激活稿'}
+                      </span>
+                      <Chip
+                        color={activeDocMeta?.role === 'master' ? 'blue' : 'purple'}
+                        variant="caption"
+                      >
+                        {activeDocMeta?.role === 'master'
+                          ? isEn
+                            ? 'Master'
+                            : '母版'
+                          : isEn
+                            ? 'Tailored'
+                            : '岗位定向版'}
+                      </Chip>
+                    </div>
+                    <p className="mt-0.5 truncate text-body-2-semibold text-text-primary">
+                      {resumeDoc.title}
+                    </p>
+                  </div>
+                  {docIndex.length >= capabilities.maxManagedDocuments && effectiveTier !== 'pro' ? (
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      leadingIcon={RiVipCrownLine}
+                      onClick={() =>
+                        openEditionModal({
+                          trigger: 'doc-quota',
+                          resumeDocId: resumeDoc.id,
+                          resumeAction: 'derive-jd',
+                        })
+                      }
+                    >
+                      {isEn ? 'Unlock unlimited' : '扩容无限定向'}
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+
+              {/* Quick Document Switcher List */}
+              <div className="space-y-2.5 rounded-3xl border border-border-button-default bg-background-primary-default p-4 shadow-2xs">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-body-2-semibold text-text-primary">
+                    {isEn ? 'Quick Switch Saved Résumés' : '快捷切换已保存简历'}
+                  </h3>
+                  <span className="text-caption-2-regular text-text-tertiary">
+                    {isEn ? `${docIndex.length} local` : `本机共 ${docIndex.length} 份`}
+                  </span>
+                </div>
+                <div className="space-y-2">
+                  {docIndex.map((docMeta) => {
+                    const isCurrent = docMeta.id === resumeDoc.id;
+                    return (
+                      <div
+                        key={docMeta.id}
+                        className={cx(
+                          'flex items-center justify-between gap-2.5 rounded-2xl border px-3 py-2.5 transition-colors',
+                          isCurrent
+                            ? 'border-accent-500/45 bg-status-blue-background/30'
+                            : 'border-separator-border bg-background-secondary-default/70 hover:border-border-button-hover'
+                        )}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Chip
+                              color={docMeta.role === 'master' ? 'blue' : 'neutral'}
+                              variant="caption"
+                            >
+                              {docMeta.role === 'master'
+                                ? isEn
+                                  ? 'Master'
+                                  : '母版'
+                                : isEn
+                                  ? 'Tailored'
+                                  : '定向版'}
+                            </Chip>
+                            <span className="truncate text-body-2-medium text-text-primary">
+                              {docMeta.title}
+                            </span>
+                          </div>
+                          {docMeta.targetJobTitle ? (
+                            <p className="mt-0.5 truncate text-caption-2-regular text-text-secondary">
+                              {isEn ? 'Target: ' : '目标岗位：'}
+                              {docMeta.targetJobTitle}
+                            </p>
+                          ) : null}
+                        </div>
+                        {isCurrent ? (
+                          <Chip color="lime" variant="caption" className="shrink-0">
+                            {isEn ? 'Active' : '编辑中'}
+                          </Chip>
+                        ) : (
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            aria-label={
+                              isEn ? `Switch to ${docMeta.title}` : `快速切换至 ${docMeta.title}`
+                            }
+                            onClick={() => handleSwitchDocument(docMeta.id)}
+                            className="shrink-0"
+                          >
+                            {isEn ? 'Switch' : '切换'}
+                          </Button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Core Action Cards */}
+              <div className="grid grid-cols-1 gap-3">
+                <div className="space-y-2.5 rounded-3xl border border-border-button-default bg-background-primary-default p-4 shadow-2xs">
+                  <div className="flex items-start gap-2.5">
+                    <span className="flex size-9 shrink-0 items-center justify-center rounded-2xl bg-status-blue-background text-accent-600">
+                      <RiStackLine className="size-4.5" aria-hidden />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <h3 className="text-body-2-semibold text-text-primary">
+                        {isEn ? 'Batch JD Fit Queue' : '多 JD 批量胜率队列'}
+                      </h3>
+                      <p className="mt-0.5 text-caption-1-regular text-text-secondary">
+                        {isEn
+                          ? 'Paste 3–10 job descriptions to rank fit scores locally, recover master evidence, and branch tailored copies.'
+                          : '一次粘贴 3–10 个岗位 JD，纯本地排序胜率、召回母版遗漏证据并批量派生定向版。'}
+                      </p>
+                    </div>
+                  </div>
+                  <Button
+                    variant="primary"
+                    size="small"
+                    leadingIcon={RiStackLine}
+                    onClick={() => setIsBatchJdModalOpen(true)}
+                    className="w-full"
+                  >
+                    {isEn ? 'Open Batch JD Queue' : '多 JD 批量胜率队列'}
+                  </Button>
+                </div>
+
+                <div className="space-y-2.5 rounded-3xl border border-border-button-default bg-background-primary-default p-4 shadow-2xs">
+                  <div className="flex items-start gap-2.5">
+                    <span className="flex size-9 shrink-0 items-center justify-center rounded-2xl bg-background-secondary-default text-foreground-icon-primary">
+                      <RiFileCopy2Line className="size-4.5" aria-hidden />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <h3 className="text-body-2-semibold text-text-primary">
+                        {isEn ? 'Full Library & Cross-Version Diff' : '管理全部简历与跨版本 Diff'}
+                      </h3>
+                      <p className="mt-0.5 text-caption-1-regular text-text-secondary">
+                        {isEn
+                          ? 'Branch new tailored copies from master, switch master role, delete slots, or inspect word-level diffs.'
+                          : '从母版按 JD 派生新版本、指定母版、释放文档槽位，或跨版本对比词级差异。'}
+                      </p>
+                    </div>
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="small"
+                    leadingIcon={RiFileCopy2Line}
+                    onClick={() => setIsDocHubOpen(true)}
+                    className="w-full"
+                  >
+                    {isEn ? 'Manage All Résumés & Diff' : '管理全部简历与跨版本 Diff'}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          {/* Tab 5: Résumé Language & Bilingual Translation Center (简历语言与双语翻译中心) */}
+          {leftTab === 'bilingual' ? (
+            <div data-testid="left-panel-bilingual" className="space-y-3.5">
+              {/* Unambiguous Separation Callout */}
+              <div className="rounded-2xl border border-accent-500/25 bg-status-blue-background/30 p-3.5">
+                <div className="flex items-start gap-2.5">
+                  <RiGlobalLine className="mt-0.5 size-4 shrink-0 text-accent-600" aria-hidden />
+                  <p className="text-caption-1-regular leading-relaxed text-text-secondary">
+                    {isEn ? (
+                      <>
+                        This panel controls{' '}
+                        <span className="text-caption-1-semibold text-text-primary">
+                          A4 résumé output language & English translation
+                        </span>{' '}
+                        only. To switch software UI language, click{' '}
+                        <span className="text-caption-1-semibold text-text-primary">🌐 UI</span> in
+                        the top-right bar.
+                      </>
+                    ) : (
+                      <>
+                        此区域仅控制{' '}
+                        <span className="text-caption-1-semibold text-text-primary">
+                          A4 简历输出语言与英文翻译
+                        </span>
+                        ；软件界面语言请点击顶栏右上角{' '}
+                        <span className="text-caption-1-semibold text-text-primary">🌐 界面</span>{' '}
+                        切换。
+                      </>
+                    )}
+                  </p>
+                </div>
+              </div>
+
+              {/* Résumé Output Language Mode Cards (bound to resumeDoc.locale) */}
+              <div className="space-y-2.5 rounded-3xl border border-border-button-default bg-background-primary-default p-4 shadow-2xs">
+                <div>
+                  <h2 className="text-headline-semibold text-text-primary">
+                    {isEn ? 'A4 Résumé Output Language' : '简历正文输出语言'}
+                  </h2>
+                  <p className="mt-0.5 text-caption-1-regular text-text-secondary">
+                    {isEn
+                      ? 'Changes the language rendered on your A4 résumé sheet and exports.'
+                      : '即时切换右侧 A4 纸张与导出文件（PDF / Word）的简历语言形态。'}
+                  </p>
+                </div>
+
+                <div
+                  role="radiogroup"
+                  aria-label={isEn ? 'A4 résumé output language' : '简历正文输出语言'}
+                  className="space-y-2"
+                >
+                  {(
+                    [
+                      {
+                        id: 'zh-CN' as const,
+                        title: isEn ? 'Chinese Only (纯中文)' : '纯中文简历',
+                        desc: isEn
+                          ? 'Standard Chinese headings and body content for domestic roles.'
+                          : '标准中文分节标题与正文，适合国内校招/社招网申。',
+                        tag: 'ZH',
+                      },
+                      {
+                        id: 'en-US' as const,
+                        title: isEn ? 'English Only (EN)' : '纯英文简历',
+                        desc: isEn
+                          ? 'Full English headings and translated bullets for global hiring teams.'
+                          : '纯英文分节标题与英文履历正文，适合外企与海外岗位。',
+                        tag: 'EN',
+                      },
+                      {
+                        id: 'bilingual' as const,
+                        title: isEn ? 'Bilingual Side-by-Side (中英双语)' : '中英双语对照',
+                        desc: isEn
+                          ? 'Displays Chinese and English together for cross-border teams.'
+                          : '中文与英文要点同页双语呈现，适合跨国与双语团队。',
+                        tag: isEn ? 'ZH / EN' : '双语',
+                      },
+                    ] as const
+                  ).map((opt) => {
+                    const selected = resumeDoc.locale === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        onClick={() => handleSwitchLocale(opt.id)}
+                        className={cx(
+                          'flex w-full cursor-pointer items-start justify-between gap-3 rounded-2xl border p-3 text-start transition-colors outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
+                          selected
+                            ? 'border-accent-500 bg-status-blue-background/35'
+                            : 'border-separator-border bg-background-secondary-default/65 hover:border-border-button-hover hover:bg-background-secondary-hover'
+                        )}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span className="text-body-2-semibold text-text-primary">
+                              {opt.title}
+                            </span>
+                            <Chip color={selected ? 'blue' : 'neutral'} variant="caption">
+                              {opt.tag}
+                            </Chip>
+                          </div>
+                          <p className="mt-0.5 text-caption-1-regular text-text-secondary">
+                            {opt.desc}
+                          </p>
+                        </div>
+                        <span
+                          aria-hidden
+                          className={cx(
+                            'mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full border',
+                            selected
+                              ? 'border-accent-600 bg-accent-600 text-text-white'
+                              : 'border-border-button-default bg-background-primary-default'
+                          )}
+                        >
+                          {selected ? <RiCheckLine className="size-3.5" /> : null}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* English Translation Coverage & Workshop CTA */}
+              <div className="space-y-3 rounded-3xl border border-border-button-default bg-background-primary-default p-4 shadow-2xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-body-2-semibold text-text-primary">
+                    {isEn ? 'English Translation Sync Status' : '英文翻译覆盖与同步进度'}
+                  </h3>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {pendingTranslationCount > 0 ? (
+                      <Chip color="yellow" variant="caption" className="tabular-nums">
+                        {isEn
+                          ? `${pendingTranslationCount} pending`
+                          : `${pendingTranslationCount} 个区块待同步`}
+                      </Chip>
+                    ) : translationStatus.hasOverlay ? (
+                      <Chip color="lime" variant="caption">
+                        {isEn ? 'All synced' : '已全部同步'}
+                      </Chip>
+                    ) : (
+                      <Chip color="neutral" variant="caption">
+                        {isEn ? 'Not translated yet' : '尚未生成英译'}
+                      </Chip>
+                    )}
+                    {translationStatus.lockedBlockIds.length > 0 ? (
+                      <Chip color="blue" variant="caption" className="tabular-nums">
+                        {isEn
+                          ? `${translationStatus.lockedBlockIds.length} locked`
+                          : `${translationStatus.lockedBlockIds.length} 处手修锁定`}
+                      </Chip>
+                    ) : null}
+                  </div>
+                </div>
+
+                <ProgressBar
+                  label={isEn ? 'Block translation coverage' : '区块英文覆盖率'}
+                  value={translationCoveragePct}
+                  valueLabel={`${translationStatus.coveredBlockCount} / ${translationStatus.totalBlockCount} (${translationCoveragePct}%)`}
+                  size="md"
+                />
+
+                <Button
+                  variant="primary"
+                  size="small"
+                  leadingIcon={RiTranslate2}
+                  disabled={isTranslating}
+                  onClick={() => setIsEnglishModalOpen(true)}
+                  className="w-full"
+                >
+                  {isTranslating
+                    ? t('studio.header.bilingualSyncing')
+                    : isEn
+                      ? 'Open Bilingual Translation & Glossary Studio'
+                      : '打开双语分块精译与术语表工坊'}
+                </Button>
+              </div>
+
+              {/* Standalone English Derivation Card */}
+              <div className="space-y-2.5 rounded-3xl border border-border-button-default bg-background-primary-default p-4 shadow-2xs">
+                <h3 className="text-body-2-semibold text-text-primary">
+                  {isEn ? 'Derive Standalone English Résumé' : '快速派生独立英文版'}
+                </h3>
+                <p className="text-caption-1-regular leading-relaxed text-text-secondary">
+                  {isEn
+                    ? 'Once English blocks are translated, spin off a dedicated English-only résumé in your library so you can fine-tune wording for overseas roles independently.'
+                    : '完成英文分块精译后，可将当前译文独立派生为一份纯英文简历存入多岗库，便于单独微调海外岗位措辞而不影响中文母版。'}
+                </p>
+                <Button
+                  variant="secondary"
+                  size="small"
+                  leadingIcon={RiFileCopy2Line}
+                  disabled={!translationStatus.hasOverlay || translationStatus.coveredBlockCount === 0}
+                  onClick={() => handleDeriveStandaloneEnglish()}
+                  className="w-full"
+                >
+                  {isEn ? 'Derive Standalone English Edition' : '快速派生独立英文版'}
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
+          {/* Tab 6: Delivery & Export Center (投递与导出交付中心) */}
+          {leftTab === 'delivery' ? (
+            <div data-testid="left-panel-delivery" className="space-y-3.5">
+              {/* Flagship Hero Card: Zero-Key Job Delivery Pack */}
+              <div className="space-y-3 rounded-3xl border-2 border-accent-500/40 bg-background-primary-default p-4 shadow-2xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-status-blue-background text-accent-600">
+                      <RiArchiveLine className="size-4.5" aria-hidden />
+                    </span>
+                    <h2 className="text-headline-semibold text-text-primary">
+                      {isEn ? 'Zero-Key Job Delivery Pack' : '无 Key 一岗一投递包'}
+                    </h2>
+                  </div>
+                  <Chip color="lime" variant="caption">
+                    {isEn ? '0 Key · Local' : '无需 API Key'}
+                  </Chip>
+                </div>
+                <p className="text-caption-1-regular leading-relaxed text-text-secondary">
+                  {isEn
+                    ? 'Preview and bundle tailored Word (.docx), zero-fabrication cover letter, targeted interview follow-up questions, and change receipt in one click.'
+                    : '基于当前简历与目标 JD 在本地零编造生成：定制 Word (.docx) + 零编造求职信 + 面试追问提纲 + 变更回执，全部内容免费完整预览。'}
+                </p>
+                <Button
+                  variant="primary"
+                  size="small"
+                  leadingIcon={RiArchiveLine}
+                  onClick={() => openDeliveryPackModal('receipt')}
+                  className="w-full"
+                >
+                  {isEn ? 'Open Job Delivery Pack' : '打开岗位投递包'}
+                </Button>
+              </div>
+
+              {/* Practical Utility Matrix: Quick Apply + Version Snapshots */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="flex flex-col justify-between gap-2.5 rounded-2xl border border-border-button-default bg-background-primary-default p-3.5 shadow-2xs">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-1.5 text-body-2-semibold text-text-primary">
+                      <RiClipboardLine className="size-4 shrink-0 text-accent-600" aria-hidden />
+                      <span>{isEn ? 'Quick-Apply Copy' : '网申表单一键复制'}</span>
+                    </div>
+                    <p className="text-caption-1-regular text-text-secondary">
+                      {isEn
+                        ? 'Copy clean plain-text fields for Beisen, Moka, and portal forms.'
+                        : '按北森 / Moka / 大厂官网字段拆解纯文本，点击即复制。'}
+                    </p>
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    leadingIcon={RiClipboardLine}
+                    onClick={handleOpenQuickApply}
+                    className="w-full"
+                  >
+                    {isEn ? 'Open Quick-Apply' : '打开网申复制'}
+                  </Button>
+                </div>
+
+                <div className="flex flex-col justify-between gap-2.5 rounded-2xl border border-border-button-default bg-background-primary-default p-3.5 shadow-2xs">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="flex items-center gap-1.5 text-body-2-semibold text-text-primary">
+                        <RiHistoryLine className="size-4 shrink-0 text-accent-600" aria-hidden />
+                        <span>{isEn ? 'Snapshots' : '历史版本快照回滚'}</span>
+                      </span>
+                      <Chip color="neutral" variant="caption" className="font-mono tabular-nums">
+                        {snapshots.length}/{capabilities.maxStoredSnapshots}
+                      </Chip>
+                    </div>
+                    <p className="text-caption-1-regular text-text-secondary">
+                      {isEn
+                        ? 'Save milestones and roll back safely before major edits.'
+                        : '定格关键版本与老简历基线，随时一键无损回滚。'}
+                    </p>
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    leadingIcon={RiHistoryLine}
+                    onClick={() => setIsSnapshotDrawerOpen(true)}
+                    className="w-full"
+                  >
+                    {isEn ? 'Manage Snapshots' : '管理版本快照'}
+                  </Button>
+                </div>
+              </div>
+
+              {/* Quick Export Matrix */}
+              <div className="space-y-2.5 rounded-3xl border border-border-button-default bg-background-primary-default p-4 shadow-2xs">
+                <h3 className="text-body-2-semibold text-text-primary">
+                  {isEn ? 'Quick Export Formats' : '快捷导出'}
+                </h3>
+                <div className="grid grid-cols-2 gap-2">
+                  <Button
+                    variant="secondary"
+                    size="small"
+                    leadingIcon={RiPrinterLine}
+                    disabled={isPdfExporting}
+                    onClick={() => handleExportPdf()}
+                    className="w-full justify-start"
+                  >
+                    {isEn ? 'Vector PDF' : '矢量 PDF'}
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="small"
+                    leadingIcon={RiFileWord2Line}
+                    onClick={handleExportDocx}
+                    className="w-full justify-start"
+                  >
+                    {isEn ? 'Word (.docx)' : '原生 Word'}
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="small"
+                    leadingIcon={RiFileCodeLine}
+                    onClick={handleExportJsonResume}
+                    className="w-full justify-start"
+                  >
+                    JSON Resume
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="small"
+                    leadingIcon={RiFileTextLine}
+                    onClick={handleExportMarkdown}
+                    className="w-full justify-start"
+                  >
+                    Markdown (.md)
+                  </Button>
+                </div>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  leadingIcon={RiFileCodeLine}
+                  onClick={handleExportSourceJson}
+                  className="w-full"
+                >
+                  {t('studio.header.exportSourceJson')}
+                </Button>
+              </div>
+
+              {/* Privacy Redaction Status Overview */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-border-button-default bg-background-primary-default p-4 shadow-2xs">
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <RiShieldCheckLine
+                      className={cx(
+                        'size-4 shrink-0',
+                        privacyMask ? 'text-status-lime-text' : 'text-foreground-icon-secondary'
+                      )}
+                      aria-hidden
+                    />
+                    <span className="text-body-2-semibold text-text-primary">
+                      {isEn ? 'Privacy Redaction Status' : '当前脱敏状态一览'}
+                    </span>
+                    <Chip color={privacyMask ? 'lime' : 'neutral'} variant="caption">
+                      {privacyMask
+                        ? isEn
+                          ? 'Redaction ON'
+                          : '已开启脱敏'
+                        : isEn
+                          ? 'Full Name Mode'
+                          : '实名完整模式'}
+                    </Chip>
+                  </div>
+                  <p className="text-caption-1-regular text-text-secondary">
+                    {privacyMask
+                      ? isEn
+                        ? 'Name, phone, email, links, employers, and city are masked across preview, PDF, Word, and ZIP.'
+                        : '预览与导出（PDF / Word / 投递包）均已自动隐藏姓名、手机、邮箱、链接、公司名与城市。'
+                      : isEn
+                        ? 'Full personal details will appear in exported files. Enable redaction when sharing publicly.'
+                        : '当前以真实姓名与联系方式导出；对外公开分享或请人评审前建议开启脱敏保护。'}
+                  </p>
+                </div>
+                <Button
+                  variant={privacyMask ? 'primary' : 'secondary'}
+                  size="xs"
+                  leadingIcon={privacyMask ? RiEyeOffLine : RiEyeLine}
+                  onClick={() => setPrivacyMask((v) => !v)}
+                  className="shrink-0"
+                >
+                  {privacyMask
+                    ? isEn
+                      ? 'Disable Redaction'
+                      : '关闭脱敏保护'
+                    : isEn
+                      ? 'Enable Redaction'
+                      : '开启脱敏保护'}
+                </Button>
+              </div>
+            </div>
+          ) : null}
           </div>
           <ScrollFade
             progress={workbenchScrollFade.progress}
@@ -4786,6 +5247,30 @@ const AppInner: React.FC = () => {
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
+              {/* Lightweight read-only/jump capsule for résumé content language — clearly distinct from software UI language */}
+              <button
+                type="button"
+                data-testid="canvas-content-locale-pill"
+                onClick={() => {
+                  setLeftTab('bilingual');
+                  setMobilePane('workbench');
+                }}
+                title={
+                  isEn
+                    ? 'Current A4 résumé content language — click to open Bilingual panel'
+                    : '当前简历正文输出语言，点击前往左侧「双语」面板切换或精译'
+                }
+                aria-label={
+                  isEn
+                    ? `${contentLocaleBadgeLabel} — open Bilingual panel`
+                    : `${contentLocaleBadgeLabel}（点击前往左侧双语面板）`
+                }
+                className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-separator-border bg-background-secondary-default px-2 text-caption-2-medium text-text-secondary transition-colors hover:border-border-button-hover hover:bg-background-secondary-hover hover:text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+              >
+                <RiTranslate2 className="size-3 shrink-0 text-accent-600" aria-hidden />
+                <span>{contentLocaleBadgeLabel}</span>
+              </button>
+
               {previewMode === 'a4-paper' ? (
                 <>
                   <Button
@@ -4987,7 +5472,7 @@ const AppInner: React.FC = () => {
                     })
                   }
                 >
-                  {t('studio.preview.keepFlagship')}
+                  {isEn ? 'Keep layout · from ¥8.8' : '保留此版式 · ¥8.8起'}
                 </Button>
               </div>
             </div>

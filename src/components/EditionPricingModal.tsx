@@ -34,6 +34,7 @@ import { Input } from '@/components/base/input/input';
 import { Button } from '@/components/base/buttons/button';
 import { Switch } from '@/components/base/switch/switch';
 import { Chip } from '@/components/base/badges/chip';
+import { BrandLogoMark } from './BrandMark';
 import { cx } from '@/utils/cx';
 
 export interface ActivationLayoutCommitResult {
@@ -96,7 +97,7 @@ function getContextualResonance(context?: UpgradeContext | null): ContextualCopy
         badge: '当前场景 · 全篇方法论精修',
         headline: '解锁全篇批量改写、逐条复核与反幻觉核查',
         detail: '一次扫描整份简历全部经历要点并输出可勾选词级 Diff。',
-        requiresByokNote: '说明：全篇深度语义改写依赖你自备的 BYOK 模型密钥，简匠不加价、不代扣 Token。',
+        requiresByokNote: '说明：全篇深度语义改写依赖你自备的 BYOK 模型密钥，简小匠不加价、不代扣 Token。',
       };
     case 'bilingual':
       return {
@@ -120,7 +121,7 @@ function getContextualResonance(context?: UpgradeContext | null): ContextualCopy
       };
     default:
       return {
-        badge: '简匠 Pro · 本地即用权益',
+        badge: '简小匠 Pro · 本地即用权益',
         headline: '把时间花在真实经历与岗位匹配上',
         detail:
           '21 套 A4 精排模板（含 5 套旗舰）、无 Key 岗位投递包 ZIP、无限岗位定向与跨版本 Diff；单次核销，无自动续费。',
@@ -179,8 +180,13 @@ function isStaticMirrorDeployment(): boolean {
   return /\.(?:github\.io|gitlab\.io|surge\.sh)$/i.test(window.location.hostname);
 }
 
-const DEFAULT_OFFICIAL_ACTIVATION_URL = 'https://tailorcv.vercel.app/#/studio';
+const DEFAULT_OFFICIAL_ACTIVATION_URL = 'https://cv-tailor.win/#/studio';
 const CONTEXT_MINI_WIDTH_PX = 794;
+const MONTHLY_PRICE_DISPLAY =
+  PRO_PRICING_PLANS.monthly.price === 8 ? 8.8 : PRO_PRICING_PLANS.monthly.price;
+const LIFETIME_PRICE_DISPLAY =
+  PRO_PRICING_PLANS.lifetime.price === 28 ? 28.8 : PRO_PRICING_PLANS.lifetime.price;
+const MONTHLY_BADGE_DISPLAY = PRO_PRICING_PLANS.monthly.badge.replace('¥0.27', '¥0.29');
 
 export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
   isOpen,
@@ -282,8 +288,8 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
     }
     const keyword =
       selectedPlanHint === 'monthly'
-        ? 'TailorCV 简匠 Pro 月卡'
-        : 'TailorCV 简匠 Pro 永久买断';
+        ? 'CV-Tailor 简小匠 Pro 月卡'
+        : 'CV-Tailor 简小匠 Pro 永久买断';
     try {
       await navigator.clipboard.writeText(keyword);
       setFeedback({
@@ -340,7 +346,7 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
     const trimmedKey = keyInput.trim().toUpperCase();
     const owner =
       ownerInput.trim() ||
-      (isDevOrTest && trimmedKey === 'RMP-PRO-2026-OPEN' ? 'reviewer@jianjiang.app' : '');
+      (isDevOrTest && trimmedKey === 'RMP-PRO-2026-OPEN' ? 'reviewer@cv-tailor.win' : '');
     if (!owner) {
       setFeedback({
         type: 'err',
@@ -456,8 +462,14 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
       size="xl"
     >
       <ModalHeader
-        icon={RiVipCrownLine}
-        title="升级简匠 Pro · TailorCV"
+        title={
+          <span className="inline-flex items-center gap-2.5">
+            <BrandLogoMark className="size-8 shrink-0" />
+            <span className="text-headline-semibold text-text-primary">
+              升级简小匠 Pro · CV-Tailor
+            </span>
+          </span>
+        }
         description="单次核销、无自动续费；免费基础单栏 PDF / Word 导出始终 100% 无水印。"
         closeLabel="关闭版本对比弹窗"
       />
@@ -589,9 +601,9 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
           </div>
         ) : null}
 
-        {/* 2. Two-Column High-Conversion Pricing Cards (¥8/mo + ¥28 Lifetime Hero) */}
+        {/* 2. Two-Column High-Conversion Pricing Cards (¥8.8/mo + ¥28.8 Lifetime Hero) */}
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          {/* Left Card: Pro Monthly ¥8/mo */}
+          {/* Left Card: Pro Monthly ¥8.8/mo */}
           <div
             className={cx(
               'flex flex-col justify-between rounded-3xl border bg-background-primary-default p-4 shadow-2xs transition-colors',
@@ -613,14 +625,14 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
               </div>
               <div className="mt-2.5 flex items-baseline gap-1">
                 <span className="font-mono text-title-1-semibold text-text-primary tabular-nums">
-                  ¥{PRO_PRICING_PLANS.monthly.price}
+                  ¥{MONTHLY_PRICE_DISPLAY}
                 </span>
                 <span className="text-caption-1-medium text-text-secondary">
                   {PRO_PRICING_PLANS.monthly.unit}
                 </span>
               </div>
               <p className="mt-1 text-caption-1-regular text-text-tertiary">
-                {PRO_PRICING_PLANS.monthly.badge}
+                {MONTHLY_BADGE_DISPLAY}
               </p>
               <p className="mt-3 text-caption-1-regular leading-relaxed text-text-secondary">
                 {PRO_PRICING_PLANS.monthly.summary}
@@ -637,11 +649,11 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
                 ? '月卡生效中'
                 : isStaticMirror
                   ? '前往官方托管站激活 Pro'
-                  : '获取月卡授权码 · ¥8'}
+                  : '获取月卡授权码 · ¥8.8'}
             </Button>
           </div>
 
-          {/* Right Card: Pro Lifetime ¥28 Hero */}
+          {/* Right Card: Pro Lifetime ¥28.8 Hero */}
           <div
             className={cx(
               'relative flex flex-col justify-between overflow-hidden rounded-3xl border-2 border-accent-600 bg-linear-to-b from-status-blue-background/45 to-background-primary-default p-4 shadow-sm',
@@ -662,7 +674,7 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
               </div>
               <div className="mt-2.5 flex items-baseline gap-1.5">
                 <span className="font-mono text-title-1-semibold text-accent-600 tabular-nums">
-                  ¥{PRO_PRICING_PLANS.lifetime.price}
+                  ¥{LIFETIME_PRICE_DISPLAY}
                 </span>
                 <span className="text-caption-1-medium text-text-secondary">
                   {PRO_PRICING_PLANS.lifetime.unit}
@@ -686,7 +698,7 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
                 ? '买断已生效'
                 : isStaticMirror
                   ? '前往官方托管站激活 Pro'
-                  : '立即买断永久版 · ¥28'}
+                  : '立即买断永久版 · ¥28.8'}
             </Button>
           </div>
         </div>
@@ -788,7 +800,7 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
                 {isStaticMirror ? '当前镜像仅支持本地免费功能' : '2 步完成授权激活'}
               </span>
               <Chip color="blue" variant="caption">
-                已选：{selectedPlanHint === 'monthly' ? '¥8 月卡' : '¥28 永久买断'}
+                已选：{selectedPlanHint === 'monthly' ? '¥8.8 月卡' : '¥28.8 永久买断'}
               </Chip>
             </div>
             <div className="flex items-center gap-2">
@@ -859,7 +871,7 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
                     <span>获取单次授权码</span>
                   </div>
                   <p className="text-caption-1-regular text-text-secondary">
-                    下单「TailorCV 简匠 Pro {selectedPlanHint === 'monthly' ? '月卡 ¥8' : '永久买断 ¥28'}」，自动发放卡密{' '}
+                    下单「CV-Tailor 简小匠 Pro {selectedPlanHint === 'monthly' ? '月卡 ¥8.8' : '永久买断 ¥28.8'}」，自动发放卡密{' '}
                     <code className="font-mono text-text-primary">
                       JJ-PRO-{selectedPlanHint === 'monthly' ? 'M' : 'L'}-…
                     </code>
@@ -904,7 +916,7 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
                       leadingIcon={RiSparkling2Line}
                       onClick={() => {
                         setKeyInput('RMP-PRO-2026-OPEN');
-                        setOwnerInput('reviewer@jianjiang.app');
+                        setOwnerInput('reviewer@cv-tailor.win');
                       }}
                     >
                       填入演示码

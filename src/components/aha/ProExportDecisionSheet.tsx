@@ -301,8 +301,8 @@ export const ProExportDecisionSheet: React.FC<ProExportDecisionSheetProps> = ({
           className="w-full sm:w-auto"
         >
           {isEn
-            ? 'Unlock Pro & export flagship (¥8/mo or ¥28 lifetime)'
-            : '解锁 Pro 并立即导出此旗舰版（¥8/月 或 ¥28 永久买断）'}
+            ? 'Unlock Pro & export flagship (¥8.8/mo or ¥28.8 lifetime)'
+            : '解锁 Pro 并立即导出此旗舰版（¥8.8/月 或 ¥28.8 永久买断）'}
         </Button>
       </ModalFooter>
     </Modal>
