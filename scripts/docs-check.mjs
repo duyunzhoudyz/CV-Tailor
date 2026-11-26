@@ -179,7 +179,7 @@ if (missingBrandAssets.length > 0) {
 
 // 4. Scan api/, src/ (non-test), vite.config.ts for configurable env vars and verify .env.example covers all
 if (existsSync('.env.example')) {
-  const BUILTIN_ENV = new Set(['NODE_ENV', 'CI', 'VERCEL', 'VITEST', 'DEV', 'MODE', 'PROD', 'BASE_URL', 'SSR']);
+  const BUILTIN_ENV = new Set(['NODE_ENV', 'CI', 'VERCEL', 'CF_PAGES', 'VITEST', 'DEV', 'MODE', 'PROD', 'BASE_URL', 'SSR']);
   const codeFiles = [
     ...walkFiles('api', /\.[cm]?[jt]sx?$/),
     ...[...walkFiles('src', /\.[cm]?[jt]sx?$/)].filter((f) => !f.startsWith('src/__tests__/')),
