@@ -33,13 +33,26 @@ interface SkillsEducationSectionProps {
   onChangeDocument: (next: ResumeDocument) => void;
 }
 
-const PRESET_SKILL_CATEGORIES = [
+export const PRESET_SKILL_CATEGORIES = [
   '核心编程语言与框架',
+  '前端与跨端工程',
+  '后端与分布式架构',
   '架构与性能调优',
   'AI 与大模型应用工程',
+  '算法与机器学习',
+  '数据工程与 BI 分析',
+  '云原生、DevOps 与安全',
   '云原生与数据库',
+  '测试开发与质量保障',
   '产品与商业化方法论',
+  '用户增长与运营投放',
   '设计工具与体验系统',
+  '视觉品牌与 3D 动效',
+  '金融建模与商业分析',
+  '财务审计与合规法务',
+  '嵌入式、硬件与机器人',
+  '科研方法与生物医药',
+  '团队管理与项目交付',
   '专业资质与办公工具',
 ];
 
