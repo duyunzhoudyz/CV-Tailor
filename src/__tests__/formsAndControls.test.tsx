@@ -240,7 +240,10 @@ describe('Complex Form Controls & Synchronization Regression Suite', () => {
     expect(await screen.findByText('按领域分类勾选标准 ATS 技能')).toBeInTheDocument();
     expect(screen.getByText('已选 1 项')).toBeInTheDocument();
 
-    const firstLeaf = SKILL_CATEGORY_TREE[0].children?.[0];
+    let firstLeaf = SKILL_CATEGORY_TREE[0].children?.[0];
+    while (firstLeaf?.children?.length) {
+      firstLeaf = firstLeaf.children[0];
+    }
     expect(firstLeaf).toBeDefined();
     const treeGrid = screen.getByRole('treegrid', { name: '技能树' });
     await user.click(within(treeGrid).getByRole('row', { name: new RegExp(firstLeaf!.label) }));
