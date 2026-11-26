@@ -12,7 +12,7 @@
   </a>
 </p>
 
-# CV-Tailor
+# CV-Tailor (简小匠)
 
 **One master résumé. A tailored, searchable A4 version for every role.**
 
@@ -31,7 +31,7 @@ Local-First Web Résumé Studio · Deterministic 6-Dim ATS X-Ray · 5-Protocol B
 
 ---
 
-**CV-Tailor** ([https://cv-tailor.win](https://cv-tailor.win)) is a local-first web studio built around the **Master-to-Tailored** résumé workflow. Your résumé data stays in your browser by default—no sign-up and no cloud résumé database. Start with a deterministic, zero-LLM 6-dimension ATS audit, optionally connect your own model API key (BYOK) for grounded rewrites and bilingual translation, and export searchable vector A4 PDFs or native OOXML `.docx` files.
+**CV-Tailor (简小匠)** ([https://cv-tailor.win](https://cv-tailor.win)) is a local-first web studio built around the **Master-to-Tailored** résumé workflow. Your résumé data stays in your browser by default—no sign-up and no cloud résumé database. Start with a deterministic, zero-LLM 6-dimension ATS audit, optionally connect your own model API key (BYOK) for grounded rewrites and bilingual translation, and export searchable vector A4 PDFs or native OOXML `.docx` files.
 
 > **Open-Source & Commercial Transparency (MIT + Optional Hosted Pro)**: The entire source tree is open source under the [MIT License](./LICENSE)—you can freely self-host, study, and customize it. Optional paid Pro plans on the hosted deployment (¥8.8/mo or ¥28.8 one-time) fund managed hosting, zero-ops licensing, and ongoing template maintenance. See [LICENSING.md](./LICENSING.md).
 
