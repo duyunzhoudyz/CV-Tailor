@@ -2,9 +2,9 @@
 
 ## Our Pledge / 我们的承诺
 
-We as members, contributors, and leaders pledge to make participation in the **TailorCV（简匠）** community a harassment-free experience for everyone, regardless of age, body size, visible or invisible disability, ethnicity, sex characteristics, gender identity and expression, level of experience, education, socio-economic status, nationality, personal appearance, race, religion, or sexual identity and orientation.
+We as members, contributors, and leaders pledge to make participation in the **CV-Tailor（简小匠）** community a harassment-free experience for everyone, regardless of age, body size, visible or invisible disability, ethnicity, sex characteristics, gender identity and expression, level of experience, education, socio-economic status, nationality, personal appearance, race, religion, or sexual identity and orientation.
 
-我们承诺为所有参与 TailorCV（简匠）社区的成员、贡献者与维护者营造开放、友善、尊重且无骚扰的协作环境。
+我们承诺为所有参与 CV-Tailor（简小匠）社区的成员、贡献者与维护者营造开放、友善、尊重且无骚扰的协作环境。
 
 ## Our Standards / 行为标准
 
@@ -25,7 +25,7 @@ Examples of unacceptable behavior:
 
 Project maintainers are responsible for clarifying and enforcing standards of acceptable behavior and may remove, edit, or reject comments, commits, issues, and other contributions that violate this Code of Conduct.
 
-Instances of abusive, harassing, or otherwise unacceptable behavior may be reported privately to the project maintainers at **`security@tailorcv.dev`**. All complaints will be reviewed and investigated promptly and fairly while keeping the reporter's privacy confidential.
+Instances of abusive, harassing, or otherwise unacceptable behavior may be reported privately to the project maintainers at **`security@cv-tailor.win`**. All complaints will be reviewed and investigated promptly and fairly while keeping the reporter's privacy confidential.
 
 ## Attribution / 来源
 

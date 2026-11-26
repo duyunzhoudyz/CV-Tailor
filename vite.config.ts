@@ -114,7 +114,7 @@ function pdfjsAssetsPlugin(): Plugin {
 }
 
 // Why relative base by default: allows zero-config static deployment under both
-// Vercel root domain ('/') and GitHub Pages repository subpaths ('/<repo>/').
+// Vercel / Cloudflare Pages root domains ('/') and GitHub Pages repository subpaths ('/<repo>/').
 export default defineConfig(({ command, mode, isPreview }) => {
   const fileEnv = loadEnv(mode, process.cwd(), '');
   const env = { ...process.env };
@@ -124,7 +124,7 @@ export default defineConfig(({ command, mode, isPreview }) => {
     process.env.VERCEL !== '1' && process.env.NODE_ENV !== 'production';
 
   return {
-    base: process.env.VERCEL ? '/' : './',
+    base: process.env.VERCEL || process.env.CF_PAGES ? '/' : './',
     define: {
       ...clientLicensePublicKey(env),
       __TAILORCV_ALLOW_LOCAL_DEMO__: JSON.stringify(allowLocalDemo),

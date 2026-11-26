@@ -642,6 +642,29 @@ describe('P0-1 Security Redline Suite', () => {
       expect(verifyDemoA.payload.valid).toBe(true);
       expect(verifyDemoB.payload.valid).toBe(true);
     });
+
+    it('returns updated ¥8.8/月 and ¥28.8 pricing copy on monthly and lifetime redemption', async () => {
+      const secret = 'test-pricing-copy-secret';
+      const { store } = createMemStore();
+      const monthlyKey = generateSignedShopKey('monthly', 'PR01', secret);
+      const lifetimeKey = generateSignedShopKey('lifetime', 'PR02', secret);
+
+      const monthlyRes = await processLicenseAction(
+        { action: 'redeem', licenseKey: monthlyKey, ownerAccount: 'monthly@example.com', deviceId: 'dev-price-m' },
+        store,
+        { secret }
+      );
+      const lifetimeRes = await processLicenseAction(
+        { action: 'redeem', licenseKey: lifetimeKey, ownerAccount: 'lifetime@example.com', deviceId: 'dev-price-l' },
+        store,
+        { secret }
+      );
+
+      expect(monthlyRes.status).toBe(200);
+      expect(monthlyRes.payload.message).toContain('Pro 月卡（¥8.8/月）');
+      expect(lifetimeRes.status).toBe(200);
+      expect(lifetimeRes.payload.message).toContain('Pro 永久买断版（¥28.8）');
+    });
   });
 
   describe('2. src/core/licenseService.ts & editionManager.ts Offline Hardening', () => {
