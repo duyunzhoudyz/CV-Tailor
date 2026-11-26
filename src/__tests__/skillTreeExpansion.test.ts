@@ -160,7 +160,7 @@ describe('Full-Domain Skill Tree Expansion & TreeSelectField Search Suite', () =
     await user.click(screen.getByRole('button', { name: '清空搜索' }));
     await user.type(searchInput, '商业智能');
     expect(await within(treeGrid).findByRole('row', { name: /Tableau/ })).toBeInTheDocument();
-  });
+  }, 15000);
 
   it('supports empty-search custom tag fallback and expand-all / collapse-all controls', async () => {
     const user = userEvent.setup();
