@@ -12,6 +12,7 @@ import {
   RiFileWord2Line,
   RiGitBranchLine,
   RiGithubLine,
+  RiGlobalLine,
   RiLayoutGridLine,
   RiLock2Line,
   RiMenuLine,
@@ -21,7 +22,6 @@ import {
   RiSparkling2Line,
   RiStackLine,
   RiSunLine,
-  RiTranslate2,
   RiUploadCloud2Line,
 } from '@remixicon/react';
 import { Accordion, AccordionItem } from '@/components/base/accordion/accordion';
@@ -36,8 +36,6 @@ import {
   setPendingAtsFileHandoff,
 } from '@/components/aha/BeforeAfterCurtainStage';
 import {
-  BRAND_NAME_EN,
-  BRAND_NAME_ZH,
   BRAND_REPO_URL,
   BRAND_SECURITY_EMAIL,
   BrandLogoMark,
@@ -306,7 +304,7 @@ const LANDING_COPY: Record<UiLocale, LandingCopy> = {
     closeMenu: '收起导航菜单',
     toggleDarkLabel: '切换至暗色外观',
     toggleLightLabel: '切换至亮色外观',
-    githubLabel: '在 GitHub 查看 TailorCV 仓库',
+    githubLabel: '在 GitHub 查看 CV-Tailor 简小匠仓库',
     continueEditing: '继续编辑',
     enterStudio: '进入工作台',
     freeAtsCta: '免费 ATS 体检',
@@ -416,15 +414,15 @@ const LANDING_COPY: Record<UiLocale, LandingCopy> = {
       '支持直接从浏览器请求允许 CORS 的模型端；仅在需要跨域中转且用户显式确认时，通过无状态边缘代理转发（内置内网段与云元数据 IP 阻断 SSRF 防护），严格不落盘、不记录 API Key 与简历正文。',
     pricingTitle: '透明清晰的 Free 与 Pro 边界',
     pricingSubtitle: '核心求职闭环与无水印导出永久免费；Pro 仅服务高频多投效率与旗舰版式。',
-    pricingCaption: 'TailorCV 免费基础版与官方托管 Pro 权益对照表',
+    pricingCaption: 'CV-Tailor 简小匠免费基础版与官方托管 Pro 权益对照表',
     pricingColCapability: '核心能力',
     pricingColFree: '¥0 MIT 社区基础版',
-    pricingColPro: '官方托管 Pro（¥8/月 或 ¥28 永久买断）',
+    pricingColPro: '官方托管 Pro（¥8.8/月 或 ¥28.8 永久买断）',
     pricingFreeBadge: '永久免费 · 无水印',
     pricingFreePrice: '¥0',
     pricingFreeMeta: '个人直接可用 · 源码 MIT 开放',
     pricingProBadge: '月卡冲刺 / 永久买断',
-    pricingProPrice: '¥8/月 或 ¥28 永久买断',
+    pricingProPrice: '¥8.8/月 或 ¥28.8 永久买断',
     pricingProMeta: '单次核销免自动续费 · 含后续新增模板',
     pricingRows: [
       {
@@ -455,7 +453,7 @@ const LANDING_COPY: Record<UiLocale, LandingCopy> = {
     ],
     mitPromiseTitle: '坦诚的 MIT 开源承诺',
     mitPromiseBody:
-      'TailorCV 全部源码以 MIT 协议开源，欢迎审计或自行部署。官方托管 Pro（¥8/月 或 ¥28 永久买断）面向希望省心直用与支持持续迭代的用户，我们绝不在基础导出加水印或锁死你的本地数据。',
+      'CV-Tailor 简小匠全部源码以 MIT 协议开源，欢迎审计或自行部署。官方托管 Pro（¥8.8/月 或 ¥28.8 永久买断）面向希望省心直用与支持持续迭代的用户，我们绝不在基础导出加水印或锁死你的本地数据。',
     guardrailsTitle: '五条写进架构的产品红线',
     guardrailsSubtitle: '不是口号，而是每一行代码都遵守的克制边界。',
     guardrails: [
@@ -499,7 +497,7 @@ const LANDING_COPY: Record<UiLocale, LandingCopy> = {
     closeMenu: 'Close navigation menu',
     toggleDarkLabel: 'Switch to dark mode',
     toggleLightLabel: 'Switch to light mode',
-    githubLabel: 'View TailorCV on GitHub',
+    githubLabel: 'View CV-Tailor on GitHub',
     continueEditing: 'Continue editing',
     enterStudio: 'Open studio',
     freeAtsCta: 'Free ATS check',
@@ -610,15 +608,15 @@ const LANDING_COPY: Record<UiLocale, LandingCopy> = {
       'Connects directly from your browser whenever the model endpoint allows CORS. Only when a custom gateway requires CORS relay and you explicitly opt in, the stateless edge relay forwards with private/metadata IP SSRF blocking and zero payload logging.',
     pricingTitle: 'Transparent Free vs. Pro boundaries',
     pricingSubtitle: 'Core tailoring, ATS audits, and watermark-free exports stay free forever. Pro unlocks multi-role velocity and flagship craft.',
-    pricingCaption: 'Comparison of TailorCV Free MIT edition and Hosted Pro features',
+    pricingCaption: 'Comparison of CV-Tailor Free MIT edition and Hosted Pro features',
     pricingColCapability: 'Capability',
     pricingColFree: '¥0 MIT Community Free',
-    pricingColPro: 'Hosted Pro (¥8/mo or ¥28 lifetime)',
+    pricingColPro: 'Hosted Pro (¥8.8/mo or ¥28.8 lifetime)',
     pricingFreeBadge: 'Free forever · No watermark',
     pricingFreePrice: '¥0',
     pricingFreeMeta: 'Ready in browser · Full MIT source',
     pricingProBadge: 'Monthly / Lifetime',
-    pricingProPrice: '¥8/mo or ¥28 lifetime',
+    pricingProPrice: '¥8.8/mo or ¥28.8 lifetime',
     pricingProMeta: 'One-time code, no auto-renewal · Includes future templates',
     pricingRows: [
       {
@@ -649,7 +647,7 @@ const LANDING_COPY: Record<UiLocale, LandingCopy> = {
     ],
     mitPromiseTitle: 'An honest MIT open-source commitment',
     mitPromiseBody:
-      'The complete TailorCV codebase is MIT-licensed—audit it or self-host freely. Hosted Pro (¥8/mo or ¥28 lifetime) supports ongoing template craft without ever watermarking basic exports or locking in your files.',
+      'The complete CV-Tailor codebase is MIT-licensed—audit it or self-host freely. Hosted Pro (¥8.8/mo or ¥28.8 lifetime) supports ongoing template craft without ever watermarking basic exports or locking in your files.',
     guardrailsTitle: 'Five architectural commitments we never cross',
     guardrailsSubtitle: 'Built into the codebase, not just landing-page copy.',
     guardrails: [
@@ -863,7 +861,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <IconButton
               size="small"
-              icon={RiTranslate2}
+              icon={RiGlobalLine}
               onClick={toggleLocale}
               aria-label={t('common.switchLanguage')}
               className="sm:hidden"
@@ -871,7 +869,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <Button
               variant="secondary"
               size="small"
-              leadingIcon={RiTranslate2}
+              leadingIcon={RiGlobalLine}
               onClick={toggleLocale}
               aria-label={t('common.switchLanguage')}
               className="hidden sm:inline-flex"
@@ -1064,7 +1062,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       key={preset.id}
                       type="button"
                       onClick={() => onEnterStudio({ sampleId: preset.id })}
-                      className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-border-button-default bg-background-primary-default px-3 py-1 text-caption-1-medium text-text-primary transition-colors duration-150 hover:border-border-button-hover hover:bg-background-primary-hover outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-border-button-hover bg-background-secondary-default px-3 py-1 text-caption-1-medium text-text-primary transition-colors duration-150 hover:border-accent-500 hover:bg-background-secondary-hover outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
                     >
                       <span>
                         {locale === 'en-US'
@@ -1133,7 +1131,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   'group flex cursor-pointer flex-col items-start justify-between gap-3 rounded-2xl border-2 border-dashed px-4 py-3 transition-colors duration-150 motion-reduce:transition-none sm:flex-row sm:items-center outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
                   dropActive
                     ? 'border-accent-500 bg-status-blue-background/45'
-                    : 'border-border-button-hover bg-background-primary-default hover:border-accent-500 hover:bg-background-secondary-default/80',
+                    : 'border-border-button-hover bg-background-secondary-default hover:border-accent-500 hover:bg-background-secondary-hover',
                 )}
               >
                 <input
@@ -1164,7 +1162,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   </div>
                 </div>
 
-                <span className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-border-button-default bg-background-secondary-default px-3 py-1.5 text-caption-1-semibold text-text-primary transition-colors group-hover:border-accent-500 group-hover:text-accent-600">
+                <span className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-border-button-default bg-background-primary-default px-3 py-1.5 text-caption-1-semibold text-text-primary transition-colors group-hover:border-accent-500 group-hover:text-accent-600">
                   <span>{copy.dropStripButton}</span>
                   <RiArrowRightLine className="size-3.5" aria-hidden="true" />
                 </span>
@@ -1416,7 +1414,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           </div>
         </section>
 
-        {/* 4. Free vs Pro Transparent Comparison Table (¥8/月 或 ¥28 永久买断) */}
+        {/* 4. Free vs Pro Transparent Comparison Table (¥8.8/月 或 ¥28.8 永久买断) */}
         <section id="pricing" className="scroll-mt-20 mx-auto max-w-7xl px-4 py-16 sm:px-6 lg:px-8 lg:py-20">
           <div className="max-w-2xl">
             <h2 className="text-title-1-semibold text-text-primary sm:text-display-4-semibold">
@@ -1716,13 +1714,22 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       <footer className="border-t border-separator-border bg-background-primary-default">
         <div className="mx-auto flex max-w-7xl flex-col justify-between gap-6 px-4 py-8 sm:px-6 md:flex-row md:items-center lg:px-8">
           <div className="flex flex-col gap-1.5">
-            <BrandWordmark showChineseBadge size="sm" />
+            <BrandWordmark showChineseBadge={locale === 'zh-CN'} size="sm" />
             <p className="text-caption-1-regular text-text-secondary">
-              {BRAND_NAME_EN}（{BRAND_NAME_ZH}） · {t('landing.footer.tagline')}
+              {locale === 'en-US' ? 'CV-Tailor' : 'CV-Tailor 简小匠'} · {t('landing.footer.tagline')}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-caption-1-medium text-text-secondary">
+            <a
+              href="https://cv-tailor.win"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 hover:text-text-primary outline-none focus-visible:rounded focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+            >
+              <RiGlobalLine className="size-4" aria-hidden="true" />
+              <span translate="no">https://cv-tailor.win</span>
+            </a>
             <a
               href={BRAND_REPO_URL}
               target="_blank"
@@ -1730,7 +1737,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               className="inline-flex items-center gap-1.5 hover:text-text-primary outline-none focus-visible:rounded focus-visible:ring-2 focus-visible:ring-border-focus-ring"
             >
               <RiGithubLine className="size-4" aria-hidden="true" />
-              <span translate="no">duyunzhoudyz/tailorcv</span>
+              <span translate="no">GitHub · CV-Tailor</span>
             </a>
             <a
               href={VERCEL_DEPLOY_URL}
