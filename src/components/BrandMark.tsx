@@ -89,11 +89,12 @@ export const BrandWordmark: React.FC<BrandWordmarkProps> = ({
           draggable={false}
           className={cx('hidden w-auto shrink-0 object-contain dark:block', logoHeightClass)}
         />
-        <span className="sr-only" translate="no">
-          {BRAND_NAME_EN}
+        <span className="sr-only">
+          <span translate="no">{BRAND_NAME_EN}</span> {BRAND_NAME_ZH}
         </span>
         {showChineseBadge ? (
           <span
+            aria-hidden="true"
             className={cx(
               'shrink-0 whitespace-nowrap rounded-md border border-separator-border bg-background-secondary-default px-1.5 py-0.5 text-caption-2-semibold text-text-secondary',
               hideChineseBadgeOnMobile && 'hidden sm:inline',
@@ -145,8 +146,8 @@ export const BrandVerticalLockup: React.FC<BrandVerticalLockupProps> = ({
         draggable={false}
         className={cx('hidden w-auto shrink-0 object-contain dark:block', heightClass)}
       />
-      <span className="sr-only" translate="no">
-        {BRAND_NAME_EN}
+      <span className="sr-only">
+        <span translate="no">{BRAND_NAME_EN}</span> {BRAND_NAME_ZH}
       </span>
     </span>
   );
