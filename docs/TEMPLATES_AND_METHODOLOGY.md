@@ -2,7 +2,7 @@
 
 # 简历模板清单、色板/字体规范与方法论实战指南（SSOT）
 
-本文档是 **TailorCV（简匠）** 内置 **21 套 A4 精排模板**、**24 套出版级色板**、**双字体系统**以及 **四大方法论与 6 维动态权重**的唯一事实源（Single Source of Truth）。全部模板 ID、布局变体、默认主色与色板/字体元数据严格对齐源码 [`src/templates/templateCatalog.ts`](../src/templates/templateCatalog.ts) 与 [`src/templates/designTokens.ts`](../src/templates/designTokens.ts)，并由 `npm run docs:check` 自动校验。
+本文档是 **CV-Tailor（简小匠）**（官网：[https://cv-tailor.win](https://cv-tailor.win)）内置 **21 套 A4 精排模板**、**24 套出版级色板**、**双字体系统**以及 **四大方法论与 6 维动态权重**的唯一事实源（Single Source of Truth）。全部模板 ID、布局变体、默认主色与色板/字体元数据严格对齐源码 [`src/templates/templateCatalog.ts`](../src/templates/templateCatalog.ts) 与 [`src/templates/designTokens.ts`](../src/templates/designTokens.ts)，并由 `npm run docs:check` 自动校验。
 
 ---
 
@@ -19,7 +19,7 @@
 | `silicon-architect` | **极客矩阵 · 基础工程** | `Engineering Matrix` | `tech-modular` | 研发/AI | 极高 | `#0F172A` | 研发工程师 / 全栈 / 算法 | 模块化方块眉标 + 技术栈标签 |
 | `bilingual-modern` | **双语标准 · 国际单栏** | `Bilingual Standard` | `bilingual-dual` | 双语/外企 | 极高 | `#0369A1` | 外企 / 出海 / 跨国远程 | 简洁双语版式，兼容国际网申机筛 |
 
-### 1.2 商业增强版高阶模板（Pro Edition · 12 套 · ¥8/月 或 ¥28 永久买断）
+### 1.2 商业增强版高阶模板（Pro Edition · 12 套 · ¥8.8/月 或 ¥28.8 永久买断）
 
 | 模板 ID | 模板名称 | 英文代号 | 布局变体 (`layoutVariant`) | 分类 | ATS 兼容度 | 默认主色 | 目标人群与投递场景 | 排版与视觉特征 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |

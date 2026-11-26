@@ -1,6 +1,6 @@
 # 贡献指南 / Contributing Guide
 
-感谢你关注 **TailorCV（简匠）**！无论你是修复一个 A4 分页边缘问题、贡献一套新简历模板、扩充行业 ATS 词库，还是完善中英文文档，我们都非常欢迎（支持中文与英文 Issue / PR）。
+感谢你关注 **CV-Tailor（简小匠）**（官网：[https://cv-tailor.win](https://cv-tailor.win)）！无论你是修复一个 A4 分页边缘问题、贡献一套新简历模板、扩充行业 ATS 词库，还是完善中英文文档，我们都非常欢迎（支持中文与英文 Issue / PR）。
 
 ---
 

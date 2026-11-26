@@ -51,7 +51,7 @@ const masterResume: ResumeDocument = {
   basics: { ...DEFAULT_RESUME_DOCUMENT.basics, headline: '', summary: '' },
   experience: [{
     ...DEFAULT_RESUME_DOCUMENT.experience[0],
-    company: 'TailorCV',
+    company: 'CV-Tailor',
     role: '软件工程师',
     department: '',
     techStack: [],

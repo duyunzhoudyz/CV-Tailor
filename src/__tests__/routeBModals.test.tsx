@@ -847,7 +847,7 @@ describe('Route B Wave 2 Modal & Panel Upgrades', () => {
         </I18nProvider>,
       );
 
-      fireEvent.click(screen.getByRole('button', { name: '简匠 TailorCV' }));
+      fireEvent.click(screen.getByRole('button', { name: 'CV-Tailor 简小匠' }));
       expect(scrollToSpy).toHaveBeenCalledWith({ top: 0, behavior: 'auto' });
 
       const dropZone = screen.getByTestId('landing-direct-drop-strip');

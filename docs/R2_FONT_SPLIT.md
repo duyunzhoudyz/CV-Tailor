@@ -2,7 +2,7 @@
 
 # 可选 Cloudflare R2 `cn-font-split` 切片字体部署指南
 
-默认情况下，TailorCV（简匠）**零外部网络字体依赖**，完全使用跨端稳态离线系统字体栈（macOS 苹方/宋体、Windows 微软雅黑/宋体、Linux Noto CJK），确保国内弱网、内网与离线环境下首屏无闪烁、打印不漂移。
+默认情况下，CV-Tailor（简小匠）**零外部网络字体依赖**，完全使用跨端稳态离线系统字体栈（macOS 苹方/宋体、Windows 微软雅黑/宋体、Linux Noto CJK），确保国内弱网、内网与离线环境下首屏无闪烁、打印不漂移。
 
 如果你希望在自托管站点上为简历提供跨平台完全一致的出版级中文字体（例如在 Windows 上也能渲染出思源黑体、思源宋体或霞鹜文楷），可以按本文可选接入自有 **Cloudflare R2（或任意 HTTPS CDN）+ `cn-font-split` 按需切片字体**。
 
@@ -83,7 +83,7 @@ font-dist/
 ## 四、上传至 Cloudflare R2 并配置 CORS 与缓存
 
 ### 1. 创建 Bucket 并绑定自定义域名
-在 Cloudflare Dashboard 创建 R2 Bucket（例如 `tailorcv-fonts`），绑定公开 HTTPS 自定义域名（例如 `https://fonts.tailorcv.example.com`）。
+在 Cloudflare Dashboard 创建 R2 Bucket（例如 `cv-tailor-fonts`），绑定公开 HTTPS 自定义域名（例如 `https://fonts.cv-tailor.win`）。
 
 ### 2. 配置 R2 CORS 规则
 在 Bucket 的 `Settings -> CORS Policy` 添加：
@@ -91,7 +91,7 @@ font-dist/
 [
   {
     "AllowedOrigins": [
-      "https://your-tailorcv-domain.example.com",
+      "https://cv-tailor.win",
       "http://localhost:5173"
     ],
     "AllowedMethods": ["GET", "HEAD"],
@@ -105,24 +105,24 @@ font-dist/
 使用 `rclone` 或 AWS CLI（S3 兼容模式）上传至 R2：
 ```bash
 # 示例：使用 aws cli 对接 Cloudflare R2
-aws s3 sync ./font-dist/fonts s3://tailorcv-fonts/fonts \
+aws s3 sync ./font-dist/fonts s3://cv-tailor-fonts/fonts \
   --endpoint-url "https://<ACCOUNT_ID>.r2.cloudflarestorage.com" \
   --cache-control "public, max-age=31536000, immutable"
 ```
 
-> 若后续更新了 `result.css`，建议单独对 `result.css` 使用较短缓存（如 `max-age=3600`），或将版本号放在自定义路径前缀中（如 `https://fonts.tailorcv.example.com/v1`）。
+> 若后续更新了 `result.css`，建议单独对 `result.css` 使用较短缓存（如 `max-age=3600`），或将版本号放在自定义路径前缀中（如 `https://fonts.cv-tailor.win/v1`）。
 
 ---
 
-## 五、在 TailorCV 中启用
+## 五、在 CV-Tailor 中启用
 
 支持两种配置方式，优先级为**用户在界面保存的配置（`localStorage['rmp_r2_font_config_v1']`） > 构建期环境变量（`VITE_R2_FONT_BASE_URL`）**：
 
-1. **站点全局默认启用**：在 Vercel 环境变量或 `.env.local` 中设置：
+1. **站点全局默认启用**：在 Cloudflare Pages、Vercel 环境变量或 `.env.local` 中设置：
    ```dotenv
-   VITE_R2_FONT_BASE_URL=https://fonts.tailorcv.example.com
+   VITE_R2_FONT_BASE_URL=https://fonts.cv-tailor.win
    ```
    重新构建后，站点即可直接按需加载。
 2. **个人浏览器按需启用**：打开工作台顶栏「切片字体」面板，填入你的 HTTPS 基址并选择字体包即可生效；清空基址即可切回纯离线系统字体。
 
-> **CSP 兼容性说明**：仓库 [`vercel.json`](../vercel.json) 中的 `style-src` 与 `font-src` 已允许 `https:` 来源，启用自有 HTTPS R2 域名无需修改 CSP 配置。
+> **CSP 兼容性说明**：仓库 [`public/_headers`](../public/_headers)（Cloudflare Pages）与 [`vercel.json`](../vercel.json)（Vercel）中的 `style-src` 与 `font-src` 均已允许 `https:` 来源，启用自有 HTTPS R2 域名无需修改 CSP 配置。

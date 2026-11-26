@@ -158,6 +158,25 @@ if (missingScreenshots.length > 0) {
   summary.push(`README screenshots: ${readmeScreenshots.length}/${readmeScreenshots.length} non-empty`);
 }
 
+const brandAssets = [
+  'public/favicon.svg',
+  'public/_headers',
+  'public/brand/cv-tailor-favicon.svg',
+  'public/brand/cv-tailor-horizontal-dark.svg',
+  'public/brand/cv-tailor-horizontal-white.svg',
+  'public/brand/cv-tailor-app-icon-dark.jpg',
+  'public/brand/cv-tailor-og.jpg',
+];
+const missingBrandAssets = brandAssets.filter((file) => {
+  const stats = statSync(file, { throwIfNoEntry: false });
+  return !stats?.isFile() || stats.size === 0;
+});
+if (missingBrandAssets.length > 0) {
+  fail(`Missing or empty brand/deployment assets: ${missingBrandAssets.join(', ')}`);
+} else {
+  summary.push(`brand-assets: ${brandAssets.length}/${brandAssets.length} non-empty`);
+}
+
 // 4. Scan api/, src/ (non-test), vite.config.ts for configurable env vars and verify .env.example covers all
 if (existsSync('.env.example')) {
   const BUILTIN_ENV = new Set(['NODE_ENV', 'CI', 'VERCEL', 'VITEST', 'DEV', 'MODE', 'PROD', 'BASE_URL', 'SSR']);

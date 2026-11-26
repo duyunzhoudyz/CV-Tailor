@@ -2,27 +2,38 @@
 
 [简体中文](./README.md) | English
 
-# TailorCV
+<p>
+  <a href="https://cv-tailor.win">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./public/brand/cv-tailor-horizontal-white.svg" />
+      <source media="(prefers-color-scheme: light)" srcset="./public/brand/cv-tailor-horizontal-dark.svg" />
+      <img alt="CV-Tailor" src="./public/brand/cv-tailor-horizontal-dark.svg" width="320" />
+    </picture>
+  </a>
+</p>
+
+# CV-Tailor
 
 **One master résumé. A tailored, searchable A4 version for every role.**
 
 Local-First Web Résumé Studio · Deterministic 6-Dim ATS X-Ray · 5-Protocol BYOK · Vector A4 Print & Native OOXML `.docx`
 
+[![Official Site](https://img.shields.io/badge/Website-cv--tailor.win-0F172A.svg)](https://cv-tailor.win)
 [![CI & Pages](https://github.com/duyunzhoudyz/tailorcv/actions/workflows/ci-deploy.yml/badge.svg)](https://github.com/duyunzhoudyz/tailorcv/actions/workflows/ci-deploy.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Node.js](https://img.shields.io/badge/Node-%3E%3D22.13.0-339933.svg?logo=node.js&logoColor=white)](./.nvmrc)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6.svg?logo=typescript&logoColor=white)](./tsconfig.json)
-[![Live Demo](https://img.shields.io/badge/Live_Demo-Vercel_%7C_GitHub_Pages-111827.svg)](#deployment-options)
+[![Deploy](https://img.shields.io/badge/Deploy-Cloudflare_Pages_%7C_Vercel_%7C_GitHub_Pages-111827.svg)](#deployment-options)
 
-[Quick Start](#quick-start) · [Routes](#application-routes) · [5-Protocol BYOK](#5-protocol-byok-engine) · [Free vs Pro](#free-vs-pro-and-open-source-licensing) · [Vercel vs Pages](#vercel-vs-github-pages) · [Docs](#documentation)
+[Official Site](https://cv-tailor.win) · [Quick Start](#quick-start) · [Routes](#application-routes) · [5-Protocol BYOK](#5-protocol-byok-engine) · [Free vs Pro](#free-vs-pro-and-open-source-licensing) · [Deployment Matrix](#deployment-platform-comparison) · [Docs](#documentation)
 
 </div>
 
 ---
 
-TailorCV is a local-first web studio built around the **Master-to-Tailored** résumé workflow. Your résumé data stays in your browser by default—no sign-up and no cloud résumé database. Start with a deterministic, zero-LLM 6-dimension ATS audit, optionally connect your own model API key (BYOK) for grounded rewrites and bilingual translation, and export searchable vector A4 PDFs or native OOXML `.docx` files.
+**CV-Tailor** ([https://cv-tailor.win](https://cv-tailor.win)) is a local-first web studio built around the **Master-to-Tailored** résumé workflow. Your résumé data stays in your browser by default—no sign-up and no cloud résumé database. Start with a deterministic, zero-LLM 6-dimension ATS audit, optionally connect your own model API key (BYOK) for grounded rewrites and bilingual translation, and export searchable vector A4 PDFs or native OOXML `.docx` files.
 
-> **Open-Source & Commercial Transparency (MIT + Optional Hosted Pro)**: The entire source tree is open source under the [MIT License](./LICENSE)—you can freely self-host, study, and customize it. Optional paid Pro plans on the hosted deployment (¥8/mo or ¥28 one-time) fund managed hosting, zero-ops licensing, and ongoing template maintenance. See [LICENSING.md](./LICENSING.md).
+> **Open-Source & Commercial Transparency (MIT + Optional Hosted Pro)**: The entire source tree is open source under the [MIT License](./LICENSE)—you can freely self-host, study, and customize it. Optional paid Pro plans on the hosted deployment (¥8.8/mo or ¥28.8 one-time) fund managed hosting, zero-ops licensing, and ongoing template maintenance. See [LICENSING.md](./LICENSING.md).
 
 ---
 
@@ -64,15 +75,16 @@ Open the local URL printed by Vite (default `http://localhost:5173`). During loc
 
 [![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fduyunzhoudyz%2Ftailorcv)
 
+- **Cloudflare Pages (`https://cv-tailor.win`)**: Connect the repository to build `dist/`, automatically applying [`public/_headers`](./public/_headers) security headers and immutable asset caching, with optional Cloudflare Pages Functions / Workers API integration and Cloudflare R2 sliced web fonts.
 - **Vercel (Full Stack)**: Zero-config SPA plus stateless `/api/byok-proxy` (DNS-pinned SSRF-hardened CORS relay) and `/api/license` (Upstash Redis fail-closed redemption + Ed25519 device tickets).
 - **GitHub Pages (Pure Static Mirror)**: Push to `main` and select **GitHub Actions** under `Settings -> Pages`. Hash routing works out of the box with zero 404s.
-- See [`.env.example`](./.env.example) and [`docs/DEPLOYMENT.md`](./docs/DEPLOYMENT.md) for all environment variables and key generation commands.
+- See [`.env.example`](./.env.example) and [`docs/DEPLOYMENT.md`](./docs/DEPLOYMENT.md) for Cloudflare `cv-tailor.win` setup, environment variables, and key generation commands.
 
 ---
 
 ## Application Routes
 
-| Hash Route (GitHub Pages & Vercel) | Path Alias (Vercel) | Purpose |
+| Hash Route (GitHub Pages, Cloudflare & Vercel) | Path Alias (Cloudflare & Vercel) | Purpose |
 | --- | --- | --- |
 | `#/` | `/` | Product landing page with interactive A4 template preview |
 | `#/studio` | `/studio` | Main dual-pane studio, multi-document library, batch JD queue, BYOK & export |
@@ -82,7 +94,7 @@ Open the local URL printed by Vite (default `http://localhost:5173`). During loc
 
 ## 5-Protocol BYOK Engine
 
-TailorCV ships without bundled model credentials and never marks up API costs:
+CV-Tailor ships without bundled model credentials and never marks up API costs:
 
 | Canonical Protocol ID | Endpoint | Auth Header | Typical Providers |
 | --- | --- | --- | --- |
@@ -100,7 +112,7 @@ See [`docs/BYOK_PROVIDERS.md`](./docs/BYOK_PROVIDERS.md) for all 12 preset endpo
 
 All code in this repository is licensed under **MIT** ([`LICENSE`](./LICENSE), [`LICENSING.md`](./LICENSING.md)). On the hosted service, edition boundaries are kept straightforward:
 
-| Capability | Free Edition (¥0 Forever) | Hosted Pro (¥8/mo or ¥28 One-Time) |
+| Capability | Free Edition (¥0 Forever) | Hosted Pro (¥8.8/mo or ¥28.8 One-Time) |
 | --- | --- | --- |
 | **A4 Templates** | 4 core templates watermark-free; **live try-on preview of all 17 Pro templates** | All 21 templates (including 5 Signature layouts) for export |
 | **Color Palettes & Fonts** | 12 palettes + all offline dual-font options & optional R2 web fonts | All 24 palettes + custom Hex brand accent derivation |
@@ -114,16 +126,17 @@ All code in this repository is licensed under **MIT** ([`LICENSE`](./LICENSE), [
 
 ---
 
-## Vercel vs GitHub Pages
+## Deployment Platform Comparison
 
-| Feature | Vercel (Full) | GitHub Pages (Static Mirror) |
-| --- | --- | --- |
-| `#/` Landing, `#/studio` Workbench, `#/ats` Standalone Check | Yes | Yes (Hash routing, 0 404s) |
-| 6-Dim ATS Audit, PDF/DOCX Parsing, CMap Breaker, Batch JD Queue | Yes | Yes |
-| Vector PDF Print, Native OOXML `.docx`, JSON Resume, Markdown | Yes | Yes |
-| Direct-CORS BYOK Providers & Local Ollama | Yes | Yes |
-| `/api/byok-proxy` (Zero-Log DNS-Pinned SSRF-Hardened Relay) | **Yes** | Not available |
-| `/api/license` (Single-Use Redemption, Device Binding & Transfer) | **Yes** (requires Upstash Redis + keys) | Not available (Community tier only) |
+| Feature | Cloudflare Pages (`cv-tailor.win`) | Vercel (Full) | GitHub Pages (Static Mirror) |
+| --- | --- | --- | --- |
+| `#/` Landing, `#/studio` Workbench, `#/ats` Standalone Check | Yes (Path + Hash) | Yes (Path + Hash) | Yes (Hash routing, 0 404s) |
+| 6-Dim ATS Audit, PDF/DOCX Parsing, CMap Breaker, Batch JD Queue | Yes | Yes | Yes |
+| Vector PDF Print, Native OOXML `.docx`, JSON Resume, Markdown | Yes | Yes | Yes |
+| Direct-CORS BYOK Providers & Local Ollama | Yes | Yes | Yes |
+| `/api/byok-proxy` (Zero-Log DNS-Pinned SSRF-Hardened Relay) | Optional via Pages Functions / Workers or upstream proxy | **Built-in** | Not available |
+| `/api/license` (Single-Use Redemption, Device Binding & Transfer) | Optional via Pages Functions / Workers + Upstash Redis | **Built-in** (requires Upstash Redis + keys) | Not available (Community tier only) |
+| Security Headers (`CSP` / `HSTS` / `X-Frame-Options`) | Automatic via [`public/_headers`](./public/_headers) | Automatic via `vercel.json` | GitHub Pages defaults |
 
 ---
 

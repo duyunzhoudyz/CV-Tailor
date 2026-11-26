@@ -1,11 +1,12 @@
 [← 返回首页](../README.md) · [English](../README.en.md) · [架构决策](./ARCHITECTURE_AND_DECISIONS.md) · [模板与方法论](./TEMPLATES_AND_METHODOLOGY.md) · [贡献指南](../CONTRIBUTING.md)
 
-# TailorCV（简匠）产品路线图（Roadmap）
+# CV-Tailor（简小匠）产品路线图（Roadmap）
 
+> **官方主站**：[https://cv-tailor.win](https://cv-tailor.win)  
 > **核心定位**：一母多投的岗位定制与面试准备中枢  
-> **技术底盘**：Local-First 纯 Web SPA + 轻量无状态 Vercel Serverless（`/api/byok-proxy`、`/api/license`），原生支持 Vercel 主站与 GitHub Pages 静态镜像双部署。
+> **技术底盘**：Local-First 纯 Web SPA + 轻量无状态边缘/Serverless（`/api/byok-proxy`、`/api/license`），原生支持 Cloudflare Pages、Vercel 全栈与 GitHub Pages 静态镜像多平台部署。
 
-本文档记录 **TailorCV（简匠）** 不可突破的 5 条产品边界、`v1.0.0` 已完整落地的 **P0 → P3** 里程碑，以及面向 `v1.1+` 的社区共建方向。
+本文档记录 **CV-Tailor（简小匠）** 不可突破的 5 条产品边界、`v1.0.0` 已完整落地的 **P0 → P3** 里程碑，以及面向 `v1.1+` 的社区共建方向。
 
 ---
 

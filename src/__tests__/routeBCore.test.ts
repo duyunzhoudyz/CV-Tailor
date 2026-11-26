@@ -218,8 +218,8 @@ describe('路线 B：正文实证与批量派生', () => {
 
 describe('路线 B：无 Key 投递包与权益', () => {
   it('retains open exports and fixed prices while exposing a Pro-only local pack capability', () => {
-    expect(PRO_PRICING_PLANS.monthly.price).toBe(8);
-    expect(PRO_PRICING_PLANS.lifetime.price).toBe(28);
+    expect(PRO_PRICING_PLANS.monthly.price).toBe(8.8);
+    expect(PRO_PRICING_PLANS.lifetime.price).toBe(28.8);
     expect(PRO_PRICING_PLANS.lifetime.badge).not.toContain('回本');
     expect(EDITION_CATALOG.community.allowJobDeliveryPack).toBe(false);
     expect(EDITION_CATALOG.community.billingNote).toContain('矢量 PDF / DOCX 永久免费无水印');
@@ -272,9 +272,9 @@ describe('路线 B：无 Key 投递包与权益', () => {
     const { current } = makeDocs();
     current.basics.fullName = '../李:四/简历';
     expect(buildSafeExportBasename(current)).not.toMatch(/[/:\\]/);
-    expect(buildSafeExportBasename(current, true)).toBe('TailorCV-Anonymous-Resume');
+    expect(buildSafeExportBasename(current, true)).toBe('CV-Tailor-Anonymous-Resume');
     current.basics.fullName = 'ＣＯＮ.txt';
-    expect(buildSafeExportBasename(current)).toBe('TailorCV-Resume');
+    expect(buildSafeExportBasename(current)).toBe('CV-Tailor-Resume');
   });
 
   it('exports byte-identical ZIPs, with native DOCX and three UTF-8 Markdown files and no PII in redacted mode', async () => {
@@ -294,7 +294,7 @@ describe('路线 B：无 Key 投递包与权益', () => {
       exportJobDeliveryPackZip(oldPreview, current, options),
       exportJobDeliveryPackZip(oldPreview, current, options),
     ]);
-    expect(first.filename).toBe('TailorCV-Anonymous-Resume-Delivery-Pack.zip');
+    expect(first.filename).toBe('CV-Tailor-Anonymous-Resume-Delivery-Pack.zip');
     const [a, b] = await Promise.all([bytes(first.blob), bytes(second.blob)]);
     expect(Buffer.compare(Buffer.from(a), Buffer.from(b))).toBe(0);
     const files = await JSZip.loadAsync(a);
@@ -439,7 +439,7 @@ describe('盲审 R1 修复回归（Fix-Core）：全正文脱敏、防覆写、�
     const redactedPreview = previewFor(current, { baselineDoc: baseline, redacted: true });
     const zipResult = await exportJobDeliveryPackZip(unredactedPreview, current, { redacted: true });
     const zip = await JSZip.loadAsync(await bytes(zipResult.blob));
-    const zipDocx = await JSZip.loadAsync(await zip.file('TailorCV-Anonymous-Resume.docx')!.async('arraybuffer'));
+    const zipDocx = await JSZip.loadAsync(await zip.file('CV-Tailor-Anonymous-Resume.docx')!.async('arraybuffer'));
     const zipDocxXml = await zipDocx.file('word/document.xml')!.async('string');
     const zipMarkdowns = await Promise.all([
       zip.file('01-change-receipt.md')!.async('string'),

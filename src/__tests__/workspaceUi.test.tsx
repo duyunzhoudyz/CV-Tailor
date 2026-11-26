@@ -126,7 +126,7 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     render(<App />);
 
     // Brand & live A4 sheet rendered
-    expect(screen.getByText('简匠')).toBeInTheDocument();
+    expect(screen.getByText('CV-Tailor')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: '林知远' })).toBeInTheDocument();
 
     // Switch to Methodology Clinic tab (lazy loaded)
@@ -190,8 +190,8 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     const unlockButtonsAfterFocus = await screen.findAllByRole('button', { name: /解锁 Pro/ });
     await user.click(unlockButtonsAfterFocus[0]);
     expect(await screen.findByText(/升级简匠 Pro/)).toBeInTheDocument();
-    expect(screen.getByText('¥8')).toBeInTheDocument();
-    expect(screen.getByText('¥28')).toBeInTheDocument();
+    expect(screen.getByText('¥8.8')).toBeInTheDocument();
+    expect(screen.getByText('¥28.8')).toBeInTheDocument();
 
     const licenseInput = screen.getByLabelText('商业版授权码');
     await user.clear(licenseInput);
