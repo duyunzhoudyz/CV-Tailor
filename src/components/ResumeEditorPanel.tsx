@@ -220,10 +220,11 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
             {onQuickBatchTry ? (
               <Button
                 size="xs"
-                variant="primary"
+                variant="secondary"
                 leadingIcon={RiMagicLine}
                 title="纯本地确定性规则试修 3 条低分要点，零联网不调用模型"
                 onClick={onQuickBatchTry}
+                className="border-accent-500/40 bg-status-blue-background/30 text-accent-600 hover:border-accent-500/55 hover:bg-status-blue-background/55"
               >
                 0 秒离线试修 3 条
               </Button>
@@ -241,8 +242,12 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
         </div>
       ) : null}
 
-      {/* Subtle Elevated Pill Switcher (avoids double-blue clash with left navigation rail) */}
-      <div className="grid grid-cols-3 gap-1 rounded-2xl border border-separator-border bg-background-tertiary-default/65 p-1">
+      {/* Unified Elevated Sub-Navigation Bar (aligned in height, radius & active pill with Clinic) */}
+      <div
+        role="group"
+        aria-label="编辑分区导航"
+        className="grid grid-cols-3 gap-1 rounded-2xl border border-separator-border bg-background-tertiary-default/65 p-1"
+      >
         {sections.map((sec) => {
           const active = activeSection === sec.id;
           return (
@@ -254,15 +259,24 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
               leadingIcon={sec.icon}
               onClick={() => selectSection(sec.id)}
               className={cx(
-                'h-8 w-full justify-center rounded-xl px-1.5 transition-[background-color,color,box-shadow]',
+                'h-8 w-full justify-center rounded-xl px-2 transition-[background-color,color,box-shadow]',
                 active
                   ? 'bg-background-primary-default text-text-primary shadow-xs ring-1 ring-border-button-default hover:bg-background-primary-default active:bg-background-primary-default'
                   : 'bg-transparent text-text-secondary hover:bg-background-primary-default/60 hover:text-text-primary active:bg-background-primary-default/80'
               )}
             >
-              <span className="truncate">
-                {sec.label}
-                {typeof sec.count === 'number' && sec.count > 0 ? ` ${sec.count}` : ''}
+              <span className="inline-flex min-w-0 items-center gap-1 truncate">
+                <span className="truncate">{sec.label}</span>
+                {typeof sec.count === 'number' && sec.count > 0 ? (
+                  <span
+                    className={cx(
+                      'shrink-0 text-caption-2-medium tabular-nums',
+                      active ? 'text-accent-600' : 'text-text-tertiary'
+                    )}
+                  >
+                    {sec.count}
+                  </span>
+                ) : null}
               </span>
             </Button>
           );

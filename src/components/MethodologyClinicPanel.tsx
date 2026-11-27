@@ -57,7 +57,6 @@ import { Meter } from '@/components/base/meter/meter';
 import { Tabs, Tab, TabList, TabPanel } from '@/components/base/tabs/tabs';
 import { Textarea } from '@/components/base/textarea/textarea';
 import { Select, SelectItem } from '@/components/base/select/select';
-import { ScrollFade, useScrollFade } from '@/components/foundations/scroll-fade/scroll-fade';
 import { cx } from '@/utils/cx';
 
 // Persist consult reports & skipped questions per resumeDoc.id across left-tab unmount/remount cycles
@@ -356,6 +355,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
 
   // Tab 1: JD gap highlighter & 3-question fact elicitation state (restored from doc-scoped cache!)
   const [jdGapExpanded, setJdGapExpanded] = useState(true);
+  const [jdFullCompareExpanded, setJdFullCompareExpanded] = useState(false);
   const [adoptedKeywords, setAdoptedKeywords] = useState<string[]>([]);
   const [followUpAnswers, setFollowUpAnswers] = useState<Record<string, string>>({});
   const [skippedQuestionIds, setSkippedQuestionIds] = useState<string[]>(
@@ -365,8 +365,6 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
   const [localVerifiedFacts, setLocalVerifiedFacts] = useState<VerifiedFact[]>(
     () => doc.verifiedFacts || [],
   );
-  const jdHighlightFade = useScrollFade();
-  const evidencePreviewFade = useScrollFade();
 
   // Tab 3: Read-only advisory consult state (restored from doc-scoped cache across tab switches!)
   const [advisoryQuestion, setAdvisoryQuestion] = useState('');
@@ -410,9 +408,8 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
     setAdvisoryError(null);
     setInterviewError(null);
     setInterviewSourceTag(null);
-    jdHighlightFade.reset();
-    evidencePreviewFade.reset();
-  }, [doc.id, jdHighlightFade.reset, evidencePreviewFade.reset]);
+    setJdFullCompareExpanded(false);
+  }, [doc.id]);
 
   const verifiedFacts = onUpdateVerifiedFacts ? doc.verifiedFacts || [] : localVerifiedFacts;
   const activeInterviewPack = onUpdateInterviewPrep
@@ -868,22 +865,29 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
               </div>
             </div>
 
-            {/* 6 Dimension Compact Meters (unify JD alignment meter with jdGapReport.matchRate) */}
+            {/* 6 Dimension Compact Meters (explicit units + unambiguous quantification ratio vs score) */}
             <div className="mt-3.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
               {audit.dimensions.map((dim) => {
                 const useUnifiedJdMatchRate =
                   dim.key === 'jdAlignment' && Boolean(jdGapReport?.hasTargetJd);
+                const isQuantDim = dim.key === 'quantification';
                 const displayScore = useUnifiedJdMatchRate
                   ? jdGapReport!.matchRate
                   : dim.score;
                 const displayValueLabel = useUnifiedJdMatchRate
                   ? `${jdGapReport!.matchRate}%`
-                  : `${dim.score}`;
+                  : isEn
+                    ? `${dim.score} pts`
+                    : `${dim.score} 分`;
                 const displaySummary = useUnifiedJdMatchRate
                   ? isEn
                     ? `Matched ${jdGapReport!.matchedKeywords.length}/${jdGapReport!.extractedKeywords.length} JD keywords (${jdGapReport!.provenKeywords.length} proven)`
                     : `命中 ${jdGapReport!.matchedKeywords.length}/${jdGapReport!.extractedKeywords.length} 词（经历实证 ${jdGapReport!.provenKeywords.length} 项）`
-                  : dim.summary;
+                  : isQuantDim && typeof dim.rawPercent === 'number' && typeof dim.targetPercent === 'number'
+                    ? isEn
+                      ? `Raw metric rate ${dim.rawPercent}% (${dim.quantifiedCount ?? 0}/${dim.totalCount ?? 0}) · Target ≥ ${dim.targetPercent}% · ${dim.score} pts`
+                      : `原始量化率 ${dim.rawPercent}%（${dim.quantifiedCount ?? 0}/${dim.totalCount ?? 0} 条）· 目标 ≥ ${dim.targetPercent}% · 折合 ${dim.score} 分`
+                    : dim.summary;
 
                 return (
                   <div
@@ -905,7 +909,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                             ? 'accent'
                             : 'warning'
                       }
-                      description={displayScore < 85 ? displaySummary : undefined}
+                      description={isQuantDim || displayScore < 85 ? displaySummary : undefined}
                     />
                   </div>
                 );
@@ -1137,16 +1141,40 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                     </div>
                   </div>
 
-                  {/* Side-by-side Highlighted JD & Resume Evidence */}
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    <div className="flex flex-col gap-1 rounded-xl border border-separator-border bg-background-secondary-default/50 p-3">
-                      <div className="shrink-0 text-caption-1-semibold text-text-secondary">
-                        {isEn ? 'Target JD highlights' : '目标 JD 关键词高亮'}
-                      </div>
-                      <div className="relative">
+                  {/* Side-by-side Highlighted JD & Resume Evidence (compact 5-line preview + natural expand, zero nested scroll-hijack boxes) */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-caption-1-semibold text-text-tertiary">
+                        {isEn ? 'Side-by-side keyword alignment' : 'JD 与简历实证并排对照'}
+                      </span>
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        aria-expanded={jdFullCompareExpanded}
+                        trailingIcon={jdFullCompareExpanded ? RiArrowUpSLine : RiArrowDownSLine}
+                        onClick={() => setJdFullCompareExpanded((prev) => !prev)}
+                      >
+                        {jdFullCompareExpanded
+                          ? isEn
+                            ? 'Collapse to 5-line preview'
+                            : '收起为紧凑预览'
+                          : isEn
+                            ? 'Expand full comparison'
+                            : '展开完整对照'}
+                      </Button>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <div className="flex flex-col gap-1.5 rounded-xl border border-separator-border bg-background-secondary-default/50 p-3">
+                        <div className="shrink-0 text-caption-1-semibold text-text-secondary">
+                          {isEn ? 'Target JD highlights' : '目标 JD 关键词高亮'}
+                        </div>
                         <p
-                          onScroll={jdHighlightFade.onScroll}
-                          className="max-h-36 overflow-y-auto overscroll-contain whitespace-pre-wrap text-caption-1-regular leading-relaxed text-text-secondary"
+                          data-testid="clinic-jd-highlight-prose"
+                          className={cx(
+                            'whitespace-pre-wrap text-caption-1-regular leading-relaxed text-text-secondary',
+                            !jdFullCompareExpanded && 'line-clamp-5',
+                          )}
                         >
                           {jdHighlightSegments.map((seg, idx) => (
                             <span
@@ -1162,21 +1190,18 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                             </span>
                           ))}
                         </p>
-                        <ScrollFade
-                          progress={jdHighlightFade.progress}
-                          surfaceClassName="from-background-secondary-default"
-                        />
                       </div>
-                    </div>
 
-                    <div className="flex flex-col gap-1 rounded-xl border border-separator-border bg-background-secondary-default/50 p-3">
-                      <div className="shrink-0 text-caption-1-semibold text-text-secondary">
-                        {isEn ? 'Résumé evidence echo' : '当前简历实证双向呼应'}
-                      </div>
-                      <div className="relative">
+                      <div className="flex flex-col gap-1.5 rounded-xl border border-separator-border bg-background-secondary-default/50 p-3">
+                        <div className="shrink-0 text-caption-1-semibold text-text-secondary">
+                          {isEn ? 'Résumé evidence echo' : '当前简历实证双向呼应'}
+                        </div>
                         <p
-                          onScroll={evidencePreviewFade.onScroll}
-                          className="max-h-36 overflow-y-auto overscroll-contain whitespace-pre-wrap text-caption-1-regular leading-relaxed text-text-secondary"
+                          data-testid="clinic-resume-evidence-prose"
+                          className={cx(
+                            'whitespace-pre-wrap text-caption-1-regular leading-relaxed text-text-secondary',
+                            !jdFullCompareExpanded && 'line-clamp-5',
+                          )}
                         >
                           {resumeEvidencePreviewSegments.length > 0 ? (
                             resumeEvidencePreviewSegments.map((seg, idx) => (
@@ -1196,10 +1221,6 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                             </span>
                           )}
                         </p>
-                        <ScrollFade
-                          progress={evidencePreviewFade.progress}
-                          surfaceClassName="from-background-secondary-default"
-                        />
                       </div>
                     </div>
                   </div>

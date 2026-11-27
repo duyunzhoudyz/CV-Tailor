@@ -205,10 +205,14 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     await user.click(tplTab);
     const unlockButtonsAfterFocus = await screen.findAllByRole('button', { name: /解锁 Pro/ });
     await user.click(unlockButtonsAfterFocus[0]);
-    expect(await screen.findByText(/升级简小匠 Pro · CV-Tailor/)).toBeInTheDocument();
+    expect(await screen.findByText(/升级 CV-Tailor 简小匠 Pro/)).toBeInTheDocument();
     expect(screen.getByText('¥8.8')).toBeInTheDocument();
     expect(screen.getByText('¥28.8')).toBeInTheDocument();
     expect(screen.getByText(/¥0\.29\/天/)).toBeInTheDocument();
+    // Activation console starts collapsed to keep single primary CTA; expand on demand
+    expect(screen.queryByLabelText('商业版授权码')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /已有授权码？输入激活/ }));
+    expect(document.body.textContent).not.toContain('16688');
 
     const licenseInput = screen.getByLabelText('商业版授权码');
     await user.clear(licenseInput);
@@ -446,7 +450,7 @@ describe('resumemaker-pro Web Workspace Integration', () => {
 
     const syncBtn = screen.getByRole('button', { name: /一键整份英译/ });
     await user.click(syncBtn);
-    expect(await screen.findByText(/升级简小匠 Pro · CV-Tailor/)).toBeInTheDocument();
+    expect(await screen.findByText(/升级 CV-Tailor 简小匠 Pro/)).toBeInTheDocument();
   }, 15000);
 
   it('routes cleanly across Landing (#/), Standalone ATS (#/ats), and Studio (#/studio) with dark mode persistence', async () => {
@@ -1880,20 +1884,24 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     const user = userEvent.setup();
     render(<App />);
 
-    // 1. Top bar keeps ONLY one explicit UI language button and removes all résumé language / library / pack clutter
+    // 1. Top bar keeps ONLY one explicit UI language button, shows explicit offline BYOK state, and removes clutter
     const header = screen.getByTestId('studio-top-header');
     const uiLangBtn = within(header).getByTestId('topbar-ui-locale-toggle');
     expect(uiLangBtn).toHaveTextContent('界面: 中');
+    expect(within(header).getByTestId('topbar-byok-button')).toHaveTextContent('AI 未配置');
     expect(within(header).queryByRole('radiogroup', { name: /快速切换简历语言/ })).not.toBeInTheDocument();
     expect(within(header).queryByRole('button', { name: /英译\/双语/ })).not.toBeInTheDocument();
     expect(within(header).queryByRole('button', { name: /简历库/ })).not.toBeInTheDocument();
     expect(within(header).queryByRole('button', { name: /多 JD 队列/ })).not.toBeInTheDocument();
     expect(within(header).queryByRole('button', { name: '岗位投递包' })).not.toBeInTheDocument();
 
-    // 2. Left navigation rail exposes all 6 workflow tabs in a single radiogroup
+    // 2. Left navigation rail exposes all 6 workflow tabs with restrained dynamic badges (no static 21 or single-doc 1)
     const navGroup = screen.getByRole('radiogroup', { name: '工作台模式' });
     const navRadios = within(navGroup).getAllByRole('radio');
     expect(navRadios).toHaveLength(6);
+    expect(screen.getByTestId('nav-badge-clinic')).toBeInTheDocument();
+    expect(screen.queryByTestId('nav-badge-templates')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('nav-badge-jobs')).not.toBeInTheDocument();
 
     // 3. Canvas stage shows lightweight résumé content language capsule that jumps straight into the 「双语」 panel
     const contentLocalePill = screen.getByTestId('canvas-content-locale-pill');
@@ -1901,14 +1909,30 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     await user.click(contentLocalePill);
     const bilingualPanel = await screen.findByTestId('left-panel-bilingual');
     expect(bilingualPanel).toHaveTextContent('此区域仅控制 A4 简历输出语言与英文翻译');
+    // Zero native Emoji in Bilingual panel & inline section status overview rendered
+    expect(bilingualPanel.textContent).not.toContain('🌐');
+    expect(within(bilingualPanel).getByTestId('bilingual-section-status-list')).toBeInTheDocument();
 
-    // Switch résumé content language to English & Bilingual without mutating software UI language
-    await user.click(within(bilingualPanel).getByRole('radio', { name: /纯英文简历/ }));
+    // Grok P2: Résumé output language radio group supports roving tabIndex + ArrowDown / ArrowUp keyboard navigation
+    const zhRadio = within(bilingualPanel).getByRole('radio', { name: /纯中文简历/ });
+    const enRadio = within(bilingualPanel).getByRole('radio', { name: /纯英文简历/ });
+    const biRadio = within(bilingualPanel).getByRole('radio', { name: /中英双语对照/ });
+    expect(zhRadio).toHaveAttribute('tabindex', '0');
+    expect(enRadio).toHaveAttribute('tabindex', '-1');
+    expect(biRadio).toHaveAttribute('tabindex', '-1');
+    zhRadio.focus();
+    await user.keyboard('{ArrowDown}');
+    expect(document.activeElement).toBe(enRadio);
+    expect(enRadio).toHaveAttribute('aria-checked', 'true');
+    expect(enRadio).toHaveAttribute('tabindex', '0');
+    expect(zhRadio).toHaveAttribute('tabindex', '-1');
     expect(screen.getByTestId('canvas-content-locale-pill')).toHaveTextContent('正文: EN');
     expect(screen.getByTestId('topbar-ui-locale-toggle')).toHaveTextContent('界面: 中');
     expect(screen.getByRole('heading', { name: 'Zhiyuan Lin' })).toBeInTheDocument();
 
-    await user.click(within(bilingualPanel).getByRole('radio', { name: /中英双语对照/ }));
+    await user.keyboard('{ArrowDown}');
+    expect(document.activeElement).toBe(biRadio);
+    expect(biRadio).toHaveAttribute('aria-checked', 'true');
     expect(screen.getByTestId('canvas-content-locale-pill')).toHaveTextContent('正文: 双语');
 
     // Open Bilingual Translation & Glossary modal from 「双语」 panel
@@ -1916,10 +1940,11 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     expect(await screen.findByText('英文简历同步与逐条精译')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '完成关闭' }));
 
-    // 4. Switch to 「多岗」 panel and verify Batch JD Queue + Document Hub launch cleanly
+    // 4. Switch to 「多岗」 panel and verify inline quick derive form + Batch JD Queue + Document Hub
     await user.click(screen.getByRole('radio', { name: /多岗与简历库/ }));
     const jobsPanel = await screen.findByTestId('left-panel-jobs');
     expect(jobsPanel).toHaveTextContent('一母多投指挥中心');
+    expect(within(jobsPanel).getByTestId('inline-quick-derive-form')).toBeInTheDocument();
     await user.click(within(jobsPanel).getByRole('button', { name: '多 JD 批量胜率队列' }));
     expect(await screen.findByText('多岗位批量体检')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '关闭多 JD 批量队列弹窗' }));
@@ -1928,9 +1953,11 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     expect(await screen.findByText('从当前母版按 JD 一键派生岗位定制版')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '关闭文档库抽屉' }));
 
-    // 5. Switch to 「交付」 panel and verify Job Delivery Pack, Quick Apply, and Snapshot Drawer open cleanly
+    // 5. Switch to 「交付」 panel and verify 4-point pre-send checklist, Delivery Pack, Quick Apply, Snapshots & muted backup link
     await user.click(screen.getByRole('radio', { name: /投递与导出交付/ }));
     const deliveryPanel = await screen.findByTestId('left-panel-delivery');
+    expect(within(deliveryPanel).getByTestId('delivery-precheck-card')).toHaveTextContent('投递前 4 项终检清单');
+    expect(within(deliveryPanel).getByTestId('delivery-source-backup-link')).toHaveTextContent('导出源码备份 (.json)');
     expect(deliveryPanel).toHaveTextContent('无 Key 一岗一投递包');
 
     await user.click(within(deliveryPanel).getByRole('button', { name: '打开岗位投递包' }));

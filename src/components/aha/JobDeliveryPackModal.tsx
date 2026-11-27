@@ -679,7 +679,7 @@ export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
         </div>
       </ModalBody>
 
-      <ModalFooter className="flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between">
+      <ModalFooter className="flex-col-reverse gap-2.5 sm:flex-row sm:items-start sm:justify-between">
         {allowJobDeliveryPack ? (
           <>
             <Button
@@ -723,17 +723,22 @@ export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
                 ? 'Continue free basic résumé (.docx)'
                 : '继续免费单导基础简历 (.docx)'}
             </Button>
-            <Button
-              variant="primary"
-              size="medium"
-              leadingIcon={RiVipCrownLine}
-              onClick={() => onOpenUpgrade({ redacted, activeTab })}
-              className="w-full sm:w-auto"
-            >
-              {isEn
-                ? 'Unlock Pro to bundle ZIP (¥8.8/mo or ¥28.8 lifetime)'
-                : '解锁 Pro 打包下载投递包（¥8.8/月 或 ¥28.8 买断）'}
-            </Button>
+            <div className="flex w-full flex-col items-stretch gap-1 sm:w-auto sm:items-end">
+              <Button
+                variant="primary"
+                size="medium"
+                leadingIcon={RiVipCrownLine}
+                onClick={() => onOpenUpgrade({ redacted, activeTab })}
+                className="w-full sm:w-auto"
+              >
+                {isEn ? 'Unlock Pro & bundle ZIP' : '解锁 Pro 打包下载'}
+              </Button>
+              <span className="text-center text-caption-2-regular text-text-tertiary sm:text-end">
+                {isEn
+                  ? '¥8.8/mo · ¥28.8 lifetime · No auto-renewal'
+                  : '¥8.8/月 · ¥28.8 永久买断 · 无自动续费'}
+              </span>
+            </div>
           </>
         )}
       </ModalFooter>

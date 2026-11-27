@@ -22,7 +22,6 @@ import { Accordion, AccordionItem } from '@/components/base/accordion/accordion'
 import { Chip } from '@/components/base/badges/chip';
 import { Input } from '@/components/base/input/input';
 import { Button } from '@/components/base/buttons/button';
-import { IconButton } from '@/components/base/buttons/icon-button';
 import { Radio, RadioGroup } from '@/components/base/radio/radio';
 import { AlertDialog } from '@/components/base/modal/modal';
 import { Label } from '@/components/base/input/label';
@@ -250,9 +249,13 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                       className="size-7 cursor-grab rounded-lg bg-transparent text-foreground-icon-tertiary hover:bg-background-secondary-hover hover:text-foreground-icon-primary active:cursor-grabbing"
                     />
                   }
-                  title={`${exp.company || '未命名公司'} · ${exp.role || '职位待填'}`}
+                  title={
+                    <span className="block truncate pe-22">
+                      {`${exp.company || '未命名公司'} · ${exp.role || '职位待填'}`}
+                    </span>
+                  }
                   description={
-                    <span className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                    <span className="mt-0.5 flex flex-wrap items-center gap-1.5 pe-22">
                       <span className="tabular-nums">
                         {exp.startDate || '?'} – {exp.endDate || '?'}
                         {exp.employmentType === 'internship' ? ' · 实习' : ''}
@@ -275,41 +278,7 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                 >
                   <div id={`item-card-${exp.id}`} className="space-y-3 pt-1">
                     <div className="space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <Label>雇佣性质</Label>
-                        <div className="flex shrink-0 items-center gap-1">
-                          <IconButton
-                            size="small"
-                            icon={RiArrowUpLine}
-                            disabled={expIdx === 0}
-                            aria-label={`上移经历 ${exp.company}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              moveExperience(expIdx, -1);
-                            }}
-                          />
-                          <IconButton
-                            size="small"
-                            icon={RiArrowDownLine}
-                            disabled={expIdx === doc.experience.length - 1}
-                            aria-label={`下移经历 ${exp.company}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              moveExperience(expIdx, 1);
-                            }}
-                          />
-                          <IconButton
-                            size="small"
-                            icon={RiDeleteBinLine}
-                            aria-label={`删除经历 ${exp.company}`}
-                            className="text-text-error-primary"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setConfirmDelete({ id: exp.id, title: `${exp.company} · ${exp.role}` });
-                            }}
-                          />
-                        </div>
-                      </div>
+                      <Label>雇佣性质</Label>
                       <RadioGroup
                         aria-label="雇佣性质"
                         orientation="horizontal"
@@ -444,6 +413,49 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                 </div>
               </div>
             </AccordionItem>
+            <div className="absolute end-11 top-3.5 z-10 flex shrink-0 items-center gap-0.5">
+              <Button
+                iconOnly
+                variant="ghost"
+                size="xs"
+                leadingIcon={RiArrowUpLine}
+                disabled={expIdx === 0}
+                aria-label={`上移经历 ${exp.company}`}
+                title="上移此段经历"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  moveExperience(expIdx, -1);
+                }}
+                className="bg-transparent text-foreground-icon-secondary hover:bg-background-secondary-hover hover:text-text-primary"
+              />
+              <Button
+                iconOnly
+                variant="ghost"
+                size="xs"
+                leadingIcon={RiArrowDownLine}
+                disabled={expIdx === doc.experience.length - 1}
+                aria-label={`下移经历 ${exp.company}`}
+                title="下移此段经历"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  moveExperience(expIdx, 1);
+                }}
+                className="bg-transparent text-foreground-icon-secondary hover:bg-background-secondary-hover hover:text-text-primary"
+              />
+              <Button
+                iconOnly
+                variant="ghost"
+                size="xs"
+                leadingIcon={RiDeleteBinLine}
+                aria-label={`删除经历 ${exp.company}`}
+                title="删除此段经历"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setConfirmDelete({ id: exp.id, title: `${exp.company} · ${exp.role}` });
+                }}
+                className="bg-transparent text-foreground-icon-secondary hover:bg-status-rose-background hover:text-text-error-primary"
+              />
+            </div>
               </div>
             );
           })}
@@ -585,9 +597,13 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                     className="size-7 cursor-grab rounded-lg bg-transparent text-foreground-icon-tertiary hover:bg-background-secondary-hover hover:text-foreground-icon-primary active:cursor-grabbing"
                   />
                 }
-                title={`${proj.name || '未命名项目'} · ${proj.role || '角色待填'}`}
+                title={
+                  <span className="block truncate pe-22">
+                    {`${proj.name || '未命名项目'} · ${proj.role || '角色待填'}`}
+                  </span>
+                }
                 description={
-                  <span className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                  <span className="mt-0.5 flex flex-wrap items-center gap-1.5 pe-22">
                     <span className="tabular-nums">
                       {proj.startDate || '?'} – {proj.endDate || '?'}
                     </span>
@@ -609,41 +625,7 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
               >
                 <div id={`item-card-${proj.id}`} className="space-y-3 pt-1">
                   <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <Label>项目性质</Label>
-                      <div className="flex shrink-0 items-center gap-1">
-                        <IconButton
-                          size="small"
-                          icon={RiArrowUpLine}
-                          disabled={projIdx === 0}
-                          aria-label={`上移项目 ${proj.name}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            moveProject(projIdx, -1);
-                          }}
-                        />
-                        <IconButton
-                          size="small"
-                          icon={RiArrowDownLine}
-                          disabled={projIdx === doc.projects.length - 1}
-                          aria-label={`下移项目 ${proj.name}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            moveProject(projIdx, 1);
-                          }}
-                        />
-                        <IconButton
-                          size="small"
-                          icon={RiDeleteBinLine}
-                          aria-label={`删除项目 ${proj.name}`}
-                          className="text-text-error-primary"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setConfirmDelete({ id: proj.id, title: proj.name });
-                          }}
-                        />
-                      </div>
-                    </div>
+                    <Label>项目性质</Label>
                     <RadioGroup
                       aria-label="项目性质"
                       orientation="horizontal"
@@ -780,6 +762,49 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
               </div>
             </div>
           </AccordionItem>
+          <div className="absolute end-11 top-3.5 z-10 flex shrink-0 items-center gap-0.5">
+            <Button
+              iconOnly
+              variant="ghost"
+              size="xs"
+              leadingIcon={RiArrowUpLine}
+              disabled={projIdx === 0}
+              aria-label={`上移项目 ${proj.name}`}
+              title="上移此项目"
+              onClick={(e) => {
+                e.stopPropagation();
+                moveProject(projIdx, -1);
+              }}
+              className="bg-transparent text-foreground-icon-secondary hover:bg-background-secondary-hover hover:text-text-primary"
+            />
+            <Button
+              iconOnly
+              variant="ghost"
+              size="xs"
+              leadingIcon={RiArrowDownLine}
+              disabled={projIdx === doc.projects.length - 1}
+              aria-label={`下移项目 ${proj.name}`}
+              title="下移此项目"
+              onClick={(e) => {
+                e.stopPropagation();
+                moveProject(projIdx, 1);
+              }}
+              className="bg-transparent text-foreground-icon-secondary hover:bg-background-secondary-hover hover:text-text-primary"
+            />
+            <Button
+              iconOnly
+              variant="ghost"
+              size="xs"
+              leadingIcon={RiDeleteBinLine}
+              aria-label={`删除项目 ${proj.name}`}
+              title="删除此项目"
+              onClick={(e) => {
+                e.stopPropagation();
+                setConfirmDelete({ id: proj.id, title: proj.name });
+              }}
+              className="bg-transparent text-foreground-icon-secondary hover:bg-status-rose-background hover:text-text-error-primary"
+            />
+          </div>
             </div>
           );
         })}
