@@ -874,7 +874,6 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
             >
               <BrandLogoMark className="size-7 shrink-0 sm:hidden" />
               <BrandWordmark
-                showChineseBadge={locale === 'zh-CN'}
                 size="sm"
                 className="hidden sm:inline-flex"
               />

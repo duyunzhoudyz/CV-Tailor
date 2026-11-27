@@ -33,7 +33,6 @@ export interface LandingNavbarProps {
 }
 
 export const LandingNavbar: React.FC<LandingNavbarProps> = ({
-  locale,
   brandAriaLabel,
   switchLanguageAriaLabel,
   copy,
@@ -67,7 +66,6 @@ export const LandingNavbar: React.FC<LandingNavbarProps> = ({
         >
           <BrandLogoMark className="size-8 shrink-0 sm:hidden" />
           <BrandWordmark
-            showChineseBadge={locale === 'zh-CN'}
             size="md"
             className="hidden sm:inline-flex"
           />
