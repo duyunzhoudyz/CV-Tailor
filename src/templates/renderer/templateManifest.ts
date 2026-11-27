@@ -42,17 +42,20 @@ export type SectionTitleStyleKind =
   | 'ivory-ruled'
   | 'kinetic-axis';
 
+export type TechStackDisplayStyle = 'hidden' | 'inline-slash' | 'compact-pills';
+
 export interface TemplateRenderTokens {
   defaultAccent: string;
   pagePadXMm: number;
   pagePadYMm: number;
   accentSoftHexAlpha: string;
   accentBorderHexAlpha: string;
+  techStackStyle: TechStackDisplayStyle;
   swissLabelWidthMm?: number;
+  lineHeightOverride?: number;
   numberedBullets?: boolean;
+  academicPublicationNumbering?: boolean;
   timelineRail?: boolean;
-  showSkillRibbon?: boolean;
-  showCampusEducationHighlight?: boolean;
   defaultHeadingFont?: string;
   defaultBodyFont?: string;
 }
@@ -114,10 +117,11 @@ export interface AccentContrastPalette {
 
 const DEFAULT_TOKENS: TemplateRenderTokens = {
   defaultAccent: '#1E40AF',
-  pagePadXMm: 15,
-  pagePadYMm: 13.5,
+  pagePadXMm: 14,
+  pagePadYMm: 11,
   accentSoftHexAlpha: '14',
   accentBorderHexAlpha: '35',
+  techStackStyle: 'inline-slash',
 };
 
 /**
@@ -132,7 +136,7 @@ export const TEMPLATE_MANIFEST_LIST: TemplateRenderManifest[] = [
     fontFamily: 'sans',
     headerStyle: 'standard',
     sectionTitleStyle: 'underline',
-    tokens: { ...DEFAULT_TOKENS, defaultAccent: '#1E40AF' },
+    tokens: { ...DEFAULT_TOKENS, defaultAccent: '#1E40AF', techStackStyle: 'inline-slash' },
   },
   {
     id: 'campus-scholar',
@@ -141,7 +145,7 @@ export const TEMPLATE_MANIFEST_LIST: TemplateRenderManifest[] = [
     fontFamily: 'sans',
     headerStyle: 'standard',
     sectionTitleStyle: 'scholar-ruled',
-    tokens: { ...DEFAULT_TOKENS, defaultAccent: '#0F766E' },
+    tokens: { ...DEFAULT_TOKENS, defaultAccent: '#0F766E', techStackStyle: 'inline-slash' },
   },
   {
     id: 'silicon-architect',
@@ -150,7 +154,7 @@ export const TEMPLATE_MANIFEST_LIST: TemplateRenderManifest[] = [
     fontFamily: 'sans',
     headerStyle: 'standard',
     sectionTitleStyle: 'tech-modular',
-    tokens: { ...DEFAULT_TOKENS, defaultAccent: '#0F172A' },
+    tokens: { ...DEFAULT_TOKENS, defaultAccent: '#0F172A', techStackStyle: 'compact-pills' },
   },
   {
     id: 'bilingual-modern',
@@ -159,19 +163,25 @@ export const TEMPLATE_MANIFEST_LIST: TemplateRenderManifest[] = [
     fontFamily: 'sans',
     headerStyle: 'standard',
     sectionTitleStyle: 'bilingual-bold',
-    tokens: { ...DEFAULT_TOKENS, defaultAccent: '#0369A1' },
+    tokens: { ...DEFAULT_TOKENS, defaultAccent: '#0369A1', techStackStyle: 'inline-slash' },
   },
   {
     id: 'sidebar-ink-pro',
     layoutVariant: 'sidebar-ink',
     shell: 'sidebar',
-    sidebarWidthMm: 58,
+    sidebarWidthMm: 48,
     sidebarSide: 'left',
     sidebarBgMode: 'accent',
     fontFamily: 'sans',
     headerStyle: 'sidebar-card',
     sectionTitleStyle: 'underline',
-    tokens: { ...DEFAULT_TOKENS, defaultAccent: '#1E3A8A', pagePadXMm: 6, pagePadYMm: 6 },
+    tokens: {
+      ...DEFAULT_TOKENS,
+      defaultAccent: '#1E3A8A',
+      pagePadXMm: 11,
+      pagePadYMm: 10,
+      techStackStyle: 'inline-slash',
+    },
   },
   {
     id: 'geek-sample-programmer',
@@ -180,19 +190,31 @@ export const TEMPLATE_MANIFEST_LIST: TemplateRenderManifest[] = [
     fontFamily: 'sans',
     headerStyle: 'ribbon',
     sectionTitleStyle: 'geek-pill',
-    tokens: { ...DEFAULT_TOKENS, defaultAccent: '#0F766E' },
+    tokens: {
+      ...DEFAULT_TOKENS,
+      defaultAccent: '#0F766E',
+      pagePadXMm: 14,
+      pagePadYMm: 10.5,
+      techStackStyle: 'compact-pills',
+    },
   },
   {
     id: 'product-growth-pro',
     layoutVariant: 'metric-split',
     shell: 'split',
-    sidebarWidthMm: 58,
+    sidebarWidthMm: 46,
     sidebarSide: 'right',
     sidebarBgMode: 'tinted',
     fontFamily: 'sans',
     headerStyle: 'standard',
     sectionTitleStyle: 'underline',
-    tokens: { ...DEFAULT_TOKENS, defaultAccent: '#1D4ED8' },
+    tokens: {
+      ...DEFAULT_TOKENS,
+      defaultAccent: '#1D4ED8',
+      pagePadXMm: 13,
+      pagePadYMm: 10.5,
+      techStackStyle: 'inline-slash',
+    },
   },
   {
     id: 'swiss-minimal',
@@ -201,7 +223,14 @@ export const TEMPLATE_MANIFEST_LIST: TemplateRenderManifest[] = [
     fontFamily: 'sans',
     headerStyle: 'standard',
     sectionTitleStyle: 'swiss-rail',
-    tokens: { ...DEFAULT_TOKENS, defaultAccent: '#334155', swissLabelWidthMm: 36 },
+    tokens: {
+      ...DEFAULT_TOKENS,
+      defaultAccent: '#1E293B',
+      pagePadXMm: 13.5,
+      pagePadYMm: 10.5,
+      swissLabelWidthMm: 28,
+      techStackStyle: 'inline-slash',
+    },
   },
   {
     id: 'executive-slate-pro',
@@ -210,7 +239,13 @@ export const TEMPLATE_MANIFEST_LIST: TemplateRenderManifest[] = [
     fontFamily: 'serif',
     headerStyle: 'centered',
     sectionTitleStyle: 'executive-double',
-    tokens: { ...DEFAULT_TOKENS, defaultAccent: '#1E293B' },
+    tokens: {
+      ...DEFAULT_TOKENS,
+      defaultAccent: '#1E293B',
+      pagePadXMm: 14,
+      pagePadYMm: 11,
+      techStackStyle: 'hidden',
+    },
   },
   {
     id: 'chinese-latex-clean',
@@ -219,7 +254,14 @@ export const TEMPLATE_MANIFEST_LIST: TemplateRenderManifest[] = [
     fontFamily: 'sans',
     headerStyle: 'standard',
     sectionTitleStyle: 'timeline-dot',
-    tokens: { ...DEFAULT_TOKENS, defaultAccent: '#1D4ED8', timelineRail: true },
+    tokens: {
+      ...DEFAULT_TOKENS,
+      defaultAccent: '#1E293B',
+      pagePadXMm: 13.5,
+      pagePadYMm: 10.5,
+      timelineRail: true,
+      techStackStyle: 'inline-slash',
+    },
   },
   {
     id: 'academic-research-pro',
@@ -228,7 +270,17 @@ export const TEMPLATE_MANIFEST_LIST: TemplateRenderManifest[] = [
     fontFamily: 'serif',
     headerStyle: 'centered',
     sectionTitleStyle: 'underline',
-    tokens: { ...DEFAULT_TOKENS, defaultAccent: '#7C2D12', numberedBullets: true },
+    tokens: {
+      ...DEFAULT_TOKENS,
+      defaultAccent: '#7C2D12',
+      pagePadXMm: 14,
+      pagePadYMm: 10.5,
+      defaultHeadingFont: 'classic-serif',
+      defaultBodyFont: 'classic-serif',
+      numberedBullets: false,
+      academicPublicationNumbering: true,
+      techStackStyle: 'hidden',
+    },
   },
   {
     id: 'global-bilingual-pro',
@@ -237,7 +289,13 @@ export const TEMPLATE_MANIFEST_LIST: TemplateRenderManifest[] = [
     fontFamily: 'sans',
     headerStyle: 'global-banner',
     sectionTitleStyle: 'bilingual-bold',
-    tokens: { ...DEFAULT_TOKENS, defaultAccent: '#0369A1' },
+    tokens: {
+      ...DEFAULT_TOKENS,
+      defaultAccent: '#0369A1',
+      pagePadXMm: 14,
+      pagePadYMm: 10.5,
+      techStackStyle: 'inline-slash',
+    },
   },
   {
     id: 'ai-architect-pro',
@@ -246,19 +304,31 @@ export const TEMPLATE_MANIFEST_LIST: TemplateRenderManifest[] = [
     fontFamily: 'sans',
     headerStyle: 'ai-accent',
     sectionTitleStyle: 'ai-bar',
-    tokens: { ...DEFAULT_TOKENS, defaultAccent: '#4338CA', showSkillRibbon: true },
+    tokens: {
+      ...DEFAULT_TOKENS,
+      defaultAccent: '#4338CA',
+      pagePadXMm: 14,
+      pagePadYMm: 10.5,
+      techStackStyle: 'compact-pills',
+    },
   },
   {
     id: 'geek-pm-classic',
     layoutVariant: 'biz-card',
     shell: 'sidebar',
-    sidebarWidthMm: 56,
+    sidebarWidthMm: 48,
     sidebarSide: 'left',
     sidebarBgMode: 'neutral',
     fontFamily: 'sans',
     headerStyle: 'sidebar-card',
     sectionTitleStyle: 'underline',
-    tokens: { ...DEFAULT_TOKENS, defaultAccent: '#0F172A', pagePadXMm: 6, pagePadYMm: 6 },
+    tokens: {
+      ...DEFAULT_TOKENS,
+      defaultAccent: '#0F172A',
+      pagePadXMm: 11,
+      pagePadYMm: 10,
+      techStackStyle: 'inline-slash',
+    },
   },
   {
     id: 'finance-consulting-pro',
@@ -267,7 +337,16 @@ export const TEMPLATE_MANIFEST_LIST: TemplateRenderManifest[] = [
     fontFamily: 'serif',
     headerStyle: 'mbb-centered',
     sectionTitleStyle: 'mbb-caps',
-    tokens: { ...DEFAULT_TOKENS, defaultAccent: '#111827' },
+    tokens: {
+      ...DEFAULT_TOKENS,
+      defaultAccent: '#000000',
+      pagePadXMm: 12.5,
+      pagePadYMm: 10,
+      lineHeightOverride: 1.34,
+      defaultHeadingFont: 'classic-serif',
+      defaultBodyFont: 'classic-serif',
+      techStackStyle: 'hidden',
+    },
   },
   {
     id: 'campus-honors-pro',
@@ -276,7 +355,13 @@ export const TEMPLATE_MANIFEST_LIST: TemplateRenderManifest[] = [
     fontFamily: 'sans',
     headerStyle: 'campus-bar',
     sectionTitleStyle: 'campus-dot',
-    tokens: { ...DEFAULT_TOKENS, defaultAccent: '#047857', showCampusEducationHighlight: true },
+    tokens: {
+      ...DEFAULT_TOKENS,
+      defaultAccent: '#047857',
+      pagePadXMm: 14,
+      pagePadYMm: 10.5,
+      techStackStyle: 'inline-slash',
+    },
   },
 
   // ================= 5 套旗舰惊艳系列 Manifest =================
@@ -290,15 +375,19 @@ export const TEMPLATE_MANIFEST_LIST: TemplateRenderManifest[] = [
     tokens: {
       ...DEFAULT_TOKENS,
       defaultAccent: '#1B365D',
+      pagePadXMm: 13.5,
+      pagePadYMm: 10.5,
+      swissLabelWidthMm: 24,
       defaultHeadingFont: 'editorial-display',
       defaultBodyFont: 'humanist-sans',
+      techStackStyle: 'inline-slash',
     },
   },
   {
     id: 'deedy-modern-pro',
     layoutVariant: 'deedy-modern',
     shell: 'split',
-    sidebarWidthMm: 58,
+    sidebarWidthMm: 56,
     sidebarSide: 'left',
     sidebarBgMode: 'tinted',
     fontFamily: 'sans',
@@ -307,10 +396,11 @@ export const TEMPLATE_MANIFEST_LIST: TemplateRenderManifest[] = [
     tokens: {
       ...DEFAULT_TOKENS,
       defaultAccent: '#0F172A',
-      pagePadXMm: 13.5,
-      pagePadYMm: 12,
+      pagePadXMm: 12.5,
+      pagePadYMm: 10,
       defaultHeadingFont: 'neo-grotesk',
       defaultBodyFont: 'modern-sans',
+      techStackStyle: 'inline-slash',
     },
   },
   {
@@ -323,8 +413,12 @@ export const TEMPLATE_MANIFEST_LIST: TemplateRenderManifest[] = [
     tokens: {
       ...DEFAULT_TOKENS,
       defaultAccent: '#334155',
+      pagePadXMm: 13.5,
+      pagePadYMm: 10.5,
+      swissLabelWidthMm: 28,
       defaultHeadingFont: 'neo-grotesk',
       defaultBodyFont: 'modern-sans',
+      techStackStyle: 'inline-slash',
     },
   },
   {
@@ -337,8 +431,11 @@ export const TEMPLATE_MANIFEST_LIST: TemplateRenderManifest[] = [
     tokens: {
       ...DEFAULT_TOKENS,
       defaultAccent: '#7F1D1D',
+      pagePadXMm: 14,
+      pagePadYMm: 10.5,
       defaultHeadingFont: 'classic-serif',
       defaultBodyFont: 'humanist-sans',
+      techStackStyle: 'hidden',
     },
   },
   {
@@ -351,9 +448,12 @@ export const TEMPLATE_MANIFEST_LIST: TemplateRenderManifest[] = [
     tokens: {
       ...DEFAULT_TOKENS,
       defaultAccent: '#1D4ED8',
+      pagePadXMm: 13.5,
+      pagePadYMm: 10.5,
       defaultHeadingFont: 'neo-grotesk',
       defaultBodyFont: 'modern-sans',
       timelineRail: true,
+      techStackStyle: 'compact-pills',
     },
   },
 ];
@@ -373,34 +473,34 @@ export function getDensityMetrics(density: LayoutPreferences['density']): Densit
   switch (density) {
     case 'compact':
       return {
-        padXMm: 13,
-        padYMm: 11,
-        pagePadding: '11mm 13mm',
-        sectionGapPx: 9,
-        itemGapPx: 6,
-        bulletGapPx: 2.5,
-        lineHeight: 1.46,
+        padXMm: 12.5,
+        padYMm: 9.5,
+        pagePadding: '9.5mm 12.5mm',
+        sectionGapPx: 7.5,
+        itemGapPx: 5,
+        bulletGapPx: 2,
+        lineHeight: 1.34,
       };
     case 'comfortable':
       return {
-        padXMm: 16.5,
-        padYMm: 15.5,
-        pagePadding: '15.5mm 16.5mm',
-        sectionGapPx: 15,
-        itemGapPx: 11,
-        bulletGapPx: 4.5,
-        lineHeight: 1.62,
+        padXMm: 15.5,
+        padYMm: 13,
+        pagePadding: '13mm 15.5mm',
+        sectionGapPx: 12,
+        itemGapPx: 8.5,
+        bulletGapPx: 3.5,
+        lineHeight: 1.5,
       };
     case 'standard':
     default:
       return {
-        padXMm: 15,
-        padYMm: 13.5,
-        pagePadding: '13.5mm 15mm',
-        sectionGapPx: 12,
-        itemGapPx: 8.5,
-        bulletGapPx: 3.5,
-        lineHeight: 1.54,
+        padXMm: 14,
+        padYMm: 11,
+        pagePadding: '11mm 14mm',
+        sectionGapPx: 9,
+        itemGapPx: 6.5,
+        bulletGapPx: 2.5,
+        lineHeight: 1.4,
       };
   }
 }
@@ -408,12 +508,12 @@ export function getDensityMetrics(density: LayoutPreferences['density']): Densit
 export function getFontScaleMetrics(fontScale: LayoutPreferences['fontScale']): FontScaleMetrics {
   switch (fontScale) {
     case 'sm':
-      return { namePx: 20, headlinePx: 12, sectionPx: 12.5, bodyPx: 11.5, metaPx: 10.8 };
+      return { namePx: 20, headlinePx: 11.8, sectionPx: 11.5, bodyPx: 11.5, metaPx: 10.5 };
     case 'lg':
-      return { namePx: 24, headlinePx: 13.8, sectionPx: 13.8, bodyPx: 12.8, metaPx: 11.8 };
+      return { namePx: 24, headlinePx: 13.4, sectionPx: 12.2, bodyPx: 12.6, metaPx: 11.2 };
     case 'md':
     default:
-      return { namePx: 22, headlinePx: 13, sectionPx: 13, bodyPx: 12, metaPx: 11.2 };
+      return { namePx: 22, headlinePx: 12.6, sectionPx: 11.8, bodyPx: 11.9, metaPx: 10.6 };
   }
 }
 
@@ -443,6 +543,9 @@ export function resolveSidebarBackdropStyle(
   manifest: TemplateRenderManifest,
   accent: string
 ): { backgroundColor: string; borderColor: string; borderWidthPx: number } {
+  if (manifest.layoutVariant === 'sidebar-ink') {
+    return { backgroundColor: '#F4F7FB', borderColor: '#E2E8F0', borderWidthPx: 1 };
+  }
   if (manifest.sidebarBgMode === 'accent') {
     return { backgroundColor: accent, borderColor: 'transparent', borderWidthPx: 0 };
   }
@@ -529,10 +632,10 @@ export function getEffectiveFontScaleMetrics(
 
   return {
     namePx: Number((base.namePx * effectiveRatio).toFixed(2)),
-    headlinePx: Number((base.headlinePx * effectiveRatio).toFixed(2)),
-    sectionPx: Number((base.sectionPx * effectiveRatio).toFixed(2)),
+    headlinePx: Number(Math.max(11, base.headlinePx * effectiveRatio).toFixed(2)),
+    sectionPx: Number(Math.max(11, base.sectionPx * effectiveRatio).toFixed(2)),
     bodyPx,
-    metaPx: Number(Math.max(10, base.metaPx * effectiveRatio).toFixed(2)),
+    metaPx: Number(Math.max(10.5, base.metaPx * effectiveRatio).toFixed(2)),
   };
 }
 
@@ -543,6 +646,8 @@ export type TemplateLayoutCssInput = Pick<
 
 /**
  * 输出模板级 CSS 变量对象，供 A4PageCanvas 与 24 套色板 / 双字体 / 一键压缩引擎统一消费。
+ * 真正读取并消费 manifest.tokens.pagePadXMm / pagePadYMm / lineHeightOverride，
+ * 仅在 density !== 'standard' 时按比例缩放，并在 compactLevel 下平滑收紧至可读地板。
  */
 export function buildTemplateCssVars(
   manifest: TemplateRenderManifest,
@@ -553,10 +658,39 @@ export function buildTemplateCssVars(
   const paletteTokens = resolvePaletteByHex(rawAccent);
   const accent = paletteTokens.accent;
   const compactLevel = layout.compactLevel ?? 0;
+  const stdDensity = getDensityMetrics('standard');
+  const baseDensity = getDensityMetrics(layout.density);
   const density = getEffectiveDensityMetrics(layout.density, compactLevel);
+  const adj = resolveCompactAdjustments(compactLevel);
   const fontScale = getEffectiveFontScaleMetrics(layout.fontScale, compactLevel);
   const contrast = resolveAccentPalette(accent);
   const sidebarBackdrop = resolveSidebarBackdropStyle(manifest, accent);
+
+  const isNonStandardDensity = layout.density !== 'standard';
+  const padXRatio = isNonStandardDensity ? baseDensity.padXMm / stdDensity.padXMm : 1;
+  const padYRatio = isNonStandardDensity ? baseDensity.padYMm / stdDensity.padYMm : 1;
+  const tokenPadX = Number((manifest.tokens.pagePadXMm * padXRatio).toFixed(2));
+  const rawTokenPadY = manifest.tokens.pagePadYMm * padYRatio;
+  const padYFloor = Math.min(rawTokenPadY, adj.padYFloorMm);
+  const tokenPadY =
+    adj.level > 0
+      ? Number(Math.max(padYFloor, rawTokenPadY * adj.padYMultiplier).toFixed(2))
+      : Number(rawTokenPadY.toFixed(2));
+
+  let effectiveLineHeight = density.lineHeight;
+  if (typeof manifest.tokens.lineHeightOverride === 'number') {
+    const lhRatio = isNonStandardDensity ? baseDensity.lineHeight / stdDensity.lineHeight : 1;
+    const baseLh = manifest.tokens.lineHeightOverride * lhRatio;
+    effectiveLineHeight =
+      adj.level > 60
+        ? Number(
+            Math.max(
+              adj.lineHeightFloor,
+              baseLh - (baseLh - adj.lineHeightFloor) * adj.lineHeightProgress
+            ).toFixed(3)
+          )
+        : Number(baseLh.toFixed(3));
+  }
 
   const headingFontId =
     layout.headingFont && layout.headingFont !== 'auto'
@@ -580,14 +714,15 @@ export function buildTemplateCssVars(
     '--rs-font-body': resolvedBodyFont,
     '--rs-font-family': resolvedBodyFont,
     '--rs-compact-level': String(Math.round(compactLevel)),
-    '--rs-pad-x': `${density.padXMm}mm`,
-    '--rs-pad-y': `${density.padYMm}mm`,
+    '--rs-pad-x': `${tokenPadX}mm`,
+    '--rs-pad-y': `${tokenPadY}mm`,
     '--rs-fs': `${fontScale.bodyPx}px`,
+    '--rs-fs-body': `${fontScale.bodyPx}px`,
     '--rs-fs-meta': `${fontScale.metaPx}px`,
     '--rs-fs-sec': `${fontScale.sectionPx}px`,
     '--rs-fs-name': `${fontScale.namePx}px`,
     '--rs-fs-headline': `${fontScale.headlinePx}px`,
-    '--rs-lh': String(density.lineHeight),
+    '--rs-lh': String(effectiveLineHeight),
     '--rs-gap-sec': `${density.sectionGapPx}px`,
     '--rs-gap-item': `${density.itemGapPx}px`,
     '--rs-gap-bullet': `${density.bulletGapPx}px`,

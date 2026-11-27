@@ -10,7 +10,6 @@ import {
 } from './paginationEngine';
 import {
   buildTemplateCssVars,
-  getEffectiveDensityMetrics,
   type TemplateLayoutCssInput,
   type TemplateRenderManifest,
 } from './templateManifest';
@@ -288,7 +287,6 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
     thumbnailMode,
   ]);
 
-  const density = getEffectiveDensityMetrics(layout.density, layout.compactLevel ?? 0);
   const cssVars = useMemo(
     () => buildTemplateCssVars(manifest, layout, accentColor),
     [manifest, layout, accentColor]
@@ -301,6 +299,11 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
     if (!isFullHeightSidebarShell || !manifest.sidebarWidthMm) return {};
     const side = manifest.sidebarSide || 'left';
     const w = `${manifest.sidebarWidthMm}mm`;
+    if (manifest.layoutVariant === 'sidebar-ink' && side === 'left') {
+      return {
+        backgroundImage: `linear-gradient(to right, var(--rs-accent) 0, var(--rs-accent) 3.5mm, var(--rs-sidebar-bg) 3.5mm, var(--rs-sidebar-bg) ${w}, #ffffff ${w}, #ffffff 100%)`,
+      };
+    }
     if (side === 'right') {
       return {
         backgroundImage: `linear-gradient(to left, var(--rs-sidebar-bg) 0, var(--rs-sidebar-bg) ${w}, #ffffff ${w}, #ffffff 100%)`,
@@ -309,7 +312,7 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
     return {
       backgroundImage: `linear-gradient(to right, var(--rs-sidebar-bg) 0, var(--rs-sidebar-bg) ${w}, #ffffff ${w}, #ffffff 100%)`,
     };
-  }, [isFullHeightSidebarShell, manifest.sidebarSide, manifest.sidebarWidthMm]);
+  }, [isFullHeightSidebarShell, manifest.layoutVariant, manifest.sidebarSide, manifest.sidebarWidthMm]);
 
   const pageBreaks = useMemo(() => {
     if (thumbnailMode) return [];
@@ -361,8 +364,9 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
         ...(cssVars as React.CSSProperties),
         width: '210mm',
         minHeight: '297mm',
-        lineHeight: density.lineHeight,
+        lineHeight: cssVars['--rs-lh'],
         fontFamily: 'var(--rs-font-body)',
+        fontVariantNumeric: 'lining-nums tabular-nums',
         ...screenSidebarGradientStyle,
         ...style,
       }}
@@ -375,7 +379,7 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
       {/* 侧栏模板打印态跨页背景贯通层（position: fixed; top: 0; bottom: 0） */}
       {hasSidebarBackdrop ? (
         <div
-          className="a4-sidebar-print-backdrop"
+          className="a4-sidebar-print-backdrop resume-print-ink-safe-sidebar"
           data-sidebar-side={manifest.sidebarSide || 'left'}
           aria-hidden="true"
         />
