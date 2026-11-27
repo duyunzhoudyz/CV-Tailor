@@ -120,10 +120,6 @@ function clampPercent(value: number): number {
   return Math.max(0, Math.min(100, value));
 }
 
-function clampKnobLeft(value: number): number {
-  return Math.max(6, Math.min(94, value));
-}
-
 function resolveSplitPreset(pct: number): SplitPresetKey | null {
   if (pct >= 96) return 'before';
   if (pct <= 4) return 'after';
@@ -131,11 +127,35 @@ function resolveSplitPreset(pct: number): SplitPresetKey | null {
   return null;
 }
 
+const COLLABORATIVE_BEFORE_ZH_RE = /^\s*(?:协助|参与|配合|帮助|辅助)/;
+const COLLABORATIVE_BEFORE_EN_RE =
+  /^\s*(?:(?:Responsible\s+for\s+)?(?:helping|assisting|participating)|Assisted|Participated|Helped|Supported)\b/i;
+const UNILATERAL_AFTER_ZH_RE = /^\s*(?:主导|独立负责|独立完成|独自|牵头|全面负责|搭建|落地|构建)/;
+const UNILATERAL_AFTER_EN_RE =
+  /^\s*(?:Built|Implemented|Led|Architected|Engineered|Spearheaded|Owned|Directed|Founded)\b/i;
+
+export function hasOwnershipEscalation(beforeText: string, afterText: string): boolean {
+  const beforeIsCollaborative =
+    COLLABORATIVE_BEFORE_ZH_RE.test(beforeText) || COLLABORATIVE_BEFORE_EN_RE.test(beforeText);
+  if (!beforeIsCollaborative) return false;
+  if (UNILATERAL_AFTER_ZH_RE.test(afterText) || UNILATERAL_AFTER_EN_RE.test(afterText)) {
+    return true;
+  }
+  if (
+    /(?:独立负责|独立搭建|独立完成|主导)/.test(afterText) &&
+    !/(?:独立负责|独立搭建|独立完成|主导)/.test(beforeText)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Builds the grounded "Before" plain-draft document for the exact same candidate (林知远 / Zhiyuan Lin).
- * Every numeric fact and ownership boundary matches the paired "After" rewrite so verifyEditedCandidate passes 100%,
- * while honestly reflecting real weak-draft pain points: passive openings, vague fillers, cliche self-eval,
- * redundant legacy personal notes, unaligned generic terms, and oversized comfortable/lg spacing causing overflow risk.
+ * Every numeric fact, tool name, and ownership boundary matches the paired "After" rewrite so both
+ * verifyEditedCandidate and ownership-escalation checks pass 100%, while honestly reflecting real
+ * weak-draft pain points: passive openings, vague fillers, cliche self-eval, redundant legacy personal
+ * notes, unaligned generic terms, and oversized comfortable/lg spacing causing overflow risk.
  */
 export function buildBeforeDraftDocument(locale: UiLocale): ResumeDocument {
   const base = structuredClone(SAMPLE_PRESETS[0].document);
@@ -150,7 +170,7 @@ export function buildBeforeDraftDocument(locale: UiLocale): ResumeDocument {
     basics: {
       ...base.basics,
       summary:
-        '性格开朗，学习能力强，认真负责，5 年前端页面开发与日常维护经验，参与日活 18 万研发协同平台与多模型 AI 工具建设，做过首屏 LCP 优化（3.4s 降到 1.2s），参与覆盖 90+ 团队的质量门禁体系，具有良好的团队精神。',
+        '性格开朗，学习能力强，认真负责，5 年 TypeScript 与 React 19 前端页面开发与日常维护经验，参与日活 18 万研发协同平台与多模型 AI 工作台建设，做过首屏 LCP 优化（3.4s 降到 1.2s），参与覆盖 90+ 团队的前端质量门禁体系，具有良好的团队精神。',
     },
     experience: [
       {
@@ -159,17 +179,17 @@ export function buildBeforeDraftDocument(locale: UiLocale): ResumeDocument {
         bullets: [
           {
             id: 'before-e1-b1',
-            text: '负责公司 AI 文档工作台的前端页面和日常维护工作，写了不少表单代码，配合后端联调流式接口，把多模型切换报错率压到 0.4% 以下并按时上线。',
+            text: '负责公司 AI 文档工作台的前端页面和日常维护工作，用 TypeScript、React 19 和 Zod 写了不少表单和流式校验代码，配合后端联调多模型流式接口，把多模型切换报错率压到 0.4% 以下并按时上线。',
             methodologyTag: 'RAW',
           },
           {
             id: 'before-e1-b2',
-            text: '日常维护并主导做了富文本和预览渲染改造，改了很多底层逻辑，把万字长文档键入延迟从 280ms 降到了 42ms，崩溃率降了 92%。',
+            text: '日常维护并主导做了富文本和双栏预览渲染改造，改了很多底层逻辑，引入增量虚拟化和 Web Worker 异步排版，把万字长文档键入延迟（INP）从 280ms 降到了 42ms，崩溃率降了 92%。',
             methodologyTag: 'RAW',
           },
           {
             id: 'before-e1-b3',
-            text: '参与团队前端自动化测试和发版流程建设，写了不少组件单元测试，覆盖核心模块 85%，较好地提高了代码质量。',
+            text: '参与团队前端自动化测试（Vitest / Playwright）和 CI/CD 流水线建设，写了不少核心组件单元测试，覆盖核心模块 85%，较好地提高了代码质量和发版效率。',
             methodologyTag: 'RAW',
           },
         ],
@@ -180,12 +200,12 @@ export function buildBeforeDraftDocument(locale: UiLocale): ResumeDocument {
         bullets: [
           {
             id: 'before-e2-b1',
-            text: '负责供应链经营看板首屏加载优化，改了很多打包和缓存配置，让首屏 LCP 从 3.4s 降到 1.2s，周留存提升了 14.5%。',
+            text: '负责供应链经营看板首屏加载优化，改了很多路由级代码分割、请求瀑布流预取和静态资源预压缩配置，让首屏 LCP 从 3.4s 降到 1.2s，周留存提升了 14.5%。',
             methodologyTag: 'RAW',
           },
           {
             id: 'before-e2-b2',
-            text: '协助搭建跨业务线组件库，做了 46 个各种基础组件，覆盖 6 条产品线，新页面交付周期缩短 35%。',
+            text: '协助搭建基于 pnpm Workspace 的跨业务线组件库，做了 46 个各种 WCAG 无障碍基础组件，覆盖 6 条产品线，新页面交付周期缩短 35%。',
             methodologyTag: 'RAW',
           },
         ],
@@ -198,12 +218,12 @@ export function buildBeforeDraftDocument(locale: UiLocale): ResumeDocument {
         bullets: [
           {
             id: 'before-p1-b1',
-            text: '负责大模型返回数据截断和各种格式问题处理，写了状态机解析和字段归一化，把结构化解析成功率从 83.4% 提到 99.6%。',
+            text: '负责大模型返回流式 JSON 截断和各种格式问题处理，写了容错状态机解析和 Zod 字段归一化，把结构化解析成功率从 83.4% 提到 99.6%。',
             methodologyTag: 'RAW',
           },
           {
             id: 'before-p1-b2',
-            text: '负责开源仓库文档编写和社区推广，做了不少示例，帮助很多开发者在 10 分钟内接入多模型应用。',
+            text: '负责开源仓库 BYOK 与 Prompt 接入文档编写和社区推广，做了不少最小集成示例，帮助很多开发者在 10 分钟内接入多模型应用。',
             methodologyTag: 'RAW',
           },
         ],
@@ -222,7 +242,7 @@ export function buildBeforeDraftDocument(locale: UiLocale): ResumeDocument {
           basics: {
             ...base.enTranslation.basics,
             summary:
-              'Hardworking quick learner with strong communication skills and 5 years of frontend maintenance experience. Contributed to a 180K-DAU collaboration suite and multi-model AI tool, cutting LCP from 3.4s to 1.2s and supporting quality checks across 90+ teams.',
+              'Hardworking quick learner with strong communication skills and 5 years of TypeScript and React 19 frontend maintenance experience. Contributed to a 180K-DAU collaboration suite and multi-model AI workbench, cutting LCP from 3.4s to 1.2s and supporting quality gates across 90+ teams.',
           },
           experience: {
             ...(base.enTranslation.experience ?? {}),
@@ -230,20 +250,20 @@ export function buildBeforeDraftDocument(locale: UiLocale): ResumeDocument {
               ...(enExp1 ?? {}),
               bullets: {
                 'before-e1-b1':
-                  'Responsible for frontend page development and routine maintenance of the AI document workbench, collaborating with backend to keep multi-model switch errors below 0.4% on schedule.',
+                  'Responsible for frontend page development and routine maintenance of the AI document workbench using TypeScript, React 19, and Zod, collaborating with backend to keep multi-model switch errors below 0.4% on schedule.',
                 'before-e1-b2':
-                  'Worked on and led rich-text and split-pane preview rendering updates, reducing 10k-word typing latency from 280ms to 42ms and cutting crashes by 92%.',
+                  'Worked on and led rich-text and split-pane preview rendering updates using incremental virtualization and Web Worker async layout, reducing 10k-word typing INP from 280ms to 42ms and cutting crashes by 92%.',
                 'before-e1-b3':
-                  'Responsible for helping with automated testing and release pipelines, writing component unit tests to reach 85% core module coverage.',
+                  'Responsible for helping with Vitest and Playwright automated testing and CI/CD pipelines, writing component unit tests to reach 85% core module coverage.',
               },
             },
             [base.experience[1].id]: {
               ...(enExp2 ?? {}),
               bullets: {
                 'before-e2-b1':
-                  'Responsible for supply-chain dashboard loading optimization, cutting LCP from 3.4s to 1.2s and lifting weekly retention by 14.5%.',
+                  'Responsible for supply-chain dashboard loading optimization with route-level code splitting, request prefetching, and asset precompression, cutting LCP from 3.4s to 1.2s and lifting weekly retention by 14.5%.',
                 'before-e2-b2':
-                  'Assisted with a cross-team UI library with 46 accessible primitives across 6 product lines, shortening new feature delivery cycles by 35%.',
+                  'Assisted with a pnpm Workspace cross-team UI library with 46 WCAG-compliant primitives across 6 product lines, shortening new feature delivery cycles by 35%.',
               },
             },
           },
@@ -253,9 +273,9 @@ export function buildBeforeDraftDocument(locale: UiLocale): ResumeDocument {
               ...(enProj1 ?? {}),
               bullets: {
                 'before-p1-b1':
-                  'Worked on LLM truncated JSON parsing and field normalization, raising structured parse success from 83.4% to 99.6%.',
+                  'Worked on truncated LLM JSON stream parsing with a state-machine parser and Zod field normalizer, raising structured parse success from 83.4% to 99.6%.',
                 'before-p1-b2':
-                  'Responsible for open-source documentation and examples helping developers integrate multi-model workflows within 10 minutes.',
+                  'Responsible for open-source BYOK and Prompt integration documentation and minimal examples helping developers connect multi-model workflows within 10 minutes.',
               },
             },
           },
@@ -274,8 +294,8 @@ export function buildBeforeDraftDocument(locale: UiLocale): ResumeDocument {
 
 /**
  * Builds the grounded "After" flagship edition for the exact same candidate (林知远 / Zhiyuan Lin).
- * Strictly preserves each bullet's own original facts and ownership level without cross-experience metric transplantation
- * or ownership escalation, while upgrading action verbs, JD evidence clarity, and ISO A4 pagination density.
+ * Strictly preserves each bullet's own original facts, tools, and ownership level without metric
+ * transplantation or ownership escalation, while upgrading action verbs, clarity, and ISO A4 density.
  */
 export function buildAfterFlagshipDocument(
   locale: UiLocale,
@@ -294,7 +314,7 @@ export function buildAfterFlagshipDocument(
     basics: {
       ...base.basics,
       summary:
-        '5 年大型 Web 应用与工程化研发经验，专注 TypeScript + React 19 复杂工作台架构与大模型流式工程落地；参与日活 18 万研发协同平台与多模型 AI 编程工作台建设，将核心首屏 LCP 从 3.4s 降至 1.2s，参与构建覆盖 90+ 团队的前端质量门禁体系。',
+        '5 年 Web 应用与工程化研发经验，专注 TypeScript 与 React 19 复杂工作台与多模型 AI 应用开发；参与日活 18 万研发协同平台建设，将首屏 LCP 从 3.4s 降至 1.2s，参与完善覆盖 90+ 团队的前端质量门禁体系。',
     },
     experience: [
       {
@@ -302,13 +322,13 @@ export function buildAfterFlagshipDocument(
         bullets: [
           {
             id: 'after-e1-b1',
-            text: '基于 TypeScript、React 19 与 Zod 构建 AI 智能文档工作台流式校验层，配合后端完成多模型流式接口联调上线，将多模型切换报错率控制在 0.4% 以下。',
+            text: '重构 AI 文档工作台 TypeScript / React 19 前端页面与 Zod 流式校验层，配合后端完成多模型流式接口联调并按期上线，将多模型切换报错率控制在 0.4% 以下。',
             methodologyTag: 'XYZ',
           },
           base.experience[0].bullets[1],
           {
             id: 'after-e1-b3',
-            text: '落地团队前端自动化测试（Vitest / Playwright）与 CI/CD 流水线，编写核心组件单元测试使核心模块覆盖率达 85%，稳定提升代码质量与发版效率。',
+            text: '协同完善团队前端自动化测试（Vitest / Playwright）与 CI/CD 流水线，编写核心组件单元测试使核心模块覆盖率达 85%，稳定提升代码质量与发版效率。',
             methodologyTag: 'STAR',
           },
         ],
@@ -319,7 +339,7 @@ export function buildAfterFlagshipDocument(
           base.experience[1].bullets[0],
           {
             id: 'after-e2-b2',
-            text: '搭建基于 pnpm Workspace 的跨业务线组件库（46 个 WCAG 无障碍基础组件），统一 6 条产品线交互规范，使新页面研发交付周期缩短 35%。',
+            text: '协作搭建基于 pnpm Workspace 的跨业务线组件库（46 个 WCAG 无障碍基础组件），统一 6 条产品线交互规范，使新页面交付周期缩短 35%。',
             methodologyTag: 'STAR',
           },
         ],
@@ -331,12 +351,12 @@ export function buildAfterFlagshipDocument(
         bullets: [
           {
             id: 'after-p1-b1',
-            text: '攻克异构大模型流式 JSON 截断与格式漂移痛点，实现容错状态机解析器与 Zod 字段归一化管线，将结构化解析成功率从 83.4% 提升至 99.6%。',
+            text: '攻克大模型流式 JSON 截断与格式异常痛点，实现容错状态机解析器与 Zod 字段归一化管线，将结构化解析成功率从 83.4% 提升至 99.6%。',
             methodologyTag: 'CAR',
           },
           {
             id: 'after-p1-b2',
-            text: '构建开源仓库多协议（BYOK / Prompt Engineering）接入文档与最小集成示例，将开发者接入多模型流式应用的上手耗时缩短至 10 分钟内。',
+            text: '编写开源仓库 BYOK 与 Prompt 接入文档及最小集成示例，将开发者接入多模型应用的上手耗时缩短至 10 分钟内。',
             methodologyTag: 'XYZ',
           },
         ],
@@ -348,7 +368,7 @@ export function buildAfterFlagshipDocument(
           basics: {
             ...base.enTranslation.basics,
             summary:
-              '5 years of experience building large-scale TypeScript/React 19 web workbenches and production LLM applications. Contributed to a 180K-DAU engineering collaboration suite and multi-model AI coding workbench, cutting core LCP from 3.4s to 1.2s and supporting quality gates across 90+ teams.',
+              '5 years of experience developing TypeScript and React 19 web workbenches and multi-model AI applications. Contributed to a 180K-DAU collaboration suite, cutting LCP from 3.4s to 1.2s and supporting frontend quality gates across 90+ teams.',
           },
           experience: {
             ...(base.enTranslation.experience ?? {}),
@@ -356,19 +376,20 @@ export function buildAfterFlagshipDocument(
               ...(enExp1 ?? {}),
               bullets: {
                 'after-e1-b1':
-                  'Built TypeScript, React 19, and Zod streaming validation modules for the AI document workbench, collaborating with backend engineers to keep multi-model switch errors below 0.4% on schedule.',
+                  'Streamlined TypeScript, React 19, and Zod streaming validation views for the AI document workbench, partnering with backend engineers to keep multi-model switch errors below 0.4% on schedule.',
                 'exp-1-b2':
                   'Led rich-text and split-pane preview rendering pipeline overhaul via incremental virtualization and Web Worker async layout, reducing 10k-word typing INP from 280ms to 42ms and crash rate by 92%.',
                 'after-e1-b3':
-                  'Implemented Vitest and Playwright automated testing with CI/CD pipelines, authoring core component unit tests to achieve 85% core module coverage.',
+                  'Co-developed Vitest and Playwright automated testing and CI/CD pipelines, authoring core component unit tests to achieve 85% core module coverage.',
               },
             },
             [base.experience[1].id]: {
               ...(enExp2 ?? {}),
               bullets: {
-                'exp-2-b1': enExp2?.bullets?.['exp-2-b1'] ?? '',
+                'exp-2-b1':
+                  'Refactored supply-chain dashboard startup loading via route-level code splitting, request prefetching, and asset precompression, cutting LCP from 3.4s to 1.2s and lifting weekly retention by 14.5%.',
                 'after-e2-b2':
-                  'Built a pnpm Workspace cross-team UI library (46 WCAG-compliant primitives) across 6 product lines, shortening new feature delivery cycles by 35%.',
+                  'Co-built a pnpm Workspace cross-team UI library of 46 WCAG-compliant primitives across 6 product lines, shortening new feature delivery cycles by 35%.',
               },
             },
           },
@@ -378,9 +399,9 @@ export function buildAfterFlagshipDocument(
               ...(enProj1 ?? {}),
               bullets: {
                 'after-p1-b1':
-                  'Engineered a fault-tolerant state-machine parser and Zod normalizer for truncated LLM JSON streams, raising structured parse success from 83.4% to 99.6%.',
+                  'Developed a fault-tolerant state-machine parser and Zod field normalizer for truncated LLM JSON streams, raising structured parse success from 83.4% to 99.6%.',
                 'after-p1-b2':
-                  'Built multi-protocol integration guides and minimal client samples so developers connect multi-model workflows within 10 minutes.',
+                  'Authored open-source BYOK and Prompt integration guides and minimal client samples so developers connect multi-model workflows within 10 minutes.',
               },
             },
           },
@@ -456,7 +477,11 @@ export function verifyCurtainBeforeAfterPairs(
 
   const passed =
     pairs.length > 0 &&
-    pairs.every(([beforeText, afterText]) => verifyEditedCandidate(beforeText, afterText).passed);
+    pairs.every(
+      ([beforeText, afterText]) =>
+        verifyEditedCandidate(beforeText, afterText).passed &&
+        !hasOwnershipEscalation(beforeText, afterText),
+    );
   return { passed, checkedCount: pairs.length };
 }
 
@@ -474,6 +499,7 @@ const MemoSheetLayer = React.memo<MemoSheetLayerProps>(
       previewTemplateId={templateId}
       previewAccentColor={accentColor}
       highlightMetrics={highlightMetrics}
+      thumbnailMode
     />
   ),
 );
@@ -545,13 +571,12 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
 
   /**
    * 60fps zero-rerender DOM sync: updates CSS custom property `--split-pct` on the frame
-   * (driving clip-path & vertical hairline) and syncs slider ARIA + clamped handle position directly.
+   * (driving clip-path & vertical hairline) and syncs slider ARIA + handle position 1:1 (0%–100%).
    */
   const applySplitToDom = useCallback(
     (rawPct: number, syncPresetState = false) => {
       const next = clampPercent(Number(rawPct.toFixed(1)));
       splitValueRef.current = next;
-      const knobLeft = clampKnobLeft(next);
 
       const frame = paperFrameRef.current;
       if (frame) {
@@ -560,7 +585,7 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
 
       const slider = sliderRef.current;
       if (slider) {
-        slider.style.left = `${knobLeft}%`;
+        slider.style.left = `${next}%`;
         slider.setAttribute('aria-valuenow', String(Math.round(next)));
         slider.setAttribute('aria-valuetext', formatAriaValueText(next));
       }
@@ -652,7 +677,7 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
   );
 
   const paperScale = useMemo(() => {
-    const usableWidth = Math.max(250, stageWidth - 28);
+    const usableWidth = Math.max(250, stageWidth - 44);
     return Math.min(0.68, Math.max(0.32, usableWidth / A4_BASE_WIDTH_PX));
   }, [stageWidth]);
 
@@ -771,8 +796,6 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
       },
     ];
   }, [beforeAudit, afterAudit, beforeScore, afterScore, isEn]);
-
-  const initialKnobLeft = clampKnobLeft(INITIAL_SPLIT_PERCENT);
 
   return (
     <figure
@@ -895,7 +918,7 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
       {/* Interactive Split-Curtain A4 Viewport (Zero On-Paper Obstruction) */}
       <div
         ref={stageWrapRef}
-        className="relative flex flex-col items-center bg-background-tertiary-default/55 px-3.5 pt-3.5 pb-4"
+        className="relative flex flex-col items-center bg-background-tertiary-default/55 px-5 pt-3.5 pb-4"
       >
         {/* Top Clean Rail: Before vs After Score Comparison + Real Audit Diagnostics (Never overlaid on white A4 paper) */}
         <div
@@ -1020,7 +1043,7 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
             style={{ left: 'var(--split-pct, 46%)' }}
           />
 
-          {/* Accessible Drag Handle (ArrowLeft decreases aria-valuenow; ArrowRight increases; clamped [6%, 94%]) */}
+          {/* Accessible Drag Handle (ArrowLeft decreases aria-valuenow; ArrowRight increases; 1:1 synced 0%–100% with --split-pct) */}
           <div
             ref={sliderRef}
             role="slider"
@@ -1036,7 +1059,7 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
             aria-valuetext={formatAriaValueText(INITIAL_SPLIT_PERCENT)}
             onKeyDown={handleSliderKeyDown}
             className="group/handle absolute inset-y-0 z-20 flex w-8 -translate-x-1/2 items-center justify-center outline-none focus-visible:[&_[data-curtain-knob]]:ring-2 focus-visible:[&_[data-curtain-knob]]:ring-border-focus-ring focus-visible:[&_[data-curtain-knob]]:ring-offset-2"
-            style={{ left: `${initialKnobLeft}%` }}
+            style={{ left: `${INITIAL_SPLIT_PERCENT}%` }}
           >
             {/* Precision floating pill handle */}
             <div

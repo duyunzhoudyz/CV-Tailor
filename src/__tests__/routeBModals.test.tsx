@@ -20,6 +20,7 @@ import {
   BeforeAfterCurtainStage,
   buildAfterFlagshipDocument,
   buildBeforeDraftDocument,
+  hasOwnershipEscalation,
   verifyCurtainBeforeAfterPairs,
 } from '@/components/aha/BeforeAfterCurtainStage';
 import { LandingPage } from '@/pages/LandingPage';
@@ -701,8 +702,11 @@ describe('Route B Wave 2 Modal & Panel Upgrades', () => {
 
     const firstMount = render(<ClinicHarness />);
 
-    // Unified JD match rate across meter and JD gap card
-    expect(screen.getByText(`${expectedMatchRate}%`)).toBeInTheDocument();
+    // [Carbon P1-02a] Unified 6D JD score displays dim.score (aligned with overallScore, /ats, and Markdown export)
+    // while keeping hit count + raw matchRate% in subtitle and JD gap card
+    const jdDim = clinicAudit.dimensions.find((d) => d.key === 'jdAlignment')!;
+    expect(screen.getByText(`${jdDim.score} 分`)).toBeInTheDocument();
+    expect(screen.getByText(new RegExp(`命中.*${expectedMatchRate}%`))).toBeInTheDocument();
     expect(screen.getByText(`匹配度 ${expectedMatchRate}%`)).toBeInTheDocument();
 
     // H6: Explicit unit on dimension scores + consistent raw quantification rate vs target & zero max-h-36 scroll trap
@@ -757,6 +761,24 @@ describe('Route B Wave 2 Modal & Panel Upgrades', () => {
     expect(verifyCurtainBeforeAfterPairs(beforeZh, afterZh, 'zh-CN').passed).toBe(true);
     expect(verifyCurtainBeforeAfterPairs(beforeEn, afterEn, 'en-US').passed).toBe(true);
 
+    // Ownership escalation guard rejects collaborative -> unilateral upgrades in both ZH & EN
+    expect(
+      hasOwnershipEscalation(
+        '协助搭建跨业务线组件库，做了 46 个基础组件。',
+        '搭建跨业务线组件库（46 个基础组件）。',
+      ),
+    ).toBe(true);
+    expect(
+      hasOwnershipEscalation(
+        'Assisted with a cross-team UI library with 46 primitives.',
+        'Built a cross-team UI library with 46 primitives.',
+      ),
+    ).toBe(true);
+    const escalatedAfterZh = structuredClone(afterZh);
+    escalatedAfterZh.experience[1].bullets[1].text =
+      '搭建基于 pnpm Workspace 的跨业务线组件库（46 个 WCAG 无障碍基础组件），使新页面交付周期缩短 35%。';
+    expect(verifyCurtainBeforeAfterPairs(beforeZh, escalatedAfterZh, 'zh-CN').passed).toBe(false);
+
     const afterZhExp1 = afterZh.experience[0]?.bullets.map((b) => b.text).join(' ') || '';
     const afterZhExp1RewrittenBullets = [
       afterZh.experience[0]?.bullets[0]?.text || '',
@@ -808,7 +830,10 @@ describe('Route B Wave 2 Modal & Panel Upgrades', () => {
     expect(screen.queryByText('缺量化结果')).not.toBeInTheDocument();
     expect(screen.queryByText(/22mm/)).not.toBeInTheDocument();
 
-    // 3. Keyboard direction matches aria-valuenow: ArrowRight increases value, ArrowLeft decreases value, and knob stays clamped [6%, 94%]
+    // 2.5 Thumbnail layers omit duplicate #resume-a4-sheet IDs
+    expect(document.querySelectorAll('#resume-a4-sheet')).toHaveLength(0);
+
+    // 3. Keyboard direction matches aria-valuenow: ArrowRight increases value, ArrowLeft decreases value, and knob syncs 1:1 with --split-pct (0%–100%)
     const slider = screen.getByRole('slider');
     const initialVal = Number(slider.getAttribute('aria-valuenow'));
     fireEvent.keyDown(slider, { key: 'ArrowRight' });
@@ -821,11 +846,11 @@ describe('Route B Wave 2 Modal & Panel Upgrades', () => {
 
     fireEvent.keyDown(slider, { key: 'Home' });
     expect(Number(slider.getAttribute('aria-valuenow'))).toBe(0);
-    expect(slider).toHaveStyle({ left: '6%' });
+    expect(slider).toHaveStyle({ left: '0%' });
 
     fireEvent.keyDown(slider, { key: 'End' });
     expect(Number(slider.getAttribute('aria-valuenow'))).toBe(100);
-    expect(slider).toHaveStyle({ left: '94%' });
+    expect(slider).toHaveStyle({ left: '100%' });
 
     cleanup();
 

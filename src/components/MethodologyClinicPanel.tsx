@@ -82,6 +82,8 @@ export interface MethodologyClinicPanelProps {
   onOpenUpgradeModal: () => void;
   onLocateIssue?: (ref: AuditTargetRef) => void;
   onChangeDocument?: (next: ResumeDocument) => void;
+  /** Active try-on template ID (when previewing a Pro template) so widow-line estimation uses live column width. */
+  previewTemplateId?: string | null;
   onInsertCoachedBullet: (
     target: { section: 'experience' | 'projects'; id: string },
     bulletText: string,
@@ -330,22 +332,54 @@ function downloadMarkdownFile(filename: string, content: string): void {
 
 function ProseTighteningCard({
   doc,
+  previewTemplateId,
   isEn,
   onChangeDocument,
+  onLocateIssue,
 }: {
   doc: ResumeDocument;
+  previewTemplateId?: string | null;
   isEn: boolean;
   onChangeDocument?: MethodologyClinicPanelProps['onChangeDocument'];
+  onLocateIssue?: MethodologyClinicPanelProps['onLocateIssue'];
 }) {
+  const analysisDoc = useMemo(
+    () =>
+      previewTemplateId && previewTemplateId !== doc.layout.templateId
+        ? {
+            ...doc,
+            layout: {
+              ...doc.layout,
+              templateId: previewTemplateId,
+            },
+          }
+        : doc,
+    [doc, previewTemplateId],
+  );
   const { repeatedVerbClusters, widowCandidates, skillPrefixPollutions, totalLinesSaveable } = useMemo(
-    () => analyzeResumeProseTightening(doc),
-    [doc],
+    () => analyzeResumeProseTightening(analysisDoc),
+    [analysisDoc],
   );
   const counts = [
     repeatedVerbClusters.length && (isEn ? `${repeatedVerbClusters.length} repeated verbs` : `${repeatedVerbClusters.length} 个重复动词`),
     totalLinesSaveable && (isEn ? `Estimated to save ${totalLinesSaveable} ${totalLinesSaveable === 1 ? 'line' : 'lines'}` : `预计可省 ${totalLinesSaveable} 行`),
     skillPrefixPollutions.length && (isEn ? `${skillPrefixPollutions.length} skill prefixes` : `${skillPrefixPollutions.length} 项技能可清洗`),
   ].filter(Boolean).join(' · ');
+
+  function resolveEffectiveBulletText(
+    section: WidowLineCandidate['section'],
+    parentId: string,
+    bulletId: string,
+    baseText: string,
+  ): string {
+    if (doc.locale === 'en-US') {
+      const translated = doc.enTranslation?.[section]?.[parentId]?.bullets?.[bulletId];
+      if (typeof translated === 'string' && translated.trim().length > 0) {
+        return translated;
+      }
+    }
+    return baseText;
+  }
 
   function applyBulletEdit(
     section: WidowLineCandidate['section'],
@@ -354,6 +388,40 @@ function ProseTighteningCard({
     nextText?: string,
   ) {
     if (!onChangeDocument || !nextText || nextText === originalText) return;
+    const nowIso = new Date().toISOString();
+
+    // Preserve Chinese base bullets when editing an English overlay in en-US mode
+    if (doc.locale === 'en-US' && doc.enTranslation) {
+      const enParent = doc[section].find((item) => {
+        const translated = doc.enTranslation?.[section]?.[item.id]?.bullets?.[bulletId];
+        return translated === originalText;
+      });
+      if (enParent) {
+        const existingSectionMap = doc.enTranslation[section] ?? {};
+        const existingParentEntry = existingSectionMap[enParent.id] ?? {};
+        const existingBullets = existingParentEntry.bullets ?? {};
+        onChangeDocument({
+          ...doc,
+          enTranslation: {
+            ...doc.enTranslation,
+            translatedAt: nowIso,
+            [section]: {
+              ...existingSectionMap,
+              [enParent.id]: {
+                ...existingParentEntry,
+                bullets: {
+                  ...existingBullets,
+                  [bulletId]: nextText,
+                },
+              },
+            },
+          },
+          updatedAt: nowIso,
+        });
+        return;
+      }
+    }
+
     const parent = doc[section].find(({ bullets }) => bullets.some(
       (bullet) => bullet.id === bulletId && bullet.text === originalText,
     ));
@@ -364,7 +432,7 @@ function ProseTighteningCard({
         ? { ...bullet, text: nextText }
         : bullet),
     } : item);
-    onChangeDocument({ ...doc, [section]: nextItems, updatedAt: new Date().toISOString() });
+    onChangeDocument({ ...doc, [section]: nextItems, updatedAt: nowIso });
   }
 
   function applySkillCleanup() {
@@ -434,26 +502,58 @@ function ProseTighteningCard({
                   </Chip>
                   <ul className="w-full divide-y divide-separator-border">
                     {cluster.occurrences.map((occurrence) => {
-                      const bullet = doc[occurrence.section].flatMap((item) => item.bullets)
-                        .find(({ id }) => id === occurrence.bulletId);
-                      if (!bullet) return null;
+                      const parentItem = doc[occurrence.section].find((item) =>
+                        item.bullets.some(({ id }) => id === occurrence.bulletId),
+                      );
+                      const bullet = parentItem?.bullets.find(({ id }) => id === occurrence.bulletId);
+                      if (!parentItem || !bullet) return null;
+                      const displayedText = resolveEffectiveBulletText(
+                        occurrence.section,
+                        parentItem.id,
+                        bullet.id,
+                        bullet.text,
+                      );
                       return (
                         <li key={`${occurrence.section}:${occurrence.bulletId}`} className="flex flex-col gap-1 py-2">
                           <p className="text-caption-1-medium text-text-secondary">{occurrence.parentTitle}</p>
-                          <p dir="auto" lang={doc.locale} className="break-words text-body-2-regular text-text-primary">{bullet.text}</p>
+                          <p dir="auto" lang={doc.locale} className="break-words text-body-2-regular text-text-primary">{displayedText}</p>
                           <div className="flex flex-wrap gap-1">
-                            {occurrence.recommendedAlternatives.map((alternative) => (
+                            {occurrence.recommendedAlternatives.length > 0 ? (
+                              occurrence.recommendedAlternatives.map((alternative) => (
+                                <Button
+                                  key={alternative}
+                                  variant="secondary"
+                                  size="xs"
+                                  className="rounded-full"
+                                  disabled={!onChangeDocument}
+                                  onClick={() =>
+                                    applyBulletEdit(
+                                      occurrence.section,
+                                      bullet.id,
+                                      displayedText,
+                                      replaceResumeOpeningVerb(displayedText, alternative),
+                                    )
+                                  }
+                                >
+                                  {alternative}
+                                </Button>
+                              ))
+                            ) : onLocateIssue ? (
                               <Button
-                                key={alternative}
                                 variant="secondary"
                                 size="xs"
-                                className="rounded-full"
-                                disabled={!onChangeDocument}
-                                onClick={() => applyBulletEdit(occurrence.section, bullet.id, bullet.text, replaceResumeOpeningVerb(bullet.text, alternative))}
+                                trailingIcon={RiArrowRightUpLine}
+                                onClick={() =>
+                                  onLocateIssue({
+                                    section: occurrence.section,
+                                    itemId: parentItem.id,
+                                    bulletId: occurrence.bulletId,
+                                  })
+                                }
                               >
-                                {alternative}
+                                {isEn ? 'Locate & rewrite' : '定位改写'}
                               </Button>
-                            ))}
+                            ) : null}
                           </div>
                         </li>
                       );
@@ -499,6 +599,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
   onOpenUpgradeModal,
   onLocateIssue,
   onChangeDocument,
+  previewTemplateId,
   onInsertCoachedBullet,
   masterDocument,
   byokConfig,
@@ -1033,24 +1134,20 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
               </div>
             </div>
 
-            {/* 6 Dimension Compact Meters (explicit units + unambiguous quantification ratio vs score) */}
+            {/* 6 Dimension Compact Meters (unified dim.score aligned with overallScore, /ats, and Markdown export) */}
             <div className="mt-3.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
               {audit.dimensions.map((dim) => {
-                const useUnifiedJdMatchRate =
+                const hasJdGap =
                   dim.key === 'jdAlignment' && Boolean(jdGapReport?.hasTargetJd);
                 const isQuantDim = dim.key === 'quantification';
-                const displayScore = useUnifiedJdMatchRate
-                  ? jdGapReport!.matchRate
-                  : dim.score;
-                const displayValueLabel = useUnifiedJdMatchRate
-                  ? `${jdGapReport!.matchRate}%`
-                  : isEn
-                    ? `${dim.score} pts`
-                    : `${dim.score} 分`;
-                const displaySummary = useUnifiedJdMatchRate
+                const displayScore = dim.score;
+                const displayValueLabel = isEn
+                  ? `${dim.score} pts`
+                  : `${dim.score} 分`;
+                const displaySummary = hasJdGap
                   ? isEn
-                    ? `Matched ${jdGapReport!.matchedKeywords.length}/${jdGapReport!.extractedKeywords.length} JD keywords (${jdGapReport!.provenKeywords.length} proven)`
-                    : `命中 ${jdGapReport!.matchedKeywords.length}/${jdGapReport!.extractedKeywords.length} 词（经历实证 ${jdGapReport!.provenKeywords.length} 项）`
+                    ? `Hit ${jdGapReport!.matchedKeywords.length}/${jdGapReport!.extractedKeywords.length} (${jdGapReport!.matchRate}%) · ${jdGapReport!.provenKeywords.length} proven`
+                    : `命中 ${jdGapReport!.matchedKeywords.length}/${jdGapReport!.extractedKeywords.length}（${jdGapReport!.matchRate}%）· 经历实证 ${jdGapReport!.provenKeywords.length} 项`
                   : isQuantDim && typeof dim.rawPercent === 'number' && typeof dim.targetPercent === 'number'
                     ? isEn
                       ? `Raw metric rate ${dim.rawPercent}% (${dim.quantifiedCount ?? 0}/${dim.totalCount ?? 0}) · Target ≥ ${dim.targetPercent}% · ${dim.score} pts`
@@ -1077,7 +1174,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                             ? 'accent'
                             : 'warning'
                       }
-                      description={isQuantDim || displayScore < 85 ? displaySummary : undefined}
+                      description={isQuantDim || hasJdGap || displayScore < 85 ? displaySummary : undefined}
                     />
                   </div>
                 );
@@ -1151,7 +1248,13 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
             )}
           </section>
 
-          <ProseTighteningCard doc={doc} isEn={isEn} onChangeDocument={onChangeDocument} />
+          <ProseTighteningCard
+            doc={doc}
+            previewTemplateId={previewTemplateId}
+            isEn={isEn}
+            onChangeDocument={onChangeDocument}
+            onLocateIssue={onLocateIssue}
+          />
 
           {/* JD Side-by-Side Bidirectional Highlight & Master Keyword Backfill (never evaporates when empty!) */}
           {jdGapReport && jdGapReport.hasTargetJd ? (

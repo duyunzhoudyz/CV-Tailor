@@ -4,6 +4,7 @@ import type { AuditTargetRef, ResumeAuditReport } from '../methodology/resumeAud
 import {
   applyRelevanceReorderToDocument,
   computeRelevanceReorderPlan,
+  extractJobMetadataFromJd,
   matchesKeywordOrSynonyms,
   parseTieredJdRequirements,
   type TieredJdHardGate,
@@ -560,10 +561,12 @@ export const RecruiterSkimInspector: React.FC<RecruiterSkimInspectorProps> = ({
 
         <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
           {skimReport.checks.map((check, idx) => {
+            const effectiveRole =
+              doc.targetRole.trim() || extractJobMetadataFromJd(doc.targetJd).role.trim();
             const showAlignHeadline =
               check.id === 'headline-snap' &&
               check.status !== 'pass' &&
-              Boolean(doc.targetRole.trim()) &&
+              Boolean(effectiveRole) &&
               Boolean(onAlignHeadline);
             const showHideAvatar =
               check.id === 'visual-wall-compliance' &&
@@ -605,7 +608,7 @@ export const RecruiterSkimInspector: React.FC<RecruiterSkimInspectorProps> = ({
                       variant="secondary"
                       size="xs"
                       leadingIcon={RiSparkling2Line}
-                      onClick={() => onAlignHeadline!(doc.targetRole.trim())}
+                      onClick={() => onAlignHeadline!(effectiveRole)}
                     >
                       {copy.alignHeadlineCta}
                     </Button>
@@ -620,7 +623,7 @@ export const RecruiterSkimInspector: React.FC<RecruiterSkimInspectorProps> = ({
                       {copy.hideAvatarCta}
                     </Button>
                   ) : null}
-                  {onLocateIssue && check.targetRef ? (
+                  {check.status !== 'pass' && onLocateIssue && check.targetRef ? (
                     <Button
                       variant="secondary"
                       size="xs"

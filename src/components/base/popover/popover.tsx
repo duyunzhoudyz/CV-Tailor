@@ -38,9 +38,9 @@ import { useDismissOnOutsidePress, useTriggerToggle } from "@/utils/use-dismiss-
  * Surface: the composer permission popover's recipe, radius 20 with p-1.5,
  * 1px border/button/default, opaque background/primary, shadow/xl. The
  * optional arrow is Tooltip's caret in the same colours. Motion uses crisp
- * 150ms opacity + translateY(4px) + scale(0.98) ease-out without filter blur
- * so large subtrees never composite semi-transparently. Reduced motion keeps
- * transitions instant.
+ * 120ms translateY(4px) + scale(0.98) settle without opacity-0 or filter blur
+ * so large subtrees stay 100% opaque from frame 0 and never bleed underlying
+ * controls through. Reduced motion keeps transitions instant.
  */
 
 interface PopoverContextValue {
@@ -180,12 +180,11 @@ export function Popover({
       placement={placement}
       offset={offset ?? (showArrow ? 10 : 8)}
       className={cx(
-        "z-110 w-80 max-w-[calc(100vw-32px)]",
+        "z-[1100] w-80 max-w-[calc(100vw-32px)]",
         "isolate rounded-[20px] border border-border-button-default bg-background-primary-default p-1.5 shadow-xl",
-        "origin-(--trigger-anchor-point) transition-[opacity,transform] duration-150 ease-out motion-reduce:transition-none",
-        "data-[entering]:opacity-0 data-[exiting]:opacity-0",
+        "origin-(--trigger-anchor-point) transition-[translate,scale] duration-120 ease-out motion-reduce:transition-none",
         "motion-safe:data-[entering]:translate-y-1 motion-safe:data-[entering]:scale-[0.98]",
-        "motion-safe:data-[exiting]:translate-y-1 motion-safe:data-[exiting]:scale-[0.98]",
+        "data-[exiting]:opacity-0 motion-safe:data-[exiting]:translate-y-1 motion-safe:data-[exiting]:scale-[0.98]",
         className,
       )}
     >

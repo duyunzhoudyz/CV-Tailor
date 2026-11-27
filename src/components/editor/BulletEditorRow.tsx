@@ -20,6 +20,7 @@ import {
   RiStopCircleLine,
 } from '@remixicon/react';
 import type { BulletItem, ResumeLocale, TargetProfile, VerifiedFact } from '@/core/resumeSchema';
+import { useOptionalI18n, type UiLocale } from '@/core/i18n';
 import type { ByokConfig } from '@/byok/byokClient';
 import { ByokClientError } from '@/byok/byokClient';
 import { METRIC_REGEX, type BulletDiagnosticItem } from '@/methodology/resumeAuditEngine';
@@ -65,12 +66,18 @@ export interface BulletEditorRowProps {
   missingJdKeywords: string[];
   recommendedFramework: 'XYZ' | 'STAR' | 'CAR';
   locale: ResumeLocale;
+  uiLanguage?: UiLocale;
   byokConfig: ByokConfig;
   hasUsableByok?: boolean;
   verifiedFacts?: VerifiedFact[];
   factTargetRef?: string;
   isHighlighted?: boolean;
   onUpdateText: (nextText: string, tag?: BulletItem['methodologyTag']) => void;
+  onAdoptRewrite?: (
+    nextText: string,
+    tag?: BulletItem['methodologyTag'],
+    verifiedFact?: { targetRef: string; factText: string; question?: string }
+  ) => void;
   onAppendVerifiedFact?: (fact: { targetRef: string; factText: string; question?: string }) => void;
   onMoveUp?: () => void;
   onMoveDown?: () => void;
@@ -119,18 +126,22 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
     missingJdKeywords,
     recommendedFramework,
     locale,
+    uiLanguage,
     byokConfig,
     hasUsableByok,
     verifiedFacts,
     factTargetRef,
     isHighlighted,
     onUpdateText,
+    onAdoptRewrite,
     onAppendVerifiedFact,
     onMoveUp,
     onMoveDown,
     onDelete,
     onOpenByokModal,
   }) => {
+    const i18n = useOptionalI18n();
+    const isEnUi = (uiLanguage ?? i18n?.locale) === 'en-US';
     const [framework, setFramework] = useState<'XYZ' | 'STAR' | 'CAR'>(
       bullet.methodologyTag && bullet.methodologyTag !== 'RAW'
         ? bullet.methodologyTag
@@ -364,12 +375,17 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
       if (!selectedQuantOption) return;
       const meta = QUANT_DIMENSION_META[quantDimension];
       const cleanLabel = quantMetricLabel.trim() || meta.defaultMetricLabel;
-      onUpdateText(selectedQuantOption.fusedBulletText, framework);
-      onAppendVerifiedFact?.({
+      const verifiedFact = {
         targetRef: factTargetRef || bullet.id,
         factText: selectedQuantOption.verifiedFactText,
         question: `4 维量化挖掘（${meta.label} · ${cleanLabel}）`,
-      });
+      };
+      if (onAdoptRewrite) {
+        onAdoptRewrite(selectedQuantOption.fusedBulletText, framework, verifiedFact);
+      } else {
+        onUpdateText(selectedQuantOption.fusedBulletText, framework);
+        onAppendVerifiedFact?.(verifiedFact);
+      }
       setQuantDrawerOpen(false);
       resetQuantNumericFields();
       triggerAdoptFlash();
@@ -535,7 +551,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                     : undefined
               )}
             >
-              挖掘数字
+              {isEnUi ? 'Find Metrics' : '挖掘数字'}
             </Button>
 
             {isOfflinePrimary ? (
@@ -548,7 +564,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                   onClick={runLocalSuggestion}
                   className="border-accent-500/35 text-accent-600 hover:border-accent-500/55 hover:bg-status-blue-background/45"
                 >
-                  {`离线 ${framework} 速改`}
+                  {isEnUi ? `Offline ${framework}` : `离线 ${framework} 速改`}
                 </Button>
 
                 <Button
@@ -557,7 +573,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                   leadingIcon={RiKey2Line}
                   onClick={onOpenByokModal}
                 >
-                  AI 深度精修（需密钥）
+                  {isEnUi ? 'AI Polish (Key)' : 'AI 深度精修（需密钥）'}
                 </Button>
               </>
             ) : (
@@ -569,7 +585,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                   leadingIcon={RiMagicLine}
                   onClick={runLocalSuggestion}
                 >
-                  离线速改
+                  {isEnUi ? 'Offline Rewrite' : '离线速改'}
                 </Button>
 
                 <Button
@@ -580,7 +596,13 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                   onClick={() => runByokOptimize(false)}
                   className="border-accent-500/35 text-accent-600 hover:border-accent-500/55 hover:bg-status-blue-background/45"
                 >
-                  {loading ? '精修中…' : 'AI 精修'}
+                  {loading
+                    ? isEnUi
+                      ? 'Polishing…'
+                      : '精修中…'
+                    : isEnUi
+                      ? 'AI Polish'
+                      : 'AI 精修'}
                 </Button>
 
                 {loading ? (
@@ -590,7 +612,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                     leadingIcon={RiStopCircleLine}
                     onClick={cancelByokOptimize}
                   >
-                    取消
+                    {isEnUi ? 'Cancel' : '取消'}
                   </Button>
                 ) : null}
               </>
@@ -1162,7 +1184,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                 </Button>
               ) : null}
               <Button variant="secondary" size="xs" onClick={() => setLocalProposal(null)}>
-                关闭参考
+                {isEnUi ? 'Dismiss' : '关闭参考'}
               </Button>
               <Button
                 variant="primary"
@@ -1170,12 +1192,22 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                 leadingIcon={RiCheckLine}
                 disabled={!activeLocalCandidate.riskClean || !activeLocalCandidate.rewrittenText.trim()}
                 onClick={() => {
-                  onUpdateText(activeLocalCandidate.rewrittenText, localProposal.framework);
+                  if (onAdoptRewrite) {
+                    onAdoptRewrite(activeLocalCandidate.rewrittenText, localProposal.framework);
+                  } else {
+                    onUpdateText(activeLocalCandidate.rewrittenText, localProposal.framework);
+                  }
                   setLocalProposal(null);
                   triggerAdoptFlash();
                 }}
               >
-                {localHasManualEdits ? '重新采纳' : '采纳'}
+                {localHasManualEdits
+                  ? isEnUi
+                    ? 'Re-apply'
+                    : '重新采纳'
+                  : isEnUi
+                    ? 'Apply'
+                    : '采纳'}
               </Button>
             </div>
           </div>
@@ -1288,19 +1320,29 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
 
             <div className="flex justify-end gap-1.5 pt-1">
               <Button variant="secondary" size="xs" onClick={() => setProposal(null)}>
-                关闭参考
+                {isEnUi ? 'Dismiss' : '关闭参考'}
               </Button>
               <Button
                 variant="primary"
                 size="xs"
                 leadingIcon={RiCheckLine}
                 onClick={() => {
-                  onUpdateText(proposal.rewrittenText, proposal.frameworkApplied);
+                  if (onAdoptRewrite) {
+                    onAdoptRewrite(proposal.rewrittenText, proposal.frameworkApplied);
+                  } else {
+                    onUpdateText(proposal.rewrittenText, proposal.frameworkApplied);
+                  }
                   setProposal(null);
                   triggerAdoptFlash();
                 }}
               >
-                {proposalHasManualEdits ? '重新采纳' : '采纳'}
+                {proposalHasManualEdits
+                  ? isEnUi
+                    ? 'Re-apply'
+                    : '重新采纳'
+                  : isEnUi
+                    ? 'Apply'
+                    : '采纳'}
               </Button>
             </div>
           </div>

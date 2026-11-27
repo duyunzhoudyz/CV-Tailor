@@ -22,6 +22,7 @@ import {
   ResumeSheetRenderer,
   resetR2FontRuntime,
 } from '../templates/ResumeSheetRenderer';
+import { RecruiterSkimInspector } from '../templates/RecruiterSkimInspector';
 
 function BasicsHarness({ initial }: { initial: ResumeDocument }) {
   const [doc, setDoc] = useState(initial);
@@ -464,5 +465,66 @@ describe('Complex Form Controls & Synchronization Regression Suite', () => {
     expect(within(atsContainer).getByText('02 · 0 Key 离线精修样张')).toBeInTheDocument();
     expect(within(atsContainer).getByText('03 · 人眼 vs ATS 机器透视')).toBeInTheDocument();
     expect(within(atsContainer).queryByText(/块 [ABC]/)).not.toBeInTheDocument();
+  });
+
+  it('[F2 P1-05 & P2-02] thumbnailMode skips #resume-a4-sheet ID and ResizeObserver, and RecruiterSkimInspector infers effectiveRole from JD while hiding locate on pass checks', async () => {
+    const user = userEvent.setup();
+    const observeSpy = vi.fn();
+    const disconnectSpy = vi.fn();
+    const OriginalResizeObserver = globalThis.ResizeObserver;
+    class MockResizeObserver {
+      observe = observeSpy;
+      unobserve = vi.fn();
+      disconnect = disconnectSpy;
+    }
+    vi.stubGlobal('ResizeObserver', MockResizeObserver);
+    try {
+      const { container } = render(
+        <ResumeSheetRenderer document={DEFAULT_RESUME_DOCUMENT} thumbnailMode />
+      );
+      expect(container.querySelector('#resume-a4-sheet')).toBeNull();
+      expect(container.querySelector('[data-thumbnail-mode="true"]')).not.toBeNull();
+      expect(container.querySelector('.a4-mm-ruler')).toBeNull();
+      expect(observeSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.stubGlobal('ResizeObserver', OriginalResizeObserver);
+    }
+
+    // RecruiterSkimInspector: empty targetRole falls back to JD-inferred role for "一键对齐头衔", and passing checks hide "定位修复"
+    const jdOnlyDoc = structuredClone(DEFAULT_RESUME_DOCUMENT);
+    jdOnlyDoc.targetRole = '';
+    jdOnlyDoc.basics.headline = '通用开发';
+    jdOnlyDoc.targetJd =
+      '岗位名称：资深前端架构师\n岗位职责：\n1. 负责 TypeScript / React 19 核心平台建设。\n2. 熟悉 Vite 与性能优化。';
+    const onAlignHeadline = vi.fn();
+    const onLocateIssue = vi.fn();
+    render(
+      <I18nProvider>
+        <RecruiterSkimInspector
+          document={jdOnlyDoc}
+          audit={auditResumeDocument(jdOnlyDoc)}
+          onAlignHeadline={onAlignHeadline}
+          onLocateIssue={onLocateIssue}
+        />
+      </I18nProvider>
+    );
+
+    const alignBtn = screen.getByRole('button', { name: '一键对齐头衔' });
+    await user.click(alignBtn);
+    expect(onAlignHeadline).toHaveBeenCalledWith('资深前端架构师');
+
+    // Every passing check card must NOT render a "定位修复" button
+    for (const checkId of [
+      'headline-snap',
+      'top-fold-metrics',
+      'top-fold-jd-hooks',
+      'left-edge-verbs',
+      'visual-wall-compliance',
+    ]) {
+      const card = screen.getByTestId(`skim-check-${checkId}`);
+      if (within(card).queryByText(/达标|稳健|符合|通过|全覆盖/)) {
+        expect(within(card).queryByRole('button', { name: '定位修复' })).toBeNull();
+      }
+    }
   });
 });

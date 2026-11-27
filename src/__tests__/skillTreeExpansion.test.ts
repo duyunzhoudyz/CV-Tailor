@@ -190,13 +190,13 @@ describe('Full-Domain Skill Tree Expansion & TreeSelectField Search Suite', () =
       expect(searchInput).toHaveValue('');
     });
 
-    // Collapse all hides expanded leaves; expand all restores visibility across domains
+    // Collapse all hides expanded leaves; domain-scoped expand restores active domain without mounting unrelated domains
     await user.click(screen.getByRole('button', { name: '全部收起' }));
     expect(within(treeGrid).queryByRole('row', { name: /^TypeScript/ })).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: '全部展开' }));
+    await user.click(screen.getByRole('button', { name: '展开当前领域' }));
     expect(await screen.findByText('TypeScript')).toBeInTheDocument();
-    expect(screen.getByText('vLLM')).toBeInTheDocument();
+    expect(screen.queryByText('vLLM')).not.toBeInTheDocument();
   });
 
   it('guards IME composition Enter & blur, pins preferredRoleCategory, exposes accessible selection state, and operates 2-column rail + selected-only + tray controls', async () => {
@@ -242,12 +242,21 @@ describe('Full-Domain Skill Tree Expansion & TreeSelectField Search Suite', () =
     const treeGrid = screen.getByRole('treegrid', { name: '技能树' });
     expect(treeGrid.querySelector('[data-key="sub-fe-core"]')).toBeNull();
 
-    // 3. Switch domain via left navigation rail and verify accessible leaf state in row name
+    // 3. Switch domain via left navigation rail and verify accessible leaf state + aria-checked checkbox sync
     await user.click(within(domainNav).getByRole('button', { name: /AI \/ 大模型与算法工程/ }));
     const vllmRow = await within(treeGrid).findByRole('row', { name: /vLLM，未选/ });
+    expect(within(vllmRow).getByRole('checkbox', { name: 'vLLM' })).toHaveAttribute(
+      'aria-checked',
+      'false'
+    );
     await user.click(vllmRow);
     await waitFor(() => {
-      expect(within(treeGrid).getByRole('row', { name: /vLLM，已选/ })).toBeInTheDocument();
+      const checkedRow = within(treeGrid).getByRole('row', { name: /vLLM，已选/ });
+      expect(checkedRow).toBeInTheDocument();
+      expect(within(checkedRow).getByRole('checkbox', { name: 'vLLM' })).toHaveAttribute(
+        'aria-checked',
+        'true'
+      );
     });
 
     // 4. "仅看已选" filter isolates selected skills, and bottom tray allows removing & closing via "完成"

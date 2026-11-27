@@ -1049,6 +1049,37 @@ const AppInner: React.FC = () => {
     []
   );
 
+  const checkCanCreateNewDocument = useCallback(
+    (
+      maxManagedDocuments: number,
+      options?: {
+        openModal?: boolean;
+        resumeAction?: UpgradeContext['resumeAction'];
+        toastMessage?: string;
+      }
+    ): { allowed: boolean; liveIndex: ReturnType<typeof listResumeDocuments> } => {
+      const liveIndex = listResumeDocuments();
+      const extraUnindexed = unindexedRecoveryDrafts(liveIndex);
+      const totalDrafts = liveIndex.length + extraUnindexed.length;
+      if (totalDrafts >= maxManagedDocuments) {
+        setDocIndex(liveIndex);
+        if (options?.toastMessage) {
+          toast.info(options.toastMessage);
+        }
+        if (options?.openModal !== false) {
+          openEditionModal({
+            trigger: 'doc-quota',
+            resumeDocId: latestResumeDocRef.current.id,
+            resumeAction: options?.resumeAction,
+          });
+        }
+        return { allowed: false, liveIndex };
+      }
+      return { allowed: true, liveIndex };
+    },
+    [openEditionModal]
+  );
+
   const dismissPeakEndCard = useCallback(() => {
     if (peakEndTimerRef.current !== null) {
       clearTimeout(peakEndTimerRef.current);
@@ -1855,15 +1886,12 @@ const AppInner: React.FC = () => {
       notifyWarningToast('请先完成英文翻译后再派生独立英文简历');
       return;
     }
-    if (docIndex.length >= capabilities.maxManagedDocuments) {
-      toast.info(
-        `当前版本最多管理 ${capabilities.maxManagedDocuments} 份简历，升级 Pro 解锁无限岗位派生版`
-      );
-      openEditionModal({
-        trigger: 'doc-quota',
-        resumeDocId: resumeDoc.id,
-        resumeAction: 'bilingual',
-      });
+    const liveCaps = getEffectiveCapabilities(licenseStateRef.current);
+    const quota = checkCanCreateNewDocument(liveCaps.maxManagedDocuments, {
+      resumeAction: 'bilingual',
+      toastMessage: `当前版本最多管理 ${liveCaps.maxManagedDocuments} 份简历，升级 Pro 解锁无限岗位派生版`,
+    });
+    if (!quota.allowed) {
       return;
     }
     const sourceDocId = resumeDoc.id;
@@ -1883,8 +1911,13 @@ const AppInner: React.FC = () => {
       toast.error('派生独立英文简历失败，请检查本地存储空间');
       return;
     }
+    const activeRes = commitActiveDocNow(derived);
+    if (!activeRes.ok) {
+      setDocIndex(listResumeDocuments());
+      toast.error('切换至派生独立英文简历失败，请检查本地存储空间');
+      return;
+    }
     resetTransientDocState();
-    commitActiveDocNow(derived);
     dispatchDoc({ type: 'RESET', next: derived });
     setActivePresetId('custom-imported');
     setBaselineScore(null);
@@ -1964,21 +1997,18 @@ const AppInner: React.FC = () => {
     title: string;
     targetRole: string;
     targetJd: string;
-  }) => {
-    if (docIndex.length >= capabilities.maxManagedDocuments) {
-      toast.info(
-        `免费基础版最多管理 ${capabilities.maxManagedDocuments} 份简历，升级 Pro 解锁无限岗位派生版`
-      );
-      openEditionModal({
-        trigger: 'doc-quota',
-        resumeDocId: resumeDoc.id,
-        resumeAction: 'derive-jd',
-      });
-      return;
+  }): boolean => {
+    const liveCaps = getEffectiveCapabilities(licenseStateRef.current);
+    const quota = checkCanCreateNewDocument(liveCaps.maxManagedDocuments, {
+      resumeAction: 'derive-jd',
+      toastMessage: `免费基础版最多管理 ${liveCaps.maxManagedDocuments} 份简历，升级 Pro 解锁无限岗位派生版`,
+    });
+    if (!quota.allowed) {
+      return false;
     }
     const flushRes = flushPendingActiveSave();
     if (flushRes && !flushRes.ok) {
-      return;
+      return false;
     }
     const sourceDoc =
       params.parentId === resumeDoc.id
@@ -2002,10 +2032,15 @@ const AppInner: React.FC = () => {
     });
     if (!saveRes.ok) {
       toast.error('派生岗位定制版失败，请检查本地存储空间');
-      return;
+      return false;
+    }
+    const activeRes = commitActiveDocNow(newDoc);
+    if (!activeRes.ok) {
+      setDocIndex(listResumeDocuments());
+      toast.error('切换至派生岗位定制版失败，请检查本地存储空间');
+      return false;
     }
     resetTransientDocState();
-    commitActiveDocNow(newDoc);
     dispatchDoc({ type: 'RESET', next: newDoc });
     setActivePresetId('custom-imported');
     setBaselineScore(null);
@@ -2015,6 +2050,7 @@ const AppInner: React.FC = () => {
     setMobilePane('workbench');
     cloneAvatarForDerivedDoc(sourceDoc.id, newDoc);
     toast.success(`已派生岗位定制版「${newDoc.title}」，前往体检查看 JD 差距`);
+    return true;
   };
 
   const handleSetMasterRole = (docId: string) => {
@@ -3020,12 +3056,15 @@ const AppInner: React.FC = () => {
         return { docId: existingMeta.id, created: false };
       }
 
-      if (currentDocs.length >= liveCapabilities.maxManagedDocuments) {
+      const quota = checkCanCreateNewDocument(liveCapabilities.maxManagedDocuments, {
+        openModal: false,
+      });
+      if (!quota.allowed) {
         return null;
       }
 
       saveActiveResume(latestResumeDocRef.current);
-      const occupiedIds = new Set(currentDocs.map((d) => d.id));
+      const occupiedIds = new Set(quota.liveIndex.map((d) => d.id));
       let targetId = tailoredDoc.id.trim();
       while (!targetId || occupiedIds.has(targetId)) {
         targetId = createStableId('tailored');
@@ -3063,7 +3102,7 @@ const AppInner: React.FC = () => {
       cloneAvatarForDerivedDoc(sourceMaster.id, finalDoc);
       return { docId: finalDoc.id, created: true };
     },
-    [cloneAvatarForDerivedDoc, masterDocument]
+    [checkCanCreateNewDocument, cloneAvatarForDerivedDoc, masterDocument]
   );
 
   const executeDocxExport = useCallback(
@@ -4517,7 +4556,8 @@ const AppInner: React.FC = () => {
               hasUsableByok={isByokConfigUsable(byokConfig)}
               onJumpToClinic={() => setLeftTab('clinic')}
               scoreDeltaBadge={scoreDeltaBadge}
-              onChangeDocument={updateResumeDoc}
+              uiLanguage={uiLocale}
+              onChangeDocument={(next, opts) => updateResumeDoc(next, opts?.coalesce ?? true)}
               onApplyStageStrategy={handleApplyStageStrategy}
               onRequestOpenByok={() => setIsByokModalOpen(true)}
             />
@@ -4552,6 +4592,7 @@ const AppInner: React.FC = () => {
                 <MethodologyClinicPanel
                   document={resumeDoc}
                   onChangeDocument={(next) => updateResumeDoc(next, false)}
+                  previewTemplateId={activePreviewTemplateId}
                   audit={auditReport}
                   baselineScore={baselineScore}
                   canUseBatchRewrite={capabilities.allowFullBatchRewrite}
@@ -4634,6 +4675,7 @@ const AppInner: React.FC = () => {
                 previewTemplateId={activePreviewTemplateId}
                 previewAccentColor={previewAccentColor}
                 physicalMetrics={physicalMetrics}
+                uiLanguage={uiLocale}
                 onSelectTemplate={(tpl) => {
                   setPreviewTemplateId(null);
                   setPreviewAccentColor(null);
@@ -4830,14 +4872,13 @@ const AppInner: React.FC = () => {
                     cleanedRole ||
                     [inferred?.company, inferred?.role].filter(Boolean).join(' · ') ||
                     `${finalRole || (isEn ? 'Target Role' : '目标岗位')} · ${isEn ? 'Tailored' : '定向版'}`;
-                  const willFitQuota = docIndex.length < capabilities.maxManagedDocuments;
-                  handleCreateTailoredFromMaster({
+                  const created = handleCreateTailoredFromMaster({
                     parentId: masterDocument?.id || resumeDoc.id,
                     title: finalTitle,
                     targetRole: finalRole,
                     targetJd: cleanedJd,
                   });
-                  if (willFitQuota) {
+                  if (created) {
                     setQuickDeriveRole('');
                     setQuickDeriveJd('');
                     setQuickDeriveRoleTouched(false);
@@ -6184,6 +6225,7 @@ const AppInner: React.FC = () => {
                             previewTemplateId={exportTemplateId}
                             previewAccentColor={freeExportAccentColor}
                             avatarUrl={avatarUrl}
+                            thumbnailMode
                           />
                         </div>
 

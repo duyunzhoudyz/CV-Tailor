@@ -94,6 +94,7 @@ const MiniTemplateCard = React.memo<MiniTemplateCardProps>(
               previewTemplateId={template.id}
               previewAccentColor={template.defaultAccent}
               highlightMetrics
+              thumbnailMode
             />
           </div>
         </div>

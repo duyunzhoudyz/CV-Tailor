@@ -659,6 +659,7 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
                   previewTemplateId={previewTemplateMeta.id}
                   previewAccentColor={previewTemplateMeta.defaultAccent}
                   highlightMetrics
+                  thumbnailMode
                 />
               </div>
             </div>

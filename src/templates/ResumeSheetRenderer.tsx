@@ -187,6 +187,8 @@ export interface ResumeSheetRendererProps {
   onOnePageFit?: () => void;
   isOnePageFitting?: boolean;
   justConvergedOnePage?: boolean;
+  /** Lightweight thumbnail mode: omits #resume-a4-sheet ID and disables ResizeObserver / DOM pagination passes. */
+  thumbnailMode?: boolean;
   onSelectCanvasBlock?: (target: CanvasSelectTarget) => void;
   onPhysicalMetricsChange?: (metrics: PhysicalPageMetrics) => void;
 }
@@ -1699,6 +1701,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
   onOnePageFit,
   isOnePageFitting,
   justConvergedOnePage,
+  thumbnailMode = false,
   onSelectCanvasBlock,
   onPhysicalMetricsChange,
 }) => {
@@ -1708,6 +1711,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
     onOnePageFit,
     isOnePageFitting,
     justConvergedOnePage,
+    thumbnailMode,
   };
   const r2Runtime = useR2FontRuntime();
   const effectiveTemplateId = previewTemplateId || doc.layout.templateId;

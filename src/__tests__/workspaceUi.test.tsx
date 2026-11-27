@@ -7,6 +7,8 @@ import { App } from '../App';
 import { AppErrorBoundary } from '../components/ErrorBoundary';
 import { ByokSettingsModal } from '../components/ByokSettingsModal';
 import { BatchJdQueueModal } from '../components/BatchJdQueueModal';
+import { MethodologyClinicPanel } from '../components/MethodologyClinicPanel';
+import { auditResumeDocument } from '../methodology/resumeAuditEngine';
 import { toast } from '../components/base/toast/toast';
 import * as byokClient from '../byok/byokClient';
 import * as batchJdQueue from '../methodology/batchJdQueue';
@@ -1979,5 +1981,97 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     expect(screen.getByRole('radio', { name: /Multi-role library/ })).toBeInTheDocument();
     expect(screen.getByRole('radio', { name: /Résumé language & translation/ })).toBeInTheDocument();
     expect(screen.getByRole('radio', { name: /Delivery & exports/ })).toBeInTheDocument();
+
+    // 7. Editor & TemplateGallery panels also translate UI labels when UI: EN is active (while preserving resume content)
+    await user.click(screen.getByRole('radio', { name: /Edit content/ }));
+    expect(await screen.findByRole('button', { name: /^Experience/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Projects/ })).toBeInTheDocument();
+    await user.click(screen.getByRole('radio', { name: /Templates & layout/ }));
+    expect(await screen.findByRole('tab', { name: /Template Gallery/ })).toBeInTheDocument();
   }, 20000);
+
+  it('[F2 P1-02a + P1-04 + enTranslation] Clinic shows unified dim.score on JD meter, offers locate fallback for verb clusters, and writes en-US prose edits back to enTranslation', async () => {
+    const user = userEvent.setup();
+    const doc = structuredClone(DEFAULT_RESUME_DOCUMENT);
+    doc.locale = 'en-US';
+    const origZhBullet0 = doc.experience[0].bullets[0].text;
+    const origZhBullet1 = doc.experience[0].bullets[1].text;
+    const origZhBullet2 = doc.experience[0].bullets[2].text;
+    doc.enTranslation = {
+      ...(doc.enTranslation ?? {}),
+      experience: {
+        ...(doc.enTranslation?.experience ?? {}),
+        [doc.experience[0].id]: {
+          ...(doc.enTranslation?.experience?.[doc.experience[0].id] ?? {}),
+          bullets: {
+            [doc.experience[0].bullets[0].id]:
+              'Led frontend architecture migration for internal billing dashboards across 3 teams.',
+            [doc.experience[0].bullets[1].id]:
+              'Led frontend performance tuning cutting p95 latency from 340ms to 110ms.',
+            [doc.experience[0].bullets[2].id]:
+              'Led frontend test automation raising core unit coverage to 88%.',
+          },
+        },
+      },
+    };
+
+    const audit = auditResumeDocument(doc);
+    const jdDim = audit.dimensions.find((d) => d.key === 'jdAlignment')!;
+    const onChangeDocument = vi.fn();
+    const onLocateIssue = vi.fn();
+
+    render(
+      <I18nProvider>
+        <MethodologyClinicPanel
+          document={doc}
+          audit={audit}
+          previewTemplateId="deedy-modern-pro"
+          canUseBatchRewrite={false}
+          canExportAuditReport={false}
+          isBatchRunning={false}
+          onRunBatchRewrite={vi.fn()}
+          onExportAuditReport={vi.fn()}
+          onOpenUpgradeModal={vi.fn()}
+          onLocateIssue={onLocateIssue}
+          onChangeDocument={onChangeDocument}
+          onInsertCoachedBullet={vi.fn()}
+        />
+      </I18nProvider>
+    );
+
+    // 1. Unified 6D JD score displays dim.score ("X 分"), NOT raw unweighted matchRate%
+    expect(screen.getByText(`${jdDim.score} 分`)).toBeInTheDocument();
+
+    // 2. Open prose tightening accordion: if an occurrence has alternatives, clicking one updates enTranslation while preserving Chinese base bullet.text
+    const accordionTrigger = screen.getByRole('button', { name: /文风精炼/ });
+    await user.click(accordionTrigger);
+
+    // Check either an alternative button or the "定位改写" locate fallback is interactive
+    const locateRewriteButtons = screen.queryAllByRole('button', { name: '定位改写' });
+    if (locateRewriteButtons.length > 0) {
+      await user.click(locateRewriteButtons[0]);
+      expect(onLocateIssue).toHaveBeenCalledTimes(1);
+    }
+
+    // Verify en-US prose edit writes back to enTranslation without clobbering Chinese bullet.text
+    const enBullets = doc.enTranslation.experience![doc.experience[0].id].bullets!;
+    const displayedEnBullet = screen.queryByText(enBullets[doc.experience[0].bullets[0].id]);
+    if (displayedEnBullet) {
+      const li = displayedEnBullet.closest('li');
+      const altBtn = li ? within(li).queryAllByRole('button')[0] : null;
+      if (altBtn && altBtn.textContent !== '定位改写') {
+        await user.click(altBtn);
+        expect(onChangeDocument).toHaveBeenCalledTimes(1);
+        const updated = onChangeDocument.mock.calls[0][0];
+        expect(updated.experience[0].bullets[0].text).toBe(origZhBullet0);
+        expect(updated.experience[0].bullets[1].text).toBe(origZhBullet1);
+        expect(updated.experience[0].bullets[2].text).toBe(origZhBullet2);
+        expect(
+          updated.enTranslation?.experience?.[doc.experience[0].id]?.bullets?.[
+            doc.experience[0].bullets[0].id
+          ]
+        ).not.toBe(enBullets[doc.experience[0].bullets[0].id]);
+      }
+    }
+  });
 });

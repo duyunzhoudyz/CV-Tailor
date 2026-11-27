@@ -1171,4 +1171,130 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
     await new Promise((r) => setTimeout(r, 120));
     expect(screen.getByRole('button', { name: /^教育/ })).toHaveAttribute('aria-pressed', 'true');
   }, 20000);
+
+  it('[F2 P0-01] enforces live storage multi-doc quota even when UI docIndex is stale and preserves pasted JD on quota block or write failure', async () => {
+    const user = userEvent.setup();
+    const master = structuredClone(DEFAULT_RESUME_DOCUMENT);
+    master.id = 'f2-quota-master';
+    master.title = '主母版';
+    ensureDefaultMasterIndex(master);
+    saveActiveResume(master);
+
+    render(<App />);
+
+    // Open Multi-role Jobs tab while docIndex in React state still has only 1 doc
+    await user.click(screen.getByRole('radio', { name: /多岗与简历库/ }));
+    const jobsPanel = await screen.findByTestId('left-panel-jobs');
+    const quickForm = within(jobsPanel).getByTestId('inline-quick-derive-form');
+
+    // Externally fill the 2nd free slot in localStorage without notifying React state (simulating stale docIndex)
+    const externalDoc = structuredClone(DEFAULT_RESUME_DOCUMENT);
+    externalDoc.id = 'f2-external-slot-2';
+    externalDoc.title = '外部标签页新建版本';
+    saveResumeDocumentById(externalDoc.id, externalDoc, {
+      role: 'tailored',
+      parentId: master.id,
+      title: externalDoc.title,
+    });
+    expect(listResumeDocuments()).toHaveLength(2);
+
+    const roleInput = within(quickForm).getByPlaceholderText(/字节跳动/);
+    const jdInput = within(quickForm).getByPlaceholderText(/粘贴目标岗位职责/);
+    await user.type(roleInput, 'AI 平台前端架构师');
+    await user.type(jdInput, '负责 TypeScript / React 19 / Web Worker 实时工作台建设');
+    await user.click(within(quickForm).getByRole('button', { name: /一键派生岗位定向版并切换/ }));
+
+    // Live quota check MUST block creation, open upgrade modal, and NEVER wipe pasted JD or role!
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(listResumeDocuments()).toHaveLength(2);
+    // Close pricing modal to inspect preserved form inputs
+    const closePricingBtn = screen.getByRole('button', { name: /关闭|Close/ });
+    await user.click(closePricingBtn);
+    expect(roleInput).toHaveValue('AI 平台前端架构师');
+    expect(jdInput).toHaveValue('负责 TypeScript / React 19 / Web Worker 实时工作台建设');
+
+    // Now test storage write failure when quota HAS room: remove 2nd doc, fail setItem on save -> JD MUST still be preserved!
+    localStorage.removeItem('tailorcv_doc_item_v1:' + externalDoc.id);
+    const rawIdx = JSON.parse(localStorage.getItem('tailorcv_doc_index_v1') || '{}');
+    if (Array.isArray(rawIdx.data)) {
+      rawIdx.data = rawIdx.data.filter((d: { id: string }) => d.id !== externalDoc.id);
+      localStorage.setItem('tailorcv_doc_index_v1', JSON.stringify(rawIdx));
+    }
+
+    const origSetItem = Storage.prototype.setItem;
+    const setItemSpy = vi
+      .spyOn(Storage.prototype, 'setItem')
+      .mockImplementation(function (this: Storage, key: string, value: string) {
+        if (key.startsWith('tailorcv_doc_item_v1:resume-tailored')) {
+          throw new DOMException('Quota exceeded', 'QuotaExceededError');
+        }
+        origSetItem.call(this, key, value);
+      });
+
+    try {
+      await user.click(within(quickForm).getByRole('button', { name: /一键派生岗位定向版并切换/ }));
+      expect(roleInput).toHaveValue('AI 平台前端架构师');
+      expect(jdInput).toHaveValue('负责 TypeScript / React 19 / Web Worker 实时工作台建设');
+    } finally {
+      setItemSpy.mockRestore();
+    }
+  }, 20000);
+
+  it('[F2 P1-03] commits bullet rewrite + verifiedFacts atomically as a non-coalesced Undo step', async () => {
+    const user = userEvent.setup();
+    const doc = structuredClone(DEFAULT_RESUME_DOCUMENT);
+    doc.id = 'f2-atomic-undo-doc';
+    doc.verifiedFacts = [];
+    doc.experience[0].bullets = [
+      {
+        id: 'b-atomic-1',
+        text: '负责核心审批流前端重构与页面维护工作。',
+        methodologyTag: 'RAW',
+      },
+    ];
+    ensureDefaultMasterIndex(doc);
+    saveActiveResume(doc);
+
+    render(<App />);
+
+    // Switch to Experience section and open inline 4D quantification coach on the bullet
+    await user.click(screen.getByRole('button', { name: /^经历/ }));
+    const bulletTextarea = await screen.findByDisplayValue('负责核心审批流前端重构与页面维护工作。');
+
+    // Type a quick edit first (enters the 700ms coalesce window)
+    await user.type(bulletTextarea, '补充');
+    const textBeforeAdopt = (bulletTextarea as HTMLTextAreaElement).value;
+    expect(textBeforeAdopt).toContain('补充');
+
+    // Immediately open "挖掘数字" -> fill before/after -> adopt quant option within the same coalesce window
+    await user.click(screen.getByRole('button', { name: '挖掘数字' }));
+    const beforeField = await screen.findByLabelText('改造前');
+    const afterField = screen.getByLabelText('改造后');
+    await user.clear(beforeField);
+    await user.type(beforeField, '60');
+    await user.clear(afterField);
+    await user.type(afterField, '15');
+
+    const adoptQuantBtn = await screen.findByRole('button', { name: '融合采纳' });
+    await user.click(adoptQuantBtn);
+
+    // Bullet text updated AND verifiedFact appended
+    await waitFor(() => {
+      expect((bulletTextarea as HTMLTextAreaElement).value).not.toBe(textBeforeAdopt);
+    });
+    const adoptedValue = (bulletTextarea as HTMLTextAreaElement).value;
+    expect(adoptedValue).toMatch(/60|15|75%/);
+
+    // ONE single Undo must revert BOTH the adopted bullet text AND verifiedFacts back to textBeforeAdopt (never coalescing away the pre-adopt typed edit!)
+    await user.click(screen.getByRole('button', { name: /撤销/ }));
+    await waitFor(() => {
+      expect((bulletTextarea as HTMLTextAreaElement).value).toBe(textBeforeAdopt);
+    });
+    // Wait briefly / flush to confirm verifiedFacts was also reverted atomically
+    await waitFor(() => {
+      const persisted = loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc;
+      expect(persisted.id).toBe(doc.id);
+      expect(persisted.verifiedFacts ?? []).toHaveLength(0);
+    });
+  }, 20000);
 });
