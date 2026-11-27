@@ -166,6 +166,7 @@ export const RegionCascaderField: React.FC<RegionCascaderFieldProps> = ({
                     onChange={setCustomInput}
                     placeholder="自由输入任意城市/海外地点，回车确定"
                     onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                       if (e.key === 'Enter' && customInput.trim()) {
                         e.preventDefault();
                         commitLocation(customInput);

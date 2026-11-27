@@ -1,17 +1,21 @@
 import { describe, expect, it, vi } from 'vitest';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { DEFAULT_RESUME_DOCUMENT, SAMPLE_PRESETS } from '../core/sampleResumes';
 import { RESUME_TEMPLATES } from '../templates/templateCatalog';
 import type { ResumeDocument } from '../core/resumeSchema';
 import { auditResumeDocument } from '../methodology/resumeAuditEngine';
+import { I18nProvider } from '../core/i18n';
+import { BrandWordmark } from '../components/BrandMark';
 import { BasicsSection } from '../components/editor/BasicsSection';
 import { SkillsEducationSection } from '../components/editor/SkillsEducationSection';
 import { CascaderField } from '../components/form/CascaderField';
+import { MonthRangeField } from '../components/form/MonthRangeField';
 import { RegionCascaderField } from '../components/form/RegionCascaderField';
 import { TreeSelectField } from '../components/form/TreeSelectField';
 import { TemplateGalleryPanel } from '../components/TemplateGalleryPanel';
+import { StandaloneAtsPage } from '../pages/StandaloneAtsPage';
 import { ROLE_CASCADER_TREE, SKILL_CATEGORY_TREE } from '../methodology/careerProfiles';
 import { EDITION_CATALOG } from '../core/editionManager';
 import {
@@ -342,5 +346,123 @@ describe('Complex Form Controls & Synchronization Regression Suite', () => {
       if (fontsDescriptor) Object.defineProperty(document, 'fonts', fontsDescriptor);
       else Reflect.deleteProperty(document, 'fonts');
     }
+  });
+
+  it('consolidates missing JD keywords into a single top bar in SkillsEducationSection, guards RegionCascader IME, and renders neutral dashed MonthRangeField present slot', async () => {
+    const user = userEvent.setup();
+    const doc = structuredClone(DEFAULT_RESUME_DOCUMENT);
+    // Ensure 3 skill groups exist to test deduplication of missing JD keywords bar
+    while (doc.skills.length < 3) {
+      doc.skills.push({ id: `sk-extra-${doc.skills.length}`, category: `分组 ${doc.skills.length + 1}`, items: [] });
+    }
+    const baseAudit = auditResumeDocument(doc);
+    const mockAudit = {
+      ...baseAudit,
+      jdMatch: {
+        ...baseAudit.jdMatch,
+        hasTargetJd: true,
+        missingKeywords: ['Playwright', 'BYOK'],
+      },
+    };
+
+    function SkillsHarness() {
+      const [stateDoc, setStateDoc] = useState(doc);
+      return (
+        <SkillsEducationSection
+          mode="skills"
+          doc={stateDoc}
+          audit={mockAudit}
+          onChangeDocument={setStateDoc}
+        />
+      );
+    }
+
+    render(<SkillsHarness />);
+    // Only ONE global missing JD bar (not repeated 3 times!)
+    expect(screen.getAllByText('缺失 JD 词快捷采纳：')).toHaveLength(1);
+    await user.click(screen.getByRole('button', { name: 'Playwright' }));
+    await waitFor(() => {
+      expect(screen.getAllByText('Playwright').length).toBeGreaterThanOrEqual(1);
+    });
+
+    // MonthRangeField "至今" slot is neutral dashed read-only (no blue accent text)
+    const { container: monthContainer } = render(
+      <MonthRangeField
+        startDate="2023.01"
+        endDate="至今"
+        onChange={() => {}}
+      />
+    );
+    const presentSlot = within(monthContainer).getByLabelText(/结束时间：至今/);
+    expect(presentSlot.className).toContain('border-dashed');
+    expect(presentSlot.className).toContain('text-text-secondary');
+    expect(presentSlot.className).not.toContain('text-accent-600');
+
+    // RegionCascaderField blocks IME composition Enter
+    const onRegionChange = vi.fn();
+    render(
+      <RegionCascaderField
+        label="测试地区"
+        value=""
+        onChange={onRegionChange}
+      />
+    );
+    await user.click(screen.getByRole('button', { name: '测试地区' }));
+    const customLocInput = await screen.findByLabelText('自定义所在地点');
+    await user.type(customLocInput, 'shang');
+    fireEvent.keyDown(customLocInput, { key: 'Enter', keyCode: 229, isComposing: true });
+    expect(onRegionChange).not.toHaveBeenCalled();
+  });
+
+  it('renders live flagship thumbnails without ID collision, removes redundant locale switcher in TemplateGalleryPanel, polishes BrandWordmark lockup, and upgrades StandaloneAtsPage', async () => {
+    const user = userEvent.setup();
+    const onJumpToBilingual = vi.fn();
+    render(
+      <div>
+        <BrandWordmark />
+        <TemplateGalleryPanel
+          document={DEFAULT_RESUME_DOCUMENT}
+          capabilities={EDITION_CATALOG.community}
+          onSelectTemplate={() => {}}
+          onChangeLayout={() => {}}
+          onJumpToBilingual={onJumpToBilingual}
+          onOpenUpgradeModal={() => {}}
+        />
+        <ResumeSheetRenderer document={DEFAULT_RESUME_DOCUMENT} />
+      </div>
+    );
+
+    // BrandWordmark keeps sr-only full name and uses hairline divider instead of gray pill
+    expect(screen.getByText('CV-Tailor')).toBeInTheDocument();
+
+    // 5 flagship cards use real miniature previews AND never hijack #resume-a4-sheet
+    expect(screen.getByTestId('flagship-live-thumb-executive-ivory-pro')).toBeInTheDocument();
+    expect(document.querySelectorAll('#resume-a4-sheet')).toHaveLength(1);
+    expect(screen.getAllByText('旗舰 Pro')).toHaveLength(5);
+    expect(screen.queryByText('Auto 3-KPI Executive Strip')).not.toBeInTheDocument();
+
+    // Tab 2 removes redundant "简历版面语言" switcher and offers direct jump to Bilingual panel
+    await user.click(screen.getByRole('tab', { name: '版式、色板与字体微调' }));
+    expect(screen.queryByRole('radiogroup', { name: '简历版面语言' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '前往双语' }));
+    expect(onJumpToBilingual).toHaveBeenCalledTimes(1);
+
+    // StandaloneAtsPage: consistent UI language label, collapsed input strip after parse, no internal 块 A/B/C labels
+    const { container: atsContainer } = render(
+      <I18nProvider>
+        <StandaloneAtsPage
+          onBackLanding={() => {}}
+          onOpenStudio={() => {}}
+          onImportToStudio={() => {}}
+        />
+      </I18nProvider>
+    );
+    expect(within(atsContainer).getByText('界面: 中')).toBeInTheDocument();
+    await user.click(within(atsContainer).getByRole('button', { name: /一键加载示例简历 \+ JD/ }));
+    expect(await within(atsContainer).findByTestId('ats-collapsed-input-bar')).toBeInTheDocument();
+    expect(within(atsContainer).getByText('01 · 旗舰版式试穿')).toBeInTheDocument();
+    expect(within(atsContainer).getByText('02 · 0 Key 离线精修样张')).toBeInTheDocument();
+    expect(within(atsContainer).getByText('03 · 人眼 vs ATS 机器透视')).toBeInTheDocument();
+    expect(within(atsContainer).queryByText(/块 [ABC]/)).not.toBeInTheDocument();
   });
 });

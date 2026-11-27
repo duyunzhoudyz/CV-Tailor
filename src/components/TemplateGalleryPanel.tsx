@@ -1,4 +1,4 @@
-import React, { useId, useState } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { EditionFeatureMatrix } from '../core/editionManager';
 import { ResumeDocument, ResumeLocale, ResumeSectionKey } from '../core/resumeSchema';
 import {
@@ -22,6 +22,7 @@ import {
   type R2FontPackId,
 } from '../templates/r2FontLoader';
 import {
+  ResumeSheetRenderer,
   selectR2FontPack,
   setR2FontEnabled,
   updateR2FontBaseUrl,
@@ -76,7 +77,10 @@ export interface TemplateGalleryPanelProps {
   onSelectTemplate: (template: ResumeTemplateMeta) => void;
   onPreviewProTemplate?: (template: ResumeTemplateMeta) => void;
   onChangeLayout: (patch: Partial<ResumeDocument['layout']>) => void;
-  onChangeLocale: (locale: ResumeLocale) => void;
+  /** Retained for caller backwards compatibility; language switching is centralized in the left Bilingual panel. */
+  onChangeLocale?: (locale: ResumeLocale) => void;
+  /** Optional jump callback from the Typography tab directly to the left Bilingual panel. */
+  onJumpToBilingual?: () => void;
   onAutoFitOnePage?: () => void;
   onResetCompactLevel?: () => void;
   onOpenUpgradeModal: (template?: ResumeTemplateMeta) => void;
@@ -503,6 +507,78 @@ function TemplateMiniSvg({
   );
 }
 
+const FLAGSHIP_THUMB_A4_WIDTH_PX = 794;
+
+const FlagshipLiveMiniPreview = React.memo<{
+  template: ResumeTemplateMeta;
+  document: ResumeDocument;
+}>(({ template, document: resumeDoc }) => {
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const sheetRef = useRef<HTMLDivElement | null>(null);
+  const [boxWidth, setBoxWidth] = useState<number>(172);
+
+  useEffect(() => {
+    const node = boxRef.current;
+    if (!node) return;
+    const update = () => {
+      const w = Math.round(node.getBoundingClientRect().width);
+      if (w > 0) setBoxWidth(w);
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  // Keep miniature preview sheet IDs isolated so they never collide with the primary #resume-a4-sheet canvas.
+  useLayoutEffect(() => {
+    const el = sheetRef.current;
+    if (!el) return;
+    const uniqueThumbId = `template-gallery-thumb-${template.id}`;
+    const ensureIsolatedId = () => {
+      if (el.id !== uniqueThumbId) {
+        el.id = uniqueThumbId;
+      }
+    };
+    ensureIsolatedId();
+    if (typeof MutationObserver === 'undefined') return;
+    const observer = new MutationObserver(ensureIsolatedId);
+    observer.observe(el, { attributes: true, attributeFilter: ['id'] });
+    return () => observer.disconnect();
+  }, [template.id, resumeDoc]);
+
+  const scale = Math.max(0.16, Math.min(0.36, boxWidth / FLAGSHIP_THUMB_A4_WIDTH_PX));
+
+  return (
+    <div
+      ref={boxRef}
+      data-testid={`flagship-live-thumb-${template.id}`}
+      className="relative aspect-[210/297] w-full overflow-hidden rounded-lg border border-separator-border bg-background-primary-default shadow-2xs"
+      style={{ colorScheme: 'only light' }}
+    >
+      <div
+        aria-hidden="true"
+        className="pointer-events-none origin-top-left select-none"
+        style={{
+          width: `${FLAGSHIP_THUMB_A4_WIDTH_PX}px`,
+          transform: `scale(${scale})`,
+        }}
+      >
+        <ResumeSheetRenderer
+          sheetRef={sheetRef}
+          document={resumeDoc}
+          previewTemplateId={template.id}
+          previewAccentColor={template.defaultAccent}
+          highlightMetrics={false}
+        />
+      </div>
+    </div>
+  );
+});
+
+FlagshipLiveMiniPreview.displayName = 'FlagshipLiveMiniPreview';
+
 export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
   document: doc,
   capabilities,
@@ -513,7 +589,7 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
   onSelectTemplate,
   onPreviewProTemplate,
   onChangeLayout,
-  onChangeLocale,
+  onJumpToBilingual,
   onAutoFitOnePage,
   onResetCompactLevel,
   onOpenUpgradeModal,
@@ -528,6 +604,29 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
   const r2Runtime = useR2FontRuntime();
   const [r2UrlDraft, setR2UrlDraft] = useState(r2Runtime.baseUrl);
   const [r2UrlError, setR2UrlError] = useState<string | null>(null);
+
+  // Cache stable document reference for the 5 flagship miniature previews so UI filter/tab changes stay crisp.
+  const flagshipThumbnailDoc = useMemo<ResumeDocument>(
+    () => doc,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      doc.id,
+      doc.locale,
+      doc.basics,
+      doc.experience,
+      doc.projects,
+      doc.skills,
+      doc.education,
+      doc.certifications,
+      doc.customSections,
+      doc.enTranslation,
+      doc.layout.density,
+      doc.layout.fontScale,
+      doc.layout.headingFont,
+      doc.layout.bodyFont,
+      doc.layout.sectionOrder,
+    ]
+  );
 
   const activeR2Pack = R2_FONT_PACKS.find((p) => p.id === r2Runtime.packId) ?? null;
 
@@ -683,34 +782,30 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
           title={isLocked ? `试穿预览「${tpl.name}」` : `应用「${tpl.name}」`}
         >
           <div className="template-card-preview-zoom">
-            <TemplateMiniSvg variant={tpl.layoutVariant} accent={tpl.defaultAccent} />
+            {isFlagshipCard ? (
+              <FlagshipLiveMiniPreview template={tpl} document={flagshipThumbnailDoc} />
+            ) : (
+              <TemplateMiniSvg variant={tpl.layoutVariant} accent={tpl.defaultAccent} />
+            )}
           </div>
           <div className="absolute top-1.5 end-1.5 flex items-center gap-1">
-            {tpl.category === 'signature' ? (
+            {tpl.category === 'signature' && tpl.tier === 'pro' ? (
               <Chip color="purple" variant="caption">
-                旗舰
+                旗舰 Pro
               </Chip>
-            ) : null}
-            <Chip color={tpl.tier === 'pro' ? 'orange' : 'lime'} variant="caption">
-              {tpl.tier === 'pro' ? 'Pro' : '免费'}
-            </Chip>
+            ) : (
+              <Chip color={tpl.tier === 'pro' ? 'orange' : 'lime'} variant="caption">
+                {tpl.tier === 'pro' ? 'Pro' : '免费'}
+              </Chip>
+            )}
           </div>
         </button>
 
         <div className="min-w-0 flex-1 space-y-1">
           <h4 className="truncate text-body-2-medium text-text-primary">{tpl.name}</h4>
           {craftBadge ? (
-            <div className="space-y-0.5">
-              <Chip
-                color="purple"
-                variant="caption"
-                className="max-w-full justify-start whitespace-normal py-0.5 text-start leading-snug"
-              >
-                {isEnUi ? craftBadge.en : craftBadge.zh}
-              </Chip>
-              <div className="truncate text-caption-2-regular text-text-tertiary">
-                {isEnUi ? craftBadge.zh : craftBadge.en}
-              </div>
+            <div className="truncate text-caption-2-regular text-text-secondary">
+              {isEnUi ? craftBadge.en : craftBadge.zh}
             </div>
           ) : (
             <div className="truncate text-caption-2-regular text-text-secondary">
@@ -805,23 +900,27 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
             </SegmentedControl>
           </div>
 
-          <div className="flex flex-wrap gap-1">
-            {TEMPLATE_CATEGORIES.map((cat) => (
-              <Button
-                key={cat.id}
-                variant={categoryFilter === cat.id ? 'primary' : 'ghost'}
-                size="xs"
-                aria-pressed={categoryFilter === cat.id}
-                className={
-                  categoryFilter === cat.id
-                    ? undefined
-                    : 'bg-transparent text-text-secondary hover:bg-background-secondary-hover hover:text-text-primary active:bg-background-secondary-active'
-                }
-                onClick={() => setCategoryFilter(cat.id)}
-              >
-                {cat.label}
-              </Button>
-            ))}
+          <div className="flex flex-wrap gap-1.5">
+            {TEMPLATE_CATEGORIES.map((cat) => {
+              const active = categoryFilter === cat.id;
+              return (
+                <Button
+                  key={cat.id}
+                  variant="ghost"
+                  size="xs"
+                  aria-pressed={active}
+                  className={cx(
+                    'rounded-full border',
+                    active
+                      ? 'border-accent-500/50 bg-status-blue-background text-accent-600 hover:bg-status-blue-background active:bg-status-blue-background'
+                      : 'border-border-button-default bg-background-primary-default text-text-secondary hover:border-border-button-hover hover:bg-background-secondary-hover hover:text-text-primary active:bg-background-secondary-active'
+                  )}
+                  onClick={() => setCategoryFilter(cat.id)}
+                >
+                  {cat.label}
+                </Button>
+              );
+            })}
           </div>
         </div>
 
@@ -879,31 +978,30 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
         <section className="space-y-3 rounded-2xl border border-border-button-default bg-background-primary-default p-4 shadow-2xs">
           <div className="flex items-center gap-2">
             <RiRulerLine className="size-4 text-accent-600" />
-            <h3 className="text-body-medium text-text-primary">排版、语言与配色</h3>
+            <h3 className="text-body-medium text-text-primary">排版与配色</h3>
           </div>
 
           <div className="space-y-3">
-            <div className="space-y-1">
-              <Label>简历语言</Label>
-              <SegmentedControl
-                aria-label="简历版面语言"
-                selectedKeys={[doc.locale]}
-                onSelectionChange={(keys) => {
-                  const first = Array.from(keys)[0];
-                  if (first) onChangeLocale(String(first) as ResumeLocale);
-                }}
-                className="w-full"
-              >
-                <SegmentedControlItem id="zh-CN" className="flex-1 px-1.5">
-                  中文
-                </SegmentedControlItem>
-                <SegmentedControlItem id="en-US" className="flex-1 px-1.5">
-                  EN
-                </SegmentedControlItem>
-                <SegmentedControlItem id="bilingual" className="flex-1 px-1.5">
-                  双语
-                </SegmentedControlItem>
-              </SegmentedControl>
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-separator-border bg-background-secondary-default/75 px-3 py-2">
+              <div className="flex min-w-0 items-center gap-1.5 text-caption-1-regular text-text-secondary">
+                <RiGlobalLine
+                  className="size-3.5 shrink-0 text-foreground-icon-secondary"
+                  aria-hidden
+                />
+                <span className="truncate">
+                  简历输出语言与双语翻译请在左侧「双语」面板统一切换
+                </span>
+              </div>
+              {onJumpToBilingual ? (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  className="shrink-0"
+                  onClick={onJumpToBilingual}
+                >
+                  前往双语
+                </Button>
+              ) : null}
             </div>
 
             <div className="grid grid-cols-2 gap-3">

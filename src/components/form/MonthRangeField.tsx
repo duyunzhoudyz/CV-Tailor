@@ -1,4 +1,5 @@
 import React from 'react';
+import { RiCalendarLine } from '@remixicon/react';
 import { Label } from '@/components/base/input/label';
 import { HintText } from '@/components/base/input/hint-text';
 import { Select, SelectItem } from '@/components/base/select/select';
@@ -115,8 +116,15 @@ export const MonthRangeField: React.FC<MonthRangeFieldProps> = ({
         <div className="grid grid-cols-[44px_minmax(0,1fr)] items-center gap-1.5">
           <span className="text-caption-1-medium text-text-tertiary">结束</span>
           {isPresent ? (
-            <div className="flex h-8 items-center justify-center rounded-2lg border border-border-button-default bg-background-secondary-default px-2 text-body-2-medium text-accent-600">
-              {presentLabel}
+            <div
+              aria-label={`结束时间：${presentLabel}（由右上角开关控制）`}
+              className="flex h-8 cursor-default items-center justify-center gap-1.5 rounded-2lg border border-dashed border-separator-border bg-background-secondary-default px-2 text-body-2-regular text-text-secondary select-none"
+            >
+              <RiCalendarLine
+                className="size-3.5 shrink-0 text-foreground-icon-tertiary"
+                aria-hidden
+              />
+              <span>{presentLabel}</span>
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-1.5">
