@@ -79,6 +79,28 @@ function formatGpaWithRank(scoreNum: number, scale: string, rankNote: string): s
   return cleanRank ? `${formatted} / ${scale}（${cleanRank}）` : `${formatted} / ${scale}`;
 }
 
+function pickTargetSkillGroupIndex(groups: SkillGroup[], keyword: string): number {
+  if (groups.length <= 1) return 0;
+  const kwLower = keyword.trim().toLowerCase();
+  for (const domain of SKILL_CATEGORY_TREE) {
+    const inDomain = (domain.children ?? []).some((sub) =>
+      (sub.children ?? []).some((leaf) => leaf.label.toLowerCase() === kwLower)
+    );
+    if (inDomain) {
+      const domainTokens = domain.label
+        .toLowerCase()
+        .split(/[\s/、·（）()]+/)
+        .filter((tok) => tok.length >= 2);
+      const matchedIdx = groups.findIndex((group) => {
+        const cat = group.category.toLowerCase();
+        return domainTokens.some((tok) => cat.includes(tok));
+      });
+      if (matchedIdx >= 0) return matchedIdx;
+    }
+  }
+  return 0;
+}
+
 export const SkillsEducationSection: React.FC<SkillsEducationSectionProps> = ({
   mode,
   doc,
@@ -104,6 +126,32 @@ export const SkillsEducationSection: React.FC<SkillsEducationSectionProps> = ({
       });
     };
 
+    const existingSkillsSet = new Set(
+      doc.skills.flatMap((group) => group.items.map((item) => item.trim().toLowerCase()))
+    );
+    const globalMissingJdKeywords = audit.jdMatch.missingKeywords.filter(
+      (kw) => !existingSkillsSet.has(kw.trim().toLowerCase())
+    );
+
+    const adoptGlobalMissingKeyword = (keyword: string) => {
+      const trimmed = keyword.trim();
+      if (!trimmed) return;
+      if (doc.skills.length === 0) {
+        onChangeDocument({
+          ...doc,
+          updatedAt: new Date().toISOString(),
+          skills: [{ id: createStableId('sk'), category: '核心专业技能', items: [trimmed] }],
+        });
+        return;
+      }
+      const targetIdx = pickTargetSkillGroupIndex(doc.skills, trimmed);
+      const targetGroup = doc.skills[targetIdx];
+      if (targetGroup.items.some((item) => item.trim().toLowerCase() === trimmed.toLowerCase())) {
+        return;
+      }
+      patchSkillGroup(targetIdx, { items: [...targetGroup.items, trimmed] });
+    };
+
     return (
       <div className="space-y-3">
         <div className="flex items-center justify-between gap-2">
@@ -114,6 +162,28 @@ export const SkillsEducationSection: React.FC<SkillsEducationSectionProps> = ({
             新增分组
           </Button>
         </div>
+
+        {globalMissingJdKeywords.length > 0 ? (
+          <div
+            data-testid="global-missing-jd-keywords-bar"
+            className="flex flex-wrap items-center gap-1.5 rounded-2xl border border-separator-border bg-background-secondary-default/80 px-3 py-2.5"
+          >
+            <span className="text-caption-1-semibold text-text-secondary">
+              缺失 JD 词快捷采纳：
+            </span>
+            {globalMissingJdKeywords.slice(0, 8).map((kw) => (
+              <Button
+                key={kw}
+                variant="secondary"
+                size="xs"
+                leadingIcon={RiAddLine}
+                onClick={() => adoptGlobalMissingKeyword(kw)}
+              >
+                {kw}
+              </Button>
+            ))}
+          </div>
+        ) : null}
 
         {doc.skills.map((group, idx) => (
           <div
@@ -159,7 +229,7 @@ export const SkillsEducationSection: React.FC<SkillsEducationSectionProps> = ({
               label="技能词清单"
               treeOptions={SKILL_CATEGORY_TREE}
               values={group.items}
-              quickSuggestions={audit.jdMatch.missingKeywords}
+              preferredRoleCategory={doc.targetProfile.roleCategory}
               onChange={(items) => patchSkillGroup(idx, { items })}
             />
           </div>

@@ -127,7 +127,7 @@ const TryOnFlagshipCard = React.memo<TryOnFlagshipCardProps>(
             : 'border-border-button-default hover:border-border-button-hover [@media(hover:hover)_and_(pointer:fine)]:hover:-translate-y-0.5',
         )}
       >
-        {/* User's own real resume rendered live in this flagship template */}
+        {/* User's own real resume rendered live in this flagship template — 100% clean unobstructed paper */}
         <div
           ref={previewRef}
           className="relative w-full overflow-hidden border-b border-separator-border bg-background-tertiary-default/55"
@@ -148,32 +148,34 @@ const TryOnFlagshipCard = React.memo<TryOnFlagshipCardProps>(
               highlightMetrics
             />
           </div>
-
-          <span className="pointer-events-none absolute start-2.5 top-2.5 inline-flex items-center rounded-full border border-separator-border bg-background-primary-default/92 px-2.5 py-0.5 text-caption-2-semibold text-text-primary shadow-xs backdrop-blur-xs">
-            {craftTag}
-          </span>
-
-          {selected ? (
-            <span className="pointer-events-none absolute end-2.5 top-2.5 inline-flex items-center gap-1 rounded-full bg-accent-600 px-2.5 py-0.5 text-caption-2-semibold text-text-white shadow-sm">
-              <RiCheckLine className="size-3" aria-hidden="true" />
-              {isEn ? 'Selected' : '已选试穿'}
-            </span>
-          ) : null}
         </div>
 
         <div className="flex flex-1 flex-col justify-between gap-2 p-4">
           <div>
             <div className="flex items-center justify-between gap-2">
-              <span className="truncate text-body-semibold text-text-primary">
-                {isEn ? template.englishCode : template.name}
-              </span>
-              <span
-                aria-hidden="true"
-                className="size-2.5 shrink-0 rounded-full ring-1 ring-border-button-default"
-                style={{ backgroundColor: template.defaultAccent }}
-              />
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span
+                  aria-hidden="true"
+                  className="size-2.5 shrink-0 rounded-full ring-1 ring-border-button-default"
+                  style={{ backgroundColor: template.defaultAccent }}
+                />
+                <span className="truncate text-body-semibold text-text-primary">
+                  {isEn ? template.englishCode : template.name}
+                </span>
+              </div>
+              {selected ? (
+                <Chip color="blue" variant="caption" className="shrink-0 gap-1">
+                  <RiCheckLine className="size-3" aria-hidden="true" />
+                  {isEn ? 'Selected' : '已选试穿'}
+                </Chip>
+              ) : null}
             </div>
-            <p className="mt-1 text-caption-1-regular text-text-secondary">
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              <Chip color="neutral" variant="caption">
+                {craftTag}
+              </Chip>
+            </div>
+            <p className="mt-1.5 text-caption-1-regular text-text-secondary">
               {isEn ? template.sourceInspiration : template.designHighlight}
             </p>
           </div>
@@ -319,7 +321,7 @@ const ATS_COPY: Record<UiLocale, AtsCopy> = {
     importTryOnCta: (tpl) => `带着「${tpl}」试穿与高优修复进入工作台`,
     importPreservesHint: (fullTpl) =>
       `完整保留你的解析简历、目标 JD 与高优修复清单，进入工作台立即试穿「${fullTpl}」`,
-    blockABadge: '块 A · 人眼 vs 机器透视',
+    blockABadge: '03 · 人眼 vs ATS 机器透视',
     blockATitle: '6 维诊断 + ATS 机器阅读流透视',
     blockASubtitle: '对照招聘系统实际读出的纯文本流与结构风险，定位乱码、串栏、弱动词与实体命中情况。',
     telemetryCmapSafe: 'CMap 编码安全',
@@ -328,10 +330,10 @@ const ATS_COPY: Record<UiLocale, AtsCopy> = {
     telemetryColumnRisk: '双栏串栏模拟预警',
     telemetryWeakVerbs: (n) => (n > 0 ? `弱动词要点 ×${n}` : '起笔强动词达标'),
     telemetryEntities: (exp, skills) => `识别 ${exp} 段经历 · ${skills} 项技能`,
-    blockBBadge: '块 B · 实时旗舰换装',
+    blockBBadge: '01 · 旗舰版式试穿',
     blockBTitle: '你的简历 · 3 秒穿上旗舰版式',
     blockBSubtitle: '以下 3 张卡片全部使用你刚才上传的真实履历实时排版。点选最心仪的一套，进入工作台即刻试穿。',
-    blockCBadge: '块 C · 0 Key 离线样张',
+    blockCBadge: '02 · 0 Key 离线精修样张',
     blockCTitle: '0 Key 立即预览：你的真实要点词级 Diff 改写',
     blockCSubtitle:
       '无需配置任何大模型 API Key，基于纯本地确定性规则对你的低分要点做零编造改写示范（缺数字处用占位符标出，绝不捏造）。',
@@ -399,7 +401,7 @@ const ATS_COPY: Record<UiLocale, AtsCopy> = {
     importTryOnCta: (tpl) => `Open Studio with "${tpl}" preview & top fixes`,
     importPreservesHint: (fullTpl) =>
       `Carries your parsed résumé, target JD, and priority fixes into the Studio with "${fullTpl}" ready to preview`,
-    blockABadge: 'Block A · Human vs. Machine X-Ray',
+    blockABadge: '03 · Human vs. ATS Machine X-Ray',
     blockATitle: '6-Dimension Score + ATS Machine Stream',
     blockASubtitle:
       'Compare how recruiting parsers linearize your text against CMap encoding health, multi-column risks, weak verbs, and entity hits.',
@@ -409,11 +411,11 @@ const ATS_COPY: Record<UiLocale, AtsCopy> = {
     telemetryColumnRisk: 'Multi-column simulation active',
     telemetryWeakVerbs: (n) => (n > 0 ? `Weak-verb bullets ×${n}` : 'Action verbs strong'),
     telemetryEntities: (exp, skills) => `${exp} roles · ${skills} skills extracted`,
-    blockBBadge: 'Block B · Live Flagship Try-On',
+    blockBBadge: '01 · Flagship Layout Try-On',
     blockBTitle: 'Your résumé dressed in 3 flagship editions',
     blockBSubtitle:
       'Every card below renders your actual parsed résumé live. Pick your favorite layout to carry straight into the Studio.',
-    blockCBadge: 'Block C · Zero-Key Offline Diff',
+    blockCBadge: '02 · Zero-Key Offline Diff Sample',
     blockCTitle: 'Instant Zero-Key Preview: Word-Level Diff on Your Real Bullets',
     blockCSubtitle:
       'No AI API key required. Deterministic local rules tighten weak openers and mark missing metrics with honest placeholders—zero fabrication.',
@@ -538,6 +540,7 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
   const [parsing, setParsing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [preview, setPreview] = useState<ParsedResumeImportPreview | null>(null);
+  const [inputExpanded, setInputExpanded] = useState(false);
   const [fromLandingHandoff, setFromLandingHandoff] = useState(false);
   const [reportRevealed, setReportRevealed] = useState(false);
 
@@ -625,6 +628,7 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
           activeHandoffIdRef.current = null;
         }
         setPreview(result);
+        setInputExpanded(false);
       } catch (error) {
         if (parseRequestSeqRef.current !== seq) return;
         if (handoffId) {
@@ -751,6 +755,7 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
       });
       if (parseRequestSeqRef.current !== seq) return;
       setPreview(result);
+      setInputExpanded(false);
     } catch (error) {
       if (parseRequestSeqRef.current !== seq) return;
       setErrorMsg(error instanceof Error ? error.message : t('ats.parseError'));
@@ -787,6 +792,7 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
       mappedCoverageRate: 100,
       warnings: [],
     });
+    setInputExpanded(false);
   };
 
   const handleReset = () => {
@@ -795,6 +801,7 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
     parseRequestSeqRef.current += 1;
     setParsing(false);
     setPreview(null);
+    setInputExpanded(false);
     setErrorMsg(null);
   };
 
@@ -874,9 +881,14 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
               leadingIcon={RiGlobalLine}
               onClick={toggleLocale}
               aria-label={t('common.switchLanguage')}
-              className="hidden sm:inline-flex"
+              title={
+                isEn
+                  ? 'Switch software UI language (EN / 中)'
+                  : '切换软件界面语言（中/EN）'
+              }
+              className="hidden shrink-0 whitespace-nowrap sm:inline-flex"
             >
-              {locale === 'zh-CN' ? 'EN' : '中文'}
+              {isEn ? 'UI: EN' : '界面: 中'}
             </Button>
 
             {onToggleDark ? (
@@ -889,7 +901,7 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
             ) : null}
 
             <Button
-              variant="primary"
+              variant="secondary"
               size="small"
               trailingIcon={RiArrowRightLine}
               onClick={handleOpenStudioSafe}
@@ -948,154 +960,225 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
           </div>
         </section>
 
-        {/* Dual-Column Input Area */}
-        <section className="mt-6 grid grid-cols-1 gap-5 lg:grid-cols-12">
-          {/* Left: Resume File Upload or Raw Text Paste */}
-          <div className="flex flex-col rounded-3xl border border-border-button-default bg-background-primary-default p-5 shadow-card lg:col-span-7">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <h2 className="text-headline-semibold text-text-primary">
-                  {copy.resumeCardTitle}
-                </h2>
-                <p className="mt-0.5 text-body-2-regular text-text-secondary">
-                  {copy.resumeCardDesc}
-                </p>
-              </div>
-              {preview ? (
-                <Chip color="blue" variant="caption" className="shrink-0">
-                  {preview.sourceFileName}
-                </Chip>
+        {/* Compact Parsed File Summary Strip (after parsing) OR Full Dual-Column Input Area */}
+        {preview && !inputExpanded ? (
+          <section
+            aria-label={isEn ? 'Parsed résumé summary' : '已解析简历摘要'}
+            data-testid="ats-collapsed-input-bar"
+            className="mt-6 flex flex-col justify-between gap-3 rounded-2xl border border-border-button-default bg-background-primary-default px-4 py-3 shadow-card sm:flex-row sm:items-center"
+          >
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <RiCheckboxCircleLine
+                className="size-4 shrink-0 text-status-lime-text"
+                aria-hidden="true"
+              />
+              <span className="truncate text-body-2-semibold text-text-primary">
+                {isEn ? 'Parsed: ' : '已解析：'}
+                {preview.sourceFileName}
+              </span>
+              {effectiveDocument?.basics.fullName ? (
+                <span className="text-caption-1-regular text-text-secondary">
+                  · {effectiveDocument.basics.fullName}
+                  {effectiveDocument.basics.headline
+                    ? `（${effectiveDocument.basics.headline}）`
+                    : ''}
+                </span>
               ) : null}
+              <Chip color={jdText.trim() ? 'blue' : 'neutral'} variant="caption">
+                {jdText.trim()
+                  ? isEn
+                    ? 'Target JD linked'
+                    : '已关联目标 JD'
+                  : isEn
+                    ? 'No target JD yet'
+                    : '未填目标 JD'}
+              </Chip>
             </div>
-
-            <div className="mt-4">
-              <Tabs
-                selectedKey={inputTab}
-                onSelectionChange={(key) => setInputTab(String(key) as 'upload' | 'paste')}
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <Button
+                variant="secondary"
+                size="xs"
+                leadingIcon={RiFileUploadLine}
+                onClick={() => setInputExpanded(true)}
               >
-                <TabList aria-label={t('ats.upload')} className="grid grid-cols-2 gap-1">
-                  <Tab
-                    id="upload"
-                    icon={RiFileUploadLine}
-                    aria-label={copy.tabUpload}
-                    className="min-w-0 justify-center px-2 text-center whitespace-normal"
-                  >
-                    <span className="sm:hidden">{copy.tabUploadShort}</span>
-                    <span className="hidden sm:inline">{copy.tabUpload}</span>
-                  </Tab>
-                  <Tab
-                    id="paste"
-                    icon={RiFileTextLine}
-                    aria-label={copy.tabPaste}
-                    className="min-w-0 justify-center px-2 text-center whitespace-normal"
-                  >
-                    <span className="sm:hidden">{copy.tabPasteShort}</span>
-                    <span className="hidden sm:inline">{copy.tabPaste}</span>
-                  </Tab>
-                </TabList>
-
-                <TabPanel id="upload" className="pt-1">
-                  <FileUpload
-                    immediate
-                    isBusy={parsing}
-                    allowedExtensions={['pdf', 'docx', 'json', 'txt', 'md']}
-                    maxBytes={10 * 1024 * 1024}
-                    promptPrefix={copy.uploadPromptPrefix}
-                    selectActionLabel={copy.uploadSelectAction}
-                    supportedHintPrefix={copy.uploadSupportedPrefix}
-                    onUploadComplete={handleFileUpload}
-                  />
-                </TabPanel>
-
-                <TabPanel id="paste" className="space-y-3 pt-1">
-                  <Textarea
-                    label={copy.pasteLabel}
-                    hint={copy.pasteHint}
-                    rows={7}
-                    value={pastedText}
-                    onChange={setPastedText}
-                    placeholder={`${t('ats.pastePlaceholder')}…`}
-                  />
-                  <div className="flex flex-wrap items-center justify-end gap-2">
-                    <Button
-                      variant="primary"
-                      size="small"
-                      leadingIcon={RiFileSearchLine}
-                      disabled={parsing || pastedText.trim().length < 20}
-                      onClick={handleAnalyzePastedText}
-                    >
-                      {parsing ? t('ats.analyzing') : t('ats.analyze')}
-                    </Button>
-                  </div>
-                </TabPanel>
-              </Tabs>
+                {isEn ? 'Replace file / Paste text' : '更换文件 / 粘贴文本'}
+              </Button>
+              <Button
+                variant="ghost"
+                size="xs"
+                leadingIcon={RiBriefcase4Line}
+                onClick={() => setInputExpanded(true)}
+              >
+                {jdText.trim()
+                  ? isEn
+                    ? 'Edit target JD'
+                    : '修改目标 JD'
+                  : isEn
+                    ? 'Add target JD'
+                    : '补填目标 JD'}
+              </Button>
             </div>
-
-            {parsing ? (
-              <div className="mt-4 rounded-2xl border border-separator-border bg-background-secondary-default p-3.5">
-                <ProgressBar label={t('ats.analyzing')} isIndeterminate />
+          </section>
+        ) : (
+          <section className="mt-6 grid grid-cols-1 gap-5 lg:grid-cols-12">
+            {/* Left: Resume File Upload or Raw Text Paste */}
+            <div className="flex flex-col rounded-3xl border border-border-button-default bg-background-primary-default p-5 shadow-card lg:col-span-7">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h2 className="text-headline-semibold text-text-primary">
+                    {copy.resumeCardTitle}
+                  </h2>
+                  <p className="mt-0.5 text-body-2-regular text-text-secondary">
+                    {copy.resumeCardDesc}
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {preview ? (
+                    <>
+                      <Chip color="blue" variant="caption">
+                        {preview.sourceFileName}
+                      </Chip>
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => setInputExpanded(false)}
+                      >
+                        {isEn ? 'Collapse' : '收起上传区'}
+                      </Button>
+                    </>
+                  ) : null}
+                </div>
               </div>
-            ) : null}
-
-            {errorMsg ? (
-              <div
-                role="alert"
-                className="mt-4 flex items-start gap-2.5 rounded-2xl border border-border-error-default bg-status-rose-background/70 p-3.5 text-body-2-medium text-status-rose-text"
-              >
-                <RiAlertLine className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-                <span>{errorMsg}</span>
-              </div>
-            ) : null}
-          </div>
-
-          {/* Right: Optional Target JD */}
-          <div className="flex flex-col justify-between rounded-3xl border border-border-button-default bg-background-primary-default p-5 shadow-card lg:col-span-5">
-            <div>
-              <div className="flex items-center gap-2">
-                <RiBriefcase4Line className="size-4 text-accent-600" aria-hidden="true" />
-                <h2 className="text-headline-semibold text-text-primary">{copy.jdCardTitle}</h2>
-              </div>
-              <p className="mt-0.5 text-body-2-regular text-text-secondary">{copy.jdCardDesc}</p>
 
               <div className="mt-4">
-                <Textarea
-                  label={t('ats.jd')}
-                  rows={8}
-                  value={jdText}
-                  onChange={setJdText}
-                  placeholder={`${t('ats.jdPlaceholder')}…`}
-                />
+                <Tabs
+                  selectedKey={inputTab}
+                  onSelectionChange={(key) => setInputTab(String(key) as 'upload' | 'paste')}
+                >
+                  <TabList aria-label={t('ats.upload')} className="grid grid-cols-2 gap-1">
+                    <Tab
+                      id="upload"
+                      icon={RiFileUploadLine}
+                      aria-label={copy.tabUpload}
+                      className="min-w-0 justify-center px-2 text-center whitespace-normal"
+                    >
+                      <span className="sm:hidden">{copy.tabUploadShort}</span>
+                      <span className="hidden sm:inline">{copy.tabUpload}</span>
+                    </Tab>
+                    <Tab
+                      id="paste"
+                      icon={RiFileTextLine}
+                      aria-label={copy.tabPaste}
+                      className="min-w-0 justify-center px-2 text-center whitespace-normal"
+                    >
+                      <span className="sm:hidden">{copy.tabPasteShort}</span>
+                      <span className="hidden sm:inline">{copy.tabPaste}</span>
+                    </Tab>
+                  </TabList>
+
+                  <TabPanel id="upload" className="pt-1">
+                    <FileUpload
+                      immediate
+                      isBusy={parsing}
+                      allowedExtensions={['pdf', 'docx', 'json', 'txt', 'md']}
+                      maxBytes={10 * 1024 * 1024}
+                      promptPrefix={copy.uploadPromptPrefix}
+                      selectActionLabel={copy.uploadSelectAction}
+                      supportedHintPrefix={copy.uploadSupportedPrefix}
+                      onUploadComplete={handleFileUpload}
+                    />
+                  </TabPanel>
+
+                  <TabPanel id="paste" className="space-y-3 pt-1">
+                    <Textarea
+                      label={copy.pasteLabel}
+                      hint={copy.pasteHint}
+                      rows={7}
+                      value={pastedText}
+                      onChange={setPastedText}
+                      placeholder={`${t('ats.pastePlaceholder')}…`}
+                    />
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      <Button
+                        variant={preview ? 'secondary' : 'primary'}
+                        size="small"
+                        leadingIcon={RiFileSearchLine}
+                        disabled={parsing || pastedText.trim().length < 20}
+                        onClick={handleAnalyzePastedText}
+                      >
+                        {parsing ? t('ats.analyzing') : t('ats.analyze')}
+                      </Button>
+                    </div>
+                  </TabPanel>
+                </Tabs>
               </div>
 
-              {inferredJdMeta.role || inferredJdMeta.company || inferredJdMeta.jobId ? (
-                <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                  <span className="text-caption-1-medium text-text-tertiary">
-                    {copy.jdMetaDetected}:
-                  </span>
-                  {inferredJdMeta.role ? (
-                    <Chip color="blue" variant="caption">
-                      {copy.jdRoleLabel}: {inferredJdMeta.role}
-                    </Chip>
-                  ) : null}
-                  {inferredJdMeta.company ? (
-                    <Chip color="purple" variant="caption">
-                      {copy.jdCompanyLabel}: {inferredJdMeta.company}
-                    </Chip>
-                  ) : null}
-                  {inferredJdMeta.jobId ? (
-                    <Chip color="neutral" variant="caption">
-                      {copy.jdIdLabel}: {inferredJdMeta.jobId}
-                    </Chip>
-                  ) : null}
+              {parsing ? (
+                <div className="mt-4 rounded-2xl border border-separator-border bg-background-secondary-default p-3.5">
+                  <ProgressBar label={t('ats.analyzing')} isIndeterminate />
+                </div>
+              ) : null}
+
+              {errorMsg ? (
+                <div
+                  role="alert"
+                  className="mt-4 flex items-start gap-2.5 rounded-2xl border border-border-error-default bg-status-rose-background/70 p-3.5 text-body-2-medium text-status-rose-text"
+                >
+                  <RiAlertLine className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                  <span>{errorMsg}</span>
                 </div>
               ) : null}
             </div>
 
-            <p className="mt-4 rounded-2xl border border-separator-border bg-background-secondary-default px-3.5 py-2.5 text-caption-1-regular text-text-secondary">
-              {preview ? copy.jdLiveRecalcHint : copy.jdEmptyHint}
-            </p>
-          </div>
-        </section>
+            {/* Right: Optional Target JD */}
+            <div className="flex flex-col justify-between rounded-3xl border border-border-button-default bg-background-primary-default p-5 shadow-card lg:col-span-5">
+              <div>
+                <div className="flex items-center gap-2">
+                  <RiBriefcase4Line className="size-4 text-accent-600" aria-hidden="true" />
+                  <h2 className="text-headline-semibold text-text-primary">{copy.jdCardTitle}</h2>
+                </div>
+                <p className="mt-0.5 text-body-2-regular text-text-secondary">{copy.jdCardDesc}</p>
+
+                <div className="mt-4">
+                  <Textarea
+                    aria-label={t('ats.jd')}
+                    rows={8}
+                    value={jdText}
+                    onChange={setJdText}
+                    placeholder={`${t('ats.jdPlaceholder')}…`}
+                  />
+                </div>
+
+                {inferredJdMeta.role || inferredJdMeta.company || inferredJdMeta.jobId ? (
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                    <span className="text-caption-1-medium text-text-tertiary">
+                      {copy.jdMetaDetected}:
+                    </span>
+                    {inferredJdMeta.role ? (
+                      <Chip color="blue" variant="caption">
+                        {copy.jdRoleLabel}: {inferredJdMeta.role}
+                      </Chip>
+                    ) : null}
+                    {inferredJdMeta.company ? (
+                      <Chip color="purple" variant="caption">
+                        {copy.jdCompanyLabel}: {inferredJdMeta.company}
+                      </Chip>
+                    ) : null}
+                    {inferredJdMeta.jobId ? (
+                      <Chip color="neutral" variant="caption">
+                        {copy.jdIdLabel}: {inferredJdMeta.jobId}
+                      </Chip>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+
+              <p className="mt-4 rounded-2xl border border-separator-border bg-background-secondary-default px-3.5 py-2.5 text-caption-1-regular text-text-secondary">
+                {preview ? copy.jdLiveRecalcHint : copy.jdEmptyHint}
+              </p>
+            </div>
+          </section>
+        )}
 
         {/* Three-Stage High-Impact Aha Moment Theater (600ms restrained entrance, reduced-motion safe) */}
         {preview && effectiveDocument && effectiveAudit && structuralReport ? (
@@ -1137,7 +1220,10 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
                   <Button
                     variant="secondary"
                     size="small"
-                    onClick={() => setInputTab('paste')}
+                    onClick={() => {
+                      setInputExpanded(true);
+                      setInputTab('paste');
+                    }}
                     className="shrink-0"
                   >
                     {copy.cmapSwitchToPaste}
@@ -1253,7 +1339,7 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
                   </p>
                 </div>
                 <Button
-                  variant="primary"
+                  variant="secondary"
                   size="small"
                   trailingIcon={RiArrowRightLine}
                   onClick={handleImportCurrent}
@@ -1636,7 +1722,7 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
                   {copy.resetButton}
                 </Button>
                 <Button
-                  variant="primary"
+                  variant="secondary"
                   size="medium"
                   trailingIcon={RiArrowRightLine}
                   disabled={!effectiveDocument}

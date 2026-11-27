@@ -40,11 +40,11 @@ export const BrandLogoMark: React.FC<BrandLogoMarkProps> = ({
 );
 
 export interface BrandWordmarkProps {
-  /** Show compact Chinese sub-badge (简小匠) beside the horizontal SVG mark when space permits. */
+  /** Show Chinese brand lockup (简小匠) beside the horizontal SVG mark when space permits. */
   showChineseBadge?: boolean;
-  /** Hide the Chinese sub-badge below sm breakpoint to protect narrow mobile headers. */
+  /** Hide the Chinese brand lockup below sm breakpoint to protect narrow mobile headers. */
   hideChineseBadgeOnMobile?: boolean;
-  /** Compact height (h-9) for 52px toolbars vs default (h-10) for 64px editorial headers. */
+  /** Compact height (h-8 / 32px) for 52px toolbars vs default (h-9 / 36px) for 64px editorial headers. */
   size?: 'sm' | 'md';
   /** Optional subtitle below brand lockup on wide surfaces. */
   subtitle?: string;
@@ -53,8 +53,9 @@ export interface BrandWordmarkProps {
 
 /**
  * Non-wrapping horizontal brand lockup for CV-Tailor (简小匠).
- * Uses transparent horizontal SVGs (viewBox 0 0 2000 560; artwork spans ~48.6% height,
- * so h-9 / h-10 yields ~17.5px / 19.4px optical glyph height) with zero-flicker dark mode swap.
+ * Uses tightly cropped transparent horizontal SVGs (viewBox 60 100 1880 360; artwork fills
+ * ~75.6% vertical height with ~12% optical safety margin, yielding crisp 24px–27px mark height
+ * at h-8 / h-9) paired with a refined vertical hairline divider and Chinese BrandLockup.
  */
 export const BrandWordmark: React.FC<BrandWordmarkProps> = ({
   showChineseBadge = true,
@@ -63,7 +64,7 @@ export const BrandWordmark: React.FC<BrandWordmarkProps> = ({
   subtitle,
   className,
 }) => {
-  const logoHeightClass = size === 'sm' ? 'h-9' : 'h-10';
+  const logoHeightClass = size === 'sm' ? 'h-8' : 'h-9';
 
   return (
     <span
@@ -72,7 +73,7 @@ export const BrandWordmark: React.FC<BrandWordmarkProps> = ({
         className,
       )}
     >
-      <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap">
+      <span className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap">
         <img
           src={resolveBrandAssetUrl('brand/cv-tailor-horizontal-dark.svg')}
           alt=""
@@ -96,11 +97,14 @@ export const BrandWordmark: React.FC<BrandWordmarkProps> = ({
           <span
             aria-hidden="true"
             className={cx(
-              'shrink-0 whitespace-nowrap rounded-md border border-separator-border bg-background-secondary-default px-1.5 py-0.5 text-caption-2-semibold text-text-secondary',
-              hideChineseBadgeOnMobile && 'hidden sm:inline',
+              'inline-flex shrink-0 items-center gap-2 whitespace-nowrap',
+              hideChineseBadgeOnMobile && 'hidden sm:inline-flex',
             )}
           >
-            {BRAND_NAME_ZH}
+            <span className="h-3.5 w-px shrink-0 bg-separator-border-strong" />
+            <span className="text-body-2-medium text-text-secondary">
+              {BRAND_NAME_ZH}
+            </span>
           </span>
         ) : null}
       </span>

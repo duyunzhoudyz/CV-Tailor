@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import React, { useState } from 'react';
 import {
@@ -198,4 +198,76 @@ describe('Full-Domain Skill Tree Expansion & TreeSelectField Search Suite', () =
     expect(await screen.findByText('TypeScript')).toBeInTheDocument();
     expect(screen.getByText('vLLM')).toBeInTheDocument();
   });
+
+  it('guards IME composition Enter & blur, pins preferredRoleCategory, exposes accessible selection state, and operates 2-column rail + selected-only + tray controls', async () => {
+    const user = userEvent.setup();
+
+    function Harness() {
+      const [vals, setVals] = useState<string[]>([]);
+      return React.createElement(TreeSelectField, {
+        label: '专业技能',
+        treeOptions: SKILL_CATEGORY_TREE,
+        values: vals,
+        preferredRoleCategory: 'backend',
+        onChange: setVals,
+      });
+    }
+
+    render(React.createElement(Harness));
+
+    // 1. IME composition Enter and blur must NOT commit partial draft text
+    const draftInput = screen.getByRole('textbox', { name: '专业技能' });
+    await user.type(draftInput, 'zhuan');
+    fireEvent.keyDown(draftInput, { key: 'Enter', keyCode: 229, isComposing: true });
+    fireEvent.blur(draftInput);
+    expect(draftInput).toHaveValue('zhuan');
+    expect(screen.queryByText('zhuan')).not.toBeInTheDocument();
+
+    // Regular Enter commits cleanly
+    fireEvent.keyDown(draftInput, { key: 'Enter', keyCode: 13 });
+    await waitFor(() => {
+      expect(draftInput).toHaveValue('');
+      expect(screen.getByText('zhuan')).toBeInTheDocument();
+    });
+
+    // 2. Open two-column picker -> preferredRoleCategory ('backend') is pinned first & auto-expanded
+    await user.click(screen.getByRole('button', { name: '打开技能树选择器' }));
+    const domainNav = await screen.findByRole('navigation', { name: '技能大类快捷导航' });
+    const navButtons = within(domainNav).getAllByRole('button');
+    // Button 0 is "全部领域", Button 1 must be the pinned "后端与分布式架构" with "本岗" marker
+    expect(navButtons[1]).toHaveTextContent('后端与分布式架构');
+    expect(navButtons[1]).toHaveTextContent('本岗');
+
+    // Collapsed branch placeholder must NOT leak focusable real descendant IDs
+    const treeGrid = screen.getByRole('treegrid', { name: '技能树' });
+    expect(treeGrid.querySelector('[data-key="sub-fe-core"]')).toBeNull();
+
+    // 3. Switch domain via left navigation rail and verify accessible leaf state in row name
+    await user.click(within(domainNav).getByRole('button', { name: /AI \/ 大模型与算法工程/ }));
+    const vllmRow = await within(treeGrid).findByRole('row', { name: /vLLM，未选/ });
+    await user.click(vllmRow);
+    await waitFor(() => {
+      expect(within(treeGrid).getByRole('row', { name: /vLLM，已选/ })).toBeInTheDocument();
+    });
+
+    // 4. "仅看已选" filter isolates selected skills, and bottom tray allows removing & closing via "完成"
+    await user.click(screen.getByRole('button', { name: /仅看已选/ }));
+    expect(within(treeGrid).getByRole('row', { name: /vLLM，已选/ })).toBeInTheDocument();
+
+    const removeTrayBtn = screen.getByRole('button', { name: '移除已选技能 vLLM' });
+    await user.click(removeTrayBtn);
+    await waitFor(() => {
+      expect(screen.getByText('已选 1 项')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: '清空已选' }));
+    await waitFor(() => {
+      expect(screen.getByText('已选 0 项')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: '完成' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: '技能分类树选择器' })).not.toBeInTheDocument();
+    });
+  }, 15000);
 });
