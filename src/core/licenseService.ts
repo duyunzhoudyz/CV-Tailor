@@ -3,33 +3,149 @@ import type { LicensePlanType, LicenseState } from './editionManager';
 
 const DEVICE_ID_STORAGE_KEY = 'jj_device_fingerprint_v1';
 const LICENSE_STATE_STORAGE_KEY = 'rmp_license_state_v1';
+const DEVICE_PROOF_STORAGE_KEY = 'rmp_license_device_proof_v1';
+const SERVER_CLOCK_STORAGE_KEY = 'rmp_license_max_observed_server_sec_v1';
+const PENDING_BACKUP_STORAGE_KEY = 'rmp_unacked_recovery_v1';
+export const LICENSE_BACKUP_FORMAT = 'cv-tailor-license-backup-v1';
 const DEMO_KEY = 'RMP-PRO-2026-OPEN';
-const PRO_KEY_PATTERN = /^(?:JJ-PRO-[ML]-(?:[A-Z0-9]{8}-[0-9A-F]{12}|[A-Z0-9]{4}-(?:[A-Z0-9]{4}|[0-9A-F]{12}))|RMP-PRO-[A-Z0-9]{4}-[A-Z0-9]{4})$/i;
+const PRO_KEY_PATTERN = /^(?:CVT-[ML]-[2-9A-HJ-NP-Z]{8}-[0-9A-F]{12}|JJ-PRO-[ML]-(?:[A-Z0-9]{8}-[0-9A-F]{12}|[A-Z0-9]{4}-(?:[A-Z0-9]{4}|[0-9A-F]{12}))|RMP-PRO-[A-Z0-9]{4}-[A-Z0-9]{4})$/i;
+
+function normalizePastedText(raw: string): string {
+  return raw.replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
+    .replace(/[\uFF01-\uFF5E]/g, (char) => String.fromCharCode(char.charCodeAt(0) - 0xfee0))
+    .replace(/[－—–―﹣]/g, '-').replace(/。/g, '.').trim();
+}
+
+export function normalizeLicenseOrRecoveryCode(raw: string, kind: 'license' | 'recovery'): string {
+  const clean = normalizePastedText(raw).toUpperCase();
+  if (kind === 'recovery') {
+    const extracted = clean.match(/\bRCV\s*-\s*(?:[A-F0-9OIL]{32}|[A-F0-9OIL]{6}|DEMO)(?![A-Z0-9-])/)?.[0] ?? clean;
+    return extracted.replace(/\s/g, '').replace(/^(RCV-)([A-F0-9OIL]+)$/, (_, prefix, tag: string) =>
+      prefix + tag.replace(/O/g, '0').replace(/[IL]/g, '1'));
+  }
+  const extracted = clean.match(/\b(?:CVT-[ML]\s*-\s*[A-Z0-9]{8}\s*-\s*[0-9A-FOIL]{12}|JJ-PRO-[ML]\s*-\s*(?:[A-Z0-9]{8}\s*-\s*[0-9A-F]{12}|[A-Z0-9]{4}\s*-\s*(?:[0-9A-F]{12}|[A-Z0-9]{4}))|RMP-PRO\s*-\s*[A-Z0-9]{4}\s*-\s*[A-Z0-9]{4})(?![A-Z0-9-])/)?.[0] ?? clean;
+  return extracted.replace(/\s/g, '').replace(/^(CVT-[ML]-[A-Z0-9]{8}-)([0-9A-FOIL]{12})$/, (_, prefix, tag: string) =>
+    prefix + tag.replace(/O/g, '0').replace(/[IL]/g, '1'));
+}
+
+export function normalizeOwnerAccount(raw: string): { normalized: string; valid: boolean; errorHint?: string } {
+  const text = normalizePastedText(raw).toLowerCase();
+  if (text.includes('@')) {
+    const normalized = text.replace(/\s/g, '');
+    const valid = /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/.test(normalized);
+    return { normalized, valid, errorHint: valid ? undefined : '邮箱格式有误，请检查邮箱地址。' };
+  }
+  const digits = text.replace(/[()\s-]/g, '').replace(/^(?:\+?86|0086)(?=1[3-9]\d{8,10}$)/, '');
+  if (/^1[3-9](?:\d{8}|\d{10})$/.test(digits)) {
+    return { normalized: digits, valid: false, errorHint: '中国大陆手机号应为 11 位，请检查是否少输或多输了一位。' };
+  }
+  const valid = /^\+?[1-9]\d{7,14}$/.test(digits);
+  return {
+    normalized: valid ? digits.replace(/^\+/, '') : text,
+    valid,
+    errorHint: valid ? undefined : '请输入有效的手机号或邮箱。',
+  };
+}
 
 export function verifyLicenseKey(rawKey: string): boolean {
-  return PRO_KEY_PATTERN.test(rawKey.trim());
+  return PRO_KEY_PATTERN.test(normalizeLicenseOrRecoveryCode(rawKey, 'license'));
 }
 
 export function isLocalDemoAllowed(): boolean {
   return typeof __TAILORCV_ALLOW_LOCAL_DEMO__ !== 'undefined' && __TAILORCV_ALLOW_LOCAL_DEMO__ === true;
 }
 
-/**
- * Generates or loads a stable browser device identifier for single-device license binding.
- */
+function secureRandomHex(bytes: number): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (part) => part.toString(16).padStart(2, '0')).join('');
+}
+
+let ephemeralDeviceId: string | undefined;
+let inMemoryProof: { deviceId: string; deviceSecret: string; activationNonce: string } | undefined;
+
 export function getOrCreateDeviceId(): string {
+  const createId = () => `dev-${crypto.randomUUID?.() ?? secureRandomHex(16)}`;
   try {
     const existing = localStorage.getItem(DEVICE_ID_STORAGE_KEY);
-    if (existing && existing.length >= 10) return existing;
-    const created =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? `dev-${crypto.randomUUID().slice(0, 12)}`
-        : `dev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    if (existing && existing.length >= 10 && existing !== 'dev-ephemeral') return existing;
+    const created = ephemeralDeviceId ?? createId();
     localStorage.setItem(DEVICE_ID_STORAGE_KEY, created);
     return created;
   } catch {
-    return 'dev-ephemeral';
+    return ephemeralDeviceId ??= createId();
   }
+}
+
+function getDeviceProof() {
+  const deviceId = getOrCreateDeviceId();
+  try {
+    const raw = localStorage.getItem(DEVICE_PROOF_STORAGE_KEY);
+    const saved = raw ? JSON.parse(raw) as typeof inMemoryProof : undefined;
+    if (saved?.deviceId === deviceId && /^[0-9a-f]{64}$/.test(saved.deviceSecret) && /^[0-9a-f]{32}$/.test(saved.activationNonce)) return saved;
+  } catch { /* Keep the same proof in memory for this browser session. */ }
+  const proof = inMemoryProof?.deviceId === deviceId ? inMemoryProof
+    : { deviceId, deviceSecret: secureRandomHex(32), activationNonce: secureRandomHex(16) };
+  inMemoryProof = proof;
+  try { localStorage.setItem(DEVICE_PROOF_STORAGE_KEY, JSON.stringify(proof)); } catch { /* Temporary browser. */ }
+  return proof;
+}
+
+export async function detectEphemeralBrowserWarning(): Promise<'embedded' | 'temporary' | 'safari' | null> {
+  if (/MicroMessenger|DingTalk|MQQBrowser|xhsdiscover|BiliApp|aweme|Lark|ZhihuHybrid|AlipayClient/i.test(navigator.userAgent)) return 'embedded';
+  try {
+    const probe = 'cv-tailor-license-storage-probe';
+    localStorage.setItem(probe, '1');
+    localStorage.removeItem(probe);
+  } catch { return 'temporary'; }
+  try {
+    const { quota } = await navigator.storage?.estimate?.() ?? {};
+    if (typeof quota === 'number' && quota < 120 * 1024 * 1024) return 'temporary';
+  } catch { /* Quota estimates are best effort. */ }
+  return /Safari/i.test(navigator.userAgent) && !/Chrom(?:e|ium)|CriOS|Edg|Android/i.test(navigator.userAgent) ? 'safari' : null;
+}
+
+export interface LicenseBackup {
+  format: typeof LICENSE_BACKUP_FORMAT;
+  licenseKey: string;
+  ownerAccountHint: string;
+  recoveryCode: string;
+  plan: LicensePlanType;
+  savedAt: string;
+}
+
+export function parseLicenseBackup(raw: string): LicenseBackup | null {
+  try {
+    const value = JSON.parse(raw) as Partial<LicenseBackup>;
+    if (value?.format !== LICENSE_BACKUP_FORMAT || typeof value.licenseKey !== 'string' ||
+        typeof value.ownerAccountHint !== 'string' || typeof value.recoveryCode !== 'string' ||
+        typeof value.savedAt !== 'string' || !Number.isFinite(Date.parse(value.savedAt)) ||
+        (value.plan !== 'monthly' && value.plan !== 'lifetime')) return null;
+    const licenseKey = normalizeLicenseOrRecoveryCode(value.licenseKey, 'license');
+    const recoveryCode = normalizeLicenseOrRecoveryCode(value.recoveryCode, 'recovery');
+    if (!verifyLicenseKey(licenseKey) || !/^RCV-(?:[0-9A-F]{6}|[0-9A-F]{32}|DEMO)$/.test(recoveryCode)) return null;
+    return { format: LICENSE_BACKUP_FORMAT, licenseKey, recoveryCode, plan: value.plan, savedAt: value.savedAt, ownerAccountHint: value.ownerAccountHint };
+  } catch { return null; }
+}
+
+export function readPendingLicenseBackup(licenseKey: string): LicenseBackup | null {
+  try {
+    const backup = parseLicenseBackup(localStorage.getItem(PENDING_BACKUP_STORAGE_KEY) ?? '');
+    return backup?.licenseKey === licenseKey ? backup : null;
+  } catch { return null; }
+}
+
+export function savePendingLicenseBackup(backup: LicenseBackup): void {
+  try { localStorage.setItem(PENDING_BACKUP_STORAGE_KEY, JSON.stringify(backup)); } catch { /* The modal still displays the backup. */ }
+}
+
+export function acknowledgeLicenseBackup(backup: LicenseBackup): void {
+  if (readPendingLicenseBackup(backup.licenseKey)?.recoveryCode !== backup.recoveryCode) return;
+  try { localStorage.removeItem(PENDING_BACKUP_STORAGE_KEY); } catch { /* Storage may be blocked. */ }
+}
+
+function ownerRequestInput(raw: string) {
+  const { normalized } = normalizeOwnerAccount(raw);
+  const legacy = raw.trim().toLowerCase();
+  return { ownerAccount: normalized, ...(legacy === normalized ? {} : { legacyOwnerAccount: legacy }) };
 }
 
 export interface RedeemLicenseResponse {
@@ -41,30 +157,31 @@ export interface RedeemLicenseResponse {
   deviceToken?: string;
   message: string;
   code?: string;
+  transfersRemaining30d?: number;
+  transfersMax30d?: number;
+  retryAfterSec?: number;
 }
 
-export interface TransferLicenseResponse {
-  ok: boolean;
-  plan?: LicensePlanType;
-  expiresAt?: string | null;
-  ownerMasked?: string;
-  deviceToken?: string;
+export interface TransferLicenseResponse extends RedeemLicenseResponse {
   remainingTransfersIn30d?: number;
-  message: string;
 }
 
 export async function redeemSingleUseLicense(
   params: {
     licenseKey: string;
     ownerAccount: string;
+    deviceToken?: string;
   },
   fetchImpl: typeof fetch = fetch
 ): Promise<RedeemLicenseResponse> {
-  const deviceId = getOrCreateDeviceId();
-  const normalizedKey = params.licenseKey.trim().toUpperCase();
+  const proof = getDeviceProof();
+  const normalizedKey = normalizeLicenseOrRecoveryCode(params.licenseKey, 'license');
   if (normalizedKey === DEMO_KEY && !isLocalDemoAllowed()) {
     return { ok: false, code: 'UNISSUED_KEY', message: '此环境不允许使用演示码。' };
   }
+
+  const owner = normalizeOwnerAccount(params.ownerAccount);
+  if (!owner.valid && normalizedKey !== DEMO_KEY) return { ok: false, code: 'INVALID_OWNER', message: owner.errorHint ?? '请输入手机号或邮箱。' };
 
   try {
     const res = await fetchImpl('/api/license', {
@@ -73,16 +190,19 @@ export async function redeemSingleUseLicense(
       body: JSON.stringify({
         action: 'redeem',
         licenseKey: normalizedKey,
-        ownerAccount: params.ownerAccount.trim(),
-        deviceId,
+        ...ownerRequestInput(params.ownerAccount),
+        ...proof,
+        deviceToken: params.deviceToken,
       }),
+      signal: AbortSignal.timeout(12_000),
     });
     const contentType = res.headers.get('content-type') || '';
     if (contentType.includes('application/json')) {
       const result = (await res.json()) as RedeemLicenseResponse;
       if (result.ok && normalizedKey === DEMO_KEY && isLocalDemoAllowed()) {
-        return { ...result, deviceToken: `local.${DEMO_KEY}.${deviceId}` };
+        return { ...result, deviceToken: `local.${DEMO_KEY}.${proof.deviceId}` };
       }
+      if (result.ok && result.deviceToken) verifyLocalDeviceToken(result.deviceToken);
       return result;
     }
   } catch {
@@ -97,7 +217,7 @@ export async function redeemSingleUseLicense(
       expiresAt: null,
       ownerMasked: params.ownerAccount.trim() || '评审演示',
       recoveryCode: 'RCV-DEMO',
-      deviceToken: `local.${normalizedKey}.${deviceId}`,
+      deviceToken: `local.${normalizedKey}.${proof.deviceId}`,
       message: '演示码已在本机解锁 Pro。16688 正式卡密必须联网核销，每张只能用一次。',
     };
   }
@@ -105,13 +225,13 @@ export async function redeemSingleUseLicense(
     return {
       ok: false,
       code: 'INVALID_FORMAT',
-      message: '授权码格式或校验位无效。请核对 16688 小铺卡密。',
+      message: '请粘贴小铺发出的完整卡密，常见格式为 CVT-M 或 CVT-L 开头。',
     };
   }
   return {
     ok: false,
     code: 'SERVER_UNREACHABLE',
-    message: '授权服务暂时连不上。正式卡密不会在本机离线解锁，请稍后重试。',
+    message: '暂时无法确认核销结果，请用同一浏览器、卡密和绑定账号重试。',
   };
 }
 
@@ -123,29 +243,33 @@ export async function transferLicenseToCurrentDevice(
   },
   fetchImpl: typeof fetch = fetch
 ): Promise<TransferLicenseResponse> {
-  const deviceId = getOrCreateDeviceId();
+  const { deviceId, deviceSecret } = getDeviceProof();
   try {
     const res = await fetchImpl('/api/license', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         action: 'transfer',
-        licenseKey: params.licenseKey.trim().toUpperCase(),
-        ownerAccount: params.ownerAccount.trim(),
-        recoveryCode: params.recoveryCode.trim().toUpperCase(),
+        licenseKey: normalizeLicenseOrRecoveryCode(params.licenseKey, 'license'),
+        ...ownerRequestInput(params.ownerAccount),
+        recoveryCode: normalizeLicenseOrRecoveryCode(params.recoveryCode, 'recovery'),
         deviceId,
+        deviceSecret,
       }),
+      signal: AbortSignal.timeout(12_000),
     });
     const contentType = res.headers.get('content-type') || '';
     if (contentType.includes('application/json')) {
-      return (await res.json()) as TransferLicenseResponse;
+      const result = (await res.json()) as TransferLicenseResponse;
+      if (result.ok && result.deviceToken) verifyLocalDeviceToken(result.deviceToken);
+      return result;
     }
   } catch {
     // ignore
   }
   return {
     ok: false,
-    message: '当前为纯静态离线环境，换设备迁移需要连接线上授权核销服务（Vercel /api/license）。',
+    message: '暂时无法连接授权服务。请联网后重试，若屏幕提示口令已更新，请使用最新备份或联系小铺客服。',
   };
 }
 
@@ -158,6 +282,7 @@ export interface ParsedTicketPayload {
   iat: number;
   alg: 'Ed25519' | 'HS256';
   expiresAt: string | null;
+  deviceBound?: true;
 }
 
 export interface VerifyDeviceTokenOptions {
@@ -234,6 +359,7 @@ export function parseTicketPayload(deviceToken: string): ParsedTicketPayload | n
       iat?: unknown;
       alg?: unknown;
       expiresAt?: unknown;
+      deviceBound?: unknown;
     };
     if (
       typeof parsed.code !== 'string' ||
@@ -260,6 +386,7 @@ export function parseTicketPayload(deviceToken: string): ParsedTicketPayload | n
       exp: parsed.exp,
       alg: parsed.alg,
       expiresAt: parsed.expiresAt ?? null,
+      ...(parsed.deviceBound === true ? { deviceBound: true } : {}),
     };
   } catch {
     return null;
@@ -298,6 +425,38 @@ export interface DeviceVerification {
   message?: string;
   renewedDeviceToken?: string;
   preserveTokenForOnlineRecovery?: boolean;
+  transfersRemaining30d?: number;
+  transfersMax30d?: number;
+}
+
+let unavailableStorageServerFloor = 0;
+let trustedTimeAnchor: { serverSec: number; monotonicMs: number } | undefined;
+
+function effectiveLicenseNowSec(observedIat = 0, nowSec?: number): number {
+  let floor = 0;
+  try {
+    const value = Number(localStorage.getItem(SERVER_CLOCK_STORAGE_KEY));
+    if (Number.isSafeInteger(value) && value > 0) floor = value;
+    const next = Math.max(floor, observedIat);
+    if (next > floor) localStorage.setItem(SERVER_CLOCK_STORAGE_KEY, String(next));
+    floor = next;
+  } catch {
+    unavailableStorageServerFloor = Math.max(unavailableStorageServerFloor, floor, observedIat);
+    floor = unavailableStorageServerFloor;
+  }
+  if (nowSec !== undefined) return Math.max(nowSec, floor);
+  const monotonicMs = performance.now();
+  if (trustedTimeAnchor?.serverSec !== floor) trustedTimeAnchor = { serverSec: floor, monotonicMs };
+  const elapsedSec = floor > 0 ? Math.floor((monotonicMs - trustedTimeAnchor.monotonicMs) / 1000) : 0;
+  return Math.max(Math.floor(Date.now() / 1000), floor + elapsedSec);
+}
+
+export function shouldSkipRecentLicenseVerify(token: string): boolean {
+  const claims = parseTicketPayload(token);
+  if (!claims?.deviceBound || !verifyLocalDeviceToken(token).valid) return false;
+  const now = effectiveLicenseNowSec();
+  const purchase = claims.expiresAt ? Date.parse(claims.expiresAt) / 1000 : Infinity;
+  return now - claims.iat < 6 * 3600 && Math.min(purchase, claims.exp) - now > 5 * 60;
 }
 
 function verifyLocalDeviceToken(deviceToken: string, options?: VerifyDeviceTokenOptions): DeviceVerification {
@@ -309,9 +468,8 @@ function verifyLocalDeviceToken(deviceToken: string, options?: VerifyDeviceToken
   }
 
   const payload = parseTicketPayload(deviceToken);
-  const nowSec = options?.nowSec ?? Math.floor(Date.now() / 1000);
-  if (!payload || payload.exp <= payload.iat || payload.iat > nowSec + 60 ||
-      payload.exp - payload.iat > OFFLINE_TICKET_MAX_TTL_SEC) {
+  if (!payload || payload.exp <= payload.iat || payload.exp - payload.iat > OFFLINE_TICKET_MAX_TTL_SEC ||
+      (payload.alg !== 'Ed25519' && payload.iat > effectiveLicenseNowSec(0, options?.nowSec) + 60)) {
     return { valid: false, reason: 'INVALID_OFFLINE_TICKET', message: '离线授权凭证无效，请重新激活。' };
   }
   if (payload.code.toUpperCase() === DEMO_KEY && !isLocalDemoAllowed()) {
@@ -320,12 +478,13 @@ function verifyLocalDeviceToken(deviceToken: string, options?: VerifyDeviceToken
   if (payload.deviceId !== getOrCreateDeviceId()) {
     return { valid: false, reason: 'DEVICE_MISMATCH', message: '授权凭证不属于当前设备，请使用换机迁移。' };
   }
-  if (!isUnexpired(payload.expiresAt, nowSec * 1000)) {
-    return { valid: false, reason: 'EXPIRED', message: '该授权已到期，请续费后重新激活。' };
-  }
   const key = (options?.ed25519PublicKeyPem ?? import.meta.env.VITE_LICENSE_ED25519_PUBLIC_KEY ?? '').trim();
   if (!key || payload.alg !== 'Ed25519' || !verifyEd25519Ticket(deviceToken, key)) {
     return { valid: false, reason: 'INVALID_OFFLINE_SIGNATURE', message: '授权票据未通过 Ed25519 验签，请联网重新激活。' };
+  }
+  const nowSec = effectiveLicenseNowSec(payload.iat, options?.nowSec);
+  if (!isUnexpired(payload.expiresAt, nowSec * 1000)) {
+    return { valid: false, reason: 'EXPIRED', message: '该授权已到期，请续费后重新激活。' };
   }
   if (nowSec >= payload.exp) {
     return { valid: false, reason: 'TICKET_EXPIRED', message: '设备授权票据已过期，请联网续签。' };
@@ -340,10 +499,11 @@ function isUnexpired(expiresAt: string | null | undefined, nowMs: number): boole
 /** A paid state is usable only with a verified, current ticket for this license and browser. */
 function verifyStoredLicense(state: LicenseState, options?: VerifyDeviceTokenOptions): DeviceVerification {
   const { deviceToken, licenseKey } = state;
-  if (state.tier !== 'pro' || typeof deviceToken !== 'string' || typeof licenseKey !== 'string' ||
-      !isUnexpired(state.expiresAt, options?.nowSec === undefined ? Date.now() : options.nowSec * 1000)) return { valid: false };
+  if (state.tier !== 'pro' || typeof deviceToken !== 'string' || typeof licenseKey !== 'string') return { valid: false };
   const code = deviceToken.startsWith('local.') ? DEMO_KEY : parseTicketPayload(deviceToken)?.code;
-  return code === licenseKey.trim().toUpperCase() ? verifyLocalDeviceToken(deviceToken, options) : { valid: false };
+  if (code !== normalizeLicenseOrRecoveryCode(licenseKey, 'license')) return { valid: false };
+  const verified = verifyLocalDeviceToken(deviceToken, options);
+  return isUnexpired(state.expiresAt, effectiveLicenseNowSec(0, options?.nowSec) * 1000) ? verified : { valid: false, reason: 'EXPIRED' };
 }
 
 export function isProStateStructurallyValid(state: LicenseState, options?: VerifyDeviceTokenOptions): boolean {
@@ -370,10 +530,11 @@ export async function verifyCurrentDeviceToken(
   }
 
   try {
+    const { deviceId, deviceSecret } = getDeviceProof();
     const res = await fetchImpl('/api/license', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'verify', deviceToken }),
+      body: JSON.stringify({ action: 'verify', deviceToken, deviceId, deviceSecret }),
       signal: AbortSignal.timeout(8_000),
     });
     const contentType = res.headers?.get?.('content-type') || '';
@@ -392,7 +553,10 @@ export async function verifyCurrentDeviceToken(
       if (typeof replacement === 'string' && !replacement.startsWith('local.') &&
           parseTicketPayload(replacement)?.code === parseTicketPayload(deviceToken)?.code &&
           verifyLocalDeviceToken(replacement, opts).valid) {
-        return { valid: true, renewedDeviceToken: replacement };
+        return {
+          valid: true, renewedDeviceToken: replacement,
+          transfersRemaining30d: json?.transfersRemaining30d, transfersMax30d: json?.transfersMax30d,
+        };
       }
     }
   } catch {
@@ -401,6 +565,30 @@ export async function verifyCurrentDeviceToken(
   // Recheck after the request: an outage or old server cannot extend the offline ticket.
   const current = verifyLocalDeviceToken(deviceToken, opts);
   return current.valid ? current : { ...current, preserveTokenForOnlineRecovery: current.reason === 'TICKET_EXPIRED' };
+}
+
+export function readCrossTabLicenseState(previous?: Pick<LicenseState, 'tier' | 'deviceToken'>): LicenseState | null {
+  try {
+    const raw = localStorage.getItem(LICENSE_STATE_STORAGE_KEY);
+    if (!raw) return null;
+    const value = JSON.parse(raw) as LicenseState;
+    if ((value?.tier !== 'pro' && value?.tier !== 'community') || typeof value.licenseKey !== 'string' ||
+        (value.deviceToken !== undefined && typeof value.deviceToken !== 'string')) return null;
+    if (previous && value.tier === previous.tier && value.deviceToken === previous.deviceToken) return null;
+    return verifyBootLicenseState({ ...value, sandboxPreviewEnabled: isLocalDemoAllowed() && value.sandboxPreviewEnabled === true });
+  } catch { return null; }
+}
+
+export function subscribeCrossTabLicenseSync(apply: (state: LicenseState) => void): () => void {
+  const listener = (event: StorageEvent) => {
+    if (event.key !== null && event.key !== LICENSE_STATE_STORAGE_KEY) return;
+    if (event.storageArea && event.storageArea !== localStorage) return;
+    const state = readCrossTabLicenseState();
+    if (state) apply(state);
+    else if (event.newValue === null) apply({ tier: 'community', licenseKey: '', sandboxPreviewEnabled: false });
+  };
+  window.addEventListener('storage', listener);
+  return () => window.removeEventListener('storage', listener);
 }
 
 // The SPA reads this key during its first render. Repair it before the UI mounts without changing the storage key.

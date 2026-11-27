@@ -41,6 +41,7 @@ const REQUIRED_DOCS = [
   'docs/BYOK_PROVIDERS.md',
   'docs/FAQ.md',
   'docs/DEPLOYMENT.md',
+  'docs/LICENSE_AND_SHOP_OPERATIONS.md',
   'docs/R2_FONT_SPLIT.md',
   'docs/TEMPLATE_AUTHORING.md',
   'docs/ARCHITECTURE_AND_DECISIONS.md',
@@ -177,11 +178,14 @@ if (missingBrandAssets.length > 0) {
   summary.push(`brand-assets: ${brandAssets.length}/${brandAssets.length} non-empty`);
 }
 
-// 4. Scan api/, src/ (non-test), vite.config.ts for configurable env vars and verify .env.example covers all
+// 4. Check environment variables used by the server, Pages Functions and frontend.
 if (existsSync('.env.example')) {
   const BUILTIN_ENV = new Set(['NODE_ENV', 'CI', 'VERCEL', 'CF_PAGES', 'VITEST', 'DEV', 'MODE', 'PROD', 'BASE_URL', 'SSR']);
   const codeFiles = [
     ...walkFiles('api', /\.[cm]?[jt]sx?$/),
+    ...walkFiles('functions', /\.[cm]?[jt]sx?$/),
+    'scripts/generate-shop-keys.mjs',
+    'scripts/admin-license-cli.mjs',
     ...[...walkFiles('src', /\.[cm]?[jt]sx?$/)].filter((f) => !f.startsWith('src/__tests__/')),
     'vite.config.ts',
   ].filter((f) => existsSync(f));

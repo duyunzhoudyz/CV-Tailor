@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { I18nProvider, UI_LOCALE_STORAGE_KEY } from '@/core/i18n';
 import { applyManualEnglishOverlayEdit } from '@/core/bilingualTranslator';
@@ -24,6 +24,10 @@ import {
   verifyCurtainBeforeAfterPairs,
 } from '@/components/aha/BeforeAfterCurtainStage';
 import { LandingPage } from '@/pages/LandingPage';
+import { EditionPricingModal } from '@/components/EditionPricingModal';
+import { getOrCreateDeviceId } from '@/core/licenseService';
+import type { LicenseState } from '@/core/editionManager';
+import { generateEd25519KeyPairPem, generateSignedShopKey, processLicenseAction, type LicenseRecord } from '../../api/license';
 import {
   AtsXrayInspector,
   buildSimulatedInterleavedLines,
@@ -1332,5 +1336,153 @@ describe('Route B Wave 2 Modal & Panel Upgrades', () => {
     fireEvent.keyDown(tablist, { key: 'ArrowLeft' });
     expect(tabs[1]).toHaveAttribute('aria-selected', 'true');
     expect(document.activeElement).toBe(tabs[1]);
+  });
+});
+
+
+describe('EditionPricingModal purchase and recovery', () => {
+  const free: LicenseState = { tier: 'community', licenseKey: '', sandboxPreviewEnabled: false };
+  const secret = 'pricing-fixture-only';
+  const monthly = generateSignedShopKey('monthly', 'ABCD2345', secret);
+  const lifetime = generateSignedShopKey('lifetime', 'WXYZ6789', secret);
+  const recoveryCode = 'RCV-' + '3A'.repeat(16);
+  const newRecovery = 'RCV-' + '4B'.repeat(16);
+  const storeHome = 'https://www.16688.com.cn/shop/SUB4AI';
+
+  beforeEach(() => {
+    localStorage.clear();
+    vi.stubEnv('VITE_STORE_16688_URL', '  ');
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    localStorage.clear();
+  });
+
+  it.each(['获取月卡授权码', '立即买断永久版'])('opens the same shop homepage and focuses activation for %s', async (cta) => {
+    const user = userEvent.setup();
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    const dialog = render(<EditionPricingModal isOpen licenseState={free} onUpdateLicense={vi.fn()} onClose={vi.fn()} />);
+    await user.click(screen.getByRole('button', { name: new RegExp(cta) }));
+    expect(open).toHaveBeenCalledWith(storeHome, '_blank', 'noopener,noreferrer');
+    expect(screen.getByLabelText('商业版授权码')).toHaveFocus();
+    const fallback = within(dialog.baseElement).getByRole('link', { name: /前往官方小铺/ });
+    expect(fallback).toHaveAttribute('href', storeHome);
+    expect(fallback).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(fallback).toHaveAttribute('target', '_blank');
+  });
+
+  it('opens recovery on a 409, imports only credential fields, and shows the new backup after recovery', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('MicroMessenger');
+    const updates = vi.fn();
+    const relay = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ ok: false, code: 'KEY_ALREADY_REDEEMED', message: '请找回授权' }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ ok: true, plan: 'lifetime', recoveryCode: newRecovery, ownerMasked: '13***8000',
+        transfersRemaining30d: 2, transfersMax30d: 3, message: '换机成功' }));
+    vi.stubGlobal('fetch', relay);
+    const user = userEvent.setup();
+    render(<EditionPricingModal isOpen prefilledLicenseKey={lifetime} licenseState={free} onUpdateLicense={updates} onClose={vi.fn()} />);
+    expect(await screen.findByText(/处于应用内置浏览器或临时环境/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('绑定手机号 / 邮箱'), { target: { value: '13800138000' } });
+    await user.click(screen.getByRole('button', { name: /校验并激活授权/ }));
+    expect(await screen.findByLabelText('恢复口令')).toHaveFocus();
+    expect(screen.getByLabelText('原授权码')).toHaveValue(lifetime);
+    expect(screen.getByLabelText('原绑定手机号 / 邮箱')).toHaveValue('13800138000');
+
+    const file = new File([JSON.stringify({ format: 'cv-tailor-license-backup-v1', licenseKey: lifetime, recoveryCode,
+      ownerAccountHint: '13***8000', savedAt: new Date().toISOString(), plan: 'lifetime' })], 'backup.json', { type: 'application/json' });
+    await user.upload(screen.getByLabelText('选择凭证备份文件'), file);
+    await waitFor(() => expect(screen.getByLabelText('恢复口令')).toHaveValue(recoveryCode));
+    expect(screen.getByLabelText('原绑定手机号 / 邮箱')).toHaveValue('');
+    expect(screen.getByText(/忘记恢复口令/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('原绑定手机号 / 邮箱'), { target: { value: '+86 138-0013-8000' } });
+    await user.click(screen.getByRole('button', { name: '迁移至当前设备' }));
+    const card = await screen.findByRole('region', { name: '离线授权凭证备份' });
+    expect(card).toHaveTextContent(newRecovery);
+    expect(card).toHaveTextContent('恢复口令已更新');
+    expect(screen.getByText(/剩余 2\/3 次/)).toBeInTheDocument();
+    expect(JSON.parse(String(relay.mock.calls[1][1]?.body))).toMatchObject({ action: 'transfer', licenseKey: lifetime, recoveryCode, ownerAccount: '13800138000' });
+    expect(updates).toHaveBeenCalledWith(expect.objectContaining({ tier: 'pro', plan: 'lifetime', licenseKey: lifetime }));
+    await user.click(within(card).getByRole('button', { name: '复制完整恢复凭证' }));
+    const copied = await navigator.clipboard.readText();
+    expect(copied).toContain(lifetime);
+    expect(copied).toContain(newRecovery);
+    expect(copied).toContain('13***8000');
+    expect(copied).not.toContain('13800138000');
+  });
+
+  it('downloads the credential backup before resuming export from a monthly-to-lifetime upgrade', async () => {
+    const { privateKeyPem, publicKeyPem } = generateEd25519KeyPairPem();
+    vi.stubEnv('VITE_LICENSE_ED25519_PUBLIC_KEY', publicKeyPem);
+    const map = new Map<string, LicenseRecord>();
+    const store = { read: async (key: string) => map.get(key) ?? null, write: async (record: LicenseRecord) => { map.set(record.code, record); } };
+    const options = { secret, ed25519PrivateKey: privateKeyPem };
+    const current = await processLicenseAction({ action: 'redeem', ownerAccount: 'buyer@example.com', licenseKey: monthly, deviceId: getOrCreateDeviceId() }, store, options);
+    const state = { ...free, tier: 'pro' as const, licenseKey: monthly, plan: 'monthly' as const, deviceToken: String(current.payload.deviceToken) };
+    const relay = vi.fn<typeof fetch>(async (_url, init) => {
+      const response = await processLicenseAction(JSON.parse(String(init?.body)), store, options);
+      return Response.json(response.payload, { status: response.status });
+    });
+    vi.stubGlobal('fetch', relay);
+    const createUrl = vi.fn().mockReturnValue('blob:fixture-backup');
+    const revokeUrl = vi.fn();
+    vi.stubGlobal('URL', class extends URL { static createObjectURL = createUrl; static revokeObjectURL = revokeUrl; });
+    const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      expect(this.download).toBe('CV-Tailor-Pro-凭证备份.json');
+    });
+    const persist = vi.fn().mockResolvedValue(true);
+    const storageDescriptor = Object.getOwnPropertyDescriptor(navigator, 'storage');
+    Object.defineProperty(navigator, 'storage', { configurable: true, value: { persist } });
+    try {
+      const resume = vi.fn();
+      const updates = vi.fn();
+      const user = userEvent.setup();
+      vi.spyOn(window, 'open').mockReturnValue(null);
+      render(<EditionPricingModal isOpen licenseState={state} upgradeContext={{ trigger: 'export-pro', resumeAction: 'export-pdf' }}
+        onUpdateLicense={updates} onActivationSuccess={resume} onClose={vi.fn()} />);
+      await user.click(screen.getByRole('button', { name: /立即买断永久版/ }));
+      expect(screen.getByLabelText('商业版授权码')).toHaveValue('');
+      fireEvent.change(screen.getByLabelText('商业版授权码'), { target: { value: lifetime } });
+      fireEvent.change(screen.getByLabelText('绑定手机号 / 邮箱'), { target: { value: 'buyer@example.com' } });
+      await user.click(screen.getByRole('button', { name: /校验并激活授权/ }));
+      const continueButton = await screen.findByRole('button', { name: /保存凭证备份并继续导出/ });
+      await user.click(continueButton);
+      expect(download).toHaveBeenCalledTimes(1);
+      expect(resume).toHaveBeenCalledTimes(1);
+      expect(download.mock.invocationCallOrder[0]).toBeLessThan(resume.mock.invocationCallOrder[0]);
+      expect(updates).toHaveBeenCalledWith(expect.objectContaining({ tier: 'pro', plan: 'lifetime', licenseKey: lifetime }));
+      expect(persist).toHaveBeenCalledOnce();
+      const blob = createUrl.mock.calls[0][0] as Blob;
+      const serialized = await new Promise<string>((resolve) => {
+        const fileReader = new FileReader();
+        fileReader.onload = () => resolve(String(fileReader.result));
+        fileReader.readAsText(blob);
+      });
+      expect(JSON.parse(serialized)).toEqual({ format: 'cv-tailor-license-backup-v1', licenseKey: lifetime,
+        ownerAccountHint: 'bu***@example.com', recoveryCode: expect.any(String), plan: 'lifetime', savedAt: expect.any(String) });
+    } finally {
+      if (storageDescriptor) Object.defineProperty(navigator, 'storage', storageDescriptor);
+      else Reflect.deleteProperty(navigator, 'storage');
+    }
+  });
+
+  it('preserves active lifetime Pro without contacting the server when a monthly key is pasted', async () => {
+    const { privateKeyPem, publicKeyPem } = generateEd25519KeyPairPem();
+    vi.stubEnv('VITE_LICENSE_ED25519_PUBLIC_KEY', publicKeyPem);
+    const paid = await processLicenseAction({ action: 'redeem', licenseKey: lifetime, ownerAccount: 'buyer@example.com', deviceId: getOrCreateDeviceId() },
+      { read: async () => null, write: async () => {} }, { secret, ed25519PrivateKey: privateKeyPem });
+    const relay = vi.fn();
+    vi.stubGlobal('fetch', relay);
+    const update = vi.fn();
+    const user = userEvent.setup();
+    render(<EditionPricingModal isOpen prefilledLicenseKey={monthly} onClose={vi.fn()} onUpdateLicense={update}
+      licenseState={{ ...free, tier: 'pro', plan: 'lifetime', licenseKey: lifetime, deviceToken: String(paid.payload.deviceToken) }} />);
+    await user.click(screen.getByRole('button', { name: /校验并激活授权/ }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('此月卡未核销');
+    expect(relay).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
   });
 });

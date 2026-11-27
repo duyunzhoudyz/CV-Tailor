@@ -11,6 +11,8 @@ import licenseHandler, {
   LicenseStoreUnavailableError,
   generateEd25519KeyPairPem,
   generateSignedShopKey,
+  normalizeOwnerAccount as normalizeServerOwner,
+  sha256,
   getSigningSecret,
   isDemoLicenseAllowed,
   isValidKeyFormat,
@@ -19,6 +21,9 @@ import licenseHandler, {
   verifyDeviceTokenSignature,
   type LicenseRecord,
 } from '../../api/license';
+import { clientIp } from '../../api/_http';
+import { onRequestPost as pagesLicensePost } from '../../functions/api/license';
+import { onRequest as pagesByokProxy } from '../../functions/api/byok-proxy';
 import proxyHandler, {
   MAX_PROXY_RESPONSE_BYTES,
   isBlockedProxyHost,
@@ -29,6 +34,12 @@ import proxyHandler, {
 import {
   getDeviceTokenExpiryMs,
   getOrCreateDeviceId,
+  detectEphemeralBrowserWarning,
+  normalizeLicenseOrRecoveryCode,
+  normalizeOwnerAccount,
+  readCrossTabLicenseState,
+  shouldSkipRecentLicenseVerify,
+  subscribeCrossTabLicenseSync,
   isProStateStructurallyValid,
   parseTicketExpiry,
   parseTicketPayload,
@@ -92,6 +103,8 @@ describe('P0-1 Security Redline Suite', () => {
     'UPSTASH_REDIS_REST_TOKEN',
     'ALLOW_DEMO_LICENSE',
     'LICENSE_ALLOW_LEGACY_SHOP_KEYS',
+    'LICENSE_OWNER_HASH_SECRET',
+    'LICENSE_REQUIRE_ISSUED_HASH',
     'BYOK_PROXY_ALLOWED_ORIGINS',
     'BYOK_PROXY_TRUST_FORWARDED_HOST',
     'VERCEL',
@@ -155,14 +168,15 @@ describe('P0-1 Security Redline Suite', () => {
             assert.equal(url, 'https://redis.fixture.test');
             const command = JSON.parse(options.body);
             assert.equal(command[0], 'EVAL');
-            return Response.json({ result: command[3].startsWith('jj_limit:') ? [1, 60000] : 1 });
+            const result = command[3].startsWith('jj_limit:') ? [1, 60000] : command.length === 4 ? null : 1;
+            return Response.json({ result });
           };
           const post = (url, body, headers = {}) => new Promise((resolve) => {
             const res = { setHeader() {}, end(text) { resolve({ status: this.statusCode, body: JSON.parse(text) }); } };
             middleware({ method: 'POST', url, body, headers }, res);
           });
           const sign = (input) => createHmac('sha256', 'host-secret').update(input).digest('hex').toUpperCase();
-          const buyer = { action: 'redeem', deviceId: 'fixture-browser', ownerAccount: 'buyer@example.com' };
+          const buyer = { action: 'redeem', deviceId: 'dev-fixture-browser-002', ownerAccount: 'buyer@example.com', deviceSecret: '3'.repeat(64), activationNonce: '4'.repeat(32) };
           const signed = 'JJ-PRO-L-TEST2026-' + sign('shop-key-v2:JJ-PRO-L:TEST2026').slice(0, 12);
           const paid = await post('/api/license', { ...buyer, licenseKey: signed });
           assert.equal(paid.status, 200);
@@ -268,9 +282,9 @@ describe('P0-1 Security Redline Suite', () => {
     it('generates 8-character seeds without truncating a caller-provided distinct suffix', () => {
       const secret = 'test-shop-secret';
       const generated = generateSignedShopKey('monthly', undefined, secret);
-      expect(generated).toMatch(/^JJ-PRO-M-[A-Z0-9]{8}-[A-F0-9]{12}$/);
-      expect(generateSignedShopKey('lifetime', 'ABCD1234', secret)).not.toBe(generateSignedShopKey('lifetime', 'ABCD1235', secret));
-      for (const key of [generated, generateSignedShopKey('lifetime', 'ABCD', secret)]) {
+      expect(generated).toMatch(/^CVT-M-[2-9A-HJ-NP-Z]{8}-[A-F0-9]{12}$/);
+      expect(generateSignedShopKey('lifetime', 'ABCD2345', secret)).not.toBe(generateSignedShopKey('lifetime', 'ABCD2346', secret));
+      for (const key of [generated, generateSignedShopKey('lifetime', 'ABCD2345', secret), generateSignedShopKey('lifetime', 'ABCD', secret, 'legacy')]) {
         expect(isValidKeyFormat(key)).toBe(true);
         expect(verifyLicenseKey(key)).toBe(true);
         expect(isValidSignedShopKey(key, secret)).toBe(true);
@@ -279,7 +293,7 @@ describe('P0-1 Security Redline Suite', () => {
 
     it('signs new shop keys with 48-bit tags and only accepts old unregistered tags with explicit opt-in', async () => {
       const secret = 'tests-only-shop-secret';
-      const code = generateSignedShopKey('lifetime', '1A2B', secret);
+      const code = generateSignedShopKey('lifetime', '1A2B', secret, 'legacy');
       const legacyTag = createHmac('sha256', secret).update('shop-key:JJ-PRO-L:1A2B').digest('hex').slice(0, 4).toUpperCase();
       const legacy = `JJ-PRO-L-1A2B-${legacyTag}`;
       expect(code).toMatch(/^JJ-PRO-L-1A2B-[A-F0-9]{12}$/);
@@ -302,9 +316,11 @@ describe('P0-1 Security Redline Suite', () => {
       const licenseKey = generateSignedShopKey('lifetime', undefined, options.secret);
       const buyer = { licenseKey, ownerAccount: 'buyer@example.com' };
       const redeem = { ...buyer, action: 'redeem', deviceId: 'fixture-device-one' };
-      const redemptions = await Promise.all([processLicenseAction(redeem, store, options), processLicenseAction(redeem, store, options)]);
+      const redemptions = await Promise.all([
+        processLicenseAction(redeem, store, options), processLicenseAction({ ...redeem, deviceId: 'fixture-device-three' }, store, options),
+      ]);
       expect(redemptions.map(({ status }) => status)).toEqual([200, 409]);
-      expect(redemptions[1].payload).toMatchObject({ code: 'ALREADY_REDEEMED' });
+      expect(redemptions[1].payload).toMatchObject({ code: 'KEY_ALREADY_REDEEMED' });
       expect(redemptions[1].payload).not.toHaveProperty('deviceToken');
 
       const transfers = await Promise.all(['fixture-device-two', 'fixture-device-three'].map((deviceId) => processLicenseAction({
@@ -329,9 +345,13 @@ describe('P0-1 Security Redline Suite', () => {
       vi.stubGlobal('fetch', http);
       const result = await processLicenseAction({ ...buyer, action, deviceId: 'fixture-device-two', recoveryCode: payload.recoveryCode }, undefined, options);
       expect(http).toHaveBeenCalledTimes(3);
-      const [cmd, lua, keyCount, key, expected, write] = JSON.parse(String(http.mock.calls[1][1]?.body));
-      expect([cmd, keyCount, key, expected]).toEqual(['EVAL', 1, `jj_lic:${licenseKey}`, action === 'redeem' ? 'UNUSED' : '1']);
+      const [cmd, lua, keyCount, key, ownerIndex, expected, write] = JSON.parse(String(http.mock.calls[1][1]?.body));
+      expect([cmd, keyCount, key]).toEqual(['EVAL', 2, `jj_lic:${sha256(licenseKey)}`]);
+      expect(ownerIndex).toMatch(/^jj_owner_idx:[0-9a-f]{64}$/);
+      expect(expected === 'UNUSED' ? expected : JSON.parse(expected)).toEqual(action === 'redeem' ? 'UNUSED' : { tokenVersion: 1, stateVersion: 1 });
       expect(lua).toContain("redis.call('GET', KEYS[1])");
+      expect(lua).toContain('stateVersion');
+      expect(JSON.parse(write)).not.toHaveProperty('code');
       expect(JSON.parse(write).tokenVersion).toBe(action === 'redeem' ? 1 : 2);
       expect(result).toMatchObject({ status: 403, payload: { code: 'REVOKED' } });
       expect(result.payload).not.toHaveProperty('deviceToken');
@@ -352,7 +372,7 @@ describe('P0-1 Security Redline Suite', () => {
       expect(shared).toHaveBeenCalledTimes(1);
       const command = JSON.parse(String(shared.mock.calls[0][1]?.body));
       expect(command[0]).toBe('EVAL');
-      expect(command[3]).toMatch(/^jj_limit:license:[0-9a-f]{64}$/);
+      expect(command[3]).toMatch(/^jj_limit:lic_transfer:[0-9a-f]{64}$/);
       const unavailable = captureResponse();
       await licenseHandler(req, unavailable.res);
       expect(unavailable.status).toBe(503);
@@ -362,8 +382,10 @@ describe('P0-1 Security Redline Suite', () => {
     it('limits local license attempts with no shared store', async () => {
       const req = { method: 'POST', body: { action: 'verify' }, socket: { remoteAddress: '127.0.0.42' } };
       const { store } = createMemStore();
+      vi.stubEnv('NODE_ENV', 'development');
+      vi.stubEnv('CI', undefined);
       const local = { store, options: { secret: 'tests-only' } };
-      for (let index = 0; index < 12; index++) {
+      for (let index = 0; index < 60; index++) {
         const response = captureResponse();
         await licenseHandler(req, response.res, local);
         expect(response.status).toBe(200);
@@ -667,6 +689,313 @@ describe('P0-1 Security Redline Suite', () => {
     });
   });
 
+
+  describe('Shop keys and browser recovery', () => {
+    const nowSec = 1_800_000_000;
+    const secret = 'fixture-secret-long-enough-for-shop-keys';
+    const deviceA = { deviceId: 'dev-fixture-browser-0001', deviceSecret: 'a'.repeat(64) };
+    const deviceB = { deviceId: 'dev-fixture-browser-0002', deviceSecret: 'b'.repeat(64) };
+    const activationNonce = 'f'.repeat(32);
+    const hour = 3_600;
+    const day = 24 * hour;
+
+    it('uses distinct ephemeral device IDs when browser storage is full and rejects the old shared identifier', async () => {
+      const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
+      expect(await detectEphemeralBrowserWarning()).toBe('temporary');
+      vi.resetModules();
+      const first = (await import('../core/licenseService')).getOrCreateDeviceId;
+      vi.resetModules();
+      const second = (await import('../core/licenseService')).getOrCreateDeviceId;
+      expect(first()).toMatch(/^dev-[a-z0-9-]{16,64}$/i);
+      expect(first()).toBe(first());
+      expect(first()).not.toBe(second());
+      write.mockRestore();
+      const { store } = createMemStore();
+      const response = await processLicenseAction({ action: 'redeem', licenseKey: generateSignedShopKey('lifetime', undefined, secret),
+        ownerAccount: 'test@example.com', deviceId: 'dev-ephemeral' }, store, { secret });
+      expect(response).toMatchObject({ status: 400, payload: { code: 'INVALID_DEVICE' } });
+    });
+
+    it('returns the same original recovery code after a lost response and blocks proof-free device cloning', async () => {
+      const { store, map } = createMemStore();
+      const { privateKeyPem, publicKeyPem } = generateEd25519KeyPairPem();
+      vi.stubEnv('VITE_LICENSE_ED25519_PUBLIC_KEY', publicKeyPem);
+      const options = { secret, requireDeviceProof: true, nowSec, ed25519PrivateKey: privateKeyPem };
+      const licenseKey = generateSignedShopKey('lifetime', undefined, secret);
+      const ownerAccount = 'Alice@Example.com';
+      let firstRecovery: unknown;
+      const submitted: Record<string, unknown>[] = [];
+      const relay = vi.fn<typeof fetch>(async (_url, init) => {
+        const body = JSON.parse(String(init?.body));
+        submitted.push(body);
+        const result = await processLicenseAction(body, store, options);
+        if (submitted.length === 1) { firstRecovery = result.payload.recoveryCode; throw new TypeError('response dropped'); }
+        return Response.json(result.payload, { status: result.status });
+      });
+      await expect(redeemSingleUseLicense({ licenseKey, ownerAccount }, relay)).resolves.toMatchObject({ ok: false, code: 'SERVER_UNREACHABLE' });
+      const received = await redeemSingleUseLicense({ licenseKey, ownerAccount }, relay);
+      expect(firstRecovery).toMatch(/^RCV-[0-9A-F]{32}$/);
+      expect(received).toMatchObject({ ok: true, recoveryCode: firstRecovery, transfersRemaining30d: 3 });
+      expect(submitted[1]).toEqual(submitted[0]);
+      expect(map.get(licenseKey)).toMatchObject({ ownerHashVersion: 2, deviceSecretHash: sha256(String(submitted[0].deviceSecret)), recoveryHash: sha256(String(firstRecovery)) });
+      expect(verifyDeviceTokenSignature(received.deviceToken!, options)).not.toHaveProperty('deviceSecret');
+      const denied = await processLicenseAction({ ...submitted[0], deviceSecret: undefined, activationNonce: undefined }, store, { ...options, nowSec: nowSec + 601 });
+      expect(denied).toMatchObject({ status: 409, payload: { code: 'KEY_ALREADY_REDEEMED' } });
+      const afterWindow = await processLicenseAction(submitted[0], store, { ...options, nowSec: nowSec + 601 });
+      expect(afterWindow).toMatchObject({ status: 200, payload: { ok: true, deviceToken: expect.any(String) } });
+      expect(afterWindow.payload).not.toHaveProperty('recoveryCode');
+      expect(map.get(licenseKey)?.transferTimestamps).toEqual([]);
+    });
+
+    it('seals simultaneous wrong attempts, unlocks after 15 minutes and rotates recovery on a valid transfer', async () => {
+      const { store, map } = createMemStore();
+      const licenseKey = generateSignedShopKey('lifetime', undefined, secret);
+      const options = { secret, nowSec, requireDeviceProof: true };
+      const initial = { action: 'redeem', licenseKey, ownerAccount: '\u202A+86 138-0013-8000\u202C', activationNonce, ...deviceA };
+      const activated = await Promise.all([processLicenseAction(initial, store, options), processLicenseAction(initial, store, options)]);
+      expect(activated.map(({ status }) => status)).toEqual([200, 200]);
+      const { recoveryCode, deviceToken } = activated[0].payload;
+      expect(activated[1].payload.recoveryCode).toBe(recoveryCode);
+      const transfer = { action: 'transfer', licenseKey, ownerAccount: '13800138000', ...deviceB };
+      const misses = await Promise.all(Array.from({ length: 10 }, () => processLicenseAction({ ...transfer, recoveryCode: 'wrong' }, store, options)));
+      expect(misses.filter(({ status }) => status === 403)).toHaveLength(4);
+      expect(misses.filter(({ payload }) => payload.code === 'RECOVERY_LOCKED')).toHaveLength(6);
+      expect(map.get(licenseKey)).toMatchObject({ failedAttempts: 5, lockedUntil: (nowSec + 15 * 60) * 1000, tokenVersion: 1 });
+      await expect(processLicenseAction({ ...transfer, recoveryCode }, store, { ...options, nowSec: nowSec + 60 }))
+        .resolves.toMatchObject({ status: 429, payload: { retryAfterSec: 14 * 60 } });
+      const later = { ...options, nowSec: nowSec + 901 };
+      const moved = await processLicenseAction({ ...transfer, recoveryCode }, store, later);
+      expect(moved).toMatchObject({ status: 200, payload: { recoveryCode: expect.any(String), transfersRemaining30d: 2, transfersMax30d: 3 } });
+      expect(moved.payload.recoveryCode).not.toBe(recoveryCode);
+      expect(map.get(licenseKey)).toMatchObject({ previousRecoveryHash: sha256(String(recoveryCode)), tokenVersion: 2 });
+      await expect(processLicenseAction({ ...transfer, recoveryCode }, store, later))
+        .resolves.toMatchObject({ status: 409, payload: { code: 'STALE_RECOVERY_CODE' } });
+      await expect(processLicenseAction({ action: 'verify', deviceToken, ...deviceA }, store, later))
+        .resolves.toMatchObject({ payload: { valid: false, reason: 'DEVICE_REVOKED' } });
+      await expect(processLicenseAction({ action: 'verify', deviceToken: moved.payload.deviceToken, ...deviceB }, store, later))
+        .resolves.toMatchObject({ payload: { valid: true, transfersRemaining30d: 2, transfersMax30d: 3 } });
+    });
+
+    it('unblocks a roaming device only with recovery after more than six network prefixes in 24h', async () => {
+      const { store, map } = createMemStore();
+      const licenseKey = generateSignedShopKey('lifetime', undefined, secret);
+      const options = { secret, nowSec, requireDeviceProof: true };
+      const activate = { action: 'redeem', licenseKey, ownerAccount: 'buyer@example.com', activationNonce, ...deviceA };
+      const { payload } = await processLicenseAction(activate, store, options);
+      const verify = { action: 'verify', deviceToken: payload.deviceToken, ...deviceA };
+      for (let prefix = 0; prefix < 6; prefix++) {
+        await expect(processLicenseAction(verify, store, { ...options, requestIp: `192.0.${prefix}.1` }))
+          .resolves.toMatchObject({ payload: { valid: true } });
+      }
+      await expect(processLicenseAction(verify, store, { ...options, requestIp: '192.0.5.2' }))
+        .resolves.toMatchObject({ payload: { valid: true } });
+      expect(map.get(licenseKey)?.recentIpPrefixes).toHaveLength(6);
+      const oneDayLater = { ...options, nowSec: nowSec + day + 1 };
+      await expect(processLicenseAction(verify, store, { ...oneDayLater, requestIp: '192.0.6.1' }))
+        .resolves.toMatchObject({ payload: { valid: true } });
+      expect(map.get(licenseKey)?.recentIpPrefixes).toHaveLength(1);
+      for (let prefix = 0; prefix < 5; prefix++) {
+        await expect(processLicenseAction(verify, store, { ...oneDayLater, requestIp: `192.0.${prefix}.1` }))
+          .resolves.toMatchObject({ payload: { valid: true } });
+      }
+      const blocked = await processLicenseAction(verify, store, { ...oneDayLater, requestIp: '192.0.5.1' });
+      expect(blocked.payload).toMatchObject({ valid: false, reason: 'DEVICE_REVOKED' });
+      expect(blocked.payload).not.toHaveProperty('renewedDeviceToken');
+      expect(map.get(licenseKey)).toMatchObject({ status: 'REDEEMED', tokenVersion: 2, activeDeviceId: undefined });
+      await expect(processLicenseAction(activate, store, oneDayLater))
+        .resolves.toMatchObject({ status: 409, payload: { code: 'KEY_ALREADY_REDEEMED' } });
+      const recovered = await processLicenseAction({ ...activate, action: 'transfer', recoveryCode: payload.recoveryCode }, store, oneDayLater);
+      expect(recovered).toMatchObject({ status: 200, payload: { recoveryCode: expect.any(String) } });
+      expect(recovered.payload.recoveryCode).not.toBe(payload.recoveryCode);
+      expect(map.get(licenseKey)?.recentIpPrefixes).toBeUndefined();
+    });
+
+    it('enforces rolling transfer limits without charging a same-device retry', async () => {
+      const { store, map } = createMemStore();
+      const licenseKey = generateSignedShopKey('lifetime', undefined, secret);
+      const options = { secret, nowSec, requireDeviceProof: true };
+      const ownerAccount = 'buyer@example.com';
+      const receive = await processLicenseAction({ action: 'redeem', licenseKey, ownerAccount, activationNonce, ...deviceA }, store, options);
+      let recoveryCode = receive.payload.recoveryCode;
+      for (const proof of [deviceB, deviceA, deviceB]) {
+        const moved = await processLicenseAction({ action: 'transfer', licenseKey, ownerAccount, recoveryCode, ...proof }, store, options);
+        expect(moved.status).toBe(200);
+        recoveryCode = moved.payload.recoveryCode;
+      }
+      const move = (proof: typeof deviceA) => processLicenseAction({ action: 'transfer', licenseKey, ownerAccount, recoveryCode, ...proof }, store, options);
+      await expect(move(deviceB)).resolves.toMatchObject({ status: 200, payload: { recoveryCode, transfersRemaining30d: 0 } });
+      await expect(move(deviceA)).resolves.toMatchObject({ status: 429, payload: { code: 'TRANSFER_LIMIT_EXCEEDED' } });
+      const current = map.get(licenseKey)!;
+      for (const ages of [[31, 32, 33, 34, 35, 36], Array.from({ length: 12 }, (_, i) => 92 + i)]) {
+        map.set(licenseKey, { ...current, transferTimestamps: ages.map((age) => (nowSec - age * day) * 1000) });
+        await expect(move(deviceA)).resolves.toMatchObject({ status: 429, payload: { code: 'TRANSFER_LIMIT_EXCEEDED', transfersRemaining30d: 3 } });
+      }
+    });
+
+    it('canonically handles pasted codes and phone numbers with invisible and fullwidth characters', async () => {
+      const raw = '\u202A（＋８６）１３８-００１３-８０００\u202C';
+      expect(normalizeOwnerAccount(raw)).toMatchObject({ normalized: '13800138000', valid: true });
+      expect(normalizeServerOwner(raw)).toEqual(normalizeOwnerAccount(raw));
+      expect(normalizeOwnerAccount(' Alice＠Example。COM ')).toMatchObject({ normalized: 'alice@example.com', valid: true });
+      expect(normalizeOwnerAccount('1380013800')).toMatchObject({ valid: false });
+      expect(normalizeLicenseOrRecoveryCode('您的卡密：CVT-L-A17K9P4Q-O83F19C04E2I 请查收', 'license')).toBe('CVT-L-A17K9P4Q-083F19C04E21');
+      const licenseKey = generateSignedShopKey('monthly', undefined, secret);
+      const request = vi.fn<typeof fetch>();
+      await expect(redeemSingleUseLicense({ licenseKey, ownerAccount: '1380013800' }, request)).resolves.toMatchObject({ code: 'INVALID_OWNER' });
+      expect(request).not.toHaveBeenCalled();
+      const { store, map } = createMemStore();
+      const legacyKey = generateSignedShopKey('lifetime', 'ABCD', secret, 'legacy');
+      await store.write({ code: legacyKey, plan: 'lifetime', status: 'REDEEMED', channel: '16688',
+        ownerHash: sha256('+86-13800138000'), recoveryHash: sha256('RCV-123ABC'), activeDeviceId: deviceA.deviceId,
+        tokenVersion: 1, transferTimestamps: [] });
+      await expect(processLicenseAction({ action: 'transfer', licenseKey: legacyKey, ownerAccount: '13800138000',
+        legacyOwnerAccount: '+86-13800138000', recoveryCode: ' rcv－123abc ', ...deviceB }, store, { secret, nowSec, requireDeviceProof: true }))
+        .resolves.toMatchObject({ status: 200 });
+      expect(map.get(legacyKey)).toMatchObject({ ownerHashVersion: 2, ownerMasked: '138****8000' });
+    });
+
+    it('accepts signed time despite a slow clock, extends the first 24h ticket after one day, and retains the trusted time floor', async () => {
+      const { store } = createMemStore();
+      const { privateKeyPem, publicKeyPem } = generateEd25519KeyPairPem();
+      vi.stubEnv('VITE_LICENSE_ED25519_PUBLIC_KEY', publicKeyPem);
+      vi.spyOn(Date, 'now').mockReturnValue((nowSec - 180) * 1000);
+      const options = { secret, nowSec, requireDeviceProof: true, ed25519PrivateKey: privateKeyPem };
+      const deviceId = getOrCreateDeviceId();
+      const licenseKey = generateSignedShopKey('monthly', undefined, secret);
+      const redeem = { action: 'redeem', ownerAccount: 'buyer@example.com', activationNonce, ...deviceA, deviceId };
+      const monthly = await processLicenseAction({ ...redeem, licenseKey }, store, options);
+      const deviceToken = String(monthly.payload.deviceToken);
+      expect(parseTicketExpiry(deviceToken)).toBe(nowSec + day);
+      const state = { tier: 'pro' as const, deviceToken, licenseKey, sandboxPreviewEnabled: false };
+      expect(verifyBootLicenseState(state, { nowSec: nowSec - 180 })).toBe(state);
+      expect(shouldSkipRecentLicenseVerify(deviceToken)).toBe(true);
+      const verify = { action: 'verify', deviceToken, ...deviceA, deviceId };
+      const early = await processLicenseAction(verify, store, { ...options, nowSec: nowSec + hour });
+      expect(early.payload.renewedDeviceToken).toBe(deviceToken);
+      const next = await processLicenseAction(verify, store, { ...options, nowSec: nowSec + day });
+      expect(parseTicketExpiry(String(next.payload.renewedDeviceToken))).toBe(nowSec + 8 * day);
+      const lifetime = await processLicenseAction({ ...redeem, licenseKey: generateSignedShopKey('lifetime', undefined, secret) }, store, { ...options, nowSec: nowSec + 31 * day });
+      const offline = vi.fn<typeof fetch>().mockRejectedValue(new TypeError('offline'));
+      await expect(verifyCurrentDeviceToken(String(lifetime.payload.deviceToken), offline, nowSec - 15 * day)).resolves.toMatchObject({ valid: true });
+      await expect(verifyCurrentDeviceToken(deviceToken, offline, nowSec - 15 * day)).resolves.toMatchObject({ valid: false, reason: 'EXPIRED' });
+      expect(localStorage.getItem('rmp_license_max_observed_server_sec_v1')).toBe(String(nowSec + 31 * day));
+    });
+
+    it('rejects silent lifetime downgrades on the server before it writes a monthly redemption', async () => {
+      const { store, map } = createMemStore();
+      const options = { secret, nowSec, requireDeviceProof: true };
+      const monthly = generateSignedShopKey('monthly', undefined, secret);
+      const redeem = { action: 'redeem', ownerAccount: 'buyer@example.com', activationNonce, ...deviceA };
+      const lifetime = await processLicenseAction({ ...redeem, licenseKey: generateSignedShopKey('lifetime', undefined, secret) }, store, options);
+      await expect(processLicenseAction({ ...redeem, licenseKey: monthly, deviceToken: lifetime.payload.deviceToken }, store, options))
+        .resolves.toMatchObject({ status: 409, payload: { code: 'LIFETIME_ACTIVE' } });
+      expect(map.has(monthly)).toBe(false);
+    });
+
+    it('trusts Pages IPs only on the Pages path and splits IPv6 prefixes and action counters', async () => {
+      expect(clientIp({ headers: { 'cf-connecting-ip': '8.8.8.9' }, socket: { remoteAddress: '1.2.3.4' } })).toBe('1.2.3.4');
+      expect(clientIp({ headers: { 'cf-connecting-ip': '2001:db8:1:2:3::8' } }, 'cloudflare')).toBe('2001:db8:1:2::/64');
+      const buckets = new Map<string, number>();
+      vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (_url, init) => {
+        const [, , , key] = JSON.parse(String(init?.body));
+        const count = (buckets.get(key) ?? 0) + 1;
+        buckets.set(key, count);
+        return Response.json({ result: [count, 60_000] });
+      }));
+      const env = { LICENSE_SIGNING_SECRET: secret, UPSTASH_REDIS_REST_URL: 'https://redis.example', UPSTASH_REDIS_REST_TOKEN: 'fixture' };
+      const request = (action: string, ip: string) => pagesLicensePost({ env, request: new Request('https://cv-tailor.win/api/license', {
+        method: 'POST', headers: { 'CF-Connecting-IP': ip }, body: JSON.stringify({ action }),
+      }) });
+      for (let i = 0; i < 60; i++) expect((await request('verify', '2001:db8:1:2::8')).status).toBe(200);
+      expect((await request('verify', '2001:db8:1:2::9')).status).toBe(429);
+      expect((await request('verify', '2001:db8:1:3::8')).status).toBe(200);
+      expect((await request('redeem', '2001:db8:1:2::8')).status).not.toBe(429);
+      expect([...buckets.keys()]).toEqual([expect.stringContaining('lic_verify'), expect.stringContaining('lic_verify'), expect.stringContaining('lic_redeem')]);
+    });
+
+    it('fails closed on a Redis redirect using the Pages-compatible manual redirect mode', async () => {
+      const options = { secret, env: { UPSTASH_REDIS_REST_URL: 'https://redis.fixture', UPSTASH_REDIS_REST_TOKEN: 'fixture' } };
+      const request = vi.fn<typeof fetch>().mockImplementation(async () => new Response(null, {
+        status: 302, headers: { Location: 'https://unrelated.fixture' },
+      }));
+      vi.stubGlobal('fetch', request);
+      const licenseKey = generateSignedShopKey('monthly', undefined, secret);
+      const body = { action: 'redeem', licenseKey, ownerAccount: 'buyer@example.com', activationNonce, ...deviceA };
+      const response = await pagesLicensePost({ request: new Request('https://cv-tailor.win/api/license', {
+        method: 'POST', body: JSON.stringify(body), headers: { 'CF-Connecting-IP': '192.0.2.40' },
+      }), env: { ...options.env, LICENSE_SIGNING_SECRET: secret } });
+      expect(response.status).toBe(503);
+      await expect(processLicenseAction(body, undefined, options)).resolves.toMatchObject({ status: 503 });
+      expect(request).toHaveBeenCalledTimes(2);
+      for (const [, init] of request.mock.calls) expect(init?.redirect).toBe('manual');
+    });
+
+    it('uses Pages KV only for the issued whitelist and fails closed without Upstash authority', async () => {
+      const { privateKeyPem, publicKeyPem } = generateEd25519KeyPairPem();
+      const licenseKey = generateSignedShopKey('monthly', undefined, secret);
+      const get = vi.fn().mockResolvedValue('1');
+      const env = { LICENSE_KV: { get }, LICENSE_SIGNING_SECRET: secret, LICENSE_REQUIRE_ISSUED_HASH: 'true',
+        LICENSE_ED25519_PRIVATE_KEY: privateKeyPem, LICENSE_ED25519_PUBLIC_KEY: publicKeyPem };
+      const make = () => new Request('https://cv-tailor.win/api/license', { method: 'POST', headers: { 'CF-Connecting-IP': '8.8.8.8' },
+        body: JSON.stringify({ action: 'redeem', licenseKey, ownerAccount: 'buyer@example.com', activationNonce, ...deviceA }) });
+      expect((await pagesLicensePost({ request: make(), env })).status).toBe(503);
+      expect(get).not.toHaveBeenCalled();
+      vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (_url, init) => {
+        const [, , keys, key] = JSON.parse(String(init?.body));
+        return Response.json({ result: key.startsWith('jj_limit:') ? [1, 60_000] : keys === 2 ? 1 : null });
+      }));
+      const response = await pagesLicensePost({ request: make(), env: { ...env, UPSTASH_REDIS_REST_URL: 'https://redis.example', UPSTASH_REDIS_REST_TOKEN: 'fixture' } });
+      expect(response.status).toBe(200);
+      expect(get).toHaveBeenCalledWith(`issued:${sha256(licenseKey)}`);
+      expect((await response.json()).plan).toBe('monthly');
+    });
+
+    it('syncs cross-tab writes and sign-out without writing the same state back', () => {
+      const storedKey = 'rmp_license_state_v1';
+      const change = vi.fn();
+      const stop = subscribeCrossTabLicenseSync(change);
+      const value = JSON.stringify({ tier: 'community', licenseKey: 'retained-key', sandboxPreviewEnabled: false });
+      localStorage.setItem(storedKey, value);
+      expect(readCrossTabLicenseState({ tier: 'community' })).toBeNull();
+      expect(readCrossTabLicenseState({ tier: 'pro', deviceToken: 'older.ticket' })).toMatchObject({ tier: 'community', licenseKey: 'retained-key' });
+      window.dispatchEvent(new StorageEvent('storage', { key: storedKey, oldValue: null, newValue: value, storageArea: localStorage }));
+      expect(change).toHaveBeenCalledWith(expect.objectContaining({ licenseKey: 'retained-key' }));
+      localStorage.removeItem(storedKey);
+      window.dispatchEvent(new StorageEvent('storage', { key: storedKey, oldValue: value, newValue: null, storageArea: localStorage }));
+      expect(change).toHaveBeenLastCalledWith({ tier: 'community', licenseKey: '', sandboxPreviewEnabled: false });
+      expect(localStorage.getItem(storedKey)).toBeNull();
+      stop();
+    });
+
+    it('guards admin recovery reset, atomically revokes, and validates stock without exposing codes', async () => {
+      const cli = '../../scripts/admin-license-cli.mjs';
+      const { runLicenseAdminAction, verifyLicenseStock } = await import(cli);
+      const { store, map } = createMemStore();
+      const licenseKey = generateSignedShopKey('lifetime', undefined, secret);
+      const options = { secret, nowSec, requireDeviceProof: true };
+      const { payload } = await processLicenseAction({ action: 'redeem', licenseKey, ownerAccount: '13800138000', activationNonce, ...deviceA }, store, options);
+      const writes = vi.fn(async (record: LicenseRecord) => { await store.write(record); return true; });
+      const adminStore = { read: store.read, writeIfCurrent: writes, readStock: (codes: string[]) => codes.map((key) => map.get(key) ?? null) };
+      const env = { LICENSE_SIGNING_SECRET: secret };
+      await expect(runLicenseAdminAction('reset-recovery', licenseKey, { confirmOwner: '1234' }, adminStore, env, nowSec * 1000)).rejects.toThrow('核对失败');
+      expect(writes).not.toHaveBeenCalled();
+      const reset = await runLicenseAdminAction('reset-recovery', licenseKey, { confirmOwner: '8000' }, adminStore, env, nowSec * 1000);
+      expect(reset).toMatchObject({ recoveryCode: expect.any(String), ownerMasked: '138****8000', failedAttempts: 0 });
+      expect(reset.recoveryCode).not.toBe(payload.recoveryCode);
+      expect(map.get(licenseKey)).toMatchObject({ tokenVersion: 2, activeDeviceId: undefined, previousRecoveryHash: sha256(String(payload.recoveryCode)) });
+      await expect(runLicenseAdminAction('reset-transfers', licenseKey, {}, adminStore, env, nowSec * 1000)).resolves.toMatchObject({ transfersRemaining30d: 3 });
+      const revoked = await runLicenseAdminAction('revoke', licenseKey, { reason: 'refund' }, adminStore, env, nowSec * 1000);
+      expect(revoked).toMatchObject({ status: 'REVOKED', adminAuditTrail: [expect.any(Object), expect.any(Object), expect.any(Object)] });
+      expect(JSON.stringify(revoked)).not.toContain(licenseKey);
+      expect(map.get(licenseKey)).toMatchObject({ tokenVersion: 3, revokeReason: 'refund' });
+      const unused = generateSignedShopKey('lifetime', undefined, secret);
+      await expect(verifyLicenseStock(unused, 'lifetime', adminStore, env)).resolves.toEqual({ status: 'UNUSED', count: 1, plan: 'lifetime' });
+      for (const content of [licenseKey, unused + '\n', '\uFEFF' + unused, unused + '\n' + unused]) {
+        await expect(verifyLicenseStock(content, 'lifetime', adminStore, env)).rejects.toThrow();
+      }
+    });
+  });
+
   describe('2. src/core/licenseService.ts & editionManager.ts Offline Hardening', () => {
     it.each([3600, DEVICE_TOKEN_TTL_SEC + 1])('slides confirmed tickets forward by a full week (age %i seconds)', async (age) => {
       const { store, map } = createMemStore();
@@ -692,7 +1021,7 @@ describe('P0-1 Security Redline Suite', () => {
       expect(parseTicketExpiry(renewed)).toBe(nowSec + DEVICE_TOKEN_TTL_SEC);
       expect(verifyDeviceTokenSignature(renewed, { ...options, nowSec })).toMatchObject({ expiresAt: payload.expiresAt, tokenVersion: 1 });
       map.set(licenseKey, { ...map.get(licenseKey)!, status: 'REVOKED' });
-      await expect(verifyCurrentDeviceToken(deviceToken, online, verifyOptions)).resolves.toMatchObject({ valid: false, reason: 'TRANSFERRED_OR_REVOKED' });
+      await expect(verifyCurrentDeviceToken(deviceToken, online, verifyOptions)).resolves.toMatchObject({ valid: false, reason: 'DEVICE_REVOKED' });
       expect(online).toHaveBeenCalledTimes(2);
     });
 
@@ -1019,6 +1348,20 @@ describe('P0-1 Security Redline Suite', () => {
 
   describe('3. api/byok-proxy.ts Deep SSRF Protection Matrix', () => {
     const body = { baseUrl: 'https://gateway.example/v1', path: '/models', method: 'GET' };
+
+    it('runs Pages BYOK preflight and validates a proxied request through the shared handler', async () => {
+      const url = 'https://cv-tailor.win/api/byok-proxy';
+      const headers = { origin: 'https://cv-tailor.win', 'cf-connecting-ip': '192.0.2.10' };
+      const preflight = await pagesByokProxy({ request: new Request(url, { method: 'OPTIONS', headers }), env: {} });
+      expect(preflight.status).toBe(204);
+      expect(preflight.headers.get('access-control-allow-origin')).toBe(headers.origin);
+      expect(preflight.body).toBeNull();
+      const denied = await pagesByokProxy({ request: new Request(url, {
+        method: 'POST', headers, body: JSON.stringify({ baseUrl: 'http://provider.example', path: '/models', method: 'GET' }),
+      }), env: {} });
+      expect(denied.status).toBe(400);
+      await expect(denied.json()).resolves.toMatchObject({ code: 'HTTPS_REQUIRED' });
+    });
 
     it('permits only same-origin, explicit allowlist, and localhost development browser sources', async () => {
       const fetchImpl = vi.fn<typeof fetch>(() => Promise.resolve(Response.json({ data: [] })));

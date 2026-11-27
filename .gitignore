@@ -15,3 +15,10 @@ coverage
 # Local development tools
 .breezell
 .cursor
+
+# Locally issued storefront credentials
+secrets/
+*.keys.txt
+*-secrets.env
+16688-monthly-8.8.txt
+16688-lifetime-28.8.txt
