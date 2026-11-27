@@ -394,11 +394,27 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
     handleExpandedChange(next);
   };
 
+  const activeExpandDomain = useMemo(() => {
+    if (activeDomainId !== 'all') {
+      return orderedTreeOptions.find((n) => n.id === activeDomainId) ?? orderedTreeOptions[0] ?? null;
+    }
+    return (
+      orderedTreeOptions.find((n) => manualExpandedKeys.has(n.id)) ??
+      orderedTreeOptions[0] ??
+      null
+    );
+  }, [activeDomainId, orderedTreeOptions, manualExpandedKeys]);
+
+  const currentDomainBranchIds = useMemo(
+    () => (activeExpandDomain ? collectAllBranchIds([activeExpandDomain]) : []),
+    [activeExpandDomain]
+  );
+
   const handleExpandAll = () => {
     if (isSearching || onlySelected) {
       setSearchExpandedState({ query: filterKey, keys: new Set(matchedBranchIds) });
-    } else {
-      setManualExpandedKeys(new Set(allScopedBranchIds));
+    } else if (currentDomainBranchIds.length > 0) {
+      setManualExpandedKeys((prev) => new Set([...prev, ...currentDomainBranchIds]));
     }
   };
 
@@ -533,22 +549,35 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
               : undefined
           }
           trailingContent={
-            checked ? (
-              <span
-                aria-hidden="true"
-                className="rounded-md bg-status-blue-background px-1.5 py-0.5 text-caption-2-semibold text-accent-600"
-              >
-                已选
-              </span>
-            ) : null
+            <button
+              type="button"
+              role="checkbox"
+              aria-checked={checked}
+              aria-label={node.label}
+              tabIndex={-1}
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleItem(node.label);
+              }}
+              className={cx(
+                'cursor-pointer rounded-md px-1.5 py-0.5 text-caption-2-semibold transition-colors outline-none',
+                checked
+                  ? 'bg-status-blue-background text-accent-600'
+                  : 'text-text-tertiary hover:bg-background-secondary-hover hover:text-text-primary'
+              )}
+            >
+              {checked ? '已选' : '选择'}
+            </button>
           }
           onAction={() => toggleItem(node.label)}
         />
       );
     });
 
-  const expandableTotal = isSearching || onlySelected ? matchedBranchIds.length : allScopedBranchIds.length;
-  const allExpanded = expandableTotal > 0 && activeExpandedKeys.size >= expandableTotal;
+  const expandTargetIds =
+    isSearching || onlySelected ? matchedBranchIds : currentDomainBranchIds;
+  const allExpanded =
+    expandTargetIds.length > 0 && expandTargetIds.every((id) => activeExpandedKeys.has(id));
   const allCollapsed = activeExpandedKeys.size === 0;
 
   return (
@@ -677,7 +706,7 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
                     disabled={allExpanded || totalLeafCount === 0}
                     onClick={handleExpandAll}
                   >
-                    全部展开
+                    {isSearching || onlySelected ? '全部展开' : '展开当前领域'}
                   </Button>
                   <Button
                     variant="ghost"

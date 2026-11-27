@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   RiAlertLine,
   RiArrowLeftLine,
@@ -146,6 +146,7 @@ const TryOnFlagshipCard = React.memo<TryOnFlagshipCardProps>(
               previewTemplateId={template.id}
               previewAccentColor={template.defaultAccent}
               highlightMetrics
+              thumbnailMode
             />
           </div>
         </div>
@@ -668,6 +669,13 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const deferredJdText = useDeferredValue(jdText);
+  const deferredInferredJdMeta = useMemo(
+    () => extractJobMetadataFromJd(deferredJdText),
+    [deferredJdText],
+  );
+
+  // Live document reflects current keystrokes for immediate studio import
   const effectiveDocument = useMemo<ResumeDocument | null>(() => {
     if (!preview) return null;
     const trimmedJd = jdText.trim();
@@ -680,33 +688,48 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
     };
   }, [preview, jdText, inferredJdMeta.role]);
 
+  // Deferred document isolates heavy diagnostic memos from JD typing keystrokes
+  const deferredDocument = useMemo<ResumeDocument | null>(() => {
+    if (!preview) return null;
+    const trimmedJd = deferredJdText.trim();
+    if (trimmedJd === preview.document.targetJd.trim()) return preview.document;
+    return {
+      ...preview.document,
+      targetJd: trimmedJd,
+      targetRole:
+        deferredInferredJdMeta.role ||
+        preview.document.targetRole ||
+        preview.document.basics.headline,
+    };
+  }, [preview, deferredJdText, deferredInferredJdMeta.role]);
+
   const effectiveAudit = useMemo<ResumeAuditReport | null>(() => {
-    if (!effectiveDocument) return null;
-    return auditResumeDocument(effectiveDocument);
-  }, [effectiveDocument]);
+    if (!deferredDocument) return null;
+    return auditResumeDocument(deferredDocument);
+  }, [deferredDocument]);
 
   const effectiveJdGap = useMemo(() => {
-    if (!effectiveDocument) return null;
+    if (!deferredDocument) return null;
     return analyzeJdGapWithMaster({
-      currentDoc: effectiveDocument,
-      targetJd: jdText.trim(),
+      currentDoc: deferredDocument,
+      targetJd: deferredJdText.trim(),
     });
-  }, [effectiveDocument, jdText]);
+  }, [deferredDocument, deferredJdText]);
 
   const structuralReport = useMemo(() => {
-    if (!effectiveDocument || !effectiveAudit) return null;
-    return evaluateAtsStructuralReadability(effectiveDocument, effectiveAudit, {
+    if (!deferredDocument || !effectiveAudit) return null;
+    return evaluateAtsStructuralReadability(deferredDocument, effectiveAudit, {
       activeTemplateId: selectedFlagshipId,
       locale,
     });
-  }, [effectiveDocument, effectiveAudit, selectedFlagshipId, locale]);
+  }, [deferredDocument, effectiveAudit, selectedFlagshipId, locale]);
 
   // Block C: Offline Zero-Key Word-Level Diff samples from user's own real resume
   const offlineDiffSamples = useMemo<BatchBulletDiffItem[]>(() => {
-    if (!effectiveDocument) return [];
-    const proposal = buildLocalBatchPolishProposal(effectiveDocument, 2);
+    if (!deferredDocument) return [];
+    const proposal = buildLocalBatchPolishProposal(deferredDocument, 2);
     return proposal.detailedUpdates.slice(0, 2);
-  }, [effectiveDocument]);
+  }, [deferredDocument]);
 
   const hasCmapCircuitBreak = useMemo(
     () => (preview ? detectCmapCircuitBreak(preview.warnings) : false),
@@ -1357,7 +1380,7 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
                     <TryOnFlagshipCard
                       key={tpl.id}
                       template={tpl}
-                      document={effectiveDocument}
+                      document={preview.document}
                       craftTag={isEn ? craft.en : craft.zh}
                       selected={tpl.id === selectedFlagshipId}
                       locale={locale}

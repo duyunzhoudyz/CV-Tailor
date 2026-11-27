@@ -11,6 +11,7 @@ import {
   RiUser3Line,
 } from '@remixicon/react';
 import type { CareerStage, ResumeDocument, RoleCategory } from '@/core/resumeSchema';
+import { useOptionalI18n, type UiLocale } from '@/core/i18n';
 import type { AuditTargetRef, ResumeAuditReport } from '@/methodology/resumeAuditEngine';
 import type { ByokConfig } from '@/byok/byokClient';
 import { Button } from '@/components/base/buttons/button';
@@ -39,9 +40,10 @@ export interface ResumeEditorPanelProps {
   onAvatarChange?: (nextUrl: string | null) => void;
   focusTarget?: FocusTargetEvent | null;
   onConsumeFocusTarget?: () => void;
-  onChangeDocument: (next: ResumeDocument) => void;
+  onChangeDocument: (next: ResumeDocument, options?: { coalesce?: boolean }) => void;
   onApplyStageStrategy: (stage: CareerStage, roleCategory: RoleCategory) => void;
   onRequestOpenByok: () => void;
+  uiLanguage?: UiLocale;
   initialSection?: EditorSectionKey;
   controlledSection?: EditorSectionKey;
   onSectionChange?: (section: EditorSectionKey) => void;
@@ -68,6 +70,7 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
   onChangeDocument,
   onApplyStageStrategy,
   onRequestOpenByok,
+  uiLanguage,
   initialSection,
   controlledSection,
   onSectionChange,
@@ -78,6 +81,9 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
   onJumpToClinic,
   scoreDeltaBadge,
 }) => {
+  const i18n = useOptionalI18n();
+  const effectiveUiLanguage: UiLocale = uiLanguage ?? i18n?.locale ?? 'zh-CN';
+  const isEnUi = effectiveUiLanguage === 'en-US';
   const [uncontrolledSection, setUncontrolledSection] = useState<EditorSectionKey>(
     initialSection ?? 'basics'
   );
@@ -154,12 +160,32 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
     icon: typeof RiUser3Line;
     count?: number;
   }> = [
-    { id: 'basics', label: '基础', icon: RiUser3Line },
-    { id: 'target', label: '定位·JD', icon: RiCrosshair2Line },
-    { id: 'experience', label: '经历', icon: RiBriefcase4Line, count: doc.experience.length },
-    { id: 'projects', label: '项目', icon: RiFolder3Line, count: doc.projects.length },
-    { id: 'skills', label: '技能', icon: RiCodeBoxLine, count: doc.skills.length },
-    { id: 'education', label: '教育', icon: RiGraduationCapLine, count: doc.education.length },
+    { id: 'basics', label: isEnUi ? 'Basics' : '基础', icon: RiUser3Line },
+    { id: 'target', label: isEnUi ? 'Target·JD' : '定位·JD', icon: RiCrosshair2Line },
+    {
+      id: 'experience',
+      label: isEnUi ? 'Experience' : '经历',
+      icon: RiBriefcase4Line,
+      count: doc.experience.length,
+    },
+    {
+      id: 'projects',
+      label: isEnUi ? 'Projects' : '项目',
+      icon: RiFolder3Line,
+      count: doc.projects.length,
+    },
+    {
+      id: 'skills',
+      label: isEnUi ? 'Skills' : '技能',
+      icon: RiCodeBoxLine,
+      count: doc.skills.length,
+    },
+    {
+      id: 'education',
+      label: isEnUi ? 'Education' : '教育',
+      icon: RiGraduationCapLine,
+      count: doc.education.length,
+    },
   ];
 
   const flatContainer = activeSection === 'experience' || activeSection === 'projects';
@@ -194,14 +220,20 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
                   type="button"
                   onClick={onJumpToClinic}
                   className="inline-flex cursor-pointer items-center gap-1 rounded-md outline-none transition-opacity hover:opacity-85 focus-visible:ring-2 focus-visible:ring-border-focus-ring"
-                  title="查看体检详情"
+                  title={isEnUi ? 'View clinic details' : '查看体检详情'}
                 >
                   <Chip
                     color={issueCount > 0 ? 'orange' : 'lime'}
                     variant="caption"
                     className="py-0.5 tabular-nums"
                   >
-                    {issueCount > 0 ? `${issueCount} 项高优待修` : '核心项稳健'}
+                    {issueCount > 0
+                      ? isEnUi
+                        ? `${issueCount} priority ${issueCount === 1 ? 'fix' : 'fixes'}`
+                        : `${issueCount} 项高优待修`
+                      : isEnUi
+                        ? 'Solid'
+                        : '核心项稳健'}
                   </Chip>
                 </button>
               ) : (
@@ -210,7 +242,13 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
                   variant="caption"
                   className="py-0.5 tabular-nums"
                 >
-                  {issueCount > 0 ? `${issueCount} 项高优待修` : '核心项稳健'}
+                  {issueCount > 0
+                    ? isEnUi
+                      ? `${issueCount} priority ${issueCount === 1 ? 'fix' : 'fixes'}`
+                      : `${issueCount} 项高优待修`
+                    : isEnUi
+                      ? 'Solid'
+                      : '核心项稳健'}
                 </Chip>
               )
             ) : null}
@@ -222,11 +260,15 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
                 size="xs"
                 variant="secondary"
                 leadingIcon={RiMagicLine}
-                title="纯本地确定性规则试修 3 条低分要点，零联网不调用模型"
+                title={
+                  isEnUi
+                    ? 'Deterministic local offline polish for 3 low-scoring bullets (zero network/AI calls)'
+                    : '纯本地确定性规则试修 3 条低分要点，零联网不调用模型'
+                }
                 onClick={onQuickBatchTry}
                 className="border-accent-500/40 bg-status-blue-background/30 text-accent-600 hover:border-accent-500/55 hover:bg-status-blue-background/55"
               >
-                0 秒离线试修 3 条
+                {isEnUi ? '0s Offline Try 3' : '0 秒离线试修 3 条'}
               </Button>
             ) : onJumpToClinic ? (
               <Button
@@ -235,7 +277,7 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
                 trailingIcon={RiArrowRightLine}
                 onClick={onJumpToClinic}
               >
-                体检详情
+                {isEnUi ? 'Clinic' : '体检详情'}
               </Button>
             ) : null}
           </div>
@@ -318,6 +360,7 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
             audit={audit}
             byokConfig={byokConfig}
             hasUsableByok={hasUsableByok}
+            uiLanguage={effectiveUiLanguage}
             highlightedBulletId={activeHighlight?.bulletId}
             highlightedItemId={activeHighlight?.itemId}
             onChangeDocument={onChangeDocument}
@@ -332,6 +375,7 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
             audit={audit}
             byokConfig={byokConfig}
             hasUsableByok={hasUsableByok}
+            uiLanguage={effectiveUiLanguage}
             highlightedBulletId={activeHighlight?.bulletId}
             highlightedItemId={activeHighlight?.itemId}
             onChangeDocument={onChangeDocument}

@@ -54,11 +54,11 @@ import { cx, sortCx } from "@/utils/cx";
  * `AlertDialog` is the destructive-confirm preset: role="alertdialog", no
  * backdrop dismissal, focus starts on Cancel.
  *
- * Surface and motion follow Settings Modal: black/70 backdrop fading over
- * 300ms; the panel fades and sharpens from scale 0.85 and a 4px blur over
- * 300ms on the iOS sheet curve, and plays the same transition in reverse
- * before it unmounts. Reduced motion keeps the fade and drops the scale and
- * blur.
+ * Surface and motion follow Settings Modal: opaque black/70 backdrop and a
+ * 100% opaque semantic panel rendered immediately at full opacity with zero
+ * blur so high-contrast content beneath (such as the A4 sheet) never bleeds
+ * through mid-transition. Entering uses a subtle 150ms scale settle (0.98 -> 1);
+ * reduced motion keeps it instant.
  */
 
 type IconComponent = ComponentType<{ className?: string; "aria-hidden"?: boolean | "true" | "false" }>;
@@ -66,18 +66,17 @@ type IconComponent = ComponentType<{ className?: string; "aria-hidden"?: boolean
 export type ModalSize = "sm" | "md" | "lg" | "xl";
 
 const styles = sortCx({
-  overlay: "group/modal fixed inset-x-0 top-0 z-100 flex h-(--visual-viewport-height) items-center justify-center p-4 sm:p-6",
+  overlay: "group/modal isolate fixed inset-x-0 top-0 z-[1000] flex h-(--visual-viewport-height) items-center justify-center p-4 sm:p-6",
   backdrop: [
     "absolute inset-0 bg-black/70",
-    "transition-opacity duration-300 ease-out",
-    "group-data-[entering]/modal:opacity-0 group-data-[exiting]/modal:opacity-0",
+    "transition-opacity duration-150 ease-out motion-reduce:transition-none",
+    "group-data-[exiting]/modal:opacity-0",
   ].join(" "),
   modal: [
-    "relative flex max-h-full w-full flex-col outline-none",
-    "transform-gpu transition-[opacity,scale,filter] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]",
-    "data-[entering]:opacity-0 data-[exiting]:opacity-0",
-    "motion-safe:data-[entering]:scale-[0.85] motion-safe:data-[entering]:blur-[4px]",
-    "motion-safe:data-[exiting]:scale-[0.85] motion-safe:data-[exiting]:blur-[4px]",
+    "relative z-10 flex max-h-full w-full flex-col outline-none",
+    "transition-[scale,opacity] duration-150 ease-out motion-reduce:transition-none",
+    "motion-safe:data-[entering]:scale-[0.98]",
+    "data-[exiting]:opacity-0 motion-safe:data-[exiting]:scale-[0.98]",
   ].join(" "),
   dialog: [
     // overflow-CLIP, not hidden: a hidden box is still programmatically

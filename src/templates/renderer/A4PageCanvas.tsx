@@ -31,6 +31,8 @@ export interface A4PageCanvasProps {
   isOnePageFitting?: boolean;
   /** Highlights the 297mm bottom ruler in emerald when layout just converged to 1 page. */
   justConvergedOnePage?: boolean;
+  /** Lightweight miniature thumbnail mode: omits #resume-a4-sheet ID and skips ResizeObserver / fonts.ready / DOM pagination passes. */
+  thumbnailMode?: boolean;
   sheetRef?: React.RefObject<HTMLDivElement | null>;
   className?: string;
   style?: React.CSSProperties;
@@ -74,6 +76,7 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
   onOnePageFit,
   isOnePageFitting = false,
   justConvergedOnePage = false,
+  thumbnailMode = false,
   sheetRef,
   className = '',
   style,
@@ -109,6 +112,7 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
   const [settlePhase, setSettlePhase] = useState<0 | 1 | 2>(0);
 
   useEffect(() => {
+    if (thumbnailMode) return;
     if (prevTransitionKeyRef.current === resolvedTransitionKey) return;
     prevTransitionKeyRef.current = resolvedTransitionKey;
     setSettlePhase((prev) => (prev === 1 ? 2 : 1));
@@ -119,7 +123,7 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
       setSettlePhase(0);
       settleTimerRef.current = undefined;
     }, OPTICAL_SETTLE_CLEAR_MS);
-  }, [resolvedTransitionKey]);
+  }, [resolvedTransitionKey, thumbnailMode]);
 
   useEffect(() => {
     return () => {
@@ -144,6 +148,7 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
   const [autoConverged, setAutoConverged] = useState(false);
 
   useEffect(() => {
+    if (thumbnailMode) return;
     if (isOverflowingPageOne) {
       wasOverflowingRef.current = true;
       setAutoConverged(false);
@@ -165,7 +170,7 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
         autoConvergeTimerRef.current = undefined;
       }, AUTO_CONVERGE_DISPLAY_MS);
     }
-  }, [isOverflowingPageOne, layout.compactLevel]);
+  }, [isOverflowingPageOne, layout.compactLevel, thumbnailMode]);
 
   useEffect(() => {
     return () => {
@@ -187,6 +192,7 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
   );
 
   const runMeasurementPass = useCallback(() => {
+    if (thumbnailMode) return;
     const sheetEl = internalRef.current;
     if (!sheetEl) return;
 
@@ -215,10 +221,10 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
       setMetrics(nextMetrics);
       onMetricsRef.current?.(nextMetrics);
     }
-  }, []);
+  }, [thumbnailMode]);
 
   const scheduleMeasurementPass = useCallback(() => {
-    if (!isMountedRef.current) return;
+    if (thumbnailMode || !isMountedRef.current) return;
     if (debounceTimerRef.current !== undefined) {
       clearTimeout(debounceTimerRef.current);
     }
@@ -227,10 +233,11 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
         runMeasurementPass();
       }
     }, DEBOUNCE_MS);
-  }, [runMeasurementPass]);
+  }, [runMeasurementPass, thumbnailMode]);
 
   // 仅在挂载时建立一次 ResizeObserver 与字体就绪监听，避免父级弹窗/滑块重渲染反复拆建 Observer
   useEffect(() => {
+    if (thumbnailMode) return;
     isMountedRef.current = true;
     const sheetEl = internalRef.current;
     if (!sheetEl) return;
@@ -263,10 +270,11 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
       }
       observer?.disconnect();
     };
-  }, [scheduleMeasurementPass]);
+  }, [scheduleMeasurementPass, thumbnailMode]);
 
   // 仅当内容指纹或排版参数实际变化时触发防抖重测
   useEffect(() => {
+    if (thumbnailMode) return;
     scheduleMeasurementPass();
   }, [
     contentKey,
@@ -277,6 +285,7 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
     layout.compactLevel,
     manifest.id,
     scheduleMeasurementPass,
+    thumbnailMode,
   ]);
 
   const density = getEffectiveDensityMetrics(layout.density, layout.compactLevel ?? 0);
@@ -303,6 +312,7 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
   }, [isFullHeightSidebarShell, manifest.sidebarSide, manifest.sidebarWidthMm]);
 
   const pageBreaks = useMemo(() => {
+    if (thumbnailMode) return [];
     const safePageHeightPx =
       metrics.pageHeightPx > 0 ? metrics.pageHeightPx : A4_HEIGHT_MM * DEFAULT_PX_PER_MM;
     if (metrics.actualPageCount > 1) {
@@ -315,12 +325,18 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
       return [{ pageNumber: 1, topPx: Math.round(safePageHeightPx) }];
     }
     return [];
-  }, [metrics.actualPageCount, metrics.pageHeightPx, overflowMm]);
+  }, [metrics.actualPageCount, metrics.pageHeightPx, overflowMm, thumbnailMode]);
 
   const fontClass = manifest.fontFamily === 'serif' ? 'font-resume-serif' : 'font-resume-sans';
-  const settleClass =
-    settlePhase === 1 ? 'a4-optical-settle-a' : settlePhase === 2 ? 'a4-optical-settle-b' : '';
-  const showConvergedRuler = !isOverflowingPageOne && (justConvergedOnePage || autoConverged);
+  const settleClass = thumbnailMode
+    ? ''
+    : settlePhase === 1
+      ? 'a4-optical-settle-a'
+      : settlePhase === 2
+        ? 'a4-optical-settle-b'
+        : '';
+  const showConvergedRuler =
+    !thumbnailMode && !isOverflowingPageOne && (justConvergedOnePage || autoConverged);
   const convergedTopPx = Math.round(
     metrics.pageHeightPx > 0 ? metrics.pageHeightPx : A4_HEIGHT_MM * DEFAULT_PX_PER_MM
   );
@@ -329,8 +345,9 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
   return (
     <div
       ref={setMergedRef}
-      id="resume-a4-sheet"
+      id={thumbnailMode ? undefined : 'resume-a4-sheet'}
       data-resume-sheet="true"
+      data-thumbnail-mode={thumbnailMode ? 'true' : undefined}
       data-template-id={manifest.id}
       data-doc-id={docId}
       data-layout-shell={manifest.shell}
@@ -351,7 +368,9 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
       }}
     >
       {/* 不可见物理 210mm × 297mm 标尺，用于实测当前设备真实 pxPerMm 与页高 */}
-      <div ref={rulerRef} className="a4-mm-ruler no-print" aria-hidden="true" />
+      {!thumbnailMode ? (
+        <div ref={rulerRef} className="a4-mm-ruler no-print" aria-hidden="true" />
+      ) : null}
 
       {/* 侧栏模板打印态跨页背景贯通层（position: fixed; top: 0; bottom: 0） */}
       {hasSidebarBackdrop ? (

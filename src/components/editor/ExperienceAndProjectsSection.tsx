@@ -16,6 +16,7 @@ import {
   VerifiedFact,
   createStableId,
 } from '@/core/resumeSchema';
+import { useOptionalI18n, type UiLocale } from '@/core/i18n';
 import type { ByokConfig } from '@/byok/byokClient';
 import type { BulletDiagnosticItem, ResumeAuditReport } from '@/methodology/resumeAuditEngine';
 import { SKILL_CATEGORY_TREE } from '@/methodology/careerProfiles';
@@ -39,10 +40,38 @@ export interface ExperienceAndProjectsSectionProps {
   audit: ResumeAuditReport;
   byokConfig: ByokConfig;
   hasUsableByok?: boolean;
+  uiLanguage?: UiLocale;
   highlightedBulletId?: string | null;
   highlightedItemId?: string | null;
-  onChangeDocument: (next: ResumeDocument) => void;
+  onChangeDocument: (next: ResumeDocument, options?: { coalesce?: boolean }) => void;
   onOpenByokModal: () => void;
+}
+
+function appendVerifiedFactToDocument(
+  current: ResumeDocument,
+  fact?: { targetRef: string; factText: string; question?: string }
+): ResumeDocument {
+  const cleanText = fact?.factText?.trim();
+  if (!fact || !cleanText) return current;
+  const existing = current.verifiedFacts || [];
+  if (
+    existing.some(
+      (item) => item.targetRef === fact.targetRef && item.answer.trim() === cleanText
+    )
+  ) {
+    return current;
+  }
+  const nextFact: VerifiedFact = {
+    id: createStableId('fact'),
+    question: fact.question?.trim() || '内联量化挖掘核实数据',
+    answer: cleanText,
+    targetRef: fact.targetRef,
+    createdAt: new Date().toISOString(),
+  };
+  return {
+    ...current,
+    verifiedFacts: [...existing, nextFact],
+  };
 }
 
 function summarizeCardHealth(
@@ -65,11 +94,15 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
   audit,
   byokConfig,
   hasUsableByok,
+  uiLanguage,
   highlightedBulletId,
   highlightedItemId,
   onChangeDocument,
   onOpenByokModal,
 }) => {
+  const i18n = useOptionalI18n();
+  const effectiveUiLanguage: UiLocale = uiLanguage ?? i18n?.locale ?? 'zh-CN';
+  const isEnUi = effectiveUiLanguage === 'en-US';
   const [confirmDelete, setConfirmDelete] = useState<{ id: string; title: string } | null>(null);
   const [expandedIds, setExpandedIds] = useState<Set<Key>>(() => {
     const firstId = mode === 'experience' ? doc.experience[0]?.id : doc.projects[0]?.id;
@@ -121,10 +154,14 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
   latestDocRef.current = doc;
 
   const commitDocument = useCallback(
-    (updater: (current: ResumeDocument) => ResumeDocument) => {
+    (
+      updater: (current: ResumeDocument) => ResumeDocument,
+      options?: { coalesce?: boolean }
+    ) => {
       const next = updater(latestDocRef.current);
+      if (next === latestDocRef.current) return;
       latestDocRef.current = next;
-      onChangeDocument(next);
+      onChangeDocument(next, options);
     },
     [onChangeDocument]
   );
@@ -133,50 +170,115 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
     (fact: { targetRef: string; factText: string; question?: string }) => {
       const cleanText = fact.factText.trim();
       if (!cleanText) return;
-      commitDocument((current) => {
-        const existing = current.verifiedFacts || [];
-        if (
-          existing.some(
-            (item) => item.targetRef === fact.targetRef && item.answer.trim() === cleanText
-          )
-        ) {
-          return current;
-        }
-        const nextFact: VerifiedFact = {
-          id: createStableId('fact'),
-          question: fact.question?.trim() || '内联量化挖掘核实数据',
-          answer: cleanText,
-          targetRef: fact.targetRef,
-          createdAt: new Date().toISOString(),
-        };
-        return {
-          ...current,
-          updatedAt: new Date().toISOString(),
-          verifiedFacts: [...existing, nextFact],
-        };
-      });
+      commitDocument(
+        (current) => {
+          const withFact = appendVerifiedFactToDocument(current, fact);
+          if (withFact === current) return current;
+          return {
+            ...withFact,
+            updatedAt: new Date().toISOString(),
+          };
+        },
+        { coalesce: false }
+      );
+    },
+    [commitDocument]
+  );
+
+  const handleAdoptExpRewrite = useCallback(
+    (
+      expId: string,
+      bulletId: string,
+      nextText: string,
+      tag?: BulletItem['methodologyTag'],
+      verifiedFact?: { targetRef: string; factText: string; question?: string }
+    ) => {
+      commitDocument(
+        (current) => {
+          const nowIso = new Date().toISOString();
+          const updated: ResumeDocument = {
+            ...current,
+            updatedAt: nowIso,
+            experience: current.experience.map((item) =>
+              item.id === expId
+                ? {
+                    ...item,
+                    bullets: item.bullets.map((b) =>
+                      b.id === bulletId
+                        ? { ...b, text: nextText, methodologyTag: tag ?? b.methodologyTag }
+                        : b
+                    ),
+                  }
+                : item
+            ),
+          };
+          return appendVerifiedFactToDocument(updated, verifiedFact);
+        },
+        { coalesce: false }
+      );
+    },
+    [commitDocument]
+  );
+
+  const handleAdoptProjRewrite = useCallback(
+    (
+      projId: string,
+      bulletId: string,
+      nextText: string,
+      tag?: BulletItem['methodologyTag'],
+      verifiedFact?: { targetRef: string; factText: string; question?: string }
+    ) => {
+      commitDocument(
+        (current) => {
+          const nowIso = new Date().toISOString();
+          const updated: ResumeDocument = {
+            ...current,
+            updatedAt: nowIso,
+            projects: current.projects.map((item) =>
+              item.id === projId
+                ? {
+                    ...item,
+                    bullets: item.bullets.map((b) =>
+                      b.id === bulletId
+                        ? { ...b, text: nextText, methodologyTag: tag ?? b.methodologyTag }
+                        : b
+                    ),
+                  }
+                : item
+            ),
+          };
+          return appendVerifiedFactToDocument(updated, verifiedFact);
+        },
+        { coalesce: false }
+      );
     },
     [commitDocument]
   );
 
   const handleReorderExperience = useCallback(
     (nextExperience: ExperienceItem[]) => {
-      commitDocument((current) => ({
-        ...current,
-        updatedAt: new Date().toISOString(),
-        experience: nextExperience,
-      }));
+      commitDocument(
+        (current) => ({
+          ...current,
+          updatedAt: new Date().toISOString(),
+          experience: nextExperience,
+        }),
+        { coalesce: false }
+      );
     },
     [commitDocument]
   );
 
   const handleReorderProjects = useCallback(
     (nextProjects: ProjectItem[]) => {
-      commitDocument((current) => ({
-        ...current,
-        updatedAt: new Date().toISOString(),
-        projects: nextProjects,
-      }));
+      commitDocument(
+        (current) => ({
+          ...current,
+          updatedAt: new Date().toISOString(),
+          projects: nextProjects,
+        }),
+        { coalesce: false }
+      );
     },
     [commitDocument]
   );
@@ -206,46 +308,69 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
         ],
       };
       setExpandedIds((prev) => new Set([...prev, created.id]));
-      onChangeDocument({
-        ...doc,
-        updatedAt: new Date().toISOString(),
-        experience: [created, ...doc.experience],
-      });
+      commitDocument(
+        (current) => ({
+          ...current,
+          updatedAt: new Date().toISOString(),
+          experience: [created, ...current.experience],
+        }),
+        { coalesce: false }
+      );
     };
 
-    const patchExperience = (expIdx: number, patch: Partial<ExperienceItem>) => {
+    const patchExperience = (
+      expIdx: number,
+      patch: Partial<ExperienceItem>,
+      options?: { coalesce?: boolean }
+    ) => {
       commitDocument((current) => {
         const next = [...current.experience];
         if (!next[expIdx]) return current;
         next[expIdx] = { ...next[expIdx], ...patch };
         return { ...current, updatedAt: new Date().toISOString(), experience: next };
-      });
+      }, options);
     };
 
     const moveExperience = (expIdx: number, dir: -1 | 1) => {
-      const target = expIdx + dir;
-      if (target < 0 || target >= doc.experience.length) return;
-      const next = [...doc.experience];
-      [next[expIdx], next[target]] = [next[target], next[expIdx]];
-      onChangeDocument({ ...doc, updatedAt: new Date().toISOString(), experience: next });
+      commitDocument(
+        (current) => {
+          const target = expIdx + dir;
+          if (target < 0 || target >= current.experience.length) return current;
+          const next = [...current.experience];
+          [next[expIdx], next[target]] = [next[target], next[expIdx]];
+          return { ...current, updatedAt: new Date().toISOString(), experience: next };
+        },
+        { coalesce: false }
+      );
     };
 
-    const moveExpBullet = (expIdx: number, bIdx: number, dir: -1 | 1) => {
-      const bullets = [...doc.experience[expIdx].bullets];
-      const target = bIdx + dir;
-      if (target < 0 || target >= bullets.length) return;
-      [bullets[bIdx], bullets[target]] = [bullets[target], bullets[bIdx]];
-      patchExperience(expIdx, { bullets });
+    const moveExpBullet = (expId: string, bulletId: string, dir: -1 | 1) => {
+      commitDocument(
+        (current) => ({
+          ...current,
+          updatedAt: new Date().toISOString(),
+          experience: current.experience.map((item) => {
+            if (item.id !== expId) return item;
+            const bIdx = item.bullets.findIndex((b) => b.id === bulletId);
+            const target = bIdx + dir;
+            if (bIdx < 0 || target < 0 || target >= item.bullets.length) return item;
+            const bullets = [...item.bullets];
+            [bullets[bIdx], bullets[target]] = [bullets[target], bullets[bIdx]];
+            return { ...item, bullets };
+          }),
+        }),
+        { coalesce: false }
+      );
     };
 
     return (
       <div className="space-y-3">
         <div className="flex items-center justify-between gap-2">
           <span className="text-caption-1-medium text-text-tertiary">
-            共 {doc.experience.length} 段经历
+            {isEnUi ? `${doc.experience.length} roles` : `共 ${doc.experience.length} 段经历`}
           </span>
           <Button variant="secondary" size="xs" leadingIcon={RiAddLine} onClick={addExperience}>
-            新增经历
+            {isEnUi ? 'Add Experience' : '新增经历'}
           </Button>
         </div>
 
@@ -397,25 +522,37 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
 
                 <div className="space-y-2.5 pt-1">
                   <div className="flex items-center justify-between">
-                    <Label>核心要点</Label>
+                    <Label>{isEnUi ? 'Core Bullets' : '核心要点'}</Label>
                     <Button
                       variant="secondary"
                       size="xs"
                       leadingIcon={RiAddLine}
                       onClick={() =>
-                        patchExperience(expIdx, {
-                          bullets: [
-                            ...exp.bullets,
-                            {
-                              id: createStableId('b'),
-                              text: '',
-                              methodologyTag: 'RAW',
-                            },
-                          ],
-                        })
+                        commitDocument(
+                          (current) => ({
+                            ...current,
+                            updatedAt: new Date().toISOString(),
+                            experience: current.experience.map((item) =>
+                              item.id === exp.id
+                                ? {
+                                    ...item,
+                                    bullets: [
+                                      ...item.bullets,
+                                      {
+                                        id: createStableId('b'),
+                                        text: '',
+                                        methodologyTag: 'RAW',
+                                      },
+                                    ],
+                                  }
+                                : item
+                            ),
+                          }),
+                          { coalesce: false }
+                        )
                       }
                     >
-                      添加要点
+                      {isEnUi ? 'Add Bullet' : '添加要点'}
                     </Button>
                   </div>
 
@@ -432,29 +569,60 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                       missingJdKeywords={audit.jdMatch.missingKeywords}
                       recommendedFramework={audit.recommendedMethodology}
                       locale={doc.locale}
+                      uiLanguage={effectiveUiLanguage}
                       byokConfig={byokConfig}
                       hasUsableByok={hasUsableByok}
                       verifiedFacts={doc.verifiedFacts}
                       factTargetRef={`experience:${exp.id}:${bullet.id}`}
                       onAppendVerifiedFact={handleAppendVerifiedFact}
+                      onAdoptRewrite={(nextText, tag, verifiedFact) =>
+                        handleAdoptExpRewrite(exp.id, bullet.id, nextText, tag, verifiedFact)
+                      }
                       isHighlighted={highlightedBulletId === bullet.id}
                       onUpdateText={(nextText, tag) => {
-                        const nextBullets = [...exp.bullets];
-                        nextBullets[bIdx] = {
-                          ...bullet,
-                          text: nextText,
-                          methodologyTag: tag ?? bullet.methodologyTag,
-                        };
-                        patchExperience(expIdx, { bullets: nextBullets });
+                        commitDocument((current) => ({
+                          ...current,
+                          updatedAt: new Date().toISOString(),
+                          experience: current.experience.map((item) =>
+                            item.id === exp.id
+                              ? {
+                                  ...item,
+                                  bullets: item.bullets.map((b) =>
+                                    b.id === bullet.id
+                                      ? {
+                                          ...b,
+                                          text: nextText,
+                                          methodologyTag: tag ?? b.methodologyTag,
+                                        }
+                                      : b
+                                  ),
+                                }
+                              : item
+                          ),
+                        }));
                       }}
-                      onMoveUp={bIdx > 0 ? () => moveExpBullet(expIdx, bIdx, -1) : undefined}
+                      onMoveUp={bIdx > 0 ? () => moveExpBullet(exp.id, bullet.id, -1) : undefined}
                       onMoveDown={
-                        bIdx < exp.bullets.length - 1 ? () => moveExpBullet(expIdx, bIdx, 1) : undefined
+                        bIdx < exp.bullets.length - 1
+                          ? () => moveExpBullet(exp.id, bullet.id, 1)
+                          : undefined
                       }
                       onDelete={() => {
-                        patchExperience(expIdx, {
-                          bullets: exp.bullets.filter((b) => b.id !== bullet.id),
-                        });
+                        commitDocument(
+                          (current) => ({
+                            ...current,
+                            updatedAt: new Date().toISOString(),
+                            experience: current.experience.map((item) =>
+                              item.id === exp.id
+                                ? {
+                                    ...item,
+                                    bullets: item.bullets.filter((b) => b.id !== bullet.id),
+                                  }
+                                : item
+                            ),
+                          }),
+                          { coalesce: false }
+                        );
                       }}
                       onOpenByokModal={onOpenByokModal}
                     />
@@ -515,21 +683,27 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
           onOpenChange={(open) => {
             if (!open) setConfirmDelete(null);
           }}
-          title="确认删除这段工作经历？"
+          title={isEnUi ? 'Delete this experience?' : '确认删除这段工作经历？'}
           description={
             confirmDelete
-              ? `将移除「${confirmDelete.title}」及其全部要点（可在顶栏使用 Ctrl+Z 撤销）。`
+              ? isEnUi
+                ? `This will remove "${confirmDelete.title}" and all its bullets (undoable via Ctrl+Z).`
+                : `将移除「${confirmDelete.title}」及其全部要点（可在顶栏使用 Ctrl+Z 撤销）。`
               : ''
           }
-          confirmLabel="确认删除"
-          cancelLabel="取消"
+          confirmLabel={isEnUi ? 'Delete' : '确认删除'}
+          cancelLabel={isEnUi ? 'Cancel' : '取消'}
           onConfirm={() => {
             if (confirmDelete) {
-              onChangeDocument({
-                ...doc,
-                updatedAt: new Date().toISOString(),
-                experience: doc.experience.filter((e) => e.id !== confirmDelete.id),
-              });
+              const targetId = confirmDelete.id;
+              commitDocument(
+                (current) => ({
+                  ...current,
+                  updatedAt: new Date().toISOString(),
+                  experience: current.experience.filter((e) => e.id !== targetId),
+                }),
+                { coalesce: false }
+              );
               setConfirmDelete(null);
             }
           }}
@@ -559,46 +733,69 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
       ],
     };
       setExpandedIds((prev) => new Set([...prev, created.id]));
-      onChangeDocument({
-        ...doc,
-        updatedAt: new Date().toISOString(),
-        projects: [created, ...doc.projects],
-      });
+      commitDocument(
+        (current) => ({
+          ...current,
+          updatedAt: new Date().toISOString(),
+          projects: [created, ...current.projects],
+        }),
+        { coalesce: false }
+      );
     };
 
-  const patchProject = (projIdx: number, patch: Partial<ProjectItem>) => {
+  const patchProject = (
+    projIdx: number,
+    patch: Partial<ProjectItem>,
+    options?: { coalesce?: boolean }
+  ) => {
     commitDocument((current) => {
       const next = [...current.projects];
       if (!next[projIdx]) return current;
       next[projIdx] = { ...next[projIdx], ...patch };
       return { ...current, updatedAt: new Date().toISOString(), projects: next };
-    });
+    }, options);
   };
 
   const moveProject = (projIdx: number, dir: -1 | 1) => {
-    const target = projIdx + dir;
-    if (target < 0 || target >= doc.projects.length) return;
-    const next = [...doc.projects];
-    [next[projIdx], next[target]] = [next[target], next[projIdx]];
-    onChangeDocument({ ...doc, updatedAt: new Date().toISOString(), projects: next });
+    commitDocument(
+      (current) => {
+        const target = projIdx + dir;
+        if (target < 0 || target >= current.projects.length) return current;
+        const next = [...current.projects];
+        [next[projIdx], next[target]] = [next[target], next[projIdx]];
+        return { ...current, updatedAt: new Date().toISOString(), projects: next };
+      },
+      { coalesce: false }
+    );
   };
 
-  const moveProjBullet = (projIdx: number, bIdx: number, dir: -1 | 1) => {
-    const bullets = [...doc.projects[projIdx].bullets];
-    const target = bIdx + dir;
-    if (target < 0 || target >= bullets.length) return;
-    [bullets[bIdx], bullets[target]] = [bullets[target], bullets[bIdx]];
-    patchProject(projIdx, { bullets });
+  const moveProjBullet = (projId: string, bulletId: string, dir: -1 | 1) => {
+    commitDocument(
+      (current) => ({
+        ...current,
+        updatedAt: new Date().toISOString(),
+        projects: current.projects.map((item) => {
+          if (item.id !== projId) return item;
+          const bIdx = item.bullets.findIndex((b) => b.id === bulletId);
+          const target = bIdx + dir;
+          if (bIdx < 0 || target < 0 || target >= item.bullets.length) return item;
+          const bullets = [...item.bullets];
+          [bullets[bIdx], bullets[target]] = [bullets[target], bullets[bIdx]];
+          return { ...item, bullets };
+        }),
+      }),
+      { coalesce: false }
+    );
   };
 
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between gap-2">
         <span className="text-caption-1-medium text-text-tertiary">
-          共 {doc.projects.length} 个项目
+          {isEnUi ? `${doc.projects.length} projects` : `共 ${doc.projects.length} 个项目`}
         </span>
         <Button variant="secondary" size="xs" leadingIcon={RiAddLine} onClick={addProject}>
-          新增项目
+          {isEnUi ? 'Add Project' : '新增项目'}
         </Button>
       </div>
 
@@ -751,25 +948,37 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
 
               <div className="space-y-2.5 pt-1">
                 <div className="flex items-center justify-between">
-                  <Label>核心要点</Label>
+                  <Label>{isEnUi ? 'Core Bullets' : '核心要点'}</Label>
                   <Button
                     variant="secondary"
                     size="xs"
                     leadingIcon={RiAddLine}
                     onClick={() =>
-                      patchProject(projIdx, {
-                        bullets: [
-                          ...proj.bullets,
-                          {
-                            id: createStableId('pb'),
-                            text: '',
-                            methodologyTag: 'RAW',
-                          },
-                        ],
-                      })
+                      commitDocument(
+                        (current) => ({
+                          ...current,
+                          updatedAt: new Date().toISOString(),
+                          projects: current.projects.map((item) =>
+                            item.id === proj.id
+                              ? {
+                                  ...item,
+                                  bullets: [
+                                    ...item.bullets,
+                                    {
+                                      id: createStableId('pb'),
+                                      text: '',
+                                      methodologyTag: 'RAW',
+                                    },
+                                  ],
+                                }
+                              : item
+                          ),
+                        }),
+                        { coalesce: false }
+                      )
                     }
                   >
-                    添加要点
+                    {isEnUi ? 'Add Bullet' : '添加要点'}
                   </Button>
                 </div>
 
@@ -786,29 +995,60 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                     missingJdKeywords={audit.jdMatch.missingKeywords}
                     recommendedFramework={audit.recommendedMethodology}
                     locale={doc.locale}
+                    uiLanguage={effectiveUiLanguage}
                     byokConfig={byokConfig}
                     hasUsableByok={hasUsableByok}
                     verifiedFacts={doc.verifiedFacts}
                     factTargetRef={`projects:${proj.id}:${bullet.id}`}
                     onAppendVerifiedFact={handleAppendVerifiedFact}
+                    onAdoptRewrite={(nextText, tag, verifiedFact) =>
+                      handleAdoptProjRewrite(proj.id, bullet.id, nextText, tag, verifiedFact)
+                    }
                     isHighlighted={highlightedBulletId === bullet.id}
                     onUpdateText={(nextText, tag) => {
-                      const nextBullets = [...proj.bullets];
-                      nextBullets[bIdx] = {
-                        ...bullet,
-                        text: nextText,
-                        methodologyTag: tag ?? bullet.methodologyTag,
-                      };
-                      patchProject(projIdx, { bullets: nextBullets });
+                      commitDocument((current) => ({
+                        ...current,
+                        updatedAt: new Date().toISOString(),
+                        projects: current.projects.map((item) =>
+                          item.id === proj.id
+                            ? {
+                                ...item,
+                                bullets: item.bullets.map((b) =>
+                                  b.id === bullet.id
+                                    ? {
+                                        ...b,
+                                        text: nextText,
+                                        methodologyTag: tag ?? b.methodologyTag,
+                                      }
+                                    : b
+                                ),
+                              }
+                            : item
+                        ),
+                      }));
                     }}
-                    onMoveUp={bIdx > 0 ? () => moveProjBullet(projIdx, bIdx, -1) : undefined}
+                    onMoveUp={bIdx > 0 ? () => moveProjBullet(proj.id, bullet.id, -1) : undefined}
                     onMoveDown={
-                      bIdx < proj.bullets.length - 1 ? () => moveProjBullet(projIdx, bIdx, 1) : undefined
+                      bIdx < proj.bullets.length - 1
+                        ? () => moveProjBullet(proj.id, bullet.id, 1)
+                        : undefined
                     }
                     onDelete={() => {
-                      patchProject(projIdx, {
-                        bullets: proj.bullets.filter((b) => b.id !== bullet.id),
-                      });
+                      commitDocument(
+                        (current) => ({
+                          ...current,
+                          updatedAt: new Date().toISOString(),
+                          projects: current.projects.map((item) =>
+                            item.id === proj.id
+                              ? {
+                                  ...item,
+                                  bullets: item.bullets.filter((b) => b.id !== bullet.id),
+                                }
+                              : item
+                          ),
+                        }),
+                        { coalesce: false }
+                      );
                     }}
                     onOpenByokModal={onOpenByokModal}
                   />
@@ -869,21 +1109,27 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
         onOpenChange={(open) => {
           if (!open) setConfirmDelete(null);
         }}
-        title="确认删除该项目经历？"
+        title={isEnUi ? 'Delete this project?' : '确认删除该项目经历？'}
         description={
           confirmDelete
-            ? `将移除「${confirmDelete.title}」及其全部要点（可在顶栏使用 Ctrl+Z 撤销）。`
+            ? isEnUi
+              ? `This will remove "${confirmDelete.title}" and all its bullets (undoable via Ctrl+Z).`
+              : `将移除「${confirmDelete.title}」及其全部要点（可在顶栏使用 Ctrl+Z 撤销）。`
             : ''
         }
-        confirmLabel="确认删除"
-        cancelLabel="取消"
+        confirmLabel={isEnUi ? 'Delete' : '确认删除'}
+        cancelLabel={isEnUi ? 'Cancel' : '取消'}
         onConfirm={() => {
           if (confirmDelete) {
-            onChangeDocument({
-              ...doc,
-              updatedAt: new Date().toISOString(),
-              projects: doc.projects.filter((p) => p.id !== confirmDelete.id),
-            });
+            const targetId = confirmDelete.id;
+            commitDocument(
+              (current) => ({
+                ...current,
+                updatedAt: new Date().toISOString(),
+                projects: current.projects.filter((p) => p.id !== targetId),
+              }),
+              { coalesce: false }
+            );
             setConfirmDelete(null);
           }
         }}

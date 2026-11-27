@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { EditionFeatureMatrix } from '../core/editionManager';
 import { ResumeDocument, ResumeLocale, ResumeSectionKey } from '../core/resumeSchema';
 import {
@@ -49,7 +49,7 @@ import {
   RiRulerLine,
   RiSparkling2Line,
 } from '@remixicon/react';
-import { useOptionalI18n } from '@/core/i18n';
+import { useOptionalI18n, type UiLocale } from '@/core/i18n';
 import { Button } from '@/components/base/buttons/button';
 import { IconButton } from '@/components/base/buttons/icon-button';
 import { Chip } from '@/components/base/badges/chip';
@@ -74,6 +74,7 @@ export interface TemplateGalleryPanelProps {
   previewAccentColor?: string | null;
   physicalMetrics?: PhysicalPageMetrics | null;
   defaultSubTab?: TemplateGallerySubTab;
+  uiLanguage?: UiLocale;
   onSelectTemplate: (template: ResumeTemplateMeta) => void;
   onPreviewProTemplate?: (template: ResumeTemplateMeta) => void;
   onChangeLayout: (patch: Partial<ResumeDocument['layout']>) => void;
@@ -153,7 +154,7 @@ function TemplateMiniSvg({
   return (
     <svg
       viewBox="0 0 84 118"
-      className="aspect-[210/297] w-full rounded-lg border border-separator-border bg-white shadow-2xs"
+      className="aspect-[210/297] w-full rounded-lg border border-separator-border bg-background-primary-default shadow-2xs"
       aria-hidden
     >
       {variant === 'editorial-monograph' ? (
@@ -514,7 +515,6 @@ const FlagshipLiveMiniPreview = React.memo<{
   document: ResumeDocument;
 }>(({ template, document: resumeDoc }) => {
   const boxRef = useRef<HTMLDivElement | null>(null);
-  const sheetRef = useRef<HTMLDivElement | null>(null);
   const [boxWidth, setBoxWidth] = useState<number>(172);
 
   useEffect(() => {
@@ -530,23 +530,6 @@ const FlagshipLiveMiniPreview = React.memo<{
     observer.observe(node);
     return () => observer.disconnect();
   }, []);
-
-  // Keep miniature preview sheet IDs isolated so they never collide with the primary #resume-a4-sheet canvas.
-  useLayoutEffect(() => {
-    const el = sheetRef.current;
-    if (!el) return;
-    const uniqueThumbId = `template-gallery-thumb-${template.id}`;
-    const ensureIsolatedId = () => {
-      if (el.id !== uniqueThumbId) {
-        el.id = uniqueThumbId;
-      }
-    };
-    ensureIsolatedId();
-    if (typeof MutationObserver === 'undefined') return;
-    const observer = new MutationObserver(ensureIsolatedId);
-    observer.observe(el, { attributes: true, attributeFilter: ['id'] });
-    return () => observer.disconnect();
-  }, [template.id, resumeDoc]);
 
   const scale = Math.max(0.16, Math.min(0.36, boxWidth / FLAGSHIP_THUMB_A4_WIDTH_PX));
 
@@ -566,11 +549,11 @@ const FlagshipLiveMiniPreview = React.memo<{
         }}
       >
         <ResumeSheetRenderer
-          sheetRef={sheetRef}
           document={resumeDoc}
           previewTemplateId={template.id}
           previewAccentColor={template.defaultAccent}
           highlightMetrics={false}
+          thumbnailMode
         />
       </div>
     </div>
@@ -586,6 +569,7 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
   previewAccentColor,
   physicalMetrics,
   defaultSubTab = 'gallery',
+  uiLanguage,
   onSelectTemplate,
   onPreviewProTemplate,
   onChangeLayout,
@@ -595,7 +579,7 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
   onOpenUpgradeModal,
 }) => {
   const i18n = useOptionalI18n();
-  const isEnUi = i18n?.locale === 'en-US';
+  const isEnUi = (uiLanguage ?? i18n?.locale) === 'en-US';
   const [activeSubTab, setActiveSubTab] = useState<TemplateGallerySubTab>(defaultSubTab);
   const [tierFilter, setTierFilter] = useState<'all' | 'community' | 'pro'>('all');
   const [categoryFilter, setCategoryFilter] = useState<TemplateCategory>('all');
@@ -791,25 +775,27 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
           <div className="absolute top-1.5 end-1.5 flex items-center gap-1">
             {tpl.category === 'signature' && tpl.tier === 'pro' ? (
               <Chip color="purple" variant="caption">
-                旗舰 Pro
+                {isEnUi ? 'Flagship Pro' : '旗舰 Pro'}
               </Chip>
             ) : (
               <Chip color={tpl.tier === 'pro' ? 'orange' : 'lime'} variant="caption">
-                {tpl.tier === 'pro' ? 'Pro' : '免费'}
+                {tpl.tier === 'pro' ? 'Pro' : isEnUi ? 'Free' : '免费'}
               </Chip>
             )}
           </div>
         </button>
 
         <div className="min-w-0 flex-1 space-y-1">
-          <h4 className="truncate text-body-2-medium text-text-primary">{tpl.name}</h4>
+          <h4 className="truncate text-body-2-medium text-text-primary">
+            {isEnUi ? tpl.englishCode : tpl.name}
+          </h4>
           {craftBadge ? (
             <div className="truncate text-caption-2-regular text-text-secondary">
               {isEnUi ? craftBadge.en : craftBadge.zh}
             </div>
           ) : (
             <div className="truncate text-caption-2-regular text-text-secondary">
-              {tpl.targetPersonas}
+              {isEnUi ? tpl.sourceInspiration : tpl.targetPersonas}
             </div>
           )}
         </div>
@@ -830,7 +816,13 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
                   )}
                   onClick={() => onPreviewProTemplate(tpl)}
                 >
-                  {isPreviewing ? '试穿中' : '试穿'}
+                  {isPreviewing
+                    ? isEnUi
+                      ? 'Previewing'
+                      : '试穿中'
+                    : isEnUi
+                      ? 'Try On'
+                      : '试穿'}
                 </Button>
               ) : null}
               <Button
@@ -840,7 +832,7 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
                 className="flex-1 px-1.5"
                 onClick={() => onOpenUpgradeModal(tpl)}
               >
-                解锁 Pro
+                {isEnUi ? 'Unlock Pro' : '解锁 Pro'}
               </Button>
             </>
           ) : (
@@ -851,7 +843,7 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
               leadingIcon={isSelected ? RiCheckLine : undefined}
               onClick={() => onSelectTemplate(tpl)}
             >
-              {isSelected ? '已选用' : '选用'}
+              {isSelected ? (isEnUi ? 'Active' : '已选用') : isEnUi ? 'Use' : '选用'}
             </Button>
           )}
         </div>
@@ -869,12 +861,14 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
       }}
       className="gap-3"
     >
-      <TabList aria-label="模板画廊与排版微调切换">
+      <TabList aria-label={isEnUi ? 'Template gallery and typography tabs' : '模板画廊与排版微调切换'}>
         <Tab id="gallery" icon={RiLayoutGridLine} className="flex-1 justify-center px-2">
-          {`模板画廊 (${RESUME_TEMPLATES.length})`}
+          {isEnUi
+            ? `Template Gallery (${RESUME_TEMPLATES.length})`
+            : `模板画廊 (${RESUME_TEMPLATES.length})`}
         </Tab>
         <Tab id="typography" icon={RiEqualizerLine} className="flex-1 justify-center px-2">
-          版式、色板与字体微调
+          {isEnUi ? 'Layout, Color & Typography' : '版式、色板与字体微调'}
         </Tab>
       </TabList>
 
@@ -884,18 +878,24 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
         <div className="space-y-2 rounded-2xl border border-border-button-default bg-background-primary-default p-3 shadow-2xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-caption-1-semibold text-text-secondary">
-              点击任意模板即刻真简历试穿
+              {isEnUi
+                ? 'Click any template to preview with your real résumé'
+                : '点击任意模板即刻真简历试穿'}
             </span>
             <SegmentedControl
-              aria-label="筛选模板版本"
+              aria-label={isEnUi ? 'Filter template tier' : '筛选模板版本'}
               selectedKeys={[tierFilter]}
               onSelectionChange={(keys) => {
                 const first = Array.from(keys)[0];
                 if (first) setTierFilter(String(first) as 'all' | 'community' | 'pro');
               }}
             >
-              <SegmentedControlItem id="all">全部 {RESUME_TEMPLATES.length}</SegmentedControlItem>
-              <SegmentedControlItem id="community">免费 {freeCount}</SegmentedControlItem>
+              <SegmentedControlItem id="all">
+                {isEnUi ? `All ${RESUME_TEMPLATES.length}` : `全部 ${RESUME_TEMPLATES.length}`}
+              </SegmentedControlItem>
+              <SegmentedControlItem id="community">
+                {isEnUi ? `Free ${freeCount}` : `免费 ${freeCount}`}
+              </SegmentedControlItem>
               <SegmentedControlItem id="pro">Pro {proCount}</SegmentedControlItem>
             </SegmentedControl>
           </div>
