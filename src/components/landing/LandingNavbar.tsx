@@ -56,46 +56,44 @@ export const LandingNavbar: React.FC<LandingNavbarProps> = ({
   ];
 
   return (
-    <header className="sticky top-0 z-40 border-b border-separator-border bg-background-full/90 backdrop-blur-md">
+    <header className="sticky top-0 z-40 border-b border-separator-border bg-background-full/80 backdrop-blur-md">
       <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
-        {/* Left: Brand Lockup */}
-        <div className="flex min-w-0 items-center gap-7">
-          <button
-            type="button"
-            onClick={onScrollTop}
-            className="inline-flex shrink-0 cursor-pointer items-center rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring focus-visible:ring-offset-2"
-            aria-label={brandAriaLabel}
-          >
-            <BrandLogoMark className="size-8 shrink-0 sm:hidden" />
-            <BrandWordmark
-              showChineseBadge={locale === 'zh-CN'}
-              size="md"
-              className="hidden sm:inline-flex"
-            />
-          </button>
+        {/* Left: Brand Lockup (strictly preserves aria-label & prefers-reduced-motion scroll-to-top) */}
+        <button
+          type="button"
+          onClick={onScrollTop}
+          className="inline-flex shrink-0 cursor-pointer items-center rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring focus-visible:ring-offset-2"
+          aria-label={brandAriaLabel}
+        >
+          <BrandLogoMark className="size-8 shrink-0 sm:hidden" />
+          <BrandWordmark
+            showChineseBadge={locale === 'zh-CN'}
+            size="md"
+            className="hidden sm:inline-flex"
+          />
+        </button>
 
-          {/* Center: Clean Editorial Anchor Nav */}
-          <nav aria-label={copy.navAriaLabel} className="hidden items-center lg:flex">
-            <ul className="flex items-center gap-1">
-              {navItems.map((item) => (
-                <li key={item.id}>
-                  <a
-                    href={`#${item.id}`}
-                    onClick={(event) => {
-                      event.preventDefault();
-                      onScrollToSection(item.id);
-                    }}
-                    className="inline-flex shrink-0 items-center whitespace-nowrap rounded-lg px-3 py-1.5 text-body-2-medium text-text-secondary transition-colors duration-150 hover:bg-background-secondary-default hover:text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
-                  >
-                    {item.label}
-                  </a>
-                </li>
-              ))}
-            </ul>
-          </nav>
-        </div>
+        {/* Center: Editorial Floating Capsule Navigation Track */}
+        <nav aria-label={copy.navAriaLabel} className="hidden items-center lg:flex">
+          <ul className="flex items-center gap-0.5 rounded-full border border-separator-border bg-background-secondary-default/75 p-1 shadow-2xs">
+            {navItems.map((item) => (
+              <li key={item.id}>
+                <a
+                  href={`#${item.id}`}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    onScrollToSection(item.id);
+                  }}
+                  className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full px-3.5 py-1 text-body-2-medium text-text-secondary transition-colors duration-150 hover:bg-background-primary-default hover:text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                >
+                  {item.label}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </nav>
 
-        {/* Right: Unified Studio-Matched Language Switch, Theme, ATS & Single Primary CTA */}
+        {/* Right: Locale, Theme, GitHub, Secondary ATS & Primary Studio CTA */}
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           <IconButton
             size="small"
@@ -113,7 +111,7 @@ export const LandingNavbar: React.FC<LandingNavbarProps> = ({
             data-testid="landing-ui-locale-toggle"
             aria-label={switchLanguageAriaLabel}
             title={copy.uiLangTitle}
-            className="hidden shrink-0 whitespace-nowrap px-2 sm:inline-flex"
+            className="hidden shrink-0 whitespace-nowrap px-2.5 sm:inline-flex"
             contentClassName="px-0 text-caption-1-semibold"
           >
             {copy.uiLangLabel}

@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { motion, useReducedMotion } from 'motion/react';
 import {
   RiArrowDownSLine,
-  RiArrowRightUpLine,
+  RiArrowRightLine,
   RiArrowUpSLine,
+  RiCheckLine,
   RiFileTextLine,
   RiLayoutGridLine,
 } from '@remixicon/react';
@@ -15,129 +17,89 @@ import {
 import { type UiLocale } from '@/core/i18n';
 import { type ResumeDocument } from '@/core/resumeSchema';
 import { ResumeSheetRenderer } from '@/templates/ResumeSheetRenderer';
+import { CURATED_COLOR_PALETTES } from '@/templates/designTokens';
 import { R2_FONT_PACKS } from '@/templates/r2FontLoader';
 import {
   RESUME_TEMPLATES,
-  TEMPLATE_CATEGORIES,
   getTemplateById,
   type ResumeTemplateMeta,
-  type TemplateCategory,
 } from '@/templates/templateCatalog';
 import { cx } from '@/utils/cx';
+import { formatAtsCompat, type LandingCopy } from './landingCopy';
 import {
-  CATEGORY_LABELS_EN,
-  formatAtsCompat,
-  type LandingCopy,
-} from './landingCopy';
+  EDITORIAL_EASE_OUT,
+  EDITORIAL_SPRING_PILL,
+  EditorialReveal,
+  EditorialSectionHeader,
+  RegistrationCross,
+} from './primitives/EditorialPrimitives';
+import { SpotlightSurface } from './primitives/SpotlightSurface';
 
 const A4_BASE_WIDTH_PX = 794;
-const A4_ASPECT_RATIO = 297 / 210;
+const A4_BASE_HEIGHT_PX = 1123;
 
-interface MiniTemplateCardProps {
-  template: ResumeTemplateMeta;
-  document: ResumeDocument;
-  craftTag: string;
-  locale: UiLocale;
-  onSelect: () => void;
+type ShowcaseTrackKey = 'flagship' | 'ats' | 'twocol' | 'academic' | 'global';
+
+interface ShowcaseTrackConfig {
+  key: ShowcaseTrackKey;
+  labelZh: string;
+  labelEn: string;
+  templateIds: readonly string[];
 }
 
-/**
- * Real scaled miniature A4 flagship card.
- * Craft tag is deliberately placed inside the metadata footer below the paper sheet
- * so the candidate's name and header typography on the top-left of the A4 sheet are NEVER obscured.
- */
-const MiniTemplateCard = React.memo<MiniTemplateCardProps>(
-  ({ template, document, craftTag, locale, onSelect }) => {
-    const isEn = locale === 'en-US';
-    const previewBoxRef = useRef<HTMLDivElement | null>(null);
-    const [boxWidth, setBoxWidth] = useState<number>(216);
-
-    useEffect(() => {
-      const node = previewBoxRef.current;
-      if (!node) return;
-      const update = () => {
-        const w = Math.round(node.getBoundingClientRect().width);
-        if (w > 0) setBoxWidth(w);
-      };
-      update();
-      if (typeof ResizeObserver === 'undefined') return;
-      const observer = new ResizeObserver(update);
-      observer.observe(node);
-      return () => observer.disconnect();
-    }, []);
-
-    const scale = Math.max(0.18, Math.min(0.42, boxWidth / A4_BASE_WIDTH_PX));
-    const previewHeight = Math.round(boxWidth * A4_ASPECT_RATIO * 0.84);
-
-    return (
-      <button
-        type="button"
-        onClick={onSelect}
-        className="group flex min-w-0 cursor-pointer flex-col overflow-hidden rounded-3xl border border-border-button-default bg-background-primary-default text-start shadow-card transition-[border-color,box-shadow,transform] duration-200 motion-reduce:transition-none hover:border-accent-500 hover:shadow-md [@media(hover:hover)_and_(pointer:fine)]:hover:-translate-y-0.5 outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
-      >
-        {/* 100% Unobstructed Real Miniature A4 Paper Preview */}
-        <div
-          ref={previewBoxRef}
-          className="relative w-full overflow-hidden border-b border-separator-border bg-background-tertiary-default/65"
-          style={{ height: `${previewHeight}px`, colorScheme: 'only light' }}
-        >
-          <div
-            aria-hidden="true"
-            className="pointer-events-none origin-top-left select-none transition-transform duration-300 motion-reduce:transition-none [@media(hover:hover)_and_(pointer:fine)]:group-hover:scale-[1.015]"
-            style={{
-              width: `${A4_BASE_WIDTH_PX}px`,
-              transform: `scale(${scale})`,
-            }}
-          >
-            <ResumeSheetRenderer
-              document={document}
-              previewTemplateId={template.id}
-              previewAccentColor={template.defaultAccent}
-              highlightMetrics
-              thumbnailMode
-            />
-          </div>
-        </div>
-
-        {/* Clean Metadata Area below Preview (Craft Tag lives here, never covering the A4 sheet) */}
-        <div className="flex flex-1 flex-col justify-between gap-2.5 p-3.5">
-          <div>
-            <div className="flex items-center justify-between gap-1.5">
-              <span className="truncate text-body-2-semibold text-text-primary">
-                {isEn ? template.englishCode : template.name.split(' · ')[0]}
-              </span>
-              <span
-                aria-hidden="true"
-                className="size-2.5 shrink-0 rounded-full ring-1 ring-border-button-default"
-                style={{ backgroundColor: template.defaultAccent }}
-              />
-            </div>
-
-            <div className="mt-1.5 flex flex-wrap items-center gap-1">
-              <Chip color="blue" variant="caption" className="max-w-full truncate py-0.5">
-                {craftTag}
-              </Chip>
-            </div>
-
-            <p className="mt-2 line-clamp-2 text-caption-1-regular text-text-secondary">
-              {isEn ? template.sourceInspiration : template.targetPersonas}
-            </p>
-          </div>
-
-          <div className="flex items-center justify-between border-t border-separator-border pt-2 text-caption-2-semibold text-accent-600">
-            <span>{isEn ? 'Try in Studio' : '试穿进入工作台'}</span>
-            <RiArrowRightUpLine
-              className="size-3.5 transition-transform duration-150 motion-reduce:transition-none [@media(hover:hover)_and_(pointer:fine)]:group-hover:translate-x-0.5"
-              aria-hidden="true"
-            />
-          </div>
-        </div>
-      </button>
-    );
+const SHOWCASE_TRACKS: ReadonlyArray<ShowcaseTrackConfig> = [
+  {
+    key: 'flagship',
+    labelZh: '旗舰 5 套',
+    labelEn: '5 Flagships',
+    templateIds: HERO_FLAGSHIP_TEMPLATES,
   },
-);
+  {
+    key: 'ats',
+    labelZh: 'ATS 经典',
+    labelEn: 'ATS Classic',
+    templateIds: ['ats-standard', 'campus-scholar', 'silicon-architect', 'bilingual-modern'],
+  },
+  {
+    key: 'twocol',
+    labelZh: '双栏高密度',
+    labelEn: 'Dense 2-Col',
+    templateIds: ['deedy-modern-pro', 'sidebar-ink-pro', 'product-growth-pro', 'geek-pm-classic'],
+  },
+  {
+    key: 'academic',
+    labelZh: '学术科研',
+    labelEn: 'Academic & Exec',
+    templateIds: [
+      'academic-research-pro',
+      'chinese-latex-clean',
+      'executive-slate-pro',
+      'finance-consulting-pro',
+    ],
+  },
+  {
+    key: 'global',
+    labelZh: '海归英文',
+    labelEn: 'Global & AI',
+    templateIds: ['global-bilingual-pro', 'bilingual-modern', 'swiss-minimal', 'ai-architect-pro'],
+  },
+];
 
-MiniTemplateCard.displayName = 'MiniTemplateCard';
+const SHOWCASE_SWATCH_IDS = [
+  'oxford-burgundy',
+  'royal-navy',
+  'graphite-black',
+  'klein-blue',
+  'teal-jade',
+] as const;
+
+function getGeneTag(template: ResumeTemplateMeta, isEn: boolean): string {
+  const flagshipCraft =
+    FLAGSHIP_CRAFT_TAGS[template.id as (typeof HERO_FLAGSHIP_TEMPLATES)[number]];
+  if (flagshipCraft) return isEn ? flagshipCraft.en : flagshipCraft.zh;
+  if (isEn) return template.sourceInspiration;
+  return template.designHighlight.split('，')[0];
+}
 
 export interface SignatureShowcaseSectionProps {
   locale: UiLocale;
@@ -155,211 +117,411 @@ export const SignatureShowcaseSection: React.FC<SignatureShowcaseSectionProps> =
   onBrowseAll,
 }) => {
   const isEn = locale === 'en-US';
-  const [showMoreTemplates, setShowMoreTemplates] = useState(false);
-  const [specialistCategory, setSpecialistCategory] = useState<TemplateCategory>('all');
+  const prefersReduced = useReducedMotion();
 
-  const flagshipTemplates = useMemo(
-    () => HERO_FLAGSHIP_TEMPLATES.map((id) => getTemplateById(id)),
+  const [activeTrack, setActiveTrack] = useState<ShowcaseTrackKey>('flagship');
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>(HERO_FLAGSHIP_TEMPLATES[0]);
+  const [selectedAccent, setSelectedAccent] = useState<string>(
+    getTemplateById(HERO_FLAGSHIP_TEMPLATES[0]).defaultAccent,
+  );
+  const [showAllIndex, setShowAllIndex] = useState<boolean>(false);
+
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [stageWidth, setStageWidth] = useState<number>(520);
+
+  useEffect(() => {
+    const node = stageRef.current;
+    if (!node) return;
+    const update = () => {
+      const w = Math.round(node.getBoundingClientRect().width);
+      if (w > 0) setStageWidth(w);
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  const trackTemplates = useMemo(() => {
+    const track = SHOWCASE_TRACKS.find((item) => item.key === activeTrack) ?? SHOWCASE_TRACKS[0];
+    return track.templateIds.map((id) => getTemplateById(id));
+  }, [activeTrack]);
+
+  const activeTemplate = useMemo(
+    () => trackTemplates.find((tpl) => tpl.id === selectedTemplateId) ?? trackTemplates[0],
+    [trackTemplates, selectedTemplateId],
+  );
+
+  const swatches = useMemo(
+    () =>
+      SHOWCASE_SWATCH_IDS.map((id) =>
+        CURATED_COLOR_PALETTES.find((palette) => palette.id === id),
+      ).filter((item): item is (typeof CURATED_COLOR_PALETTES)[number] => Boolean(item)),
     [],
   );
 
-  const freeTemplates = useMemo(
-    () => RESUME_TEMPLATES.filter((item) => item.tier === 'community'),
-    [],
-  );
+  const handleTrackChange = (trackKey: ShowcaseTrackKey) => {
+    setActiveTrack(trackKey);
+    const nextTrack = SHOWCASE_TRACKS.find((item) => item.key === trackKey) ?? SHOWCASE_TRACKS[0];
+    const firstTpl = getTemplateById(nextTrack.templateIds[0]);
+    setSelectedTemplateId(firstTpl.id);
+    setSelectedAccent(firstTpl.defaultAccent);
+  };
 
-  const specialistProTemplates = useMemo(
-    () => RESUME_TEMPLATES.filter((item) => item.tier === 'pro' && item.category !== 'signature'),
-    [],
-  );
+  const handleSelectItem = (tpl: ResumeTemplateMeta) => {
+    setSelectedTemplateId(tpl.id);
+    setSelectedAccent(tpl.defaultAccent);
+  };
 
-  const filteredSpecialistTemplates = useMemo(() => {
-    if (specialistCategory === 'all') return specialistProTemplates;
-    return specialistProTemplates.filter((item) => item.category === specialistCategory);
-  }, [specialistProTemplates, specialistCategory]);
+  const paperScale = useMemo(() => {
+    const usable = Math.max(240, stageWidth - 48);
+    return Math.min(0.66, Math.max(0.32, usable / A4_BASE_WIDTH_PX));
+  }, [stageWidth]);
 
-  const specialistCategories = useMemo(
-    () => TEMPLATE_CATEGORIES.filter((cat) => cat.id !== 'signature'),
-    [],
-  );
+  const scaledW = Math.round(A4_BASE_WIDTH_PX * paperScale);
+  const scaledH = Math.round(Math.min(620, Math.max(390, A4_BASE_HEIGHT_PX * 0.84 * paperScale)));
 
   return (
     <section
       id="templates"
-      className="scroll-mt-20 border-y border-separator-border bg-background-secondary-default/55"
+      className="scroll-mt-20 border-y border-separator-border bg-background-secondary-default/45"
     >
-      <div className="mx-auto max-w-7xl px-4 py-16 sm:px-6 lg:px-8 lg:py-24">
-        <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end">
-          <div className="max-w-2xl">
-            <span className="inline-flex items-center gap-1.5 font-mono text-caption-1-semibold tracking-wider text-accent-600 uppercase">
-              <span className="size-1.5 rounded-full bg-accent-600" aria-hidden="true" />
-              {copy.templatesEyebrow}
-            </span>
-            <h2 className="mt-3 text-title-1-semibold tracking-tight text-text-primary [text-wrap:balance] sm:text-display-4-semibold">
-              {copy.templatesTitle}
-            </h2>
-            <p className="mt-3 text-body-regular leading-relaxed text-text-secondary sm:text-headline-regular">
-              {copy.templatesSubtitle}
-            </p>
-          </div>
-          <Button
-            variant="secondary"
-            size="medium"
-            leadingIcon={RiLayoutGridLine}
-            onClick={onBrowseAll}
-          >
-            {copy.templatesBrowseCta}
-          </Button>
-        </div>
+      <div className="mx-auto max-w-7xl px-4 py-20 sm:px-6 lg:px-8 lg:py-28">
+        {/* Centered Header + 5-Track Filter Capsules */}
+        <EditorialReveal>
+          <EditorialSectionHeader
+            indexLabel="02"
+            eyebrow={copy.templatesEyebrow}
+            title={copy.templatesTitle}
+            subtitle={copy.templatesSubtitle}
+          />
 
-        {/* 5 Flagship Editorial Series Real A4 Miniatures */}
-        <div className="mt-10">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-headline-semibold text-text-primary">
-              {copy.templatesFlagshipLabel}
-            </h3>
-            <Chip color="blue" variant="caption">
-              {flagshipTemplates.length} {copy.tierPro}
-            </Chip>
+          <div className="mt-8 flex justify-center">
+            <div
+              role="group"
+              aria-label={copy.templatesEyebrow}
+              className="inline-flex flex-wrap items-center justify-center gap-1 rounded-2xl border border-separator-border bg-background-primary-default p-1.5 shadow-2xs"
+            >
+              {SHOWCASE_TRACKS.map((track) => {
+                const selected = track.key === activeTrack;
+                return (
+                  <button
+                    key={track.key}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => handleTrackChange(track.key)}
+                    className={cx(
+                      'relative cursor-pointer rounded-xl px-3.5 py-1.5 text-caption-1-semibold transition-colors outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
+                      selected
+                        ? 'text-text-primary'
+                        : 'text-text-secondary hover:text-text-primary',
+                    )}
+                  >
+                    {selected ? (
+                      <motion.span
+                        layoutId={prefersReduced ? undefined : 'showcase-track-pill'}
+                        transition={EDITORIAL_SPRING_PILL}
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 rounded-xl border border-accent-500/35 bg-status-blue-background/70 shadow-2xs"
+                      />
+                    ) : null}
+                    <span className="relative z-10">
+                      {isEn ? track.labelEn : track.labelZh}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
+        </EditorialReveal>
+
+        {/* Editorial Spotlight Main Stage: Asymmetric 12-col (Left 5-col Selector Rail / Right 7-col Large A4 Stage) */}
+        <EditorialReveal delay={0.08} className="relative mt-10">
+          <RegistrationCross className="absolute -start-[5.5px] -top-[5.5px] z-30 hidden sm:block" />
+          <RegistrationCross className="absolute -end-[5.5px] -top-[5.5px] z-30 hidden sm:block" />
+          <RegistrationCross className="absolute -start-[5.5px] -bottom-[5.5px] z-30 hidden sm:block" />
+          <RegistrationCross className="absolute -end-[5.5px] -bottom-[5.5px] z-30 hidden sm:block" />
 
           <div
             data-testid="landing-flagship-gallery"
-            className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5"
+            className="grid grid-cols-1 gap-px overflow-hidden rounded-3xl border border-separator-border bg-separator-border shadow-lg lg:grid-cols-12"
           >
-            {flagshipTemplates.map((tpl) => {
-              const craft =
-                FLAGSHIP_CRAFT_TAGS[tpl.id as (typeof HERO_FLAGSHIP_TEMPLATES)[number]];
-              return (
-                <MiniTemplateCard
-                  key={tpl.id}
-                  template={tpl}
-                  document={sampleDocument}
-                  craftTag={isEn ? craft.en : craft.zh}
-                  locale={locale}
-                  onSelect={() => onSelectTemplate(tpl.id, tpl.defaultAccent)}
-                />
-              );
-            })}
-          </div>
-        </div>
+            {/* Left 5-col Interactive Editorial Index List */}
+            <div className="flex flex-col justify-between bg-background-primary-default p-4 sm:p-5 lg:col-span-5">
+              <div className="space-y-2" role="listbox" aria-label={copy.templatesTitle}>
+                {trackTemplates.map((tpl, idx) => {
+                  const selected = tpl.id === activeTemplate.id;
+                  return (
+                    <SpotlightSurface
+                      key={tpl.id}
+                      ring={selected}
+                      className="rounded-2xl"
+                    >
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={selected}
+                        onClick={() => handleSelectItem(tpl)}
+                        className={cx(
+                          'relative flex w-full cursor-pointer flex-col gap-1.5 overflow-hidden rounded-2xl border p-4 text-start transition-colors duration-150 outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
+                          selected
+                            ? 'border-accent-500/60 bg-background-secondary-default/85 shadow-2xs'
+                            : 'border-separator-border bg-background-primary-default hover:border-border-button-hover hover:bg-background-secondary-default/45',
+                        )}
+                      >
+                        {/* Smooth Left Accent Bar Indicator */}
+                        {selected ? (
+                          <motion.span
+                            layoutId={prefersReduced ? undefined : 'showcase-active-rail'}
+                            transition={EDITORIAL_SPRING_PILL}
+                            aria-hidden="true"
+                            className="absolute inset-y-3 start-0 w-1 rounded-e-full bg-accent-600"
+                          />
+                        ) : null}
 
-        {/* 4 Forever-Free ATS Classic Single-Column + Expandable 12 Specialist Tracks */}
-        <div className="mt-8 rounded-3xl border border-border-button-default bg-background-primary-default p-5 shadow-card sm:p-6">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-headline-semibold text-text-primary">{copy.templatesFreeLabel}</h3>
-            <Chip color="lime" variant="caption">
-              {freeTemplates.length} {copy.tierCommunity}
-            </Chip>
-          </div>
+                        <div className="flex items-center justify-between gap-2 ps-1">
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <span
+                              className={cx(
+                                'font-mono text-caption-1-semibold tabular-nums',
+                                selected ? 'text-accent-600' : 'text-text-tertiary',
+                              )}
+                            >
+                              0{idx + 1}
+                            </span>
+                            <span className="truncate text-body-semibold text-text-primary">
+                              {isEn ? tpl.englishCode : tpl.name.split(' · ')[0]}
+                            </span>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <Chip
+                              color={tpl.tier === 'community' ? 'lime' : 'blue'}
+                              variant="caption"
+                              className="py-0.5"
+                            >
+                              {tpl.tier === 'community' ? copy.tierCommunity : copy.tierPro}
+                            </Chip>
+                            <span
+                              aria-hidden="true"
+                              className="size-2.5 rounded-full ring-1 ring-border-button-default"
+                              style={{ backgroundColor: tpl.defaultAccent }}
+                            />
+                          </div>
+                        </div>
 
-          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {freeTemplates.map((tpl) => (
-              <button
-                key={tpl.id}
-                type="button"
-                onClick={() => onSelectTemplate(tpl.id, tpl.defaultAccent)}
-                className="flex min-w-0 cursor-pointer flex-col justify-between gap-2 rounded-2xl border border-separator-border bg-background-secondary-default/70 p-4 text-start transition-colors duration-150 hover:border-accent-500 hover:bg-background-primary-hover outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
-              >
-                <div className="flex w-full items-center justify-between gap-2">
-                  <span className="truncate text-body-2-semibold text-text-primary">
-                    {isEn ? tpl.englishCode : tpl.name.split(' · ')[0]}
-                  </span>
-                  <Chip color="lime" variant="caption" className="shrink-0 py-0.5">
-                    ATS {formatAtsCompat(tpl.atsCompatibility, locale)}
-                  </Chip>
+                        <div className="flex flex-wrap items-center gap-1.5 ps-1">
+                          <span className="rounded-md bg-background-tertiary-default/80 px-2 py-0.5 text-caption-2-medium text-text-secondary">
+                            {getGeneTag(tpl, isEn)}
+                          </span>
+                          <span className="text-caption-2-medium text-text-tertiary">
+                            ATS {formatAtsCompat(tpl.atsCompatibility, locale)}
+                          </span>
+                        </div>
+
+                        <p className="ps-1 text-caption-1-regular text-text-secondary">
+                          {isEn ? tpl.sourceInspiration : tpl.targetPersonas}
+                        </p>
+                      </button>
+                    </SpotlightSurface>
+                  );
+                })}
+              </div>
+
+              {/* Left Column Footer Quick Action */}
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-separator-border pt-4">
+                <div className="flex items-center gap-1.5 text-caption-1-regular text-text-secondary">
+                  <RiFileTextLine className="size-3.5 shrink-0 text-accent-600" aria-hidden="true" />
+                  <span>{isEn ? '21 ISO A4 layouts in Studio' : '工作台共内置 21 套 ISO A4 版式'}</span>
                 </div>
-                <p className="truncate text-caption-1-regular text-text-secondary">
-                  {isEn ? tpl.sourceInspiration : tpl.designHighlight}
-                </p>
-              </button>
-            ))}
-          </div>
-
-          {/* Expandable 12 Specialist Pro Layouts */}
-          <div className="mt-5 border-t border-separator-border pt-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <Button
-                variant="secondary"
-                size="small"
-                trailingIcon={showMoreTemplates ? RiArrowUpSLine : RiArrowDownSLine}
-                aria-expanded={showMoreTemplates}
-                onClick={() => setShowMoreTemplates((prev) => !prev)}
-              >
-                {showMoreTemplates
-                  ? copy.templatesMoreToggleClose
-                  : copy.templatesMoreToggleOpen}
-              </Button>
-              <div className="flex flex-wrap items-center gap-1.5 text-caption-1-regular text-text-secondary">
-                <RiFileTextLine className="size-3.5 text-accent-600" aria-hidden="true" />
-                <span>{copy.templatesFontTitle}</span>
+                <Button
+                  variant="secondary"
+                  size="small"
+                  leadingIcon={RiLayoutGridLine}
+                  onClick={onBrowseAll}
+                >
+                  {copy.templatesBrowseCta}
+                </Button>
               </div>
             </div>
 
-            {showMoreTemplates ? (
-              <div className="mt-4 space-y-4">
-                <div className="flex flex-wrap gap-1.5">
-                  {specialistCategories.map((cat) => {
-                    const active = specialistCategory === cat.id;
+            {/* Right 7-col Large Live A4 Paper Spotlight Stage */}
+            <div className="flex flex-col bg-background-primary-default lg:col-span-7">
+              {/* Stage Top Calibration & Live Ink Swatch Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-separator-border px-5 py-3.5">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span
+                      data-testid="showcase-active-template-title"
+                      className="truncate text-body-semibold text-text-primary"
+                    >
+                      {isEn ? activeTemplate.englishCode : activeTemplate.name}
+                    </span>
+                    <Chip color="soft" variant="caption" className="hidden shrink-0 sm:inline-flex">
+                      210 × 297mm
+                    </Chip>
+                  </div>
+                  <p className="mt-0.5 truncate text-caption-1-regular text-text-secondary">
+                    {isEn ? activeTemplate.sourceInspiration : activeTemplate.designHighlight}
+                  </p>
+                </div>
+
+                {/* Live 5-Ink Swatch Strip */}
+                <div
+                  role="group"
+                  aria-label={isEn ? 'Test pressroom ink color' : '实时试换出版印色'}
+                  className="flex shrink-0 items-center gap-1.5 rounded-full border border-separator-border bg-background-secondary-default px-2.5 py-1"
+                >
+                  {swatches.map((palette) => {
+                    const selected = palette.accent.toUpperCase() === selectedAccent.toUpperCase();
                     return (
                       <button
-                        key={cat.id}
+                        key={palette.id}
                         type="button"
-                        onClick={() => setSpecialistCategory(cat.id)}
-                        aria-pressed={active}
+                        aria-label={palette.name}
+                        aria-pressed={selected}
+                        onClick={() => setSelectedAccent(palette.accent)}
                         className={cx(
-                          'cursor-pointer rounded-full border px-3 py-1 text-caption-1-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
-                          active
-                            ? 'border-accent-500 bg-status-blue-background text-status-blue-text'
-                            : 'border-separator-border bg-background-secondary-default text-text-secondary hover:border-border-button-hover hover:text-text-primary',
+                          'flex size-5 cursor-pointer items-center justify-center rounded-full border transition-transform duration-150 motion-reduce:transition-none outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring focus-visible:ring-offset-1',
+                          selected
+                            ? 'scale-110 border-text-primary ring-2 ring-accent-500/35'
+                            : 'border-border-button-default [@media(hover:hover)_and_(pointer:fine)]:hover:scale-105',
                         )}
+                        style={{ backgroundColor: palette.accent }}
                       >
-                        {isEn ? CATEGORY_LABELS_EN[cat.id] : cat.label}
+                        {selected ? (
+                          <RiCheckLine className="size-3 text-text-white" aria-hidden="true" />
+                        ) : null}
                       </button>
                     );
                   })}
                 </div>
+              </div>
 
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                  {filteredSpecialistTemplates.map((tpl) => (
-                    <button
-                      key={tpl.id}
-                      type="button"
-                      onClick={() => onSelectTemplate(tpl.id, tpl.defaultAccent)}
-                      className="flex min-w-0 cursor-pointer items-center justify-between gap-2.5 rounded-2xl border border-separator-border bg-background-secondary-default/55 px-3.5 py-2.5 text-start transition-colors hover:border-accent-500 hover:bg-background-primary-hover outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
-                    >
-                      <div className="min-w-0">
-                        <div className="truncate text-body-2-medium text-text-primary">
-                          {isEn ? tpl.englishCode : tpl.name}
-                        </div>
-                        <div className="truncate text-caption-2-regular text-text-secondary">
-                          {isEn ? tpl.sourceInspiration : tpl.targetPersonas}
-                        </div>
+              {/* Real Scaled Live A4 Paper Sheet (Strictly passes thumbnailMode -> 0 duplicate #resume-a4-sheet IDs) */}
+              <div
+                ref={stageRef}
+                className="editorial-dot-surface relative flex flex-1 flex-col items-center justify-center px-5 py-6 sm:px-8 sm:py-8"
+              >
+                <motion.div
+                  key={`${activeTemplate.id}-${selectedAccent}`}
+                  initial={prefersReduced ? false : { opacity: 0.4, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.2, ease: EDITORIAL_EASE_OUT }}
+                  className="relative overflow-hidden rounded-xl shadow-xl ring-1 ring-border-button-default"
+                  style={{
+                    width: `${scaledW}px`,
+                    height: `${scaledH}px`,
+                    backgroundColor: '#ffffff',
+                    colorScheme: 'only light',
+                  }}
+                >
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none origin-top-left select-none"
+                    style={{
+                      width: `${A4_BASE_WIDTH_PX}px`,
+                      transform: `scale(${paperScale})`,
+                    }}
+                  >
+                    <ResumeSheetRenderer
+                      document={sampleDocument}
+                      previewTemplateId={activeTemplate.id}
+                      previewAccentColor={selectedAccent}
+                      highlightMetrics
+                      thumbnailMode
+                    />
+                  </div>
+                </motion.div>
+              </div>
+
+              {/* Stage Bottom Action Rail */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-separator-border bg-background-primary-default px-5 py-3.5">
+                <span className="text-caption-1-regular text-text-secondary">
+                  {isEn
+                    ? '100% live A4 vector preview · Zero screenshot mockups'
+                    : '实时真渲染 A4 引擎 · 所见即导出矢量排版'}
+                </span>
+                <Button
+                  variant="primary"
+                  size="small"
+                  trailingIcon={RiArrowRightLine}
+                  onClick={() => onSelectTemplate(activeTemplate.id, selectedAccent)}
+                >
+                  {copy.templatesUseCurrentCta}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </EditorialReveal>
+
+        {/* Expandable Complete 21-Template Directory + Font Engine Note */}
+        <div className="mt-6 rounded-2xl border border-separator-border bg-background-primary-default p-4 sm:px-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <Button
+              variant="secondary"
+              size="small"
+              trailingIcon={showAllIndex ? RiArrowUpSLine : RiArrowDownSLine}
+              aria-expanded={showAllIndex}
+              onClick={() => setShowAllIndex((prev) => !prev)}
+            >
+              {showAllIndex ? copy.templatesAllToggleClose : copy.templatesAllToggleOpen}
+            </Button>
+            <span className="text-caption-1-regular text-text-secondary">
+              {copy.templatesFontTitle}
+            </span>
+          </div>
+
+          {showAllIndex ? (
+            <div className="mt-4 space-y-4 border-t border-separator-border pt-4">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                {RESUME_TEMPLATES.map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    onClick={() => onSelectTemplate(tpl.id, tpl.defaultAccent)}
+                    className="flex min-w-0 cursor-pointer items-center justify-between gap-2.5 rounded-xl border border-separator-border bg-background-secondary-default/55 px-3.5 py-2.5 text-start transition-colors hover:border-accent-500 hover:bg-background-primary-hover outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate text-body-2-medium text-text-primary">
+                        {isEn ? tpl.englishCode : tpl.name}
                       </div>
+                      <div className="truncate text-caption-2-regular text-text-secondary">
+                        {isEn ? tpl.sourceInspiration : tpl.targetPersonas}
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <Chip
+                        color={tpl.tier === 'community' ? 'lime' : 'soft'}
+                        variant="caption"
+                        className="py-0.5"
+                      >
+                        {tpl.tier === 'community' ? copy.tierCommunity : copy.tierPro}
+                      </Chip>
                       <span
                         aria-hidden="true"
-                        className="size-2.5 shrink-0 rounded-full ring-1 ring-border-button-default"
+                        className="size-2.5 rounded-full ring-1 ring-border-button-default"
                         style={{ backgroundColor: tpl.defaultAccent }}
                       />
-                    </button>
+                    </div>
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-separator-border bg-background-secondary-default/70 p-3.5">
+                <p className="text-caption-1-regular text-text-secondary">
+                  {copy.templatesFontBody}
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {R2_FONT_PACKS.map((pack) => (
+                    <Chip key={pack.id} color="soft" variant="caption">
+                      {locale === 'zh-CN' ? pack.labelZh : pack.labelEn}
+                    </Chip>
                   ))}
                 </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-separator-border bg-background-secondary-default p-3.5">
-                  <p className="text-caption-1-regular text-text-secondary">
-                    {copy.templatesFontBody}
-                  </p>
-                  <div className="flex flex-wrap gap-1.5">
-                    {R2_FONT_PACKS.map((pack) => (
-                      <Chip key={pack.id} color="soft" variant="caption">
-                        {locale === 'zh-CN' ? pack.labelZh : pack.labelEn}
-                      </Chip>
-                    ))}
-                  </div>
-                </div>
               </div>
-            ) : null}
-          </div>
+            </div>
+          ) : null}
         </div>
       </div>
     </section>

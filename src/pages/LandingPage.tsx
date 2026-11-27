@@ -1,10 +1,10 @@
 import React, { useMemo, useState } from 'react';
-import { Divider } from '@/components/base/divider/divider';
 import {
   HERO_FLAGSHIP_TEMPLATES,
   setPendingAtsFileHandoff,
 } from '@/components/aha/BeforeAfterCurtainStage';
 import { BentoWorkflowSection } from '@/components/landing/BentoWorkflowSection';
+import { EditorialMetricsRail } from '@/components/landing/EditorialMetricsRail';
 import { HeroSection } from '@/components/landing/HeroSection';
 import { LandingFooter } from '@/components/landing/LandingFooter';
 import { LandingNavbar } from '@/components/landing/LandingNavbar';
@@ -125,7 +125,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         {copy.skipToContent}
       </a>
 
-      {/* 1. Minimalist Editorial Sticky Navigation */}
+      {/* 1. Minimalist Editorial Floating Capsule Topbar */}
       <LandingNavbar
         locale={locale}
         brandAriaLabel={t('common.brand')}
@@ -144,7 +144,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       />
 
       <main id="landing-main" tabIndex={-1} className="outline-none">
-        {/* 2. Split Pressroom Hero + 60fps Live Before/After Curtain Stage + Native 10s Drop Strip */}
+        {/* 2. Monumental Centered Hero + Wide Double-Bezel Pressroom Stage + 10s Direct Drop Strip */}
         <HeroSection
           locale={locale}
           copy={copy}
@@ -164,12 +164,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           onDropFile={handleDirectDropFile}
         />
 
-        <Divider />
+        {/* 3. Architectural 4-Column Hard Metrics Rail */}
+        <EditorialMetricsRail copy={copy} />
 
-        {/* 3. Asymmetric 12-Col Bento Core Capabilities Theater */}
+        {/* 4. Seamless 1px Architectural Bento 4-Engine Interactive Theater */}
         <BentoWorkflowSection locale={locale} copy={copy} />
 
-        {/* 4. 21 Publication-Grade A4 Templates Gallery (5 Live Miniature Flagships) */}
+        {/* 5. 21 ISO A4 Layouts Editorial Spotlight Showcase */}
         <SignatureShowcaseSection
           locale={locale}
           copy={copy}
@@ -180,22 +181,21 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           onBrowseAll={() => onEnterStudio()}
         />
 
-        {/* 5. Transparent Pricing (¥0 / ¥8.8/mo / ¥28.8 Lifetime) + Privacy & BYOK Transparency */}
+        {/* 6. Transparent 3-Tier Pricing + Privacy & BYOK Architecture + FAQ Accordion */}
         <PricingTrustSection
           copy={copy}
           freeActionLabel={t('landing.pricing.free.action')}
           proActionLabel={t('landing.pricing.pro.action')}
-          heroPrimaryLabel={heroPrimaryLabel}
           onEnterStudio={() => onEnterStudio()}
-          onOpenAts={handleOpenAtsWithTemplate}
         />
       </main>
 
-      {/* 6. Complete Editorial Brand Footer */}
+      {/* 7. Closing Editorial CTA Banner + Complete Multi-Column Brand Footer */}
       <LandingFooter
         locale={locale}
         copy={copy}
         tagline={t('landing.footer.tagline')}
+        heroPrimaryLabel={heroPrimaryLabel}
         onScrollToSection={scrollToSection}
         onEnterStudio={() => onEnterStudio()}
         onOpenAts={handleOpenAtsWithTemplate}

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { motion, useReducedMotion } from 'motion/react';
 import {
   RiAlertLine,
   RiArrowLeftRightLine,
@@ -9,6 +10,8 @@ import {
 } from '@remixicon/react';
 import { Button } from '@/components/base/buttons/button';
 import { Chip, type ChipColor } from '@/components/base/badges/chip';
+import { StatusDot } from '@/components/base/badges/status-dot';
+import { Kbd } from '@/components/base/kbd/kbd';
 import { type UiLocale } from '@/core/i18n';
 import { createStableId, type ResumeDocument } from '@/core/resumeSchema';
 import { SAMPLE_PRESETS } from '@/core/sampleResumes';
@@ -134,6 +137,30 @@ const UNILATERAL_AFTER_ZH_RE = /^\s*(?:主导|独立负责|独立完成|独自|�
 const UNILATERAL_AFTER_EN_RE =
   /^\s*(?:Built|Implemented|Led|Architected|Engineered|Spearheaded|Owned|Directed|Founded)\b/i;
 
+const MID_SENTENCE_UNILATERAL_ZH_TERMS = [
+  '独立负责',
+  '独立搭建',
+  '独立完成',
+  '主导',
+  '牵头',
+  '全面负责',
+  '搭建',
+  '落地',
+  '构建',
+] as const;
+
+const MID_SENTENCE_UNILATERAL_EN_TERMS = [
+  'Built',
+  'Implemented',
+  'Led',
+  'Architected',
+  'Engineered',
+  'Spearheaded',
+  'Owned',
+  'Directed',
+  'Founded',
+] as const;
+
 export function hasOwnershipEscalation(beforeText: string, afterText: string): boolean {
   const beforeIsCollaborative =
     COLLABORATIVE_BEFORE_ZH_RE.test(beforeText) || COLLABORATIVE_BEFORE_EN_RE.test(beforeText);
@@ -141,11 +168,16 @@ export function hasOwnershipEscalation(beforeText: string, afterText: string): b
   if (UNILATERAL_AFTER_ZH_RE.test(afterText) || UNILATERAL_AFTER_EN_RE.test(afterText)) {
     return true;
   }
-  if (
-    /(?:独立负责|独立搭建|独立完成|主导)/.test(afterText) &&
-    !/(?:独立负责|独立搭建|独立完成|主导)/.test(beforeText)
-  ) {
-    return true;
+  for (const term of MID_SENTENCE_UNILATERAL_ZH_TERMS) {
+    if (afterText.includes(term) && !beforeText.includes(term)) {
+      return true;
+    }
+  }
+  for (const term of MID_SENTENCE_UNILATERAL_EN_TERMS) {
+    const standaloneTermRe = new RegExp(`(?<!co-)\\b${term}\\b`, 'i');
+    if (standaloneTermRe.test(afterText) && !standaloneTermRe.test(beforeText)) {
+      return true;
+    }
   }
   return false;
 }
@@ -526,6 +558,7 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
   useTemplateLabel,
 }) => {
   const isEn = locale === 'en-US';
+  const prefersReducedMotion = useReducedMotion();
   const stageWrapRef = useRef<HTMLDivElement | null>(null);
   const paperFrameRef = useRef<HTMLDivElement | null>(null);
   const sliderRef = useRef<HTMLDivElement | null>(null);
@@ -533,7 +566,7 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
   const hasInteractedRef = useRef(false);
   const draggingPointerIdRef = useRef<number | null>(null);
 
-  const [stageWidth, setStageWidth] = useState<number>(560);
+  const [stageWidth, setStageWidth] = useState<number>(760);
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [activePreset, setActivePreset] = useState<SplitPresetKey | null>('split');
 
@@ -677,13 +710,13 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
   );
 
   const paperScale = useMemo(() => {
-    const usableWidth = Math.max(250, stageWidth - 44);
-    return Math.min(0.68, Math.max(0.32, usableWidth / A4_BASE_WIDTH_PX));
+    const usableWidth = Math.max(250, stageWidth - 48);
+    return Math.min(0.86, Math.max(0.32, usableWidth / A4_BASE_WIDTH_PX));
   }, [stageWidth]);
 
   const scaledWidthPx = Math.round(A4_BASE_WIDTH_PX * paperScale);
   const scaledHeightPx = Math.round(
-    Math.min(600, Math.max(376, A4_BASE_HEIGHT_PX * 0.84 * paperScale)),
+    Math.min(640, Math.max(380, A4_BASE_HEIGHT_PX * 0.72 * paperScale)),
   );
 
   const updateSplitFromClientX = useCallback(
@@ -804,16 +837,21 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
           ? 'Interactive Before and After live A4 curtain comparison stage'
           : '交互式 Before / After 实时 A4 卷帘对比剧场'
       }
-      className="flex min-w-0 flex-col overflow-hidden rounded-3xl border border-border-button-default bg-background-secondary-default shadow-md"
+      className="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-separator-border bg-background-primary-default shadow-sm"
     >
-      {/* Top Status & Controls Header */}
-      <div className="flex flex-col gap-3 border-b border-separator-border bg-background-primary-default p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
+      {/* Editorial Atelier Top Ruler & Controls Bar */}
+      <div className="flex flex-col gap-3 border-b border-separator-border bg-background-primary-default px-4 py-3.5 sm:px-5">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-separator-border bg-background-secondary-default px-2.5 py-1 font-mono text-caption-2-semibold text-text-secondary tabular-nums">
+              <StatusDot color="green" />
+              <span>{isEn ? 'ISO 210 × 297mm · Live Curtain' : 'ISO 210 × 297mm · 实景卷帘对比'}</span>
+            </span>
+
             <Chip
               color={scoreDeltaChipColor}
               variant="caption"
-              className="gap-1.5 tabular-nums"
+              className="gap-1.5 rounded-full px-2.5 tabular-nums"
               data-testid="hero-curtain-score"
             >
               <RiSparkling2Line className="size-3" aria-hidden="true" />
@@ -836,7 +874,7 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
               <Chip
                 color="lime"
                 variant="caption"
-                className="gap-1"
+                className="gap-1 rounded-full px-2.5"
                 data-testid="hero-curtain-risk-guard-badge"
               >
                 <RiShieldCheckLine className="size-3" aria-hidden="true" />
@@ -849,8 +887,11 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
           <div
             role="group"
             aria-label={isEn ? 'Preview accent color' : '预览出版色板'}
-            className="flex items-center gap-1.5"
+            className="flex items-center gap-1.5 rounded-full border border-separator-border bg-background-secondary-default/80 px-2 py-1"
           >
+            <span className="hidden ps-1 font-mono text-caption-2-medium text-text-tertiary sm:inline">
+              {isEn ? 'Ink' : '印色'}
+            </span>
             {showcasePalettes.map((palette) => {
               const selected = palette.accent.toUpperCase() === activeAccentHex.toUpperCase();
               return (
@@ -861,7 +902,7 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
                   aria-label={palette.name}
                   aria-pressed={selected}
                   className={cx(
-                    'flex size-5.5 cursor-pointer items-center justify-center rounded-full border transition-transform duration-150 motion-reduce:transition-none outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring focus-visible:ring-offset-1',
+                    'flex size-5 cursor-pointer items-center justify-center rounded-full border transition-transform duration-150 motion-reduce:transition-none outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring focus-visible:ring-offset-1',
                     selected
                       ? 'scale-110 border-text-primary ring-2 ring-accent-500/35'
                       : 'border-border-button-default [@media(hover:hover)_and_(pointer:fine)]:hover:scale-105',
@@ -877,9 +918,13 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
           </div>
         </div>
 
-        {/* 5 Flagship Template Selector Strip */}
-        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-5">
-          {flagshipTemplates.map((tpl) => {
+        {/* 5 Flagship Template Segmented Switcher with Motion layoutId Slider */}
+        <div
+          role="group"
+          aria-label={isEn ? 'Flagship layouts' : '旗舰出版版式切换'}
+          className="grid grid-cols-2 gap-1 rounded-2xl border border-separator-border bg-background-secondary-default/80 p-1 sm:grid-cols-5"
+        >
+          {flagshipTemplates.map((tpl, idx) => {
             const selected = tpl.id === activeTemplateId;
             const craft =
               FLAGSHIP_CRAFT_TAGS[tpl.id as (typeof HERO_FLAGSHIP_TEMPLATES)[number]];
@@ -890,20 +935,33 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
                 onClick={() => onSelectTemplate(tpl.id, tpl.defaultAccent)}
                 aria-pressed={selected}
                 className={cx(
-                  'flex min-w-0 cursor-pointer flex-col items-start rounded-xl border px-2.5 py-1.5 text-start transition-colors duration-150 motion-reduce:transition-none outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
+                  'relative flex min-w-0 cursor-pointer flex-col items-start rounded-xl px-3 py-2 text-start transition-colors duration-150 motion-reduce:transition-none outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
                   selected
-                    ? 'border-accent-500 bg-status-blue-background/65 text-text-primary shadow-2xs'
-                    : 'border-separator-border bg-background-secondary-default/75 text-text-secondary hover:border-border-button-hover hover:bg-background-primary-hover',
+                    ? 'text-text-primary'
+                    : 'text-text-secondary hover:text-text-primary',
                 )}
               >
-                <span className="w-full truncate text-caption-1-semibold text-text-primary">
-                  {isEn ? tpl.englishCode.replace(' Pro', '') : tpl.name.split(' · ')[0]}
-                </span>
+                {selected ? (
+                  <motion.span
+                    layoutId={prefersReducedMotion ? undefined : 'hero-flagship-active-pill'}
+                    transition={{ type: 'spring', stiffness: 420, damping: 34, mass: 0.75 }}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 rounded-xl border border-accent-500/45 bg-background-primary-default shadow-xs"
+                  />
+                ) : null}
+                <div className="relative z-10 flex w-full items-center justify-between gap-1">
+                  <span className="truncate text-caption-1-semibold text-text-primary">
+                    {isEn ? tpl.englishCode.replace(' Pro', '') : tpl.name.split(' · ')[0]}
+                  </span>
+                  <span className="shrink-0 font-mono text-caption-2-medium text-text-tertiary tabular-nums">
+                    0{idx + 1}
+                  </span>
+                </div>
                 <span
                   className={cx(
-                    'mt-0.5 w-full truncate',
+                    'relative z-10 mt-0.5 w-full truncate',
                     selected
-                      ? 'text-caption-2-medium text-status-blue-text'
+                      ? 'text-caption-2-medium text-accent-600'
                       : 'text-caption-2-regular text-text-secondary',
                   )}
                 >
@@ -918,11 +976,11 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
       {/* Interactive Split-Curtain A4 Viewport (Zero On-Paper Obstruction) */}
       <div
         ref={stageWrapRef}
-        className="relative flex flex-col items-center bg-background-tertiary-default/55 px-5 pt-3.5 pb-4"
+        className="editorial-dot-surface relative flex flex-col items-center px-4 pt-4 pb-5 sm:px-8 sm:pt-5 sm:pb-6"
       >
         {/* Top Clean Rail: Before vs After Score Comparison + Real Audit Diagnostics (Never overlaid on white A4 paper) */}
         <div
-          className="mb-2.5 flex flex-col gap-2"
+          className="mb-3 flex flex-col gap-2"
           style={{ width: `${scaledWidthPx}px` }}
         >
           <div className="flex flex-wrap items-center justify-between gap-2 text-caption-2-semibold">
@@ -974,7 +1032,7 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
           onPointerUp={handlePointerEnd}
           onPointerCancel={handlePointerEnd}
           className={cx(
-            'relative overflow-visible rounded-xl shadow-lg ring-1 ring-border-button-default select-none touch-none',
+            'relative overflow-visible rounded-xl shadow-xl ring-1 ring-border-button-default select-none touch-none',
             isDragging ? 'cursor-grabbing' : 'cursor-ew-resize',
           )}
           style={
@@ -987,7 +1045,10 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
           }
         >
           {/* Clipped paper sheet container so the draggable handle knob is never clipped at 0%/100% */}
-          <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-xl bg-background-primary-default">
+          <div
+            className="pointer-events-none absolute inset-0 overflow-hidden rounded-xl"
+            style={{ backgroundColor: '#ffffff' }}
+          >
             {/* Base Layer: After (Flagship Publication Edition) */}
             <div
               aria-hidden="true"
@@ -1015,12 +1076,13 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
               data-testid="hero-curtain-before-layer"
               className="pointer-events-none absolute inset-0 overflow-hidden"
               style={{
+                backgroundColor: '#ffffff',
                 clipPath: 'inset(0 calc(100% - var(--split-pct, 46%)) 0 0)',
                 willChange: isDragging ? 'clip-path' : 'auto',
               }}
             >
               <div
-                className="origin-top-left opacity-92 saturate-50"
+                className="origin-top-left saturate-50"
                 style={{
                   width: `${A4_BASE_WIDTH_PX}px`,
                   transform: `scale(${paperScale})`,
@@ -1076,15 +1138,20 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
           </div>
         </div>
 
-        {/* 21st.dev-inspired Quick Position Switcher (Before / Split / After) + Keyboard Hint */}
+        {/* Bottom Precision Control Rail: Keyboard Kbd Hint + Quick Position Switcher */}
         <div
-          className="mt-3 flex flex-wrap items-center justify-between gap-2"
+          className="mt-3.5 flex flex-wrap items-center justify-between gap-2"
           style={{ width: `${scaledWidthPx}px` }}
         >
-          <span className="text-caption-2-regular text-text-secondary">
-            {isEn
-              ? 'Drag divider or use ← / → keys · Same candidate, zero fabrication'
-              : '拖动卷帘或按 ← / → 键 · 同一真实履历，零编造前后对比'}
+          <span className="inline-flex flex-wrap items-center gap-1.5 text-caption-2-regular text-text-secondary">
+            <span>{isEn ? 'Drag divider or press' : '左右拖动卷帘或按'}</span>
+            <Kbd className="px-1.5 py-0 text-caption-2-semibold">←</Kbd>
+            <Kbd className="px-1.5 py-0 text-caption-2-semibold">→</Kbd>
+            <span>
+              {isEn
+                ? '· Same candidate, zero fabrication'
+                : '· 同一真实履历，零编造前后对比'}
+            </span>
           </span>
 
           <div
@@ -1122,7 +1189,7 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
       </div>
 
       {/* Stage Footer Caption & Direct Studio CTA */}
-      <figcaption className="flex flex-wrap items-center justify-between gap-3 border-t border-separator-border bg-background-primary-default px-4 py-3">
+      <figcaption className="flex flex-wrap items-center justify-between gap-3 border-t border-separator-border bg-background-primary-default px-4 py-3 sm:px-5">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <span className="truncate text-body-2-semibold text-text-primary">
