@@ -281,7 +281,7 @@ export const ProExportDecisionSheet: React.FC<ProExportDecisionSheetProps> = ({
         </div>
       </ModalBody>
 
-      <ModalFooter className="flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between">
+      <ModalFooter className="flex-col-reverse gap-2.5 sm:flex-row sm:items-start sm:justify-between">
         <Button
           variant="secondary"
           size="medium"
@@ -293,17 +293,22 @@ export const ProExportDecisionSheet: React.FC<ProExportDecisionSheetProps> = ({
             ? 'Continue free watermark-free single-column export'
             : '继续免费无水印导出基础单栏版'}
         </Button>
-        <Button
-          variant="primary"
-          size="medium"
-          leadingIcon={RiVipCrownLine}
-          onClick={onUnlockAndExport}
-          className="w-full sm:w-auto"
-        >
-          {isEn
-            ? 'Unlock Pro & export flagship (¥8.8/mo or ¥28.8 lifetime)'
-            : '解锁 Pro 并立即导出此旗舰版（¥8.8/月 或 ¥28.8 永久买断）'}
-        </Button>
+        <div className="flex w-full flex-col items-stretch gap-1 sm:w-auto sm:items-end">
+          <Button
+            variant="primary"
+            size="medium"
+            leadingIcon={RiVipCrownLine}
+            onClick={onUnlockAndExport}
+            className="w-full sm:w-auto"
+          >
+            {isEn ? 'Unlock Pro & export' : '解锁 Pro 并立即导出'}
+          </Button>
+          <span className="text-center text-caption-2-regular text-text-tertiary sm:text-end">
+            {isEn
+              ? '¥8.8/mo · ¥28.8 lifetime · No auto-renewal'
+              : '¥8.8/月 · ¥28.8 永久买断 · 无自动续费'}
+          </span>
+        </div>
       </ModalFooter>
     </Modal>
   );

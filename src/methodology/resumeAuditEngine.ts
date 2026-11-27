@@ -153,6 +153,11 @@ export interface DimensionScore {
   score: number;
   weight: number;
   summary: string;
+  /** Optional raw ratio metadata (0–100) for percentage-backed dimensions such as quantification. */
+  rawPercent?: number;
+  targetPercent?: number;
+  quantifiedCount?: number;
+  totalCount?: number;
 }
 
 export interface ResumeAuditReport {
@@ -1259,6 +1264,7 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
     });
   }
 
+  const rawQuantPercent = Math.round(quantificationRatio * 100);
   const weights = stageProfile.dimensionWeights;
   const dimensions: DimensionScore[] = [
     {
@@ -1273,14 +1279,21 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
       label: `${recommendedMethodology} 结构深度`,
       score: avgBulletScore,
       weight: weights.methodology,
-      summary: `共扫描 ${totalBulletsCount} 条经历要点，结构均分 ${avgBulletScore}`,
+      summary: `共扫描 ${totalBulletsCount} 条经历要点，结构均分 ${avgBulletScore} 分`,
     },
     {
       key: 'quantification',
       label: '量化指标密度',
       score: quantificationScore,
       weight: weights.quantification,
-      summary: `${quantifiedCount}/${totalBulletsCount} 条要点含有效指标（当前画像达标线 ${targetPercent}%）`,
+      summary:
+        totalBulletsCount === 0
+          ? `暂无经历要点 · 目标 ≥ ${targetPercent}% · 折合 ${quantificationScore} 分`
+          : `原始量化率 ${rawQuantPercent}%（${quantifiedCount}/${totalBulletsCount} 条）· 目标 ≥ ${targetPercent}% · 折合 ${quantificationScore} 分`,
+      rawPercent: rawQuantPercent,
+      targetPercent,
+      quantifiedCount,
+      totalCount: totalBulletsCount,
     },
     {
       key: 'verbs',

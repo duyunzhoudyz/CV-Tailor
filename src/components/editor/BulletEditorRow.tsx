@@ -2,7 +2,9 @@ import React, { memo, useEffect, useRef, useState } from 'react';
 import {
   RiAlertLine,
   RiArrowDownLine,
+  RiArrowDownSLine,
   RiArrowUpLine,
+  RiArrowUpSLine,
   RiBarChart2Line,
   RiCheckLine,
   RiDeleteBinLine,
@@ -95,6 +97,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
       framework: 'XYZ' | 'STAR' | 'CAR';
     } | null>(null);
     const [adoptedFlash, setAdoptedFlash] = useState(false);
+    const [issuesExpanded, setIssuesExpanded] = useState(false);
     const abortControllerRef = useRef<AbortController | null>(null);
     const flashTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
@@ -104,6 +107,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
       setLocalProposal(null);
       setErrorState(null);
       setAdoptedFlash(false);
+      setIssuesExpanded(false);
       return () => {
         abortControllerRef.current?.abort();
         abortControllerRef.current = null;
@@ -128,8 +132,52 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
     const isOfflinePrimary = hasUsableByok === false;
     const hasMetricPlaceholder =
       bullet.text.includes('[待补充') || bullet.text.includes('[Metric:');
-    const showMissingMetricChip =
-      hasMetricPlaceholder || (diagnostic !== undefined && !diagnostic.hasMetric);
+
+    // Deduplicate diagnostic messages so missing-metric warnings never repeat twice
+    const dedupedDiagnostics: Array<{ tag: string; detail: string; tone: 'orange' | 'cyan' }> = [];
+    let metricIssueAlreadyListed = false;
+    if (hasMetricPlaceholder) {
+      metricIssueAlreadyListed = true;
+      dedupedDiagnostics.push({
+        tag: '含待填指标占位',
+        detail: '含待填指标占位 · 建议替换为真实业务数据，绝不虚构',
+        tone: 'cyan',
+      });
+    }
+    for (const iss of issues) {
+      if (iss.includes('缺少可验证成果指标')) {
+        if (metricIssueAlreadyListed) continue;
+        metricIssueAlreadyListed = true;
+        dedupedDiagnostics.push({ tag: '缺量化指标', detail: iss, tone: 'orange' });
+      } else if (iss.includes('被动职责词') && diagnostic?.weakVerbMatched) {
+        dedupedDiagnostics.push({
+          tag: `弱动词「${diagnostic.weakVerbMatched}」`,
+          detail: iss,
+          tone: 'orange',
+        });
+      } else if (iss.includes('缺少高力度行动动词')) {
+        dedupedDiagnostics.push({ tag: '缺强行动动词', detail: iss, tone: 'orange' });
+      } else if (iss.includes('主观模糊词')) {
+        dedupedDiagnostics.push({ tag: '含模糊词', detail: iss, tone: 'orange' });
+      } else if (iss.includes('信息密度偏低')) {
+        dedupedDiagnostics.push({ tag: '信息密度偏低', detail: iss, tone: 'orange' });
+      } else if (iss.includes('单条偏长')) {
+        dedupedDiagnostics.push({ tag: '单条偏长', detail: iss, tone: 'orange' });
+      } else {
+        dedupedDiagnostics.push({
+          tag: iss.length > 14 ? `${iss.slice(0, 14)}…` : iss,
+          detail: iss,
+          tone: 'orange',
+        });
+      }
+    }
+    if (!metricIssueAlreadyListed && diagnostic !== undefined && !diagnostic.hasMetric) {
+      dedupedDiagnostics.push({
+        tag: '缺量化指标',
+        detail: '缺量化指标 · 可补充提升 % / 耗时 / 规模',
+        tone: 'cyan',
+      });
+    }
 
     const triggerAdoptFlash = () => {
       setAdoptedFlash(true);
@@ -272,11 +320,12 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
             {isOfflinePrimary ? (
               <>
                 <Button
-                  variant="primary"
+                  variant="secondary"
                   size="xs"
                   disabled={!bullet.text.trim()}
                   leadingIcon={RiMagicLine}
                   onClick={runLocalSuggestion}
+                  className="border-accent-500/35 text-accent-600 hover:border-accent-500/55 hover:bg-status-blue-background/45"
                 >
                   {`离线 ${framework} 速改`}
                 </Button>
@@ -303,11 +352,12 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                 </Button>
 
                 <Button
-                  variant="primary"
+                  variant="secondary"
                   size="xs"
                   disabled={loading || !bullet.text.trim()}
                   leadingIcon={loading ? RiLoader4Line : RiSparkling2Line}
                   onClick={() => runByokOptimize(false)}
+                  className="border-accent-500/35 text-accent-600 hover:border-accent-500/55 hover:bg-status-blue-background/45"
                 >
                   {loading ? '精修中…' : 'AI 精修'}
                 </Button>
@@ -360,23 +410,62 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
           </div>
         </div>
 
-        {/* Display ALL detected diagnostic issues + subtle missing-metric micro-chip */}
-        {issues.length > 0 || showMissingMetricChip ? (
-          <div className="flex flex-wrap items-center gap-1">
-            {issues.map((iss, idx) => (
-              <Chip key={idx} color="orange" variant="caption" className="whitespace-normal text-start">
-                {iss}
-              </Chip>
-            ))}
-            {showMissingMetricChip ? (
-              <Chip color="cyan" variant="caption" className="gap-1 whitespace-normal text-start">
-                <RiBarChart2Line className="size-3 shrink-0" aria-hidden />
-                <span>
-                  {hasMetricPlaceholder
-                    ? '含待填指标占位 · 建议替换为真实数据'
-                    : '缺量化指标 · 可补充提升 % / 耗时 / 规模'}
+        {/* Single-row deduplicated summary pill with expandable coaching hints */}
+        {dedupedDiagnostics.length > 0 ? (
+          <div className="space-y-1.5">
+            <button
+              type="button"
+              aria-expanded={issuesExpanded}
+              onClick={() => setIssuesExpanded((prev) => !prev)}
+              className={cx(
+                'flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border px-2.5 py-1 text-start text-caption-1-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
+                dedupedDiagnostics.every((d) => d.tone === 'cyan')
+                  ? 'border-status-cyan-text/20 bg-status-cyan-background/40 text-status-cyan-text hover:bg-status-cyan-background/65'
+                  : 'border-status-orange-text/20 bg-status-orange-background/40 text-status-orange-text hover:bg-status-orange-background/65'
+              )}
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                {dedupedDiagnostics.every((d) => d.tone === 'cyan') ? (
+                  <RiBarChart2Line className="size-3.5 shrink-0" aria-hidden />
+                ) : (
+                  <RiAlertLine className="size-3.5 shrink-0" aria-hidden />
+                )}
+                <span className="truncate">
+                  {dedupedDiagnostics.length} 项可优化：{dedupedDiagnostics.map((d) => d.tag).join(' · ')}
                 </span>
-              </Chip>
+              </span>
+              <span className="inline-flex shrink-0 items-center gap-0.5 text-caption-2-medium opacity-85">
+                <span>{issuesExpanded ? '收起' : '建议'}</span>
+                {issuesExpanded ? (
+                  <RiArrowUpSLine className="size-3.5" aria-hidden />
+                ) : (
+                  <RiArrowDownSLine className="size-3.5" aria-hidden />
+                )}
+              </span>
+            </button>
+
+            {issuesExpanded ? (
+              <div className="space-y-1.5 rounded-xl border border-separator-border bg-background-primary-default px-2.5 py-2 text-caption-1-regular text-text-secondary">
+                <ul className="space-y-1">
+                  {dedupedDiagnostics.map((item, idx) => (
+                    <li key={idx} className="flex items-start gap-1.5">
+                      <span
+                        aria-hidden
+                        className={cx(
+                          'mt-1.5 size-1.5 shrink-0 rounded-full',
+                          item.tone === 'cyan' ? 'bg-status-cyan-text' : 'bg-status-orange-text'
+                        )}
+                      />
+                      <span className="min-w-0 flex-1">{item.detail}</span>
+                    </li>
+                  ))}
+                </ul>
+                {diagnostic?.suggestion ? (
+                  <p className="border-t border-separator-border pt-1.5 text-caption-1-medium text-text-primary">
+                    {diagnostic.suggestion}
+                  </p>
+                ) : null}
+              </div>
             ) : null}
           </div>
         ) : null}

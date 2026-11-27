@@ -45,6 +45,17 @@ async function openBatchJdFromLeftNav(user: ReturnType<typeof userEvent.setup>) 
   await user.click(await screen.findByRole('button', { name: '多 JD 批量胜率队列' }));
 }
 
+async function expandPricingRedeemIfCollapsed(
+  user: ReturnType<typeof userEvent.setup>,
+  container: HTMLElement
+) {
+  const existingInput = within(container).queryByLabelText('商业版授权码');
+  if (existingInput) return existingInput;
+  const toggleBtn = within(container).getByRole('button', { name: /已有授权码？输入激活/ });
+  await user.click(toggleBtn);
+  return within(container).findByLabelText('商业版授权码');
+}
+
 describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & Studio Assembly', () => {
   beforeEach(() => {
     localStorage.clear();
@@ -144,9 +155,10 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
     // Click Export PDF -> ProExportDecisionSheet -> Unlock Pro & export flagship
     await user.click(screen.getByRole('button', { name: '导出 PDF' }));
     const decisionDialog = await screen.findByRole('dialog');
+    expect(within(decisionDialog).getByText(/¥8\.8\/月 · ¥28\.8 永久买断/)).toBeInTheDocument();
     await user.click(
       within(decisionDialog).getByRole('button', {
-        name: /解锁 Pro 并立即导出此旗舰版/,
+        name: /解锁 Pro 并立即导出/,
       })
     );
 
@@ -157,12 +169,13 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
     );
     expect(within(pricingDialog).getByText('¥8.8')).toBeInTheDocument();
     expect(within(pricingDialog).getByText('¥28.8')).toBeInTheDocument();
-    // Zero "3.5个月回本" & zero Fork self-sabotage box
+    // Zero "3.5个月回本", zero Fork self-sabotage box & zero opaque "16688" copy
     expect(pricingDialog.textContent).not.toContain('3.5 个月');
     expect(pricingDialog.textContent).not.toContain('欢迎开发者自行 Fork');
+    expect(pricingDialog.textContent).not.toContain('16688');
 
-    // Activate demo key and click auto-resume CTA
-    const keyInput = within(pricingDialog).getByLabelText('商业版授权码');
+    // Expand collapsed activation console, activate demo key and click auto-resume CTA
+    const keyInput = await expandPricingRedeemIfCollapsed(user, pricingDialog);
     await user.clear(keyInput);
     await user.type(keyInput, 'RMP-PRO-2026-OPEN');
     await user.click(within(pricingDialog).getByRole('button', { name: /校验并激活授权/ }));
@@ -218,7 +231,7 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
     ).toBeInTheDocument();
     await user.click(
       within(packDialog).getByRole('button', {
-        name: /解锁 Pro 打包下载投递包/,
+        name: /解锁 Pro 打包下载/,
       })
     );
 
@@ -229,7 +242,7 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
     );
 
     // Redeem demo key & click auto-resume to bundle ZIP
-    const keyInput = within(pricingDialog).getByLabelText('商业版授权码');
+    const keyInput = await expandPricingRedeemIfCollapsed(user, pricingDialog);
     await user.type(keyInput, 'RMP-PRO-2026-OPEN');
     await user.click(within(pricingDialog).getByRole('button', { name: /校验并激活授权/ }));
     const resumeBtn = await within(pricingDialog).findByRole('button', {
@@ -299,7 +312,7 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
     expect(screen.getByText(/32\/68 硅谷双栏/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '继续免费无水印导出基础单栏版' }));
     expect(onContinueFree).toHaveBeenCalledTimes(1);
-    await user.click(screen.getByRole('button', { name: /解锁 Pro 并立即导出此旗舰版/ }));
+    await user.click(screen.getByRole('button', { name: /解锁 Pro 并立即导出/ }));
     expect(onUnlock).toHaveBeenCalledTimes(1);
     unmount();
 
@@ -536,9 +549,9 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
     await user.click(maskSwitch);
     expect(maskSwitch).toBeChecked();
 
-    await user.click(within(packDialog).getByRole('button', { name: /解锁 Pro 打包下载投递包/ }));
+    await user.click(within(packDialog).getByRole('button', { name: /解锁 Pro 打包下载/ }));
     const pricingDialog = await screen.findByRole('dialog');
-    await user.type(within(pricingDialog).getByLabelText('商业版授权码'), 'RMP-PRO-2026-OPEN');
+    await user.type(await expandPricingRedeemIfCollapsed(user, pricingDialog), 'RMP-PRO-2026-OPEN');
     await user.click(within(pricingDialog).getByRole('button', { name: /校验并激活授权/ }));
     await user.click(
       await within(pricingDialog).findByRole('button', { name: /继续打包下载岗位投递包/ }),
@@ -658,7 +671,7 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
     const upgradeBtns = within(jdDialog).getAllByRole('button', { name: /升级 Pro|解锁/ });
     await user.click(upgradeBtns[upgradeBtns.length - 1]);
     const pricingDialog = await screen.findByRole('dialog');
-    await user.type(await within(pricingDialog).findByLabelText('商业版授权码'), 'RMP-PRO-2026-OPEN');
+    await user.type(await expandPricingRedeemIfCollapsed(user, pricingDialog), 'RMP-PRO-2026-OPEN');
     await user.click(within(pricingDialog).getByRole('button', { name: /校验并激活授权/ }));
     await user.click(await within(pricingDialog).findByRole('button', { name: /继续/ }));
 
@@ -726,7 +739,7 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
 
     // Redeeming demo key & clicking continue automatically commits the parsed ATS resume as doc #3!
     upgradeDialog = await screen.findByRole('dialog');
-    await user.type(within(upgradeDialog).getByLabelText('商业版授权码'), 'RMP-PRO-2026-OPEN');
+    await user.type(await expandPricingRedeemIfCollapsed(user, upgradeDialog), 'RMP-PRO-2026-OPEN');
     await user.click(within(upgradeDialog).getByRole('button', { name: /校验并激活授权/ }));
     await user.click(await within(upgradeDialog).findByRole('button', { name: /继续/ }));
 
@@ -773,9 +786,9 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
     render(<App />);
     await openDeliveryPackFromLeftNav(user);
     let dialog = await screen.findByRole('dialog');
-    await user.click(within(dialog).getByRole('button', { name: /解锁 Pro 打包下载投递包/ }));
+    await user.click(within(dialog).getByRole('button', { name: /解锁 Pro 打包下载/ }));
     const pricingDialog = await screen.findByRole('dialog');
-    await user.type(within(pricingDialog).getByLabelText('商业版授权码'), 'RMP-PRO-2026-OPEN');
+    await user.type(await expandPricingRedeemIfCollapsed(user, pricingDialog), 'RMP-PRO-2026-OPEN');
     await user.click(within(pricingDialog).getByRole('button', { name: /校验并激活授权/ }));
     await user.click(
       await within(pricingDialog).findByRole('button', { name: /继续打包下载岗位投递包/ }),
@@ -903,7 +916,7 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
     );
 
     // Redeem demo key and CLOSE modal directly (without clicking Continue) -> Template B MUST already be persisted!
-    await user.type(within(pricingDialog).getByLabelText('商业版授权码'), 'RMP-PRO-2026-OPEN');
+    await user.type(await expandPricingRedeemIfCollapsed(user, pricingDialog), 'RMP-PRO-2026-OPEN');
     await user.click(within(pricingDialog).getByRole('button', { name: /校验并激活授权/ }));
     await within(pricingDialog).findByTestId('pricing-activation-success');
     await user.click(within(pricingDialog).getByRole('button', { name: '关闭版本对比弹窗' }));
@@ -944,7 +957,7 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
     });
 
     try {
-      await user.type(within(dlg2).getByLabelText('商业版授权码'), 'RMP-PRO-2026-OPEN');
+      await user.type(await expandPricingRedeemIfCollapsed(user, dlg2), 'RMP-PRO-2026-OPEN');
       await user.click(within(dlg2).getByRole('button', { name: /校验并激活授权/ }));
       expect(await within(dlg2).findByTestId('pricing-layout-save-failed')).toHaveTextContent(
         '存储空间不足，未能保存版式',
@@ -1078,6 +1091,7 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
     );
 
     expect(screen.queryByTestId('pricing-static-mirror-notice')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /已有授权码？输入激活/ }));
     await user.type(screen.getByLabelText('商业版授权码'), 'JJ-PRO-M-TEST-1111');
     await user.type(screen.getByLabelText('绑定手机号 / 邮箱'), 'user@example.com');
     await user.click(screen.getByRole('button', { name: /校验并激活授权/ }));
@@ -1085,6 +1099,27 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
       '核销服务暂时不可达，请稍后重试',
     );
     expect(screen.queryByTestId('pricing-static-mirror-notice')).not.toBeInTheDocument();
+
+    // 3. Full en-US localization in EditionPricingModal (zero Chinese leakage & zero 16688)
+    cleanup();
+    localStorage.setItem('rmp_ui_lang_v1', 'en-US');
+    render(
+      <I18nProvider>
+        <EditionPricingModal
+          isOpen
+          licenseState={{ tier: 'community', licenseKey: '', sandboxPreviewEnabled: false }}
+          onUpdateLicense={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    expect(screen.getByText('Upgrade to CV-Tailor Pro')).toBeInTheDocument();
+    expect(screen.getByText('Pro Monthly')).toBeInTheDocument();
+    expect(screen.getByText('Pro Lifetime')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Already have a license key\? Activate/ }));
+    expect(screen.getByLabelText('Pro License Key')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Verify and activate license/ })).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain('16688');
   });
 
   it('[P2-01 & P2-02] keeps free export accent consistent across decision preview, PDF and DOCX, and prevents X-Ray focus from snapping back after manual section switch', async () => {

@@ -705,6 +705,15 @@ describe('Route B Wave 2 Modal & Panel Upgrades', () => {
     expect(screen.getByText(`${expectedMatchRate}%`)).toBeInTheDocument();
     expect(screen.getByText(`匹配度 ${expectedMatchRate}%`)).toBeInTheDocument();
 
+    // H6: Explicit unit on dimension scores + consistent raw quantification rate vs target & zero max-h-36 scroll trap
+    const quantDim = clinicAudit.dimensions.find((d) => d.key === 'quantification')!;
+    expect(screen.getByText(new RegExp(`原始量化率 ${quantDim.rawPercent}%.*目标 ≥ ${quantDim.targetPercent}%.*折合 ${quantDim.score} 分`))).toBeInTheDocument();
+    const jdProse = screen.getByTestId('clinic-jd-highlight-prose');
+    expect(jdProse.className).toContain('line-clamp-5');
+    expect(jdProse.className).not.toContain('max-h-36');
+    await user.click(screen.getByRole('button', { name: '展开完整对照' }));
+    expect(screen.getByTestId('clinic-jd-highlight-prose').className).not.toContain('line-clamp-5');
+
     // Save a 3-question fact and click "前往对应要点立即改写 →"
     const answerBox = screen.getByLabelText('追问回答 1');
     await user.type(answerBox, '把核心接口耗时从 480ms 压降到 85ms');
