@@ -17,10 +17,25 @@ export function requestHeader(req: ApiRequest, name: string): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
-export function clientIp(req: ApiRequest): string {
-  const forwarded = process.env.VERCEL === '1' ? requestHeader(req, 'x-vercel-forwarded-for') : '';
-  const address = (isIP(forwarded) ? forwarded : req.socket?.remoteAddress || '').split('%')[0].replace(/^::ffff:/i, '');
-  return isIP(address) ? new URL(`http://${isIP(address) === 6 ? `[${address}]` : address}`).hostname : 'unknown';
+export function clientIp(req: ApiRequest, trustedProxy?: 'cloudflare'): string {
+  const forwarded = trustedProxy === 'cloudflare'
+    ? requestHeader(req, 'cf-connecting-ip')
+    : process.env.VERCEL === '1' ? requestHeader(req, 'x-vercel-forwarded-for') : '';
+  const address = (forwarded.split(',').map((part) => part.trim()).find((part) => isIP(part)) || req.socket?.remoteAddress || '').split('%')[0];
+  if (isIP(address) === 4) return address;
+  if (isIP(address) !== 6) return 'unknown';
+
+  const ip = new URL(`http://[${address}]`).hostname.slice(1, -1);
+  const [left, right] = ip.split('::');
+  const before = left ? left.split(':') : [];
+  const after = right ? right.split(':') : [];
+  const groups = [...before, ...Array<string>(8 - before.length - after.length).fill('0'), ...after];
+  if (groups.slice(0, 6).join(':') === '0:0:0:0:0:ffff') {
+    const upper = parseInt(groups[6], 16);
+    const lower = parseInt(groups[7], 16);
+    return `${upper >> 8}.${upper & 255}.${lower >> 8}.${lower & 255}`;
+  }
+  return groups.slice(0, 4).join(':') + '::/64';
 }
 
 export async function readApiJson(req: ApiRequest, limit: number, signal = AbortSignal.timeout(15_000)): Promise<Record<string, unknown> | null> {
@@ -103,7 +118,7 @@ export function createRateLimiter(namespace: string, defaults: RateLimitPolicy) 
           method: 'POST',
           headers: { Authorization: `Bearer ${kv.kvToken}`, 'Content-Type': 'application/json' },
           body: JSON.stringify(['EVAL', COUNTER, 1, key, windowMs]),
-          redirect: 'error',
+          redirect: 'manual',
           signal: AbortSignal.timeout(2000),
         });
         if (response.ok) {

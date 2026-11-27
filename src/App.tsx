@@ -67,6 +67,9 @@ import {
 import {
   getDeviceTokenExpiryMs,
   getPurchaseExpiryMs,
+  readCrossTabLicenseState,
+  shouldSkipRecentLicenseVerify,
+  subscribeCrossTabLicenseSync,
   verifyBootLicenseState,
   verifyCurrentDeviceToken,
 } from './core/licenseService';
@@ -1007,15 +1010,21 @@ const AppInner: React.FC = () => {
   const translationAbortRef = useRef<AbortController | null>(null);
   const bootLicenseToastSentRef = useRef(false);
   const licenseStateRef = useRef(licenseState);
-  const setLicenseState = useCallback((next: LicenseState) => {
+  const applyLicenseState = useCallback((next: LicenseState) => {
     licenseStateRef.current = next;
     setRenderedLicenseState(next);
+  }, []);
+  useEffect(() => subscribeCrossTabLicenseSync(applyLicenseState), [applyLicenseState]);
+  const setLicenseState = useCallback((next: LicenseState, previous?: LicenseState) => {
+    const stored = previous && readCrossTabLicenseState(previous);
+    if (stored) return applyLicenseState(stored);
+    applyLicenseState(next);
     try {
       localStorage.setItem(STORAGE_LICENSE_KEY, JSON.stringify(next));
     } catch {
       // Storage errors cannot keep the current tab in Pro.
     }
-  }, []);
+  }, [applyLicenseState]);
   const lastLicenseVerifyAtRef = useRef(0);
   const licenseVerifyInFlightRef = useRef(false);
   const pendingLicenseRecheckRef = useRef<'scheduled' | 'online' | null>(null);
@@ -1143,7 +1152,7 @@ const AppInner: React.FC = () => {
   const clearExpiredPurchase = useCallback((state: LicenseState, now: number) => {
     const deadline = getPurchaseExpiryMs(state);
     if (deadline === null || now < deadline) return false;
-    setLicenseState({ ...state, tier: 'community', deviceToken: undefined });
+    setLicenseState({ ...state, tier: 'community', deviceToken: undefined }, state);
     bootLicenseToastSentRef.current = true;
     toast.error('购买的 Pro 授权已到期，已切回免费基础版');
     return true;
@@ -1186,7 +1195,7 @@ const AppInner: React.FC = () => {
       if (current.tier === 'pro') {
         const verified = verifyBootLicenseState(current);
         if (verified.tier !== 'pro' || !verified.deviceToken) {
-          setLicenseState(verified);
+          setLicenseState(verified, current);
           if (!bootLicenseToastSentRef.current) {
             bootLicenseToastSentRef.current = true;
             toast.error('本地 Pro 授权凭证缺失或离线验签未通过，已自动切回免费基础版');
@@ -1197,6 +1206,7 @@ const AppInner: React.FC = () => {
       }
 
       if (!tokenBeingChecked) return;
+      if ((trigger === 'boot' || trigger === 'visibility') && shouldSkipRecentLicenseVerify(tokenBeingChecked)) return;
 
       licenseVerifyInFlightRef.current = true;
       lastLicenseVerifyAtRef.current = now;
@@ -1215,7 +1225,7 @@ const AppInner: React.FC = () => {
                 deviceToken: nextToken,
               };
               if (clearExpiredPurchase(renewed, Date.now())) return;
-              setLicenseState(renewed);
+              setLicenseState(renewed, latest);
               if (restoredFromOfflineExpiry) {
                 bootLicenseToastSentRef.current = false;
                 toast.success('网络已恢复，Pro 授权票据已自动续签');
@@ -1228,7 +1238,7 @@ const AppInner: React.FC = () => {
             // Offline ticket grace expired without server rejection: disable Pro immediately,
             // but retain the signed deviceToken so the `online` listener can renew automatically.
             if (latest.tier !== 'community') {
-              setLicenseState({ ...latest, tier: 'community' });
+              setLicenseState({ ...latest, tier: 'community' }, latest);
             }
             if (!bootLicenseToastSentRef.current) {
               bootLicenseToastSentRef.current = true;
@@ -1244,7 +1254,7 @@ const AppInner: React.FC = () => {
             tier: 'community',
             deviceToken: undefined,
           };
-          setLicenseState(downgraded);
+          setLicenseState(downgraded, latest);
           if (!bootLicenseToastSentRef.current) {
             bootLicenseToastSentRef.current = true;
             toast.error(res.message || '授权已在其他设备迁移或已过期，当前已切回免费基础版');

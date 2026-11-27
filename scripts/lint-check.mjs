@@ -1,4 +1,5 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -41,7 +42,38 @@ if (process.argv.includes('--pdf-assets')) {
     [/\b(?:debugger\s*;|console\s*\.\s*(?:log|debug|trace)\s*\()/g, 'debugging code'],
   ];
 
-  const files = [...sourceFiles('src'), ...sourceFiles('api'), 'vite.config.ts'];
+  const gitPaths = (...args) => execFileSync('git', [...args, '-z'], { encoding: 'utf8' }).split('\0').filter(Boolean);
+  const trackedOrNewFiles = new Set(gitPaths('ls-files', '--cached', '--others', '--exclude-standard'));
+  const licenseSecrets = [
+    [/CVT-[ML]-[A-Z0-9]{8}-[0-9A-F]{12}/i, 'possible hard-coded shop license key'],
+    [/BEGIN (?:(?:EC|RSA|OPENSSH|ENCRYPTED|DSA) )?PRIVATE KEY/, 'possible embedded private key'],
+  ];
+  function scanLicenseSecrets(file, bytes, staged = false) {
+    const bom = bytes.subarray(0, 2).toString('hex');
+    const text = bom === 'fffe' ? bytes.toString('utf16le', 2)
+      : bom === 'feff' ? new TextDecoder('utf-16be').decode(bytes)
+        : bytes.includes(0) ? '' : bytes.toString('utf8');
+    for (const [pattern, rule] of licenseSecrets) {
+      const hit = pattern.exec(text);
+      if (hit) {
+        process.stderr.write(`${file}:${text.slice(0, hit.index).split('\n').length}: ${rule}${staged ? ' (staged)' : ''}\n`);
+        process.exitCode = 1;
+      }
+    }
+  }
+
+  for (const file of trackedOrNewFiles) {
+    if (file.startsWith('src/__tests__/') || !lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
+    scanLicenseSecrets(file, readFileSync(file));
+  }
+  // A saved worktree edit can differ from the content that Git would commit.
+  const unstaged = new Set(gitPaths('diff-files', '--name-only', '--diff-filter=MDT'));
+  for (const file of gitPaths('diff', '--cached', '--name-only', '--diff-filter=ACMRT')) {
+    if (file.startsWith('src/__tests__/') || !unstaged.has(file)) continue;
+    scanLicenseSecrets(file, execFileSync('git', ['show', ':' + file], { maxBuffer: 64 * 1024 * 1024 }), true);
+  }
+
+  const files = [...sourceFiles('src'), ...sourceFiles('api'), ...sourceFiles('functions'), 'vite.config.ts'];
   for (const file of files) {
     const text = readFileSync(file, 'utf8');
     if (file.startsWith('src/__tests__/')) continue;

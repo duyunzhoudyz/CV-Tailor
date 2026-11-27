@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import {
   LicenseState,
   PRO_PRICING_PLANS,
@@ -7,8 +8,16 @@ import {
 } from '../core/editionManager';
 import { useOptionalI18n, type UiLocale } from '../core/i18n';
 import {
+  acknowledgeLicenseBackup,
+  detectEphemeralBrowserWarning,
+  LICENSE_BACKUP_FORMAT,
+  normalizeLicenseOrRecoveryCode,
+  parseLicenseBackup,
+  readPendingLicenseBackup,
   redeemSingleUseLicense,
+  savePendingLicenseBackup,
   transferLicenseToCurrentDevice,
+  type LicenseBackup,
 } from '../core/licenseService';
 import type { ResumeDocument } from '../core/resumeSchema';
 import { ResumeSheetRenderer } from '../templates/ResumeSheetRenderer';
@@ -20,14 +29,16 @@ import {
   RiCheckLine,
   RiCheckboxCircleLine,
   RiDeviceRecoverLine,
+  RiDownload2Line,
   RiExternalLinkLine,
   RiFileCopy2Line,
   RiInformationLine,
   RiKey2Line,
   RiLockUnlockLine,
+  RiShareForwardLine,
   RiShieldCheckLine,
   RiSparkling2Line,
-  RiStore2Line,
+  RiUpload2Line,
   RiVipCrownLine,
 } from '@remixicon/react';
 import { Modal, ModalBody, ModalHeader } from '@/components/base/modal/modal';
@@ -264,7 +275,9 @@ function isStaticMirrorDeployment(): boolean {
   return /\.(?:github\.io|gitlab\.io|surge\.sh)$/i.test(window.location.hostname);
 }
 
+export const DEFAULT_PRO_SHOP_URL = 'https://www.16688.com.cn/shop/SUB4AI';
 const DEFAULT_OFFICIAL_ACTIVATION_URL = 'https://cv-tailor.win/#/studio';
+const LICENSE_BACKUP_FILENAME = 'CV-Tailor-Pro-凭证备份.json';
 const CONTEXT_MINI_WIDTH_PX = 794;
 const MONTHLY_PRICE_DISPLAY = PRO_PRICING_PLANS.monthly.price;
 const LIFETIME_PRICE_DISPLAY = PRO_PRICING_PLANS.lifetime.price;
@@ -292,14 +305,19 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
   const [showRedeemConsole, setShowRedeemConsole] = useState(false);
   const [showTransferDrawer, setShowTransferDrawer] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [issuedRecoveryCode, setIssuedRecoveryCode] = useState<string | null>(null);
+  const [backup, setBackup] = useState<LicenseBackup | null>(null);
+  const [backupUpdated, setBackupUpdated] = useState(false);
+  const [browserWarning, setBrowserWarning] = useState<Awaited<ReturnType<typeof detectEphemeralBrowserWarning>>>(null);
   const [justActivated, setJustActivated] = useState(false);
   const [layoutSaveFailed, setLayoutSaveFailed] = useState(false);
-  const [recoveryCopied, setRecoveryCopied] = useState(false);
+  const [backupSavedAs, setBackupSavedAs] = useState<'copy' | 'file' | 'share' | null>(null);
   const [staticEndpointDetected, setStaticEndpointDetected] = useState(false);
   const [networkTempError, setNetworkTempError] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-  const keySectionRef = useRef<HTMLDivElement | null>(null);
+  const keyInputRef = useRef<HTMLInputElement>(null);
+  const recoveryInputRef = useRef<HTMLInputElement>(null);
+  const backupInputRef = useRef<HTMLInputElement>(null);
+  const initializedOpen = useRef(false);
 
   const isDevOrTest = import.meta.env.DEV || import.meta.env.MODE === 'test';
   const isStaticMirror = isStaticMirrorDeployment() || staticEndpointDetected;
@@ -307,20 +325,18 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
     officialSiteUrl?.trim() ||
     readOptionalEnvFlag('VITE_OFFICIAL_SITE_URL') ||
     DEFAULT_OFFICIAL_ACTIVATION_URL;
-  const storeBaseUrl = (import.meta.env.VITE_STORE_16688_URL as string | undefined)?.trim() || '';
-  const activeStoreUrl =
-    (selectedPlanHint === 'monthly'
-      ? (import.meta.env.VITE_STORE_16688_MONTHLY_URL as string | undefined)?.trim()
-      : (import.meta.env.VITE_STORE_16688_LIFETIME_URL as string | undefined)?.trim()) ||
-    storeBaseUrl;
+  const activeStoreUrl = import.meta.env.VITE_STORE_16688_URL?.trim() || DEFAULT_PRO_SHOP_URL;
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      initializedOpen.current = false;
+      return;
+    }
     let urlKey = '';
     if (typeof window !== 'undefined') {
       try {
         const params = new URLSearchParams(window.location.search);
-        urlKey = (params.get('key') || '').trim().toUpperCase();
+        urlKey = normalizeLicenseOrRecoveryCode(params.get('key') ?? '', 'license');
         if (urlKey && typeof window.history?.replaceState === 'function') {
           params.delete('key');
           const nextSearch = params.toString();
@@ -331,22 +347,33 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
         // Ignore URL parsing issues in restricted environments.
       }
     }
-    const incomingKey = urlKey || prefilledLicenseKey?.trim() || '';
+    const incomingKey = urlKey || normalizeLicenseOrRecoveryCode(prefilledLicenseKey ?? '', 'license');
+    if (initializedOpen.current && !incomingKey) return;
+    initializedOpen.current = true;
     setKeyInput(incomingKey || licenseState.licenseKey || '');
     // Keep activation console collapsed by default for cleaner focus; auto-expand if ?key= or prefilled key arrived
     setShowRedeemConsole(Boolean(incomingKey));
     setShowTransferDrawer(false);
     setFeedback(null);
-    setIssuedRecoveryCode(null);
+    setBackup(licenseState.tier === 'pro' ? readPendingLicenseBackup(licenseState.licenseKey) : null);
+    setBackupUpdated(false);
     setJustActivated(false);
     setLayoutSaveFailed(false);
-    setRecoveryCopied(false);
+    setBackupSavedAs(null);
     setStaticEndpointDetected(false);
     setNetworkTempError(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, prefilledLicenseKey]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    let current = true;
+    void detectEphemeralBrowserWarning().then((warning) => { if (current) setBrowserWarning(warning); });
+    return () => { current = false; };
+  }, [isOpen]);
+
   const effectiveTier = getEffectiveEdition(licenseState);
+  const hasLifetime = effectiveTier === 'pro' && licenseState.tier === 'pro' && licenseState.plan === 'lifetime';
   const contextualCopy = useMemo(
     () => getContextualResonance(upgradeContext, uiLocale),
     [upgradeContext, uiLocale]
@@ -371,78 +398,119 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
   };
 
   const handleSelectPlanAction = (plan: 'monthly' | 'lifetime') => {
-    setSelectedPlanHint(plan);
-    if (isStaticMirror) {
-      openOfficialActivationSite();
-      return;
-    }
-    const planStoreUrl =
-      (plan === 'monthly'
-        ? (import.meta.env.VITE_STORE_16688_MONTHLY_URL as string | undefined)?.trim()
-        : (import.meta.env.VITE_STORE_16688_LIFETIME_URL as string | undefined)?.trim()) ||
-      storeBaseUrl;
-
-    setShowRedeemConsole(true);
-    setShowTransferDrawer(false);
-    if (planStoreUrl && typeof window !== 'undefined') {
-      window.open(planStoreUrl, '_blank', 'noopener,noreferrer');
-    }
-    setTimeout(() => {
-      keySectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
-    }, 40);
+    flushSync(() => {
+      setSelectedPlanHint(plan);
+      setShowRedeemConsole(true);
+      setShowTransferDrawer(false);
+      if (plan === 'lifetime' && licenseState.plan === 'monthly' && keyInput === licenseState.licenseKey) setKeyInput('');
+    });
+    keyInputRef.current?.focus({ preventScroll: true });
+    keyInputRef.current?.scrollIntoView?.({ block: 'nearest' });
+    window.open(activeStoreUrl, '_blank', 'noopener,noreferrer');
   };
 
-  const handleCopyProductName = async () => {
-    if (isStaticMirror) {
-      openOfficialActivationSite();
-      return;
-    }
-    const productName =
-      selectedPlanHint === 'monthly'
-        ? 'CV-Tailor 简小匠 Pro 月卡（¥8.8）'
-        : 'CV-Tailor 简小匠 Pro 永久买断（¥28.8）';
+  const demoBackup = backup?.recoveryCode === 'RCV-DEMO';
+  const resumeLabel = getResumeButtonLabel(upgradeContext, uiLocale);
+  const backupText = backup ? [
+    isEn ? 'CV-Tailor Pro license backup' : 'CV-Tailor Pro 授权凭证',
+    `${isEn ? 'License key' : '卡密'} ${backup.licenseKey}`,
+    `${isEn ? 'Bound account hint' : '绑定账号提示'} ${backup.ownerAccountHint}`,
+    `${isEn ? 'Recovery code' : '恢复口令'} ${backup.recoveryCode}`,
+    isEn
+      ? 'Open https://cv-tailor.win/#/studio and choose Recover license. Enter this key, the full bound account and the recovery code.'
+      : '清缓存或换设备后，打开 https://cv-tailor.win/#/studio 的「找回授权」，填入上面的卡密、完整绑定账号及恢复口令。',
+  ].join('\n') : '';
+
+  const handleCopyBackup = async () => {
+    if (!backup) return;
     try {
-      await navigator.clipboard.writeText(productName);
-      setFeedback({
-        type: 'ok',
-        text: isEn
-          ? `Copied "${productName}". After obtaining your single-use key via cv-tailor.win, paste it on the right to activate.`
-          : `已复制商品名称「${productName}」，在官方渠道获取单次授权码后粘贴至右侧即可立即解锁。`,
-      });
+      await navigator.clipboard.writeText(demoBackup ? backup.recoveryCode : backupText);
+      acknowledgeLicenseBackup(backup);
+      setBackupSavedAs('copy');
     } catch {
-      setFeedback({
-        type: 'ok',
-        text: isEn
-          ? `Product name: "${productName}". Paste your single-use key on the right after purchase.`
-          : `官方商品名称：「${productName}」，获取单次授权码后粘贴至右侧输入框核销激活即可。`,
-      });
+      setFeedback({ type: 'err', text: isEn ? 'Copying failed. Download or screenshot the backup card.' : '复制失败，请下载凭证备份或截屏保存凭证卡。' });
     }
   };
 
-  const handleCopyRecoveryCode = async () => {
-    if (!issuedRecoveryCode) return;
+  const downloadBackup = (): boolean => {
+    if (!backup) return false;
     try {
-      await navigator.clipboard.writeText(issuedRecoveryCode);
-      setRecoveryCopied(true);
-      setTimeout(() => setRecoveryCopied(false), 2000);
+      const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = LICENSE_BACKUP_FILENAME;
+      document.body.appendChild(link);
+      try { link.click(); } finally {
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+      }
+      acknowledgeLicenseBackup(backup);
+      setBackupSavedAs('file');
+      return true;
     } catch {
-      setFeedback({
-        type: 'ok',
-        text: isEn
-          ? `Please save your recovery code manually: ${issuedRecoveryCode}`
-          : `请手动记录恢复口令：${issuedRecoveryCode}`,
-      });
+      setFeedback({ type: 'err', text: isEn ? 'Download unavailable. Copy your recovery details or take a screenshot.' : '当前浏览器无法下载，请复制完整恢复凭证或截屏保存。' });
+      return false;
     }
   };
 
-  const finalizeActivation = (nextLicense: LicenseState, message: string, recoveryCode?: string) => {
+  const shareBackup = async () => {
+    if (!backup) return;
+    try {
+      await navigator.share({ text: backupText });
+      acknowledgeLicenseBackup(backup);
+      setBackupSavedAs('share');
+    } catch { /* The card remains available if sharing is canceled or unavailable. */ }
+  };
+
+  const importBackup = (file: File) => {
+    const reportInvalid = () => setFeedback({
+      type: 'err', text: isEn ? 'Select a CV-Tailor Pro license backup JSON. Résumé backups go in Import Résumé.' : '请选择 CV-Tailor Pro 凭证备份 JSON。简历备份请在「导入简历」中打开。',
+    });
+    if (file.size > 16 * 1024) { reportInvalid(); return; }
+    const reader = new FileReader();
+    reader.onerror = reportInvalid;
+    reader.onload = () => {
+      const value = parseLicenseBackup(String(reader.result ?? ''));
+      if (!value) { reportInvalid(); return; }
+      setKeyInput(value.licenseKey);
+      setRecoveryInput(value.recoveryCode);
+      setOwnerInput('');
+      setFeedback({ type: 'ok', text: isEn ? 'Backup loaded. Enter your full bound phone or email.' : '已填入卡密与恢复口令，请补充完整的原绑定手机号或邮箱。' });
+    };
+    reader.readAsText(file);
+  };
+
+  const blockMonthlyDowngrade = (key: string) => {
+    if (!hasLifetime || !/^(?:CVT-M|JJ-PRO-M)-/.test(key)) return false;
+    setFeedback({
+      type: 'err',
+      text: isEn ? 'Lifetime Pro is already active. This monthly key was not redeemed.' : '当前已激活 Pro 永久买断，此月卡未核销。',
+    });
+    return true;
+  };
+
+  const finalizeActivation = (nextLicense: LicenseState, message: string, recoveryCode?: string, transferred = false) => {
     onUpdateLicense(nextLicense);
     onConsumePrefilledKey?.();
     const commitRes = onCommitActivationLayout?.(upgradeContext);
     const failedSave = Boolean(commitRes && commitRes.ok === false && commitRes.storageFailed);
     setLayoutSaveFailed(failedSave);
     if (recoveryCode) {
-      setIssuedRecoveryCode(recoveryCode);
+      const nextBackup: LicenseBackup = {
+        format: LICENSE_BACKUP_FORMAT,
+        licenseKey: nextLicense.licenseKey,
+        ownerAccountHint: nextLicense.ownerMasked ?? '',
+        recoveryCode,
+        plan: nextLicense.plan ?? 'lifetime',
+        savedAt: new Date().toISOString(),
+      };
+      setBackup(nextBackup);
+      setBackupUpdated(transferred);
+      setBackupSavedAs(null);
+      if (recoveryCode !== 'RCV-DEMO') savePendingLicenseBackup(nextBackup);
+      void Promise.resolve().then(() => navigator.storage?.persist?.()).catch(() => {});
+    } else if (nextLicense.licenseKey !== backup?.licenseKey) {
+      setBackup(null);
     }
     setJustActivated(true);
     setStaticEndpointDetected(false);
@@ -462,7 +530,8 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
       openOfficialActivationSite();
       return;
     }
-    const trimmedKey = keyInput.trim().toUpperCase();
+    const trimmedKey = normalizeLicenseOrRecoveryCode(keyInput, 'license');
+    if (blockMonthlyDowngrade(trimmedKey)) return;
     const owner =
       ownerInput.trim() ||
       (isDevOrTest && trimmedKey === 'RMP-PRO-2026-OPEN' ? 'reviewer@cv-tailor.win' : '');
@@ -482,6 +551,7 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
       const res = await redeemSingleUseLicense({
         licenseKey: trimmedKey,
         ownerAccount: owner,
+        deviceToken: licenseState.deviceToken,
       });
       if (res.ok) {
         finalizeActivation(
@@ -499,6 +569,11 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
           res.recoveryCode
         );
       } else {
+        if (res.code === 'KEY_ALREADY_REDEEMED' || res.code === 'ALREADY_REDEEMED') {
+          flushSync(() => setShowTransferDrawer(true));
+          recoveryInputRef.current?.focus({ preventScroll: true });
+          recoveryInputRef.current?.scrollIntoView?.({ block: 'nearest' });
+        }
         if (res.code === 'STATIC_MIRROR' || res.code === 'API_NOT_FOUND') {
           setStaticEndpointDetected(true);
           setNetworkTempError(false);
@@ -510,8 +585,8 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
           text:
             res.code === 'SERVER_UNREACHABLE'
               ? isEn
-                ? 'Activation service is temporarily unreachable. Please retry shortly (your key is not consumed).'
-                : '核销服务暂时不可达，请稍后重试（卡密不会被消耗）。'
+                ? 'Activation status could not be confirmed. Retry in this browser with the same key and account.'
+                : '暂时无法确认核销结果，请用同一浏览器、卡密和绑定账号尽快重试。'
               : res.message,
         });
       }
@@ -525,7 +600,9 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
       openOfficialActivationSite();
       return;
     }
-    if (!keyInput.trim() || !ownerInput.trim() || !recoveryInput.trim()) {
+    const licenseKey = normalizeLicenseOrRecoveryCode(keyInput, 'license');
+    if (blockMonthlyDowngrade(licenseKey)) return;
+    if (!licenseKey || !ownerInput.trim() || !recoveryInput.trim()) {
       setFeedback({
         type: 'err',
         text: isEn
@@ -539,7 +616,7 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
     setNetworkTempError(false);
     try {
       const res = await transferLicenseToCurrentDevice({
-        licenseKey: keyInput,
+        licenseKey,
         ownerAccount: ownerInput,
         recoveryCode: recoveryInput,
       });
@@ -548,17 +625,24 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
           {
             tier: 'pro',
             plan: res.plan || 'lifetime',
-            licenseKey: keyInput.trim().toUpperCase(),
+            licenseKey,
             ownerMasked: res.ownerMasked,
             deviceToken: res.deviceToken,
             expiresAt: res.expiresAt ?? null,
             sandboxPreviewEnabled: false,
             activatedAt: new Date().toISOString(),
           },
-          res.message
+          res.transfersRemaining30d === undefined ? res.message : isEn
+            ? `License recovered. ${res.transfersRemaining30d} of ${res.transfersMax30d} transfers left in 30 days.`
+            : `${res.message} 近 30 天换机额度剩余 ${res.transfersRemaining30d}/${res.transfersMax30d} 次。`,
+          res.recoveryCode,
+          Boolean(res.recoveryCode && res.recoveryCode !== normalizeLicenseOrRecoveryCode(recoveryInput, 'recovery')),
         );
+        setRecoveryInput('');
       } else {
-        setFeedback({ type: 'err', text: res.message });
+        const text = isEn && res.code === 'STALE_RECOVERY_CODE'
+          ? 'This recovery code was replaced. Use your most recent backup or contact store support.' : res.message;
+        setFeedback({ type: 'err', text });
       }
     } finally {
       setSubmitting(false);
@@ -695,12 +779,13 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
                 <Button variant="secondary" size="small" onClick={onClose}>
                   {isEn ? 'Return to studio to free storage' : '返回工作台清理存储'}
                 </Button>
-              ) : (
+              ) : (!backup || demoBackup || upgradeContext?.resumeAction) ? (
                 <Button
                   variant="primary"
                   size="small"
                   trailingIcon={RiArrowRightLine}
                   onClick={() => {
+                    if (backup && !demoBackup && !backupSavedAs && !downloadBackup()) return;
                     if (onActivationSuccess) {
                       onActivationSuccess(upgradeContext);
                     } else {
@@ -708,9 +793,11 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
                     }
                   }}
                 >
-                  {getResumeButtonLabel(upgradeContext, uiLocale)}
+                  {backup && !demoBackup && !backupSavedAs
+                    ? isEn ? `Save license backup and ${resumeLabel.charAt(0).toLowerCase()}${resumeLabel.slice(1)}` : `保存凭证备份并${resumeLabel}`
+                    : resumeLabel}
                 </Button>
-              )}
+              ) : null}
             </div>
 
             {layoutSaveFailed ? (
@@ -725,33 +812,47 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
               </div>
             ) : null}
 
-            {issuedRecoveryCode ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-status-orange-text/25 bg-background-primary-default px-3.5 py-2.5 text-caption-1-medium text-text-secondary">
-                <span>
-                  {isEn
-                    ? 'Device transfer recovery code (save safely to unbind old devices):'
-                    : '换机恢复口令（请妥善保存，更换电脑时解绑旧设备）：'}
-                  <code className="mx-1.5 rounded-md bg-background-secondary-default px-2 py-0.5 font-mono text-body-2-medium text-text-primary">
-                    {issuedRecoveryCode}
-                  </code>
-                </span>
-                <Button
-                  variant="secondary"
-                  size="xs"
-                  leadingIcon={recoveryCopied ? RiCheckLine : RiFileCopy2Line}
-                  onClick={() => void handleCopyRecoveryCode()}
-                >
-                  {recoveryCopied
-                    ? isEn
-                      ? 'Copied'
-                      : '已复制口令'
-                    : isEn
-                      ? 'Copy recovery code'
-                      : '复制恢复口令'}
-                </Button>
-              </div>
+            {demoBackup ? (
+              <Button variant="secondary" size="xs" onClick={() => void handleCopyBackup()}>
+                {isEn ? 'Copy recovery code' : '复制恢复口令'}
+              </Button>
             ) : null}
           </div>
+        ) : null}
+
+        {backup && !demoBackup ? (
+          <section aria-label={isEn ? 'License backup' : '离线授权凭证备份'} className="space-y-2 rounded-2xl border border-border-button-default bg-background-primary-default p-4">
+            <h3 className="text-body-semibold text-text-primary">{isEn ? 'Save your license backup' : '保存离线授权凭证'}</h3>
+            <p className="text-caption-1-regular text-text-secondary">
+              {backupUpdated
+                ? isEn ? 'This recovery code replaces your previous backup. Save this one now.' : '恢复口令已更新，请保存这份新凭证并替换旧备份。'
+                : isEn ? 'Download, copy or screenshot this card for browser resets and device changes.' : '清缓存或换设备时需要此凭证，可下载、复制或直接截图保存。'}
+            </p>
+            <dl className="space-y-1 text-body-2-regular text-text-primary">
+              <div><dt className="inline text-text-secondary">{isEn ? 'License key ' : '卡密 '}</dt><dd className="inline break-all font-mono" dir="ltr">{backup.licenseKey}</dd></div>
+              <div><dt className="inline text-text-secondary">{isEn ? 'Bound account ' : '绑定账号 '}</dt><dd className="inline" dir="auto">{backup.ownerAccountHint}</dd></div>
+              <div><dt className="inline text-text-secondary">{isEn ? 'Recovery code ' : '恢复口令 '}</dt><dd className="inline break-all font-mono" dir="ltr">{backup.recoveryCode}</dd></div>
+            </dl>
+            <p className="text-caption-1-regular text-text-secondary">
+              {isEn ? 'Use this backup at cv-tailor.win. Keep it private and separate from any résumé you share.' : '请仅在 cv-tailor.win 使用，并与发给他人的简历分开保存。'}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant={justActivated && !layoutSaveFailed && !upgradeContext?.resumeAction ? 'primary' : 'secondary'}
+                size="xs" leadingIcon={RiDownload2Line} onClick={downloadBackup}
+              >
+                {isEn ? 'Download license backup (.json)' : '下载凭证备份（.json）'}
+              </Button>
+              <Button variant="secondary" size="xs" leadingIcon={backupSavedAs === 'copy' ? RiCheckLine : RiFileCopy2Line} onClick={() => void handleCopyBackup()}>
+                {backupSavedAs === 'copy' ? (isEn ? 'Copied' : '已复制凭证') : (isEn ? 'Copy recovery details' : '复制完整恢复凭证')}
+              </Button>
+              {typeof navigator.share === 'function' ? (
+                <Button variant="secondary" size="xs" leadingIcon={RiShareForwardLine} onClick={() => void shareBackup()}>
+                  {isEn ? 'Share backup to yourself' : '分享凭证给自己'}
+                </Button>
+              ) : null}
+            </div>
+          </section>
         ) : null}
 
         {/* 2. Two-Column High-Conversion Pricing Cards (¥8.8/mo + ¥28.8 Lifetime Hero, single primary CTA) */}
@@ -801,20 +902,16 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
               variant="secondary"
               size="small"
               className="mt-3.5 w-full"
-              leadingIcon={isStaticMirror ? RiExternalLinkLine : undefined}
+              leadingIcon={RiExternalLinkLine}
               onClick={() => handleSelectPlanAction('monthly')}
             >
               {licenseState.plan === 'monthly' && effectiveTier === 'pro'
                 ? isEn
                   ? 'Monthly pass active'
                   : '月卡生效中'
-                : isStaticMirror
-                  ? isEn
-                    ? 'Activate Pro on official site'
-                    : '前往官方托管站激活 Pro'
-                  : isEn
-                    ? 'Get Monthly Pass · ¥8.8'
-                    : '获取月卡授权码 · ¥8.8'}
+                : isEn
+                  ? 'Get Monthly Pass · ¥8.8'
+                  : '获取月卡授权码 · ¥8.8'}
             </Button>
           </div>
 
@@ -869,20 +966,16 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
                   !isStaticMirror &&
                   'border-accent-500/45 bg-status-blue-background/35 text-accent-600 hover:bg-status-blue-background/55'
               )}
-              leadingIcon={isStaticMirror ? RiExternalLinkLine : undefined}
+              leadingIcon={RiExternalLinkLine}
               onClick={() => handleSelectPlanAction('lifetime')}
             >
               {licenseState.plan === 'lifetime' && effectiveTier === 'pro'
                 ? isEn
                   ? 'Lifetime license active'
                   : '买断已生效'
-                : isStaticMirror
-                  ? isEn
-                    ? 'Activate Pro on official site'
-                    : '前往官方托管站激活 Pro'
-                  : isEn
-                    ? 'Unlock Lifetime · ¥28.8'
-                    : '立即买断永久版 · ¥28.8'}
+                : isEn
+                  ? 'Unlock Lifetime · ¥28.8'
+                  : '立即买断永久版 · ¥28.8'}
             </Button>
           </div>
         </div>
@@ -1007,8 +1100,8 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
                   : '核销服务暂时不可达，请稍后重试：'}
               </span>
               {isEn
-                ? 'Could not reach the license API right now. Your license key has not been consumed — check your network and click Activate again.'
-                : '当前无法连接授权核销接口（可能为临时网络波动）。你的授权码不会被消耗，请检查网络连接后再次点击「立即激活」。'}
+                ? 'Check your connection and retry in the same browser with the same key and account to recover your confirmation.'
+                : '请检查网络连接，在同一浏览器使用相同卡密和账号再点「立即激活」，找回未收到的核销结果。'}
             </p>
           </div>
         ) : null}
@@ -1050,7 +1143,7 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
                   </span>
                 </Switch>
               ) : null}
-              {effectiveTier === 'pro' ? (
+              {isDevOrTest && effectiveTier === 'pro' ? (
                 <Button
                   variant="secondary"
                   size="xs"
@@ -1077,7 +1170,6 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
           </div>
         ) : (
           <div
-            ref={keySectionRef}
             className="space-y-3 rounded-3xl border border-border-button-default bg-background-secondary-default p-4"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1114,7 +1206,7 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
                     </span>
                   </Switch>
                 ) : null}
-                {effectiveTier === 'pro' ? (
+                {isDevOrTest && effectiveTier === 'pro' ? (
                   <Button
                     variant="secondary"
                     size="xs"
@@ -1201,60 +1293,36 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
                           <span className="text-text-primary">
                             CV-Tailor Pro ({selectedPlanHint === 'monthly' ? '¥8.8 Monthly' : '¥28.8 Lifetime'})
                           </span>{' '}
-                          via the official channel (WeChat Pay / Alipay) to receive your instant key{' '}
-                          <code className="font-mono text-text-primary">
-                            JJ-PRO-{selectedPlanHint === 'monthly' ? 'M' : 'L'}-…
-                          </code>
+                          at the official store and paste the key here after purchase.
                         </>
                       ) : (
                         <>
-                          通过 <span className="font-medium text-text-primary">cv-tailor.win</span>{' '}
-                          官方渠道选购「CV-Tailor 简小匠 Pro{' '}
-                          {selectedPlanHint === 'monthly' ? '月卡 ¥8.8' : '永久买断 ¥28.8'}
-                          」（支持微信/支付宝），即时获取单次授权码{' '}
-                          <code className="font-mono text-text-primary">
-                            JJ-PRO-{selectedPlanHint === 'monthly' ? 'M' : 'L'}-…
-                          </code>
+                          在官方小铺选购 CV-Tailor Pro {selectedPlanHint === 'monthly' ? '月卡（¥8.8）' : '永久买断（¥28.8）'}，下单后返回此处粘贴卡密激活。
                         </>
                       )}
                     </p>
                   </div>
 
-                  {activeStoreUrl ? (
-                    <Button
-                      variant="secondary"
-                      size="small"
-                      leadingIcon={RiExternalLinkLine}
-                      onClick={() => window.open(activeStoreUrl, '_blank', 'noopener,noreferrer')}
-                      className="w-full shrink-0"
-                    >
-                      {isEn
-                        ? 'Purchase at official store →'
-                        : '前往官方发卡店下单（支持微信/支付宝）→'}
-                    </Button>
-                  ) : (
-                    <div className="space-y-1.5">
-                      <Button
-                        variant="secondary"
-                        size="small"
-                        leadingIcon={RiExternalLinkLine}
-                        onClick={openOfficialActivationSite}
-                        className="w-full shrink-0"
-                      >
-                        {isEn ? 'Open cv-tailor.win purchase guide' : '前往 cv-tailor.win 官方指引'}
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        leadingIcon={RiStore2Line}
-                        onClick={() => void handleCopyProductName()}
-                        className="w-full bg-transparent text-text-secondary hover:bg-background-secondary-hover hover:text-text-primary"
-                      >
-                        {isEn ? 'Copy official product name' : '复制官方商品名称'}
-                      </Button>
-                    </div>
-                  )}
+                  <a
+                    href={activeStoreUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-sm text-body-2-medium text-accent-600 hover:text-accent-700 outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                  >
+                    <RiExternalLinkLine className="size-4 shrink-0" aria-hidden />
+                    {isEn
+                      ? 'No key yet? Get an instant key from the official store →'
+                      : '还没有兑换码？前往官方小铺获取自动发货卡密 →'}
+                  </a>
                 </div>
+
+                {browserWarning ? (
+                  <p role="status" className="rounded-2xl bg-status-orange-background/45 p-3 text-body-2-regular text-status-orange-text">
+                    {browserWarning === 'safari'
+                      ? isEn ? 'Safari can clear local site data. Save both your license backup and your résumé JSON.' : 'Safari 可能自动清理站点数据，请分别保存授权凭证和简历 JSON。'
+                      : isEn ? 'This browser may clear local data. Open in your system browser or save your license backup immediately after activation.' : '当前处于应用内置浏览器或临时环境，建议在系统浏览器打开，或激活后立即保存凭证备份。'}
+                  </p>
+                ) : null}
 
                 {/* Step 2: License Redemption Inputs + Sole Primary CTA */}
                 <div className="flex min-w-0 flex-col justify-between gap-2.5 rounded-2xl border border-separator-border bg-background-primary-default p-3">
@@ -1283,13 +1351,14 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
                   <div className="space-y-2.5">
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                       <Input
+                        ref={keyInputRef}
                         label={isEn ? 'Pro License Key' : '商业版授权码'}
                         size="small"
                         className="min-w-0"
                         spellCheck={false}
                         value={keyInput}
                         onChange={setKeyInput}
-                        placeholder="JJ-PRO-L-XXXX-XXXX…"
+                        placeholder="CVT-L-XXXXXXXX-XXXXXXXXXXXX"
                         inputClassName="font-mono text-body-2-regular"
                       />
                       <Input
@@ -1302,6 +1371,11 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
                         placeholder={isEn ? 'For device transfers…' : '用于换机核验…'}
                       />
                     </div>
+                    {effectiveTier === 'pro' && licenseState.plan === 'monthly' && /^(?:CVT-M|JJ-PRO-M)-/.test(normalizeLicenseOrRecoveryCode(keyInput, 'license')) ? (
+                      <p className="text-caption-1-regular text-text-secondary">
+                        {isEn ? 'Redeeming a new monthly pass starts a new 30-day period.' : '核销新月卡会从当天重新计算 30 天。'}
+                      </p>
+                    ) : null}
                     <Button
                       variant="primary"
                       size="small"
@@ -1357,8 +1431,8 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
                   <RiDeviceRecoverLine className="size-3.5" aria-hidden />
                   <span>
                     {isEn
-                      ? 'Switched computers? Expand device transfer'
-                      : '更换电脑了？展开换机迁移'}
+                      ? 'Cleared browser data or switched devices? Recover your license'
+                      : '更换电脑了？展开换机迁移或清缓存找回'}
                   </span>
                   {showTransferDrawer ? (
                     <RiArrowUpSLine className="size-4" aria-hidden />
@@ -1377,7 +1451,7 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
                         spellCheck={false}
                         value={keyInput}
                         onChange={setKeyInput}
-                        placeholder="JJ-PRO-L-XXXX-XXXX…"
+                        placeholder="CVT-L-XXXXXXXX-XXXXXXXXXXXX"
                         inputClassName="font-mono text-body-2-regular"
                       />
                       <Input
@@ -1390,6 +1464,7 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
                         placeholder={isEn ? 'Same as first activation…' : '与首次激活一致…'}
                       />
                       <Input
+                        ref={recoveryInputRef}
                         label={isEn ? 'Recovery Code' : '恢复口令'}
                         size="small"
                         className="min-w-0"
@@ -1401,11 +1476,18 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
                       />
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-caption-1-regular text-text-tertiary">
-                        {isEn
-                          ? 'Transferring immediately revokes the previous device (up to 2 transfers per 30 days).'
-                          : '迁移成功后旧电脑凭证立即失效（30 天内最多迁移 2 次）'}
-                      </span>
+                      <input
+                        ref={backupInputRef} type="file" accept=".json,application/json" hidden
+                        aria-label={isEn ? 'Select license backup file' : '选择凭证备份文件'}
+                        onChange={(event) => {
+                          const file = event.currentTarget.files?.[0];
+                          if (file) importBackup(file);
+                          event.currentTarget.value = '';
+                        }}
+                      />
+                      <Button variant="secondary" size="small" leadingIcon={RiUpload2Line} onClick={() => backupInputRef.current?.click()}>
+                        {isEn ? 'Import license backup (.json)' : '导入凭证备份（.json）'}
+                      </Button>
                       <Button
                         variant="secondary"
                         size="small"
@@ -1422,6 +1504,12 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
                             : '迁移至当前设备'}
                       </Button>
                     </div>
+                    <p className="text-caption-1-regular text-text-secondary">
+                      {isEn ? 'Up to 3 device transfers per 30 days. Save the new recovery code after transferring.' : '30 天内最多换机 3 次。换机后请保存新口令，旧设备将在下次联网验票时退出 Pro。'}
+                    </p>
+                    <p className="text-caption-1-regular text-text-secondary">
+                      {isEn ? 'Forgot your recovery code? Contact store support with your order number, license key and bound account hint.' : '忘记恢复口令？请凭小铺订单号、原卡密及绑定手机尾号或邮箱前缀，联系小铺客服核验重置。'}
+                    </p>
                   </div>
                 ) : null}
               </div>
@@ -1432,8 +1520,8 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
         {/* Single Restrained Trust Footnote */}
         <p className="text-center text-caption-2-regular text-text-tertiary">
           {isEn
-            ? 'Open & transparent: MIT open-source · Local-first browser storage (BYOK sends selected fields only when triggered) · No auto-renewal · 7-day offline ticket renewal'
-            : '开源透明：MIT 协议源码公开 · 默认本地存储（仅手动启用 BYOK 后才向你配置的模型发送所选字段）· 单次核销无自动续费 · 7 天离线票据续签'}
+            ? 'Open & transparent: MIT open-source · Local-first browser storage (BYOK sends selected fields only when triggered) · No auto-renewal · 24-hour initial ticket, then 7-day offline renewals'
+            : '开源透明：MIT 协议源码公开 · 默认本地存储（仅手动启用 BYOK 后才向你配置的模型发送所选字段）· 单次核销无自动续费 · 首签 24 小时，之后续签 7 天'}
         </p>
       </ModalBody>
     </Modal>
