@@ -33,7 +33,12 @@ import {
   AuditTargetRef,
   auditResumeDocument,
 } from './methodology/resumeAuditEngine';
-import { extractJobMetadataFromJd } from './methodology/jdGapAnalyzer';
+import {
+  applyRelevanceReorderToDocument,
+  computeRelevanceReorderPlan,
+  extractJobMetadataFromJd,
+  parseTieredJdRequirements,
+} from './methodology/jdGapAnalyzer';
 import { verifyEditedCandidate } from './methodology/aiRiskGuard';
 import {
   getCareerStageProfile,
@@ -135,6 +140,7 @@ import {
   RiArrowGoForwardLine,
   RiArrowLeftRightLine,
   RiArrowRightLine,
+  RiArrowUpLine,
   RiBriefcase4Line,
   RiCheckLine,
   RiCheckboxCircleLine,
@@ -167,6 +173,7 @@ import {
   RiStopCircleLine,
   RiSubtractLine,
   RiSunLine,
+  RiTimerFlashLine,
   RiTranslate2,
   RiUploadCloud2Line,
   RiVipCrownLine,
@@ -210,6 +217,11 @@ const BatchJdQueueModal = lazy(() =>
 
 const AtsXrayInspector = lazy(() =>
   import('./templates/AtsXrayInspector').then((m) => ({ default: m.AtsXrayInspector }))
+);
+const RecruiterSkimInspector = lazy(() =>
+  import('./templates/RecruiterSkimInspector').then((m) => ({
+    default: m.RecruiterSkimInspector,
+  }))
 );
 const MethodologyClinicPanel = lazy(() =>
   import('./components/MethodologyClinicPanel').then((m) => ({
@@ -263,7 +275,7 @@ const JobDeliveryPackModal = lazy(() =>
 );
 
 type LeftWorkspaceTab = 'editor' | 'clinic' | 'templates' | 'jobs' | 'bilingual' | 'delivery';
-type RightPreviewMode = 'a4-paper' | 'ats-xray';
+type RightPreviewMode = 'a4-paper' | 'ats-xray' | 'recruiter-skim';
 type PreviewLayoutPatch = Partial<
   Pick<ResumeDocument['layout'], 'compactLevel' | 'density' | 'fontScale' | 'accentColor'>
 >;
@@ -2421,6 +2433,7 @@ const AppInner: React.FC = () => {
   };
 
   const handleLocateIssue = (ref: AuditTargetRef) => {
+    setMobilePane('workbench');
     if (ref.section === 'layout') {
       setLeftTab('templates');
       return;
@@ -2428,6 +2441,64 @@ const AppInner: React.FC = () => {
     setLeftTab('editor');
     setFocusTarget({ ...ref, seq: ++focusSeqRef.current });
   };
+
+  const currentTieredJd = useMemo(
+    () =>
+      leftTab === 'jobs' && resumeDoc.targetJd.trim()
+        ? parseTieredJdRequirements(resumeDoc.targetJd, resumeDoc.targetProfile?.roleCategory, resumeDoc)
+        : null,
+    [leftTab, resumeDoc]
+  );
+
+  const currentReorderPlan = useMemo(
+    () => (leftTab === 'jobs' && resumeDoc.targetJd.trim() ? computeRelevanceReorderPlan(resumeDoc) : null),
+    [leftTab, resumeDoc]
+  );
+
+  const handleApplyRelevanceReorder = useCallback(
+    (nextDoc: ResumeDocument, summary: string) => {
+      updateResumeDoc(nextDoc, false);
+      toast.success(summary);
+    },
+    [updateResumeDoc]
+  );
+
+  const handleHideAvatarForCompliance = useCallback(() => {
+    updateResumeDoc(
+      {
+        ...resumeDoc,
+        updatedAt: new Date().toISOString(),
+        layout: { ...resumeDoc.layout, showAvatar: false },
+      },
+      false
+    );
+    toast.success(
+      uiLocale === 'en-US'
+        ? 'Profile photo hidden to align with international anti-bias norms (Ctrl+Z to undo)'
+        : '已隐藏头像以符合外企无照片规范（按 Ctrl+Z 可撤销）'
+    );
+  }, [resumeDoc, uiLocale, updateResumeDoc]);
+
+  const handleAlignHeadlineToTarget = useCallback(
+    (suggestedHeadline: string) => {
+      const cleaned = suggestedHeadline.trim();
+      if (!cleaned) return;
+      updateResumeDoc(
+        {
+          ...resumeDoc,
+          updatedAt: new Date().toISOString(),
+          basics: { ...resumeDoc.basics, headline: cleaned },
+        },
+        false
+      );
+      toast.success(
+        uiLocale === 'en-US'
+          ? `Headline aligned to "${cleaned}" (Ctrl+Z to undo)`
+          : `职业头衔已对齐为「${cleaned}」（按 Ctrl+Z 可撤销）`
+      );
+    },
+    [resumeDoc, uiLocale, updateResumeDoc]
+  );
 
   const handleAdoptMissingKeyword = (kw: string) => {
     if (resumeDoc.skills.length === 0) {
@@ -4624,6 +4695,7 @@ const AppInner: React.FC = () => {
                   });
                 }}
                 onChangeLocale={handleSwitchLocale}
+                onJumpToBilingual={() => setLeftTab('bilingual')}
                 onAutoFitOnePage={handleAutoFitOnePage}
                 onResetCompactLevel={handleResetCompactLevel}
                 onOpenUpgradeModal={(tpl) => {
@@ -4830,6 +4902,86 @@ const AppInner: React.FC = () => {
                   {isEn ? 'Create & Switch Tailored Résumé' : '一键派生岗位定向版并切换'}
                 </Button>
               </form>
+
+              {/* Current JD Tiered Split & 1-Click Relevance Reorder Quick Card */}
+              {currentTieredJd && currentReorderPlan ? (
+                <div
+                  data-testid="jobs-jd-relevance-card"
+                  className="space-y-2.5 rounded-3xl border border-border-button-default bg-background-primary-default p-4 shadow-2xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-body-2-semibold text-text-primary">
+                      <RiTimerFlashLine className="size-4 shrink-0 text-accent-600" aria-hidden />
+                      <span>
+                        {isEn
+                          ? 'Active JD Tiering & Relevance Reorder'
+                          : '当前 JD 分层与相关性一键重排'}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1">
+                      <Chip color="blue" variant="caption" className="tabular-nums">
+                        {isEn
+                          ? `Must ${currentTieredJd.mustHaveKeywords.length}`
+                          : `硬门槛 ${currentTieredJd.mustHaveKeywords.length}`}
+                      </Chip>
+                      <Chip color="cyan" variant="caption" className="tabular-nums">
+                        {isEn
+                          ? `Bonus ${currentTieredJd.niceToHaveKeywords.length}`
+                          : `加分项 ${currentTieredJd.niceToHaveKeywords.length}`}
+                      </Chip>
+                    </div>
+                  </div>
+                  <p className="text-caption-1-regular text-text-secondary">
+                    {currentReorderPlan.hasRecommendedChange
+                      ? isEn
+                        ? 'Higher-relevance projects or top bullets can be promoted for this JD while strictly keeping work chronology intact.'
+                        : '检测到可按当前 JD 相关性置顶的高匹配项目或段内王牌要点（严守工作经历时间倒序，支持 Ctrl+Z 一步撤销）。'
+                      : isEn
+                        ? 'Current project order and opening bullets are already well aligned with the active target JD.'
+                        : '当前项目顺序与段内要点已处于目标 JD 高相关位次，可切至右侧「HR 6秒视线」检视首屏表现。'}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {currentReorderPlan.hasRecommendedChange ? (
+                      <Button
+                        variant="primary"
+                        size="xs"
+                        leadingIcon={RiArrowUpLine}
+                        onClick={() => {
+                          const movedProjects = currentReorderPlan.recommendedProjectOrder.filter(
+                            (item) => item.currentIndex !== item.recommendedIndex
+                          ).length;
+                          const pinnedBullets =
+                            currentReorderPlan.experienceBulletPinSuggestions.length;
+                          const nextDoc = applyRelevanceReorderToDocument(
+                            resumeDoc,
+                            currentReorderPlan,
+                            { reorderProjects: true, pinTopExperienceBullets: true }
+                          );
+                          handleApplyRelevanceReorder(
+                            nextDoc,
+                            isEn
+                              ? `Applied JD relevance reorder (${movedProjects} project rank update(s), ${pinnedBullets} top bullet pin(s) — Ctrl+Z to undo)`
+                              : `已完成相关性重排（调整 ${movedProjects} 个项目位次、置顶 ${pinnedBullets} 条王牌要点，Ctrl+Z 可一步撤销）`
+                          );
+                        }}
+                      >
+                        {isEn ? 'Pin Top-Relevant Projects' : '一键置顶高相关项目'}
+                      </Button>
+                    ) : null}
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      leadingIcon={RiTimerFlashLine}
+                      onClick={() => {
+                        setPreviewMode('recruiter-skim');
+                        setMobilePane('preview');
+                      }}
+                    >
+                      {isEn ? 'Inspect 6s HR Skim' : '打开 HR 6秒视线'}
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
 
               {/* Compact Secondary Tools: Batch JD Queue & Full Library / Cross-Version Diff */}
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -5841,6 +5993,22 @@ const AppInner: React.FC = () => {
                       : t('studio.preview.atsXray')}
                   </span>
                 </SegmentedControlItem>
+                <SegmentedControlItem
+                  id="recruiter-skim"
+                  aria-label={isEn ? '6s HR Skim' : 'HR 6秒视线'}
+                  className="gap-1 px-2 py-0.5 text-caption-1-medium"
+                >
+                  <RiTimerFlashLine className="size-3.5" />
+                  <span>
+                    {previewStageWidth < 580
+                      ? isEn
+                        ? '6s HR'
+                        : 'HR 6秒'
+                      : isEn
+                        ? '6s HR Skim'
+                        : 'HR 6秒视线'}
+                  </span>
+                </SegmentedControlItem>
               </SegmentedControl>
             </div>
           </div>
@@ -6055,7 +6223,7 @@ const AppInner: React.FC = () => {
                     ) : null}
                   </div>
                 </div>
-              ) : (
+              ) : previewMode === 'ats-xray' ? (
                 <Suspense fallback={<Skeleton className="h-[600px] w-full max-w-[210mm] rounded-3xl" />}>
                   <AtsXrayInspector
                     document={resumeDoc}
@@ -6066,6 +6234,19 @@ const AppInner: React.FC = () => {
                     onAdoptKeyword={handleAdoptMissingKeyword}
                     onOpenImportModal={() => openImportModalFromElement()}
                     onOpenQuickApplyCopy={() => setIsQuickApplyOpen(true)}
+                  />
+                </Suspense>
+              ) : (
+                <Suspense fallback={<Skeleton className="h-[600px] w-full max-w-[210mm] rounded-3xl" />}>
+                  <RecruiterSkimInspector
+                    document={resumeDoc}
+                    audit={auditReport}
+                    activeTemplateId={effectiveDisplayTemplateId}
+                    onLocateIssue={handleLocateIssue}
+                    onApplyRelevanceReorder={handleApplyRelevanceReorder}
+                    onHideAvatar={handleHideAvatarForCompliance}
+                    onAlignHeadline={handleAlignHeadlineToTarget}
+                    onAdoptKeyword={handleAdoptMissingKeyword}
                   />
                 </Suspense>
               )}

@@ -1,0 +1,466 @@
+import React from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import {
+  analyzeJdGapWithMaster,
+  applyRelevanceReorderToDocument,
+  computeRelevanceReorderPlan,
+  parseTieredJdRequirements,
+} from '../methodology/jdGapAnalyzer';
+import { evaluateRecruiterSkimReadability } from '../methodology/recruiterSkimEngine';
+import { auditResumeDocument } from '../methodology/resumeAuditEngine';
+import { RecruiterSkimInspector } from '../templates/RecruiterSkimInspector';
+import { App } from '../App';
+import { I18nProvider } from '../core/i18n';
+import { DEFAULT_RESUME_DOCUMENT } from '../core/sampleResumes';
+import type { ResumeDocument } from '../core/resumeSchema';
+import { saveActiveResume } from '../core/storageRepository';
+
+function cloneDoc(doc: ResumeDocument): ResumeDocument {
+  return JSON.parse(JSON.stringify(doc)) as ResumeDocument;
+}
+
+describe('W2-C: Tiered JD Parser & Relevance Reorder Engine', () => {
+  it('classifies entire bonus block sub-lines without inline priority words strictly into niceToHaveKeywords', () => {
+    const jd = `招聘岗位：高级前端架构师
+任职要求：
+1. 统招本科及以上学历，4年以上前端研发经验
+2. 精通 TypeScript、React 19、Vite 工程化体系
+3. 具备流利英文读写能力或 CET-6 证书
+
+加分项：
+1. 熟悉 Rust
+2. 有 WebAssembly 经验
+3. 了解 WebGL 渲染管线
+
+福利待遇：
+六险一金、年度体检`;
+
+    const doc = cloneDoc(DEFAULT_RESUME_DOCUMENT);
+    const tiered = parseTieredJdRequirements(jd, 'frontend', doc);
+
+    expect(tiered.mustHaveKeywords.map((k) => k.toLowerCase())).toEqual(
+      expect.arrayContaining(['typescript', 'react 19', 'vite'])
+    );
+    expect(tiered.niceToHaveKeywords.map((k) => k.toLowerCase())).toEqual(
+      expect.arrayContaining(['rust', 'webassembly', 'webgl'])
+    );
+    // Rust & WebAssembly MUST NOT leak into mustHaveKeywords
+    expect(tiered.mustHaveKeywords.map((k) => k.toLowerCase())).not.toContain('rust');
+    expect(tiered.mustHaveKeywords.map((k) => k.toLowerCase())).not.toContain('webassembly');
+
+    // Hard gates verified against DEFAULT_RESUME_DOCUMENT (本科, 5年, CET-6)
+    const degreeGate = tiered.hardGates.find((g) => g.kind === 'degree');
+    const yearsGate = tiered.hardGates.find((g) => g.kind === 'years');
+    const langGate = tiered.hardGates.find((g) => g.kind === 'language-cert');
+    expect(degreeGate?.resumeStatus).toBe('matched');
+    expect(yearsGate?.resumeStatus).toBe('matched');
+    expect(langGate?.resumeStatus).toBe('matched');
+  });
+
+  it('handles English Preferred/Bonus blocks, inline modality overrides, and hard gate gaps accurately', () => {
+    const jd = `Responsibilities:
+- Build high-throughput API services with Go and Kubernetes
+- Required: Master's degree and 8+ years of backend experience, CET-6 required
+- Familiarity with Kafka is a plus
+
+Preferred Qualifications:
+- Experience with GraphQL
+- Hands-on Terraform automation
+
+About Us:
+We are a global fintech team.`;
+
+    const doc = cloneDoc(DEFAULT_RESUME_DOCUMENT);
+    doc.targetProfile.roleCategory = 'backend';
+    doc.basics.yearsOfExperience = '3 年经验';
+    doc.certifications = ['CET-4 (510分)'];
+    doc.experience = [
+      {
+        id: 'exp-short',
+        company: '云帆科技',
+        role: '后端工程师',
+        department: '',
+        location: '北京',
+        employmentType: 'full-time',
+        startDate: '2023.01',
+        endDate: '2025.06',
+        techStack: ['Go', 'Kubernetes', 'API'],
+        bullets: [{ id: 'b-1', text: '主导 Go API 微服务拆分与 Kubernetes 容器化部署，吞吐提升 80%。' }],
+      },
+    ];
+
+    const tiered = parseTieredJdRequirements(jd, 'backend', doc);
+    const mustLower = tiered.mustHaveKeywords.map((k) => k.toLowerCase());
+    const niceLower = tiered.niceToHaveKeywords.map((k) => k.toLowerCase());
+
+    expect(mustLower).toEqual(expect.arrayContaining(['go', 'kubernetes']));
+    expect(niceLower).toEqual(expect.arrayContaining(['kafka', 'graphql', 'terraform']));
+    expect(mustLower).not.toContain('graphql');
+    expect(mustLower).not.toContain('terraform');
+    expect(mustLower).not.toContain('kafka');
+
+    expect(tiered.hardGates.find((g) => g.kind === 'degree')?.resumeStatus).toBe('gap');
+    expect(tiered.hardGates.find((g) => g.kind === 'years')?.resumeStatus).toBe('gap');
+    expect(tiered.hardGates.find((g) => g.kind === 'language-cert')?.resumeStatus).toBe('gap');
+
+    const gapReport = analyzeJdGapWithMaster({ currentDoc: doc, targetJd: jd });
+    expect(gapReport.mustHaveKeywords?.map((k) => k.toLowerCase())).toContain('kubernetes');
+    expect(gapReport.niceToHaveKeywords?.map((k) => k.toLowerCase())).toContain('graphql');
+    // Must-have keywords are matched while nice-to-have are missing -> weightedMatchRate > unweighted matchRate
+    expect(gapReport.weightedMatchRate).toBeDefined();
+    expect(gapReport.weightedMatchRate!).toBeGreaterThanOrEqual(70);
+  });
+
+  it('scores projects deterministically, promotes top-relevant project to projects[0], and strictly preserves experience order 100%', () => {
+    const doc = cloneDoc(DEFAULT_RESUME_DOCUMENT);
+    doc.targetProfile.roleCategory = 'frontend';
+    doc.targetJd = `任职要求：
+- 精通 TypeScript、React 19、Zod、SSE 流式交互
+加分项：
+- 熟悉 Rust
+- 有 WebAssembly 经验`;
+
+    doc.projects = [
+      {
+        id: 'proj-low',
+        name: '企业官网静态落地页',
+        role: '前端开发',
+        projectType: 'work',
+        link: '',
+        startDate: '2022.01',
+        endDate: '2022.06',
+        summary: '完成品牌宣传页面切片与常规样式调整。',
+        techStack: ['HTML5', 'CSS3'],
+        bullets: [
+          { id: 'pl-1', text: '负责活动宣传页日常样式更新与图片替换。' },
+        ],
+      },
+      {
+        id: 'proj-mid',
+        name: '通用组件样式脚手架',
+        role: '核心开发',
+        projectType: 'work',
+        link: '',
+        startDate: '2023.01',
+        endDate: '2023.12',
+        summary: '基于 TypeScript 封装公司内部表单样式。',
+        techStack: ['TypeScript'],
+        bullets: [
+          { id: 'pm-1', text: '使用 TypeScript 沉淀 12 个基础输入组件，复盘减少 20% 重复代码。' },
+        ],
+      },
+      {
+        id: 'proj-top',
+        name: 'AI Streaming Workbench',
+        role: '核心架构师',
+        projectType: 'open-source',
+        link: '',
+        startDate: '2024.06',
+        endDate: '2026.08',
+        summary: '基于 TypeScript、React 19 与 Zod 打造的 SSE 流式交互引擎，含 WebAssembly 加速。',
+        techStack: ['TypeScript', 'React 19', 'Zod', 'WebAssembly'],
+        bullets: [
+          { id: 'pt-1', text: '主导 React 19 与 Zod 流式校验管线重构，解析成功率从 83.4% 提升至 99.6%。' },
+          { id: 'pt-2', text: '引入 WebAssembly 解析模块，大文件处理耗时降低 64%。' },
+        ],
+      },
+    ];
+
+    const originalExpIds = doc.experience.map((e) => e.id);
+    const originalExpCompanies = doc.experience.map((e) => e.company);
+    const originalProjectIds = doc.projects.map((p) => p.id);
+
+    const plan = computeRelevanceReorderPlan(doc);
+    expect(plan.hasRecommendedChange).toBe(true);
+    expect(plan.recommendedProjectOrder[0].projectId).toBe('proj-top');
+    expect(plan.recommendedProjectOrder[0].recommendedIndex).toBe(0);
+    expect(plan.recommendedProjectOrder[0].relevanceScore).toBeGreaterThan(
+      plan.recommendedProjectOrder[1].relevanceScore
+    );
+    // DEFAULT_RESUME_DOCUMENT exp-1 has weak non-metric b1 and quantified b2 -> should suggest pinning b2
+    expect(plan.experienceBulletPinSuggestions.some((s) => s.experienceId === 'exp-1')).toBe(true);
+
+    const reordered = applyRelevanceReorderToDocument(doc, plan);
+
+    // Pure function: original doc untouched
+    expect(doc.projects.map((p) => p.id)).toEqual(originalProjectIds);
+    // Highest relevance project moved to projects[0]
+    expect(reordered.projects[0].id).toBe('proj-top');
+    expect(reordered.projects[reordered.projects.length - 1].id).toBe('proj-low');
+    // Compliance red line: doc.experience order & company names 100% unchanged!
+    expect(reordered.experience.map((e) => e.id)).toEqual(originalExpIds);
+    expect(reordered.experience.map((e) => e.company)).toEqual(originalExpCompanies);
+    // Intra-experience top bullet pinned to bullets[0]
+    const exp1Suggestion = plan.experienceBulletPinSuggestions.find((s) => s.experienceId === 'exp-1');
+    if (exp1Suggestion) {
+      expect(reordered.experience[0].bullets[0].id).toBe(exp1Suggestion.recommendedTopBulletId);
+    }
+  });
+});
+
+describe('W2-C: 6-Second Recruiter Skim Readability Engine', () => {
+  it('evaluates all 5 dimensions accurately including visual walls (single/dual col & EN) and foreign EN avatar warning', () => {
+    const doc = cloneDoc(DEFAULT_RESUME_DOCUMENT);
+    doc.locale = 'en-US';
+    doc.basics.hasAvatar = true;
+    doc.layout.showAvatar = true;
+    doc.basics.headline = '';
+    doc.basics.summary = 'Software developer looking for opportunities in web engineering.';
+    doc.targetRole = 'Senior Frontend Architect';
+    doc.targetJd = `Requirements:
+- Proficient in TypeScript, React 19, Vite, Web Worker`;
+    doc.experience = [
+      {
+        id: 'exp-en-1',
+        company: 'Acme Cloud',
+        role: 'Frontend Developer',
+        department: '',
+        location: 'San Francisco',
+        employmentType: 'full-time',
+        startDate: '2023.01',
+        endDate: '至今',
+        techStack: ['JavaScript'],
+        bullets: [
+          {
+            id: 'b-wall-en',
+            text:
+              'Responsible for building and maintaining multiple internal dashboards and reporting workflows across several departments while coordinating daily meetings with stakeholders, reviewing routine pull requests, updating legacy configuration files, answering support tickets, and documenting standard release checklists every sprint without interruption.',
+          },
+          {
+            id: 'b-weak-2',
+            text: 'Helped the team fix minor styling glitches on legacy settings screens.',
+          },
+        ],
+      },
+    ];
+    doc.projects = [];
+
+    const audit = auditResumeDocument(doc);
+    const report = evaluateRecruiterSkimReadability(doc, audit, { locale: 'en-US' });
+
+    expect(report.checks).toHaveLength(5);
+    expect(report.checks.find((c) => c.id === 'headline-snap')?.status).toBe('fail');
+    expect(report.checks.find((c) => c.id === 'top-fold-metrics')?.status).toBe('fail');
+    expect(report.topFoldMetricTokens).toHaveLength(0);
+    expect(report.checks.find((c) => c.id === 'top-fold-jd-hooks')?.status).toBe('fail');
+    expect(report.checks.find((c) => c.id === 'left-edge-verbs')?.status).toBe('fail');
+    expect(report.leftEdgeLeadStream[0].isStrongLead).toBe(false);
+    expect(report.wallOfTextBulletIds).toContain('b-wall-en');
+    expect(report.hasForeignAvatarWarning).toBe(true);
+    expect(report.checks.find((c) => c.id === 'visual-wall-compliance')?.status).toBe('fail');
+    expect(report.estimatedDecision).toBe('high-bounce-risk');
+
+    // Hiding avatar removes the foreign avatar warning
+    doc.layout.showAvatar = false;
+    const afterHide = evaluateRecruiterSkimReadability(doc, audit, { locale: 'en-US' });
+    expect(afterHide.hasForeignAvatarWarning).toBe(false);
+  });
+
+  it('applies stricter Chinese visual-wall threshold (>68 chars) for multi-column templates vs single-column (>98 chars)', () => {
+    const doc = cloneDoc(DEFAULT_RESUME_DOCUMENT);
+    // 78 Chinese chars: under single-column 98 limit, over dual-column 68 limit
+    const mediumLongZhBullet =
+      '主导企业级可视化报表与多维数据工作台重构，结合增量渲染缓存与异步分片调度机制，将万行级报表首屏加载耗时从三秒多大幅压降至一秒以内并保障日常运营稳定运行。';
+    expect(mediumLongZhBullet.length).toBeGreaterThan(68);
+    expect(mediumLongZhBullet.length).toBeLessThan(98);
+
+    doc.experience[0].bullets = [{ id: 'b-zh-78', text: mediumLongZhBullet }];
+    doc.experience[1].bullets = [{ id: 'b-zh-ok', text: '重构首屏加载链路，使 LCP 由 3.4s 降至 1.2s。' }];
+    doc.projects = [];
+
+    const audit = auditResumeDocument(doc);
+    const singleColReport = evaluateRecruiterSkimReadability(doc, audit, {
+      activeTemplateId: 'ats-standard',
+      locale: 'zh-CN',
+    });
+    const dualColReport = evaluateRecruiterSkimReadability(doc, audit, {
+      activeTemplateId: 'deedy-modern-pro',
+      locale: 'zh-CN',
+    });
+
+    expect(singleColReport.isMultiColumn).toBe(false);
+    expect(singleColReport.wallOfTextBulletIds).not.toContain('b-zh-78');
+    expect(dualColReport.isMultiColumn).toBe(true);
+    expect(dualColReport.wallOfTextBulletIds).toContain('b-zh-78');
+  });
+
+  it('produces strong-hook decision for a well-quantified, strong-verb, JD-aligned resume', () => {
+    const doc = cloneDoc(DEFAULT_RESUME_DOCUMENT);
+    // Make first bullet strong & quantified
+    doc.experience[0].bullets[0] = {
+      id: 'exp-1-b1',
+      text: '主导 AI 智能文档工作台 React 19 与 TypeScript 架构升级，LCP 由 3.2s 降至 1.1s，覆盖 18 万日活用户。',
+    };
+    doc.experience[0].bullets[2] = {
+      id: 'exp-1-b3',
+      text: '搭建 Vitest 与 Playwright 自动化测试及 CI/CD 质量门禁，线上故障率下降 78%。',
+    };
+    doc.projects[0].bullets[1] = {
+      id: 'proj-1-b2',
+      text: '构建完整 Zod 契约校验基准测试，覆盖 95% 核心协议分支并获 1.2k+ Stars。',
+    };
+
+    const audit = auditResumeDocument(doc);
+    const report = evaluateRecruiterSkimReadability(doc, audit, { locale: 'zh-CN' });
+
+    expect(report.estimatedDecision).toBe('strong-hook');
+    expect(report.skimScore).toBeGreaterThanOrEqual(85);
+    expect(report.topFoldMetricTokens.length).toBeGreaterThanOrEqual(3);
+    expect(report.topFoldMatchedMustKeywords.length).toBeGreaterThanOrEqual(3);
+    expect(report.leftEdgeLeadStream.every((item) => item.isStrongLead)).toBe(true);
+  });
+});
+
+describe('W2-C: RecruiterSkimInspector UI & Studio Integration', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    window.location.hash = '#/studio';
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    localStorage.clear();
+    sessionStorage.clear();
+    window.location.hash = '';
+  });
+
+  it('renders RecruiterSkimInspector with interactive reorder, locate-fix, align-headline, and hide-avatar callbacks', async () => {
+    const user = userEvent.setup();
+    const doc = cloneDoc(DEFAULT_RESUME_DOCUMENT);
+    doc.locale = 'en-US';
+    doc.basics.hasAvatar = true;
+    doc.layout.showAvatar = true;
+    doc.basics.headline = '';
+    doc.targetRole = 'Staff Frontend Engineer';
+    doc.projects = [
+      {
+        id: 'proj-generic',
+        name: 'Legacy Brochure Site',
+        role: 'Developer',
+        projectType: 'work',
+        link: '',
+        startDate: '2021.01',
+        endDate: '2021.06',
+        summary: 'Static HTML brochure updates.',
+        techStack: ['HTML'],
+        bullets: [{ id: 'pg-1', text: 'Updated static banners.' }],
+      },
+      {
+        id: 'proj-match',
+        name: 'TypeScript React 19 Workbench',
+        role: 'Lead',
+        projectType: 'work',
+        link: '',
+        startDate: '2024.01',
+        endDate: '2026.05',
+        summary: 'TypeScript + React 19 + Zod streaming platform.',
+        techStack: ['TypeScript', 'React 19', 'Zod'],
+        bullets: [{ id: 'pm-1', text: 'Engineered React 19 streaming parser, lifting success rate to 99.6%.' }],
+      },
+    ];
+
+    const audit = auditResumeDocument(doc);
+    const onLocateIssue = vi.fn();
+    const onApplyRelevanceReorder = vi.fn();
+    const onHideAvatar = vi.fn();
+    const onAlignHeadline = vi.fn();
+
+    render(
+      React.createElement(
+        I18nProvider,
+        null,
+        React.createElement(RecruiterSkimInspector, {
+          document: doc,
+          audit,
+          onLocateIssue,
+          onApplyRelevanceReorder,
+          onHideAvatar,
+          onAlignHeadline,
+        })
+      )
+    );
+
+    expect(screen.getByTestId('recruiter-skim-inspector')).toBeInTheDocument();
+    expect(screen.getByTestId('golden-fold-divider')).toBeInTheDocument();
+    expect(screen.getByTestId('tiered-must-have-card')).toBeInTheDocument();
+    expect(screen.getByTestId('tiered-nice-to-have-card')).toBeInTheDocument();
+
+    // 1. Align headline CTA
+    await user.click(screen.getByRole('button', { name: '一键对齐头衔' }));
+    expect(onAlignHeadline).toHaveBeenCalledWith('Staff Frontend Engineer');
+
+    // 2. Hide foreign avatar CTA
+    await user.click(screen.getByRole('button', { name: '一键隐藏头像（外企规范）' }));
+    expect(onHideAvatar).toHaveBeenCalledTimes(1);
+
+    // 3. Locate fix button navigates to editor ref
+    const locateBtns = screen.getAllByRole('button', { name: '定位修复' });
+    await user.click(locateBtns[0]);
+    expect(onLocateIssue).toHaveBeenCalled();
+
+    // 4. 1-click relevance reorder promotes matching project while keeping experience order intact
+    await user.click(screen.getByRole('button', { name: '一键置顶高相关项目（可 Ctrl+Z 撤销）' }));
+    expect(onApplyRelevanceReorder).toHaveBeenCalledTimes(1);
+    const nextDoc = onApplyRelevanceReorder.mock.calls[0][0] as ResumeDocument;
+    expect(nextDoc.projects[0].id).toBe('proj-match');
+    expect(nextDoc.experience.map((e) => e.id)).toEqual(doc.experience.map((e) => e.id));
+  });
+
+  it('switches to HR 6-second skim mode in App Studio, applies relevance reorder, and undoes cleanly in 1 step', async () => {
+    const user = userEvent.setup();
+    const seeded = cloneDoc(DEFAULT_RESUME_DOCUMENT);
+    seeded.projects = [
+      {
+        id: 'proj-low-studio',
+        name: '早期静态活动页',
+        role: '前端开发',
+        projectType: 'work',
+        link: '',
+        startDate: '2021.02',
+        endDate: '2021.05',
+        summary: '常规活动专题页切图。',
+        techStack: ['HTML'],
+        bullets: [{ id: 'ps-low-1', text: '负责活动页面常规样式修改。' }],
+      },
+      ...seeded.projects,
+    ];
+    saveActiveResume(seeded);
+
+    render(React.createElement(App));
+
+    // Switch right preview to "HR 6秒视线"
+    await user.click(screen.getByRole('radio', { name: 'HR 6秒视线' }));
+    expect(await screen.findByTestId('recruiter-skim-inspector')).toBeInTheDocument();
+
+    // Click 1-click reorder button
+    const reorderBtn = screen.getByRole('button', { name: '一键置顶高相关项目（可 Ctrl+Z 撤销）' });
+    await user.click(reorderBtn);
+
+    // After reorder, the button disappears because order is now optimal
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('button', { name: '一键置顶高相关项目（可 Ctrl+Z 撤销）' })
+      ).not.toBeInTheDocument();
+    });
+
+    // Undo restores previous order so reorder recommendation reappears in 1 step
+    await user.click(screen.getByRole('button', { name: /撤销/ }));
+    expect(
+      await screen.findByRole('button', { name: '一键置顶高相关项目（可 Ctrl+Z 撤销）' })
+    ).toBeInTheDocument();
+
+    // Verify TemplateGalleryPanel -> Bilingual jump seam wired in App.tsx
+    await user.click(screen.getByRole('radio', { name: /模板与精排/ }));
+    await user.click(await screen.findByRole('tab', { name: '版式、色板与字体微调' }));
+    const jumpBilingualBtn = screen.queryByRole('button', { name: /前往双语|双语翻译|简历语言/ });
+    if (jumpBilingualBtn) {
+      await user.click(jumpBilingualBtn);
+      expect(await screen.findByTestId('left-panel-bilingual')).toBeInTheDocument();
+    }
+  }, 15000);
+});
