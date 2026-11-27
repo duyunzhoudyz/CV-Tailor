@@ -55,10 +55,12 @@ export interface BrandWordmarkProps {
  * Non-wrapping horizontal brand lockup for CV-Tailor (简小匠).
  * Uses tightly cropped transparent horizontal SVGs (viewBox 60 100 1880 360; artwork fills
  * ~75.6% vertical height with ~12% optical safety margin, yielding crisp 24px–27px mark height
- * at h-8 / h-9) paired with a refined vertical hairline divider and Chinese BrandLockup.
+ * at h-8 / h-9). Defaults to the clean horizontal SVG mark (`showChineseBadge = false`) since
+ * the SVG already contains `[CVT] cv-tailor`; pass `showChineseBadge` explicitly to opt into
+ * the hairline divider + Chinese brand lockup.
  */
 export const BrandWordmark: React.FC<BrandWordmarkProps> = ({
-  showChineseBadge = true,
+  showChineseBadge = false,
   hideChineseBadgeOnMobile = false,
   size = 'md',
   subtitle,

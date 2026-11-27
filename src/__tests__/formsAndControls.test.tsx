@@ -415,12 +415,17 @@ describe('Complex Form Controls & Synchronization Regression Suite', () => {
     expect(onRegionChange).not.toHaveBeenCalled();
   });
 
-  it('renders live flagship thumbnails without ID collision, removes redundant locale switcher in TemplateGalleryPanel, polishes BrandWordmark lockup, and upgrades StandaloneAtsPage', async () => {
+  it('renders live flagship thumbnails without ID collision, removes redundant locale switcher in TemplateGalleryPanel, keeps BrandWordmark clean by default with optional Chinese badge lockup, and upgrades StandaloneAtsPage', async () => {
     const user = userEvent.setup();
     const onJumpToBilingual = vi.fn();
     render(
       <div>
-        <BrandWordmark />
+        <div data-testid="brand-wordmark-default">
+          <BrandWordmark />
+        </div>
+        <div data-testid="brand-wordmark-with-badge">
+          <BrandWordmark showChineseBadge />
+        </div>
         <TemplateGalleryPanel
           document={DEFAULT_RESUME_DOCUMENT}
           capabilities={EDITION_CATALOG.community}
@@ -433,8 +438,26 @@ describe('Complex Form Controls & Synchronization Regression Suite', () => {
       </div>
     );
 
-    // BrandWordmark keeps sr-only full name and uses hairline divider instead of gray pill
-    expect(screen.getByText('CV-Tailor')).toBeInTheDocument();
+    // Default BrandWordmark renders clean horizontal SVG mark without visible duplicate Chinese badge
+    // while keeping sr-only 'CV-Tailor 简小匠' intact for screen readers
+    const defaultWordmark = screen.getByTestId('brand-wordmark-default');
+    expect(within(defaultWordmark).getByText('CV-Tailor')).toBeInTheDocument();
+    expect(defaultWordmark.querySelector('.sr-only')?.textContent?.trim()).toBe('CV-Tailor 简小匠');
+    expect(
+      defaultWordmark.querySelector('img[src*="cv-tailor-horizontal-dark.svg"]')
+    ).toBeInTheDocument();
+    expect(
+      defaultWordmark.querySelector('img[src*="cv-tailor-horizontal-white.svg"]')
+    ).toBeInTheDocument();
+    expect(defaultWordmark.querySelector('span[aria-hidden="true"]')).toBeNull();
+    expect(defaultWordmark.querySelector('.bg-separator-border-strong')).toBeNull();
+
+    // Explicit showChineseBadge still supports the optional hairline divider + Chinese lockup
+    const badgeWordmark = screen.getByTestId('brand-wordmark-with-badge');
+    const badgeLockup = badgeWordmark.querySelector('span[aria-hidden="true"]');
+    expect(badgeLockup).toBeInTheDocument();
+    expect(badgeWordmark.querySelector('.bg-separator-border-strong')).toBeInTheDocument();
+    expect(badgeLockup?.textContent).toBe('简小匠');
 
     // 5 flagship cards use real miniature previews AND never hijack #resume-a4-sheet
     expect(screen.getByTestId('flagship-live-thumb-executive-ivory-pro')).toBeInTheDocument();
@@ -448,7 +471,7 @@ describe('Complex Form Controls & Synchronization Regression Suite', () => {
     await user.click(screen.getByRole('button', { name: '前往双语' }));
     expect(onJumpToBilingual).toHaveBeenCalledTimes(1);
 
-    // StandaloneAtsPage: consistent UI language label, collapsed input strip after parse, no internal 块 A/B/C labels
+    // StandaloneAtsPage: clean header mark without duplicate Chinese badge, consistent UI language label, collapsed input strip after parse, no internal 块 A/B/C labels
     const { container: atsContainer } = render(
       <I18nProvider>
         <StandaloneAtsPage
@@ -458,6 +481,7 @@ describe('Complex Form Controls & Synchronization Regression Suite', () => {
         />
       </I18nProvider>
     );
+    expect(atsContainer.querySelector('header .bg-separator-border-strong')).toBeNull();
     expect(within(atsContainer).getByText('界面: 中')).toBeInTheDocument();
     await user.click(within(atsContainer).getByRole('button', { name: /一键加载示例简历 \+ JD/ }));
     expect(await within(atsContainer).findByTestId('ats-collapsed-input-bar')).toBeInTheDocument();

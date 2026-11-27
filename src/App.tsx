@@ -3987,11 +3987,7 @@ const AppInner: React.FC = () => {
             aria-label={t('studio.header.backLanding')}
             className="inline-flex shrink-0 cursor-pointer items-center whitespace-nowrap rounded-lg px-1 py-0.5 transition-colors hover:bg-background-secondary-hover outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
           >
-            <BrandWordmark
-              size="sm"
-              showChineseBadge={uiLocale === 'zh-CN'}
-              hideChineseBadgeOnMobile
-            />
+            <BrandWordmark size="sm" />
           </button>
 
           <Button
