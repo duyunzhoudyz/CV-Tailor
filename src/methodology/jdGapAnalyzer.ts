@@ -1,7 +1,11 @@
-import type { ResumeDocument, RoleCategory } from '../core/resumeSchema';
+import {
+  parseDateToMonthIndex,
+  type ResumeDocument,
+  type RoleCategory,
+} from '../core/resumeSchema';
 import { getRoleCategoryProfile } from './careerProfiles';
 import { METRIC_PLACEHOLDER_REGEX } from './aiRiskGuard';
-import { extractJdKeywords } from './resumeAuditEngine';
+import { METRIC_REGEX, extractJdKeywords } from './resumeAuditEngine';
 
 export interface JobMetadata {
   role: string;
@@ -30,6 +34,46 @@ export interface MasterEvidenceMatch {
   snippet: string;
 }
 
+export interface TieredJdHardGate {
+  kind: 'degree' | 'years' | 'language-cert';
+  rawRequirement: string;
+  resumeStatus: 'matched' | 'unverified' | 'gap';
+  note: string;
+}
+
+export interface TieredJdParseResult {
+  mustHaveText: string;
+  niceToHaveText: string;
+  mustHaveKeywords: string[];
+  niceToHaveKeywords: string[];
+  hardGates: TieredJdHardGate[];
+}
+
+export interface ProjectRelevanceOrderItem {
+  projectId: string;
+  projectName: string;
+  currentIndex: number;
+  recommendedIndex: number;
+  relevanceScore: number;
+  matchedMustKeywords: string[];
+  matchedNiceKeywords: string[];
+}
+
+export interface ExperienceBulletPinSuggestion {
+  experienceId: string;
+  companyAndRole: string;
+  recommendedTopBulletId: string;
+  currentBulletIndex: number;
+  reason: string;
+  recommendedBulletBudget: number;
+}
+
+export interface RelevanceReorderPlan {
+  hasRecommendedChange: boolean;
+  recommendedProjectOrder: ProjectRelevanceOrderItem[];
+  experienceBulletPinSuggestions: ExperienceBulletPinSuggestion[];
+}
+
 export interface JdGapAnalysisReport {
   hasTargetJd: boolean;
   targetJd: string;
@@ -49,6 +93,14 @@ export interface JdGapAnalysisReport {
   potentialMatchRate: number;
   details: JdGapKeywordDetail[];
   injectableDetails?: Array<{ keyword: string; hasExperienceEvidence: boolean; sources: MasterEvidenceMatch[] }>;
+  /** 块级硬门槛（Must-Have）关键词列表 */
+  mustHaveKeywords?: string[];
+  /** 块级加分项（Nice-to-Have）关键词列表 */
+  niceToHaveKeywords?: string[];
+  /** 分层加权匹配率：round(mustHaveRate * 0.78 + niceToHaveRate * 0.22) */
+  weightedMatchRate?: number;
+  /** 完整块级分层与硬门槛核对明细 */
+  tieredJd?: TieredJdParseResult;
 }
 
 const CJK_CHAR_REGEX = /[\u4e00-\u9fff\u3400-\u4dbf\u3040-\u30ff\uac00-\ud7af]/;
@@ -363,7 +415,7 @@ function matchesStrictShortUppercaseAscii(corpus: string, term: string): boolean
   return new RegExp(`(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9+#])`).test(corpus);
 }
 
-function matchesKeywordOrSynonyms(
+export function matchesKeywordOrSynonyms(
   corpus: string,
   keyword: string,
   roleCategory?: RoleCategory,
@@ -435,6 +487,956 @@ export function isExperienceEvidence(source: MasterEvidenceMatch): boolean {
   return source.sourceType === 'experience' || source.sourceType === 'project';
 }
 
+const NICE_SECTION_HEADER_REGEX =
+  /^(?:[#*•·\-\s]*)(?:[一二三四五六七八九十\d]+[、.)）]\s*)?(?:加分项|加分条件|加分技能|优先项|优先条件|优先考虑|优先技能|选修要求|加分与优先|nice[\s-]*to[\s-]*have(?:s)?|preferred(?:\s+(?:qualifications?|skills?|requirements?|experience))?|bonus(?:\s+(?:points?|skills?|qualifications?))?|plus(?:\s+(?:points?|skills?))?|good[\s-]*to[\s-]*have|optional(?:\s+(?:qualifications?|skills?))?)(?:\s*[（(][^）)]{0,28}[）)])?\s*(?:[:：]\s*(.*))?$/i;
+
+const MUST_SECTION_HEADER_REGEX =
+  /^(?:[#*•·\-\s]*)(?:[一二三四五六七八九十\d]+[、.)）]\s*)?(?:岗位职责|职位职责|工作职责|工作内容|职位描述|岗位描述|任职要求|岗位要求|职位要求|任职资格|基本要求|硬性要求|必备要求|核心要求|必备技能|核心技能|岗位需求|招聘要求|job\s*description|key\s*responsibilities|responsibilities|requirements|required(?:\s+(?:qualifications?|skills?|experience))?|minimum\s+qualifications?|basic\s+qualifications?|qualifications|must[\s-]*have(?:s)?|what\s+you(?:'ll| will)\s+do|who\s+you\s+are)(?:\s*[（(][^）)]{0,28}[）)])?\s*(?:[:：]\s*(.*))?$/i;
+
+const NEUTRAL_SECTION_HEADER_REGEX =
+  /^(?:[#*•·\-\s]*)(?:[一二三四五六七八九十\d]+[、.)）]\s*)?(?:关于我们|公司简介|团队介绍|福利待遇|薪资福利|工作地点|投递方式|about\s+(?:us|the\s+(?:company|team|role))|benefits|perks|compensation|what\s+we\s+offer)(?:\s*[（(][^）)]{0,28}[）)])?\s*(?:[:：]\s*(.*))?$/i;
+
+const INLINE_MUST_LOCK_REGEX =
+  /(?:必须|精通|熟练掌握|硬性(?:要求|条件)|必备|深入理解|扎实掌握|\b(?:required|must(?:\s+have)?|mandatory|essential)\b)/i;
+
+const INLINE_NICE_MODALITY_REGEX =
+  /(?:优先|加分|更佳|尤佳|亦可|\b(?:preferred|bonus|nice\s*to\s*have|good\s*to\s*have|a\s+plus|is\s+a\s+plus|plus)\b)/i;
+
+const TIERED_META_STOPWORDS = new Set([
+  'nice',
+  'bonus',
+  'preferred',
+  'required',
+  'mandatory',
+  'optional',
+  'qualifications',
+  'qualification',
+  'responsibilities',
+  'responsibility',
+  'requirements',
+  'requirement',
+  'description',
+  'overview',
+  'benefits',
+  'perks',
+  'about',
+  'must',
+  'have',
+  'should',
+  'would',
+  'could',
+  'strong',
+  'solid',
+  'familiar',
+  'familiarity',
+  'proficient',
+  'proficiency',
+  'fluent',
+  'fluency',
+  'native',
+  'bachelor',
+  'master',
+  'phd',
+  'degree',
+  'university',
+  'college',
+  'minimum',
+  'basic',
+  'key',
+  'job',
+  'position',
+  'title',
+  'company',
+  'team',
+  'summary',
+  'what',
+  'who',
+  'you',
+  'your',
+  'our',
+  'are',
+  'will',
+  'able',
+  'using',
+  'based',
+  'related',
+  'etc',
+  'plus',
+  'good',
+  'great',
+  'well',
+  'hands',
+  'hands-on',
+  'excellent',
+  'understanding',
+  'knowledge',
+  'skills',
+  'skill',
+  'ability',
+  'working',
+  'written',
+  'spoken',
+  'english',
+  'chinese',
+  'communication',
+  'collaborate',
+  'collaboration',
+  'production',
+  'build',
+  'building',
+  'develop',
+  'developing',
+  'development',
+  'design',
+  'designing',
+  'system',
+  'systems',
+  'platform',
+  'product',
+  'products',
+  'service',
+  'services',
+  'application',
+  'applications',
+  'software',
+  'engineer',
+  'engineering',
+  'developer',
+  'senior',
+  'staff',
+  'lead',
+  'principal',
+  'manager',
+  'architect',
+  'experience',
+  'years',
+  'year',
+  'work',
+  'role',
+  'candidate',
+  'ideal',
+  'including',
+  'across',
+  'large',
+  'scale',
+  'complex',
+  'modern',
+  'best',
+  'practices',
+  'high-throughput',
+  'throughput',
+  'backend',
+  'frontend',
+  'fullstack',
+  'full-stack',
+  'global',
+  'fintech',
+  'automation',
+  'cross-functional',
+  'fast-paced',
+  'end-to-end',
+  'world-class',
+  // Common English prepositions, conjunctions, pronouns, auxiliaries & generic verbs
+  'in',
+  'of',
+  'on',
+  'to',
+  'at',
+  'is',
+  'as',
+  'by',
+  'or',
+  'an',
+  'be',
+  'do',
+  'if',
+  'it',
+  'no',
+  'so',
+  'up',
+  'we',
+  'us',
+  'my',
+  'me',
+  'he',
+  'hi',
+  'am',
+  'via',
+  'per',
+  'not',
+  'but',
+  'all',
+  'any',
+  'can',
+  'may',
+  'has',
+  'had',
+  'was',
+  'are',
+  'out',
+  'off',
+  'own',
+  'new',
+  'non',
+  'one',
+  'two',
+  'top',
+  'day',
+  'end',
+  'set',
+  'use',
+  'get',
+  'run',
+  'into',
+  'onto',
+  'over',
+  'also',
+  'both',
+  'each',
+  'more',
+  'most',
+  'some',
+  'such',
+  'than',
+  'then',
+  'them',
+  'they',
+  'their',
+  'there',
+  'these',
+  'those',
+  'been',
+  'being',
+  'were',
+  'does',
+  'done',
+  'make',
+  'made',
+  'take',
+  'give',
+  'keep',
+  'help',
+  'drive',
+  'deliver',
+  'ensure',
+  'maintain',
+  'support',
+  'improve',
+  'optimize',
+  'create',
+  'implement',
+  'write',
+  'deploy',
+  'mentor',
+  'partner',
+  'within',
+  'without',
+  'through',
+  'between',
+  'during',
+  'around',
+  'under',
+  'above',
+  'below',
+  'degree',
+  'cet-6',
+  'cet-4',
+]);
+
+function stripMetaWordsForExtraction(rawText: string): string {
+  // Normalize each line: strip leading list numbering/bullets and join with ' ; '
+  // so extractJdKeywords' "(?:\s+\d+)?" never stitches an item's trailing token with the next line's index (e.g. "Rust\n2").
+  const normalized = rawText
+    .replace(/'s\b/gi, ' ')
+    .split(/\r?\n/)
+    .map((line) =>
+      line
+        .trim()
+        .replace(/^(?:\d{1,2}[.、)）]|[一二三四五六七八九十]+[、.)）]|[-•·*●▪◆])\s*/, '')
+        .trim()
+    )
+    .filter(Boolean)
+    .join(' ; ');
+
+  return normalized.replace(/(?<![A-Za-z0-9])[A-Za-z][A-Za-z0-9-]*(?![A-Za-z0-9+#])/g, (word) =>
+    TIERED_META_STOPWORDS.has(word.toLowerCase()) ? ' ' : word
+  );
+}
+
+function extractTieredCleanKeywords(
+  text: string,
+  roleCategory?: RoleCategory,
+  limit = 16
+): string[] {
+  const cleaned = text.trim();
+  if (!cleaned) return [];
+  const prepared = stripMetaWordsForExtraction(cleaned);
+  const raw = extractJdKeywords(prepared, roleCategory);
+  const seen = new Set<string>();
+  const prelim: string[] = [];
+  for (const kw of raw) {
+    const trimmed = kw.replace(/\s*\n\s*\d+$/, '').trim();
+    const lower = trimmed.toLowerCase();
+    if (!trimmed || TIERED_META_STOPWORDS.has(lower) || seen.has(lower)) continue;
+    seen.add(lower);
+    prelim.push(trimmed);
+  }
+
+  // Drop redundant sub-tokens (e.g. "Web" when "Web Worker" is already extracted and "Web" never appears independently)
+  const sortedByLenDesc = [...prelim].sort((a, b) => b.length - a.length);
+  const dedupedLower = new Set<string>();
+  let residual = prepared;
+  for (const kw of sortedByLenDesc) {
+    const rx = buildBoundaryAwareRegex(kw, true);
+    if (!rx) continue;
+    if (rx.test(residual)) {
+      dedupedLower.add(kw.toLowerCase());
+      residual = residual.replace(rx, ' ');
+    }
+  }
+
+  return prelim.filter((kw) => dedupedLower.has(kw.toLowerCase())).slice(0, limit);
+}
+
+function splitMixedModalityLine(line: string): { mustPart: string; nicePart: string } {
+  const clauses = line.split(/(?<=[；;。])/).map((c) => c.trim()).filter(Boolean);
+  if (clauses.length > 1) {
+    const mustClauses: string[] = [];
+    const niceClauses: string[] = [];
+    for (const clause of clauses) {
+      const hasNice = INLINE_NICE_MODALITY_REGEX.test(clause);
+      const hasMust = INLINE_MUST_LOCK_REGEX.test(clause);
+      if (hasNice && !hasMust) {
+        niceClauses.push(clause);
+      } else {
+        mustClauses.push(clause);
+      }
+    }
+    if (niceClauses.length > 0 && mustClauses.length > 0) {
+      return { mustPart: mustClauses.join(' '), nicePart: niceClauses.join(' ') };
+    }
+  }
+
+  // Handle single-sentence comma split like "精通 TypeScript，有 Rust 经验优先"
+  const commaParts = line.split(/[，,]/).map((c) => c.trim()).filter(Boolean);
+  if (commaParts.length >= 2) {
+    const mustParts: string[] = [];
+    const niceParts: string[] = [];
+    for (const part of commaParts) {
+      const hasNice = INLINE_NICE_MODALITY_REGEX.test(part);
+      const hasMust = INLINE_MUST_LOCK_REGEX.test(part);
+      if (hasNice && !hasMust) {
+        niceParts.push(part);
+      } else {
+        mustParts.push(part);
+      }
+    }
+    if (niceParts.length > 0 && mustParts.length > 0) {
+      return { mustPart: mustParts.join('，'), nicePart: niceParts.join('，') };
+    }
+  }
+
+  return { mustPart: line, nicePart: '' };
+}
+
+function inferDegreeRank(text: string): number {
+  const lower = text.toLowerCase();
+  if (/博士|ph\.?\s*d|doctorate/i.test(lower)) return 4;
+  if (/硕士|研究生|master(?:'s)?|\bm\.?\s*(?:s|a|eng|sc|ba)\b/i.test(lower)) return 3;
+  if (/本科|学士|bachelor(?:'s)?|\bb\.?\s*(?:s|a|e|eng|sc)\b/i.test(lower)) return 2;
+  if (/大专|专科|associate/i.test(lower)) return 1;
+  return 0;
+}
+
+function getDegreeLabel(rank: number): string {
+  switch (rank) {
+    case 4:
+      return '博士';
+    case 3:
+      return '硕士';
+    case 2:
+      return '本科';
+    case 1:
+      return '大专';
+    default:
+      return '未识别';
+  }
+}
+
+function estimateResumeYears(doc: ResumeDocument): { years: number | null; sourceNote: string } {
+  const rawYoe = (doc.basics.yearsOfExperience || '').trim();
+  const explicitMatch = rawYoe.match(/(\d+(?:\.\d+)?)\s*(?:\+)?\s*(?:年|years?|yrs?)/i);
+  const explicitYears = explicitMatch ? Number(explicitMatch[1]) : null;
+
+  let totalMonths = 0;
+  for (const exp of doc.experience) {
+    if (exp.employmentType === 'internship') continue;
+    const startIdx = parseDateToMonthIndex(exp.startDate);
+    const endIdx = parseDateToMonthIndex(exp.endDate);
+    if (startIdx !== null && endIdx !== null && endIdx >= startIdx) {
+      totalMonths += endIdx - startIdx + 1;
+    }
+  }
+  const timelineYears = totalMonths > 0 ? Number((totalMonths / 12).toFixed(1)) : null;
+
+  if (explicitYears !== null && timelineYears !== null) {
+    const chosen = Math.max(explicitYears, timelineYears);
+    return {
+      years: chosen,
+      sourceNote: `简历标注「${rawYoe}」/ 全职时间轴约 ${timelineYears} 年`,
+    };
+  }
+  if (explicitYears !== null) {
+    return { years: explicitYears, sourceNote: `简历标注「${rawYoe}」` };
+  }
+  if (timelineYears !== null) {
+    return { years: timelineYears, sourceNote: `全职工作时间轴累计约 ${timelineYears} 年` };
+  }
+  return { years: null, sourceNote: '简历未标注工作年限且缺少完整全职起止时间' };
+}
+
+function extractHardGates(mustHaveText: string, doc?: ResumeDocument): TieredJdHardGate[] {
+  const gates: TieredJdHardGate[] = [];
+  const text = mustHaveText.trim();
+  if (!text) return gates;
+
+  // 1. Degree hard gate
+  const degreeMatch = text.match(
+    /(?:统招|全日制|985\s*[/、]?\s*211\s*)?(?:博士|硕士|研究生|本科|大专)(?:及以上(?:学历)?)?|(?:\b(?:ph\.?\s*d|doctorate|master(?:'s)?|bachelor(?:'s)?)\b(?:\s+degree)?(?:\s+or\s+(?:higher|above|equivalent))?)/i
+  );
+  if (degreeMatch) {
+    const rawRequirement = degreeMatch[0].trim();
+    const requiredRank = inferDegreeRank(rawRequirement);
+    if (!doc) {
+      gates.push({
+        kind: 'degree',
+        rawRequirement,
+        resumeStatus: 'unverified',
+        note: '提供简历后可自动核对教育背景学历层级。',
+      });
+    } else if (doc.education.length === 0) {
+      gates.push({
+        kind: 'degree',
+        rawRequirement,
+        resumeStatus: 'unverified',
+        note: '简历尚未填写教育背景，请补充院校与学位信息。',
+      });
+    } else {
+      const highestRank = doc.education.reduce(
+        (max, ed) => Math.max(max, inferDegreeRank(`${ed.degree} ${ed.major} ${ed.school}`)),
+        0
+      );
+      if (highestRank === 0) {
+        gates.push({
+          kind: 'degree',
+          rawRequirement,
+          resumeStatus: 'unverified',
+          note: '教育背景未明确标出标准学位（本科/硕士/博士），建议规范填写。',
+        });
+      } else if (highestRank >= requiredRank) {
+        gates.push({
+          kind: 'degree',
+          rawRequirement,
+          resumeStatus: 'matched',
+          note: `最高学历为${getDegreeLabel(highestRank)}，满足要求。`,
+        });
+      } else {
+        gates.push({
+          kind: 'degree',
+          rawRequirement,
+          resumeStatus: 'gap',
+          note: `简历最高学历为${getDegreeLabel(highestRank)}，低于 JD 要求的${getDegreeLabel(requiredRank)}门槛。`,
+        });
+      }
+    }
+  }
+
+  // 2. Years of experience hard gate
+  const yearsMatch = text.match(
+    /(\d{1,2})\s*(?:[-~～]\s*\d{1,2}\s*)?(?:\+|年及以上|年以上|年以上相关|年(?:以上)?(?:前端|后端|全栈|研发|开发|工作|相关|算法|产品|设计|运营|管理|测试|运维|项目|实战)?经验)|(\d{1,2})\+?\s*(?:-\s*\d{1,2}\s*)?years?(?:\s+of)?(?:\s+[A-Za-z/+-]+){0,3}\s+experience/i
+  );
+  if (yearsMatch) {
+    const rawRequirement = yearsMatch[0].trim();
+    const reqYears = Number(yearsMatch[1] || yearsMatch[2] || 0);
+    if (reqYears > 0) {
+      if (!doc) {
+        gates.push({
+          kind: 'years',
+          rawRequirement,
+          resumeStatus: 'unverified',
+          note: '提供简历后可自动核对工作年限。',
+        });
+      } else {
+        const est = estimateResumeYears(doc);
+        if (est.years === null) {
+          gates.push({
+            kind: 'years',
+            rawRequirement,
+            resumeStatus: 'unverified',
+            note: `${est.sourceNote}，建议在基础信息补全工作年限。`,
+          });
+        } else if (est.years >= reqYears) {
+          gates.push({
+            kind: 'years',
+            rawRequirement,
+            resumeStatus: 'matched',
+            note: `${est.sourceNote}，满足 ${reqYears} 年门槛。`,
+          });
+        } else {
+          gates.push({
+            kind: 'years',
+            rawRequirement,
+            resumeStatus: 'gap',
+            note: `${est.sourceNote}，低于 JD 要求的 ${reqYears} 年，建议在首屏强化等价高密度项目成果。`,
+          });
+        }
+      }
+    }
+  }
+
+  // 3. Language / Certificate hard gate
+  const langCertPatterns: Array<{
+    regex: RegExp;
+    verify: (corpus: string, doc: ResumeDocument) => { status: 'matched' | 'unverified' | 'gap'; note: string };
+  }> = [
+    {
+      regex: /(?:CET-?6|大学英语六级|英语六级)/i,
+      verify: (corpus) => {
+        if (/(?:CET-?6|英语六级|大学英语六级|IELTS|雅思|TOEFL|托福|TEM-?8|专八)/i.test(corpus)) {
+          return { status: 'matched', note: '简历已注明英语六级或更高级别英文能力证明。' };
+        }
+        if (/(?:CET-?4|英语四级|大学英语四级)/i.test(corpus)) {
+          return { status: 'gap', note: '简历目前仅标注 CET-4，低于 JD 要求的 CET-6。' };
+        }
+        return { status: 'unverified', note: '简历未标注 CET-6 / 英语水平，如已通过请在证书栏补充。' };
+      },
+    },
+    {
+      regex: /(?:IELTS\s*\d(?:\.\d)?|雅思\s*\d(?:\.\d)?|TOEFL\s*\d{2,3}|托福\s*\d{2,3})/i,
+      verify: (corpus) => {
+        if (/(?:IELTS|雅思|TOEFL|托福)/i.test(corpus)) {
+          return { status: 'matched', note: '简历已包含雅思/托福成绩记录，请确认分数达标。' };
+        }
+        return { status: 'unverified', note: '简历未检出雅思/托福成绩，如持有请补充至证书荣誉。' };
+      },
+    },
+    {
+      regex:
+        /(?:(?:流利|无障碍|熟练|良好).{0,6}(?:英文|英语)(?:读写|沟通|交流|阅读)?|(?:英文|英语)(?:流利|读写熟练|作为工作语言)|\b(?:fluent|proficient)\s+(?:in\s+)?english\b|\benglish\s+(?:proficiency|fluency)\b)/i,
+      verify: (corpus, doc) => {
+        const hasEnglishEvidence =
+          /(?:CET-?6|英语六级|IELTS|雅思|TOEFL|托福|英文文档|英文\s*RFC|英文沟通|流利英语|bilingual|fluent\s+english)/i.test(
+            corpus
+          ) ||
+          doc.locale === 'en-US' ||
+          doc.locale === 'bilingual';
+        if (hasEnglishEvidence) {
+          return { status: 'matched', note: '简历具备英文证书、英文工作证明或双语版本支撑。' };
+        }
+        return { status: 'unverified', note: '简历未显式体现英文读写/沟通证明，建议在证书或技能栏补充。' };
+      },
+    },
+    {
+      regex: /\b(?:PMP|CPA|CFA|CKA|CKAD|AWS\s+Certified(?:\s+[A-Za-z-]+){0,3})\b/i,
+      verify: (corpus) => {
+        const certToken = text.match(/\b(?:PMP|CPA|CFA|CKA|CKAD|AWS\s+Certified)\b/i)?.[0] || '';
+        if (certToken && new RegExp(escapeRegexLiteral(certToken), 'i').test(corpus)) {
+          return { status: 'matched', note: `简历证书栏已命中 ${certToken} 认证。` };
+        }
+        return { status: 'unverified', note: '简历未检出该职业认证，如已持有建议在证书荣誉中显式列出。' };
+      },
+    },
+  ];
+
+  const resumeCertCorpus = doc
+    ? [
+        doc.basics.headline,
+        doc.basics.summary,
+        ...doc.certifications,
+        ...doc.skills.flatMap((s) => [s.category, ...s.items]),
+        ...doc.education.flatMap((ed) => [ed.school, ed.degree, ed.honors || '']),
+        ...(doc.customSections || []).flatMap((cs) => [cs.title, ...cs.items]),
+      ].join(' \n ')
+    : '';
+
+  for (const item of langCertPatterns) {
+    const m = text.match(item.regex);
+    if (!m) continue;
+    const rawRequirement = m[0].trim();
+    if (!doc) {
+      gates.push({
+        kind: 'language-cert',
+        rawRequirement,
+        resumeStatus: 'unverified',
+        note: '提供简历后可自动核对语言与证书条件。',
+      });
+    } else {
+      const verified = item.verify(resumeCertCorpus, doc);
+      gates.push({
+        kind: 'language-cert',
+        rawRequirement,
+        resumeStatus: verified.status,
+        note: verified.note,
+      });
+    }
+    break;
+  }
+
+  return gates;
+}
+
+/**
+ * 块级状态机 + 行内情态词分层解析 JD 要求：
+ * - 独立加分标题（加分项 / 优先条件 / Nice to have / Preferred Qualifications / Bonus 等）
+ *   将下方整块子行 100% 归入 niceToHaveText / niceToHaveKeywords，直到遇到下一章节标题；
+ * - 行内情态词：单行含 优先/加分/更佳/preferred/bonus/plus 降级为加分项，
+ *   含 必须/精通/熟练掌握/required/must 锁定为硬门槛；
+ * - 抽取学历 / 年限 / 语言证书硬门槛并与简历客观核对。
+ */
+export function parseTieredJdRequirements(
+  jdText: string,
+  roleCategory?: RoleCategory,
+  doc?: ResumeDocument
+): TieredJdParseResult {
+  const cleaned = (jdText || '').replace(/\r\n/g, '\n').trim();
+  if (!cleaned) {
+    return {
+      mustHaveText: '',
+      niceToHaveText: '',
+      mustHaveKeywords: [],
+      niceToHaveKeywords: [],
+      hardGates: [],
+    };
+  }
+
+  const lines = cleaned.split('\n');
+  const mustLines: string[] = [];
+  const niceLines: string[] = [];
+  let sectionMode: 'must' | 'nice' | 'neutral' = 'must';
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+
+    const niceHeaderMatch = trimmed.match(NICE_SECTION_HEADER_REGEX);
+    if (niceHeaderMatch) {
+      sectionMode = 'nice';
+      const inlineRemainder = (niceHeaderMatch[1] || '').trim();
+      if (inlineRemainder) {
+        niceLines.push(inlineRemainder);
+      }
+      continue;
+    }
+
+    const mustHeaderMatch = trimmed.match(MUST_SECTION_HEADER_REGEX);
+    if (mustHeaderMatch) {
+      sectionMode = 'must';
+      const inlineRemainder = (mustHeaderMatch[1] || '').trim();
+      if (inlineRemainder) {
+        mustLines.push(inlineRemainder);
+      }
+      continue;
+    }
+
+    const neutralHeaderMatch = trimmed.match(NEUTRAL_SECTION_HEADER_REGEX);
+    if (neutralHeaderMatch) {
+      sectionMode = 'neutral';
+      continue;
+    }
+
+    if (sectionMode === 'nice') {
+      // 块级状态机优先：加分项标题下的所有子行 100% 归入加分项，即便子行本身不含“加分/优先”
+      niceLines.push(trimmed);
+      continue;
+    }
+
+    if (sectionMode === 'neutral') {
+      continue;
+    }
+
+    // sectionMode === 'must'：检查行内情态词
+    const hasInlineNice = INLINE_NICE_MODALITY_REGEX.test(trimmed);
+    const hasInlineMustLock = INLINE_MUST_LOCK_REGEX.test(trimmed);
+
+    if (hasInlineNice && !hasInlineMustLock) {
+      niceLines.push(trimmed);
+    } else if (hasInlineNice && hasInlineMustLock) {
+      const { mustPart, nicePart } = splitMixedModalityLine(trimmed);
+      if (mustPart) mustLines.push(mustPart);
+      if (nicePart) niceLines.push(nicePart);
+    } else {
+      mustLines.push(trimmed);
+    }
+  }
+
+  const mustHaveText = mustLines.join('\n');
+  const niceToHaveText = niceLines.join('\n');
+
+  const mustHaveKeywords = extractTieredCleanKeywords(mustHaveText, roleCategory, 16);
+  const mustLowerSet = new Set(mustHaveKeywords.map((k) => k.toLowerCase()));
+  const niceRawKeywords = extractTieredCleanKeywords(niceToHaveText, roleCategory, 12);
+  const niceToHaveKeywords = niceRawKeywords.filter((k) => !mustLowerSet.has(k.toLowerCase()));
+  const hardGates = extractHardGates(mustHaveText, doc);
+
+  return {
+    mustHaveText,
+    niceToHaveText,
+    mustHaveKeywords,
+    niceToHaveKeywords,
+    hardGates,
+  };
+}
+
+/**
+ * 结合目标 JD 块级分层，对项目经历进行确定性相关性打分与重排规划，
+ * 同时为每段工作经历生成段内王牌要点置顶建议与一页纸预算条数。
+ * 合规红线：永不建议打乱工作经历（doc.experience）的时间倒序！
+ */
+export function computeRelevanceReorderPlan(
+  doc: ResumeDocument,
+  targetJd?: string
+): RelevanceReorderPlan {
+  const effectiveJd = (targetJd ?? doc.targetJd ?? '').trim();
+  const roleCategory = doc.targetProfile?.roleCategory;
+  const tiered = parseTieredJdRequirements(effectiveJd, roleCategory, doc);
+  const hasKeywords = tiered.mustHaveKeywords.length > 0 || tiered.niceToHaveKeywords.length > 0;
+
+  if (!hasKeywords) {
+    return {
+      hasRecommendedChange: false,
+      recommendedProjectOrder: doc.projects.map((proj, index) => ({
+        projectId: proj.id,
+        projectName: proj.name,
+        currentIndex: index,
+        recommendedIndex: index,
+        relevanceScore: 0,
+        matchedMustKeywords: [],
+        matchedNiceKeywords: [],
+      })),
+      experienceBulletPinSuggestions: [],
+    };
+  }
+
+  // 1. Project relevance scoring:
+  // S_p = 3.5 * |MustHits| + 1.2 * |NiceHits| + 0.8 * QuantifiedBullets + 0.5 * TechStackHits
+  const scoredProjects = doc.projects.map((proj, currentIndex) => {
+    const proseCorpus = [
+      proj.name,
+      proj.role,
+      proj.summary || '',
+      ...proj.bullets.map((b) => b.text.replace(METRIC_PLACEHOLDER_REGEX, '')),
+    ].join(' \n ');
+
+    const matchesProject = (kw: string): boolean => {
+      if (matchesKeywordOrSynonyms(proseCorpus, kw, roleCategory, 'project')) return true;
+      return proj.techStack.some((t) => matchesKeywordOrSynonyms(t, kw, roleCategory, 'skill'));
+    };
+
+    const matchedMustKeywords = tiered.mustHaveKeywords.filter(matchesProject);
+    const matchedNiceKeywords = tiered.niceToHaveKeywords.filter(matchesProject);
+    const quantifiedBullets = proj.bullets.filter((b) =>
+      METRIC_REGEX.test(b.text.replace(METRIC_PLACEHOLDER_REGEX, ''))
+    ).length;
+
+    const allTierKeywords = [...tiered.mustHaveKeywords, ...tiered.niceToHaveKeywords];
+    const techStackHits = proj.techStack.filter((tech) =>
+      allTierKeywords.some((kw) => matchesKeywordOrSynonyms(tech, kw, roleCategory, 'skill'))
+    ).length;
+
+    const relevanceScore = Number(
+      (
+        3.5 * matchedMustKeywords.length +
+        1.2 * matchedNiceKeywords.length +
+        0.8 * quantifiedBullets +
+        0.5 * techStackHits
+      ).toFixed(2)
+    );
+
+    return {
+      projectId: proj.id,
+      projectName: proj.name,
+      currentIndex,
+      relevanceScore,
+      matchedMustKeywords,
+      matchedNiceKeywords,
+    };
+  });
+
+  const sortedProjects = [...scoredProjects].sort((a, b) => {
+    if (b.relevanceScore !== a.relevanceScore) return b.relevanceScore - a.relevanceScore;
+    if (b.matchedMustKeywords.length !== a.matchedMustKeywords.length) {
+      return b.matchedMustKeywords.length - a.matchedMustKeywords.length;
+    }
+    return a.currentIndex - b.currentIndex;
+  });
+
+  const recommendedProjectOrder: ProjectRelevanceOrderItem[] = sortedProjects.map(
+    (item, recommendedIndex) => ({
+      ...item,
+      recommendedIndex,
+    })
+  );
+
+  // 2. Intra-experience top bullet pin suggestions + 1-page bullet budget
+  const experienceBulletPinSuggestions: ExperienceBulletPinSuggestion[] = [];
+
+  doc.experience.forEach((exp, expIdx) => {
+    const expCorpus = [
+      exp.role,
+      exp.department || '',
+      ...exp.techStack,
+      ...exp.bullets.map((b) => b.text.replace(METRIC_PLACEHOLDER_REGEX, '')),
+    ].join(' \n ');
+    const expMustHits = tiered.mustHaveKeywords.filter((kw) =>
+      matchesKeywordOrSynonyms(expCorpus, kw, roleCategory, 'experience')
+    ).length;
+    const expNiceHits = tiered.niceToHaveKeywords.filter((kw) =>
+      matchesKeywordOrSynonyms(expCorpus, kw, roleCategory, 'experience')
+    ).length;
+
+    const recommendedBulletBudget =
+      expIdx === 0 || expMustHits >= 2 ? 4 : expIdx === 1 || expMustHits === 1 || expNiceHits >= 2 ? 3 : 2;
+
+    if (exp.bullets.length < 2) return;
+
+    const scoredBullets = exp.bullets.map((bullet, idx) => {
+      const cleanText = bullet.text.replace(METRIC_PLACEHOLDER_REGEX, '');
+      const mustHits = tiered.mustHaveKeywords.filter((kw) =>
+        matchesKeywordOrSynonyms(cleanText, kw, roleCategory, 'experience')
+      );
+      const niceHits = tiered.niceToHaveKeywords.filter((kw) =>
+        matchesKeywordOrSynonyms(cleanText, kw, roleCategory, 'experience')
+      );
+      const hasMetric = METRIC_REGEX.test(cleanText);
+      const score = 3.5 * mustHits.length + 1.2 * niceHits.length + (hasMetric ? 1.5 : 0);
+      return { bullet, idx, mustHits, niceHits, hasMetric, score };
+    });
+
+    const first = scoredBullets[0];
+    let best = first;
+    for (const candidate of scoredBullets.slice(1)) {
+      if (
+        candidate.score > best.score ||
+        (candidate.score === best.score &&
+          candidate.mustHits.length > best.mustHits.length)
+      ) {
+        best = candidate;
+      }
+    }
+
+    if (
+      best.idx > 0 &&
+      best.score >= first.score + 1.0 &&
+      (best.mustHits.length > 0 || (best.hasMetric && !first.hasMetric))
+    ) {
+      const reasonParts: string[] = [];
+      if (best.mustHits.length > 0) {
+        reasonParts.push(`命中硬门槛词 ${best.mustHits.slice(0, 3).join(' / ')}`);
+      }
+      if (best.hasMetric) {
+        reasonParts.push('含可验证量化战绩');
+      }
+      if (best.niceHits.length > 0 && best.mustHits.length === 0) {
+        reasonParts.push(`命中加分词 ${best.niceHits.slice(0, 2).join(' / ')}`);
+      }
+
+      experienceBulletPinSuggestions.push({
+        experienceId: exp.id,
+        companyAndRole: [exp.company, exp.role].filter(Boolean).join(' · '),
+        recommendedTopBulletId: best.bullet.id,
+        currentBulletIndex: best.idx,
+        reason: `第 ${best.idx + 1} 条要点${reasonParts.join('且')}，建议置顶为本段首条以抢占首屏视线。`,
+        recommendedBulletBudget,
+      });
+    }
+  });
+
+  const projectOrderChanged = recommendedProjectOrder.some(
+    (p) => p.currentIndex !== p.recommendedIndex
+  );
+  const hasRecommendedChange = projectOrderChanged || experienceBulletPinSuggestions.length > 0;
+
+  return {
+    hasRecommendedChange,
+    recommendedProjectOrder,
+    experienceBulletPinSuggestions,
+  };
+}
+
+/**
+ * 纯函数执行相关性重排：
+ * - 铁律：doc.experience 数组顺序 100% 保持原样不变（绝不破坏工作经历时间倒序）；
+ * - 仅按计划重排 doc.projects，以及可选将单段经历内王牌要点置顶至该段 bullets[0]。
+ */
+export function applyRelevanceReorderToDocument(
+  doc: ResumeDocument,
+  plan: RelevanceReorderPlan,
+  options?: { reorderProjects?: boolean; pinTopExperienceBullets?: boolean }
+): ResumeDocument {
+  const shouldReorderProjects = options?.reorderProjects !== false;
+  const shouldPinBullets = options?.pinTopExperienceBullets !== false;
+
+  let nextProjects = doc.projects.map((proj) => ({
+    ...proj,
+    techStack: [...proj.techStack],
+    bullets: proj.bullets.map((b) => ({ ...b })),
+  }));
+
+  if (shouldReorderProjects && plan.recommendedProjectOrder.length > 0) {
+    const projectById = new Map(nextProjects.map((p) => [p.id, p]));
+    const orderedIds = [...plan.recommendedProjectOrder]
+      .sort((a, b) => a.recommendedIndex - b.recommendedIndex)
+      .map((item) => item.projectId);
+
+    const reordered: typeof nextProjects = [];
+    const placed = new Set<string>();
+    for (const id of orderedIds) {
+      const found = projectById.get(id);
+      if (found && !placed.has(id)) {
+        reordered.push(found);
+        placed.add(id);
+      }
+    }
+    for (const proj of nextProjects) {
+      if (!placed.has(proj.id)) {
+        reordered.push(proj);
+      }
+    }
+    nextProjects = reordered;
+  }
+
+  const pinMap = new Map(
+    plan.experienceBulletPinSuggestions.map((s) => [s.experienceId, s.recommendedTopBulletId])
+  );
+
+  // Strictly preserve doc.experience order 100% unchanged!
+  const nextExperience = doc.experience.map((exp) => {
+    const clonedBullets = exp.bullets.map((b) => ({ ...b }));
+    if (shouldPinBullets) {
+      const topBulletId = pinMap.get(exp.id);
+      if (topBulletId) {
+        const targetIdx = clonedBullets.findIndex((b) => b.id === topBulletId);
+        if (targetIdx > 0) {
+          const [pinned] = clonedBullets.splice(targetIdx, 1);
+          clonedBullets.unshift(pinned);
+        }
+      }
+    }
+    return {
+      ...exp,
+      techStack: [...exp.techStack],
+      bullets: clonedBullets,
+    };
+  });
+
+  return {
+    ...doc,
+    updatedAt: new Date().toISOString(),
+    experience: nextExperience,
+    projects: nextProjects,
+  };
+}
+
 /**
  * 结合当前定向版与全量母版分析目标 JD 缺口：
  * - matchedKeywords：当前版已命中
@@ -442,6 +1444,7 @@ export function isExperienceEvidence(source: MasterEvidenceMatch): boolean {
  * - buriedKeywords：仅在技能栏/摘要出现、未在经历正文实证
  * - injectableFromMaster：当前版缺失但母版已有，可零编造补回
  * - trueMissingKeywords：母版与当前版均无，属真实缺口
+ * - 同步补充块级 mustHaveKeywords / niceToHaveKeywords / weightedMatchRate / tieredJd
  */
 export function analyzeJdGapWithMaster(params: {
   currentDoc: ResumeDocument;
@@ -467,9 +1470,20 @@ export function analyzeJdGapWithMaster(params: {
       potentialMatchRate: 0,
       details: [],
       injectableDetails: [],
+      mustHaveKeywords: [],
+      niceToHaveKeywords: [],
+      weightedMatchRate: 0,
+      tieredJd: {
+        mustHaveText: '',
+        niceToHaveText: '',
+        mustHaveKeywords: [],
+        niceToHaveKeywords: [],
+        hardGates: [],
+      },
     };
   }
 
+  const tieredJd = parseTieredJdRequirements(effectiveJd, roleCategory, params.currentDoc);
   const extractedKeywords = extractJdKeywords(effectiveJd, roleCategory);
   if (extractedKeywords.length === 0) {
     return {
@@ -486,6 +1500,10 @@ export function analyzeJdGapWithMaster(params: {
       potentialMatchRate: 0,
       details: [],
       injectableDetails: [],
+      mustHaveKeywords: tieredJd.mustHaveKeywords,
+      niceToHaveKeywords: tieredJd.niceToHaveKeywords,
+      weightedMatchRate: 0,
+      tieredJd,
     };
   }
 
@@ -544,6 +1562,33 @@ export function analyzeJdGapWithMaster(params: {
     ((matchedKeywords.length + injectableFromMaster.length) / total) * 100
   );
 
+  // Compute tiered weighted match rate: round(mustHaveRate * 0.78 + niceToHaveRate * 0.22)
+  const isMatchedInCurrent = (kw: string): boolean =>
+    currentSources.some((source) =>
+      matchesKeywordOrSynonyms(
+        source.snippet.replace(METRIC_PLACEHOLDER_REGEX, ''),
+        kw,
+        roleCategory,
+        source.sourceType
+      )
+    );
+
+  const mustCount = tieredJd.mustHaveKeywords.length;
+  const niceCount = tieredJd.niceToHaveKeywords.length;
+  const mustMatchedCount = tieredJd.mustHaveKeywords.filter(isMatchedInCurrent).length;
+  const niceMatchedCount = tieredJd.niceToHaveKeywords.filter(isMatchedInCurrent).length;
+  const mustHaveRate = mustCount > 0 ? (mustMatchedCount / mustCount) * 100 : 0;
+  const niceToHaveRate = niceCount > 0 ? (niceMatchedCount / niceCount) * 100 : 0;
+
+  let weightedMatchRate = matchRate;
+  if (mustCount > 0 && niceCount > 0) {
+    weightedMatchRate = Math.round(mustHaveRate * 0.78 + niceToHaveRate * 0.22);
+  } else if (mustCount > 0) {
+    weightedMatchRate = Math.round(mustHaveRate);
+  } else if (niceCount > 0) {
+    weightedMatchRate = Math.round(niceToHaveRate);
+  }
+
   return {
     hasTargetJd: true,
     targetJd: effectiveJd,
@@ -558,5 +1603,9 @@ export function analyzeJdGapWithMaster(params: {
     potentialMatchRate,
     details,
     injectableDetails,
+    mustHaveKeywords: tieredJd.mustHaveKeywords,
+    niceToHaveKeywords: tieredJd.niceToHaveKeywords,
+    weightedMatchRate,
+    tieredJd,
   };
 }
