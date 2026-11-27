@@ -4551,6 +4551,7 @@ const AppInner: React.FC = () => {
                 ) : null}
                 <MethodologyClinicPanel
                   document={resumeDoc}
+                  onChangeDocument={(next) => updateResumeDoc(next, false)}
                   audit={auditReport}
                   baselineScore={baselineScore}
                   canUseBatchRewrite={capabilities.allowFullBatchRewrite}
