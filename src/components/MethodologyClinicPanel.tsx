@@ -13,6 +13,11 @@ import {
   type VerifiedFact,
 } from '@/core/resumeSchema';
 import { useOptionalI18n, type UiLocale } from '@/core/i18n';
+import {
+  analyzeResumeProseTightening,
+  replaceResumeOpeningVerb,
+  type WidowLineCandidate,
+} from '@/methodology/proseTightenerEngine';
 import { ByokClientError, isByokConfigUsable, type ByokConfig } from '@/byok/byokClient';
 import {
   analyzeJdGapWithMaster,
@@ -45,12 +50,14 @@ import {
   RiMessage3Line,
   RiPulseLine,
   RiQuestionAnswerLine,
+  RiScissorsCutLine,
   RiShieldCheckLine,
   RiSparkling2Line,
   RiStopCircleLine,
   RiUserVoiceLine,
   RiVipCrownLine,
 } from '@remixicon/react';
+import { Accordion, AccordionItem } from '@/components/base/accordion/accordion';
 import { Button } from '@/components/base/buttons/button';
 import { Chip } from '@/components/base/badges/chip';
 import { Meter } from '@/components/base/meter/meter';
@@ -74,6 +81,7 @@ export interface MethodologyClinicPanelProps {
   onExportAuditReport: () => void;
   onOpenUpgradeModal: () => void;
   onLocateIssue?: (ref: AuditTargetRef) => void;
+  onChangeDocument?: (next: ResumeDocument) => void;
   onInsertCoachedBullet: (
     target: { section: 'experience' | 'projects'; id: string },
     bulletText: string,
@@ -320,6 +328,165 @@ function downloadMarkdownFile(filename: string, content: string): void {
   URL.revokeObjectURL(url);
 }
 
+function ProseTighteningCard({
+  doc,
+  isEn,
+  onChangeDocument,
+}: {
+  doc: ResumeDocument;
+  isEn: boolean;
+  onChangeDocument?: MethodologyClinicPanelProps['onChangeDocument'];
+}) {
+  const { repeatedVerbClusters, widowCandidates, skillPrefixPollutions, totalLinesSaveable } = useMemo(
+    () => analyzeResumeProseTightening(doc),
+    [doc],
+  );
+  const counts = [
+    repeatedVerbClusters.length && (isEn ? `${repeatedVerbClusters.length} repeated verbs` : `${repeatedVerbClusters.length} 个重复动词`),
+    totalLinesSaveable && (isEn ? `Estimated to save ${totalLinesSaveable} ${totalLinesSaveable === 1 ? 'line' : 'lines'}` : `预计可省 ${totalLinesSaveable} 行`),
+    skillPrefixPollutions.length && (isEn ? `${skillPrefixPollutions.length} skill prefixes` : `${skillPrefixPollutions.length} 项技能可清洗`),
+  ].filter(Boolean).join(' · ');
+
+  function applyBulletEdit(
+    section: WidowLineCandidate['section'],
+    bulletId: string,
+    originalText: string,
+    nextText?: string,
+  ) {
+    if (!onChangeDocument || !nextText || nextText === originalText) return;
+    const parent = doc[section].find(({ bullets }) => bullets.some(
+      (bullet) => bullet.id === bulletId && bullet.text === originalText,
+    ));
+    if (!parent) return;
+    const nextItems = doc[section].map((item) => item === parent ? {
+      ...item,
+      bullets: item.bullets.map((bullet) => bullet.id === bulletId && bullet.text === originalText
+        ? { ...bullet, text: nextText }
+        : bullet),
+    } : item);
+    onChangeDocument({ ...doc, [section]: nextItems, updatedAt: new Date().toISOString() });
+  }
+
+  function applySkillCleanup() {
+    if (!onChangeDocument) return;
+    const skills = doc.skills.map((group) => {
+      const replacements = new Map(skillPrefixPollutions
+        .filter(({ groupId }) => groupId === group.id)
+        .map(({ rawItem, cleanedItem }) => [rawItem, cleanedItem]));
+      if (!replacements.size) return group;
+      return { ...group, items: [...new Set(group.items.map((item) => replacements.get(item) ?? item))] };
+    });
+    onChangeDocument({ ...doc, skills, updatedAt: new Date().toISOString() });
+  }
+
+  return (
+    <Accordion variant="separated">
+      <AccordionItem
+        id="prose-tightening"
+        title={isEn ? 'Prose tightening · Repeated verbs and widow lines' : '文风精炼 · 同质动词与孤行省行'}
+        description={counts || (isEn ? 'No tightening suggestions' : '暂未发现可精炼的条目')}
+        headingLevel={4}
+        icon={RiScissorsCutLine}
+        className="rounded-3xl bg-background-primary-default"
+      >
+        <div className="flex flex-col gap-4">
+          {widowCandidates.length > 0 && (
+            <section className="flex flex-col gap-2">
+              <h5 className="text-body-2-semibold text-text-primary">{isEn ? 'Widow lines' : '孤行省行猎手'}</h5>
+              <ul className="flex flex-col gap-2">
+                {widowCandidates.map((candidate) => (
+                  <li key={`${candidate.section}:${candidate.bulletId}`} className="flex flex-col items-start gap-2 rounded-xl border border-separator-border bg-background-secondary-default p-3">
+                    <p className="text-caption-1-medium text-text-secondary">{candidate.parentTitle}</p>
+                    <p className="text-caption-1-semibold text-status-lime-text">
+                      {isEn
+                        ? `Last line ≈ ${candidate.excessCharsOnLastLine} character widths · Estimated savings ${candidate.linesSaved} ${candidate.linesSaved === 1 ? 'line' : 'lines'}`
+                        : `末行仅余 ${candidate.excessCharsOnLastLine} 字 · 一键精简预计省 ${candidate.linesSaved} 整行`}
+                    </p>
+                    <p dir="auto" lang={doc.locale} className="whitespace-pre-wrap break-words text-body-2-regular text-text-primary">
+                      {candidate.diffTokens.map(({ type, value }, index) => type === 'removed' ? (
+                        <del key={index} className="rounded-md bg-status-rose-background text-status-rose-text">{value}</del>
+                      ) : type === 'added' ? (
+                        <ins key={index} className="rounded-md bg-status-lime-background text-status-lime-text no-underline">{value}</ins>
+                      ) : <React.Fragment key={index}>{value}</React.Fragment>)}
+                    </p>
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      leadingIcon={RiScissorsCutLine}
+                      disabled={!onChangeDocument || !candidate.riskClean}
+                      onClick={() => applyBulletEdit(candidate.section, candidate.bulletId, candidate.originalText, candidate.tightenedText)}
+                    >
+                      {isEn ? 'Apply tightening' : '一键精简'}
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          {repeatedVerbClusters.length > 0 && (
+            <section className="flex flex-col gap-2">
+              <h5 className="text-body-2-semibold text-text-primary">{isEn ? 'Repeated verbs' : '重复动词热力分流'}</h5>
+              {repeatedVerbClusters.map((cluster) => (
+                <div key={cluster.verb} className="flex flex-col items-start gap-2 rounded-xl border border-separator-border p-3">
+                  <Chip color={cluster.ratio >= 0.5 ? 'rose' : 'orange'} variant="caption">
+                    {isEn ? `“${cluster.verb}” starts ${cluster.count} bullets` : `「${cluster.verb}」重复 ${cluster.count} 次`}
+                  </Chip>
+                  <ul className="w-full divide-y divide-separator-border">
+                    {cluster.occurrences.map((occurrence) => {
+                      const bullet = doc[occurrence.section].flatMap((item) => item.bullets)
+                        .find(({ id }) => id === occurrence.bulletId);
+                      if (!bullet) return null;
+                      return (
+                        <li key={`${occurrence.section}:${occurrence.bulletId}`} className="flex flex-col gap-1 py-2">
+                          <p className="text-caption-1-medium text-text-secondary">{occurrence.parentTitle}</p>
+                          <p dir="auto" lang={doc.locale} className="break-words text-body-2-regular text-text-primary">{bullet.text}</p>
+                          <div className="flex flex-wrap gap-1">
+                            {occurrence.recommendedAlternatives.map((alternative) => (
+                              <Button
+                                key={alternative}
+                                variant="secondary"
+                                size="xs"
+                                className="rounded-full"
+                                disabled={!onChangeDocument}
+                                onClick={() => applyBulletEdit(occurrence.section, bullet.id, bullet.text, replaceResumeOpeningVerb(bullet.text, alternative))}
+                              >
+                                {alternative}
+                              </Button>
+                            ))}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              ))}
+            </section>
+          )}
+
+          {skillPrefixPollutions.length > 0 && (
+            <section className="flex flex-col items-start gap-2 border-t border-separator-border pt-3">
+              <h5 className="text-body-2-semibold text-text-primary">{isEn ? 'Skill prefixes' : '技能栏前缀清洗'}</h5>
+              <ul className="flex flex-col gap-1 text-body-2-regular text-text-secondary">
+                {skillPrefixPollutions.map(({ groupId, category, rawItem, cleanedItem }, index) => (
+                  <li key={`${groupId}:${index}`}>
+                    {category && <><bdi>{category}</bdi> · </>}
+                    <del><bdi>{rawItem}</bdi></del> <span aria-hidden>→</span>{' '}
+                    <bdi className="text-text-primary">{cleanedItem}</bdi>
+                  </li>
+                ))}
+              </ul>
+              <Button variant="secondary" size="xs" disabled={!onChangeDocument} onClick={applySkillCleanup}>
+                {isEn ? 'Clean ATS skill labels' : '一键还原纯净 ATS 技能词'}
+              </Button>
+            </section>
+          )}
+        </div>
+      </AccordionItem>
+    </Accordion>
+  );
+}
+
 export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
   document: doc,
   audit,
@@ -331,6 +498,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
   onExportAuditReport,
   onOpenUpgradeModal,
   onLocateIssue,
+  onChangeDocument,
   onInsertCoachedBullet,
   masterDocument,
   byokConfig,
@@ -982,6 +1150,8 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
               </div>
             )}
           </section>
+
+          <ProseTighteningCard doc={doc} isEn={isEn} onChangeDocument={onChangeDocument} />
 
           {/* JD Side-by-Side Bidirectional Highlight & Master Keyword Backfill (never evaporates when empty!) */}
           {jdGapReport && jdGapReport.hasTargetJd ? (
