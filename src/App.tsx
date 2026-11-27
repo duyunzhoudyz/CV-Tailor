@@ -280,7 +280,7 @@ const JobDeliveryPackModal = lazy(() =>
 type LeftWorkspaceTab = 'editor' | 'clinic' | 'templates' | 'jobs' | 'bilingual' | 'delivery';
 type RightPreviewMode = 'a4-paper' | 'ats-xray' | 'recruiter-skim';
 type PreviewLayoutPatch = Partial<
-  Pick<ResumeDocument['layout'], 'compactLevel' | 'density' | 'fontScale' | 'accentColor'>
+  Pick<ResumeDocument['layout'], 'compactLevel' | 'density' | 'fontScale' | 'accentColor' | 'sectionOrder'>
 >;
 
 const STORAGE_LICENSE_KEY = 'rmp_license_state_v1';
@@ -4704,7 +4704,7 @@ const AppInner: React.FC = () => {
                   setPreviewTemplateId((prev) => {
                     const next = prev === tpl.id ? null : tpl.id;
                     setPreviewAccentColor(next ? tpl.defaultAccent : null);
-                    setPreviewLayoutPatch(null);
+                    setPreviewLayoutPatch(next ? { sectionOrder: tpl.recommendedSectionOrder } : null);
                     if (!next) setIsTryOnCompareMode(false);
                     return next;
                   });
