@@ -488,7 +488,7 @@ export function isExperienceEvidence(source: MasterEvidenceMatch): boolean {
 }
 
 const NICE_SECTION_HEADER_REGEX =
-  /^(?:[#*•·\-\s]*)(?:[一二三四五六七八九十\d]+[、.)）]\s*)?(?:加分项|加分条件|加分技能|优先项|优先条件|优先考虑|优先技能|选修要求|加分与优先|nice[\s-]*to[\s-]*have(?:s)?|preferred(?:\s+(?:qualifications?|skills?|requirements?|experience))?|bonus(?:\s+(?:points?|skills?|qualifications?))?|plus(?:\s+(?:points?|skills?))?|good[\s-]*to[\s-]*have|optional(?:\s+(?:qualifications?|skills?))?)(?:\s*[（(][^）)]{0,28}[）)])?\s*(?:[:：]\s*(.*))?$/i;
+  /^(?:[#*•·\-\s]*)(?:[一二三四五六七八九十\d]+[、.)）]\s*)?(?:加分(?:项|条件|技能|与优先)?|优先项|优先条件|优先考虑|优先技能|选修要求|nice[\s-]*to[\s-]*have(?:s)?|preferred(?:\s+(?:qualifications?|skills?|requirements?|experience))?|bonus(?:\s+(?:points?|skills?|qualifications?))?|plus(?:\s+(?:points?|skills?))?|good[\s-]*to[\s-]*have|optional(?:\s+(?:qualifications?|skills?))?)(?:\s*[（(][^）)]{0,28}[）)])?\s*(?:[:：]\s*(.*))?$/i;
 
 const MUST_SECTION_HEADER_REGEX =
   /^(?:[#*•·\-\s]*)(?:[一二三四五六七八九十\d]+[、.)）]\s*)?(?:岗位职责|职位职责|工作职责|工作内容|职位描述|岗位描述|任职要求|岗位要求|职位要求|任职资格|基本要求|硬性要求|必备要求|核心要求|必备技能|核心技能|岗位需求|招聘要求|job\s*description|key\s*responsibilities|responsibilities|requirements|required(?:\s+(?:qualifications?|skills?|experience))?|minimum\s+qualifications?|basic\s+qualifications?|qualifications|must[\s-]*have(?:s)?|what\s+you(?:'ll| will)\s+do|who\s+you\s+are)(?:\s*[（(][^）)]{0,28}[）)])?\s*(?:[:：]\s*(.*))?$/i;
@@ -496,11 +496,27 @@ const MUST_SECTION_HEADER_REGEX =
 const NEUTRAL_SECTION_HEADER_REGEX =
   /^(?:[#*•·\-\s]*)(?:[一二三四五六七八九十\d]+[、.)）]\s*)?(?:关于我们|公司简介|团队介绍|福利待遇|薪资福利|工作地点|投递方式|about\s+(?:us|the\s+(?:company|team|role))|benefits|perks|compensation|what\s+we\s+offer)(?:\s*[（(][^）)]{0,28}[）)])?\s*(?:[:：]\s*(.*))?$/i;
 
+const BRACKETED_SECTION_HEADER_REGEX = /^(?:【([^】]+)】|\[([^\]]+)\])(?=\s*(?:[:：]|$))/;
+const OTHER_SECTION_HEADER_REGEX = /^(?:[\p{L}][\p{L} ]{0,19}[:：]|[\u4e00-\u9fff]{1,4}(?:说明|事项|信息))$/u;
+
 const INLINE_MUST_LOCK_REGEX =
   /(?:必须|精通|熟练掌握|硬性(?:要求|条件)|必备|深入理解|扎实掌握|\b(?:required|must(?:\s+have)?|mandatory|essential)\b)/i;
 
 const INLINE_NICE_MODALITY_REGEX =
-  /(?:优先|加分|更佳|尤佳|亦可|\b(?:preferred|bonus|nice\s*to\s*have|good\s*to\s*have|a\s+plus|is\s+a\s+plus|plus)\b)/i;
+  /(?:优先(?!级|队列|调度)|加分|更佳|尤佳|亦可|\b(?:preferred|bonus|nice\s*to\s*have|good\s*to\s*have|a\s+plus|is\s+a\s+plus|plus)\b)/i;
+
+const DEGREE_MINIMUM_REGEX =
+  /(?:博士|硕士|研究生|本科|大专)\s*(?:及)?以上|\b(?:ph\.?\s*d|doctorate|master(?:'s)?|bachelor(?:'s)?)\b(?:\s+degree)?\s+or\s+(?:higher|above|equivalent)\b/i;
+const YEARS_MINIMUM_REGEX = /\d\s*年(?:及)?以上|\d\s*\+\s*(?:年|years?\b)/i;
+
+function hasExplicitMustRequirement(text: string): boolean {
+  return (
+    INLINE_MUST_LOCK_REGEX.test(text) ||
+    DEGREE_MINIMUM_REGEX.test(text) ||
+    YEARS_MINIMUM_REGEX.test(text) ||
+    /(?:需要|需|须|应当)\s*持有/.test(text)
+  );
+}
 
 const TIERED_META_STOPWORDS = new Set([
   'nice',
@@ -805,7 +821,7 @@ function splitMixedModalityLine(line: string): { mustPart: string; nicePart: str
     const niceClauses: string[] = [];
     for (const clause of clauses) {
       const hasNice = INLINE_NICE_MODALITY_REGEX.test(clause);
-      const hasMust = INLINE_MUST_LOCK_REGEX.test(clause);
+      const hasMust = hasExplicitMustRequirement(clause);
       if (hasNice && !hasMust) {
         niceClauses.push(clause);
       } else {
@@ -824,7 +840,7 @@ function splitMixedModalityLine(line: string): { mustPart: string; nicePart: str
     const niceParts: string[] = [];
     for (const part of commaParts) {
       const hasNice = INLINE_NICE_MODALITY_REGEX.test(part);
-      const hasMust = INLINE_MUST_LOCK_REGEX.test(part);
+      const hasMust = hasExplicitMustRequirement(part);
       if (hasNice && !hasMust) {
         niceParts.push(part);
       } else {
@@ -1088,7 +1104,7 @@ function extractHardGates(mustHaveText: string, doc?: ResumeDocument): TieredJdH
 /**
  * 块级状态机 + 行内情态词分层解析 JD 要求：
  * - 独立加分标题（加分项 / 优先条件 / Nice to have / Preferred Qualifications / Bonus 等）
- *   将下方整块子行 100% 归入 niceToHaveText / niceToHaveKeywords，直到遇到下一章节标题；
+ *   将下方子行归入加分项，显式必备与硬门槛仍归入必备要求，直到遇到下一章节标题；
  * - 行内情态词：单行含 优先/加分/更佳/preferred/bonus/plus 降级为加分项，
  *   含 必须/精通/熟练掌握/required/must 锁定为硬门槛；
  * - 抽取学历 / 年限 / 语言证书硬门槛并与简历客观核对。
@@ -1118,17 +1134,11 @@ export function parseTieredJdRequirements(
     const trimmed = rawLine.trim();
     if (!trimmed) continue;
 
-    const niceHeaderMatch = trimmed.match(NICE_SECTION_HEADER_REGEX);
-    if (niceHeaderMatch) {
-      sectionMode = 'nice';
-      const inlineRemainder = (niceHeaderMatch[1] || '').trim();
-      if (inlineRemainder) {
-        niceLines.push(inlineRemainder);
-      }
-      continue;
-    }
-
-    const mustHeaderMatch = trimmed.match(MUST_SECTION_HEADER_REGEX);
+    const bracketedHeader = trimmed.match(BRACKETED_SECTION_HEADER_REGEX);
+    const heading = bracketedHeader
+      ? `${(bracketedHeader[1] ?? bracketedHeader[2]).trim()}${trimmed.slice(bracketedHeader[0].length)}`
+      : trimmed;
+    const mustHeaderMatch = heading.match(MUST_SECTION_HEADER_REGEX);
     if (mustHeaderMatch) {
       sectionMode = 'must';
       const inlineRemainder = (mustHeaderMatch[1] || '').trim();
@@ -1138,34 +1148,42 @@ export function parseTieredJdRequirements(
       continue;
     }
 
-    const neutralHeaderMatch = trimmed.match(NEUTRAL_SECTION_HEADER_REGEX);
-    if (neutralHeaderMatch) {
-      sectionMode = 'neutral';
-      continue;
-    }
+    const niceHeaderMatch = heading.match(NICE_SECTION_HEADER_REGEX);
+    const neutralHeaderMatch = heading.match(NEUTRAL_SECTION_HEADER_REGEX);
+    if (niceHeaderMatch) sectionMode = 'nice';
+    if (neutralHeaderMatch) sectionMode = 'neutral';
 
+    const headerMatch = niceHeaderMatch ?? neutralHeaderMatch;
+    const line = headerMatch ? (headerMatch[1] || '').trim() : trimmed;
+    if (!line) continue;
+
+    const hasMustRequirement = hasExplicitMustRequirement(line);
     if (sectionMode === 'nice') {
-      // 块级状态机优先：加分项标题下的所有子行 100% 归入加分项，即便子行本身不含“加分/优先”
-      niceLines.push(trimmed);
+      const isOtherSectionHeader = OTHER_SECTION_HEADER_REGEX.test(heading) || bracketedHeader?.[0] === trimmed;
+      if (hasMustRequirement) {
+        mustLines.push(line);
+      } else if (!niceHeaderMatch && isOtherSectionHeader) {
+        sectionMode = 'neutral';
+      } else {
+        niceLines.push(line);
+      }
       continue;
     }
 
     if (sectionMode === 'neutral') {
+      if (hasMustRequirement) mustLines.push(line);
       continue;
     }
 
-    // sectionMode === 'must'：检查行内情态词
-    const hasInlineNice = INLINE_NICE_MODALITY_REGEX.test(trimmed);
-    const hasInlineMustLock = INLINE_MUST_LOCK_REGEX.test(trimmed);
-
-    if (hasInlineNice && !hasInlineMustLock) {
-      niceLines.push(trimmed);
-    } else if (hasInlineNice && hasInlineMustLock) {
-      const { mustPart, nicePart } = splitMixedModalityLine(trimmed);
+    const hasInlineNice = INLINE_NICE_MODALITY_REGEX.test(line);
+    if (hasInlineNice && !hasMustRequirement) {
+      niceLines.push(line);
+    } else if (hasInlineNice && hasMustRequirement) {
+      const { mustPart, nicePart } = splitMixedModalityLine(line);
       if (mustPart) mustLines.push(mustPart);
       if (nicePart) niceLines.push(nicePart);
     } else {
-      mustLines.push(trimmed);
+      mustLines.push(line);
     }
   }
 
@@ -1484,7 +1502,8 @@ export function analyzeJdGapWithMaster(params: {
   }
 
   const tieredJd = parseTieredJdRequirements(effectiveJd, roleCategory, params.currentDoc);
-  const extractedKeywords = extractJdKeywords(effectiveJd, roleCategory);
+  const tieredKeywords = [...new Set([...tieredJd.mustHaveKeywords, ...tieredJd.niceToHaveKeywords])];
+  const extractedKeywords = tieredKeywords.length > 0 ? tieredKeywords : extractJdKeywords(effectiveJd, roleCategory);
   if (extractedKeywords.length === 0) {
     return {
       hasTargetJd: true,
@@ -1563,20 +1582,12 @@ export function analyzeJdGapWithMaster(params: {
   );
 
   // Compute tiered weighted match rate: round(mustHaveRate * 0.78 + niceToHaveRate * 0.22)
-  const isMatchedInCurrent = (kw: string): boolean =>
-    currentSources.some((source) =>
-      matchesKeywordOrSynonyms(
-        source.snippet.replace(METRIC_PLACEHOLDER_REGEX, ''),
-        kw,
-        roleCategory,
-        source.sourceType
-      )
-    );
+  const matchedKeywordSet = new Set(matchedKeywords);
 
   const mustCount = tieredJd.mustHaveKeywords.length;
   const niceCount = tieredJd.niceToHaveKeywords.length;
-  const mustMatchedCount = tieredJd.mustHaveKeywords.filter(isMatchedInCurrent).length;
-  const niceMatchedCount = tieredJd.niceToHaveKeywords.filter(isMatchedInCurrent).length;
+  const mustMatchedCount = tieredJd.mustHaveKeywords.filter((keyword) => matchedKeywordSet.has(keyword)).length;
+  const niceMatchedCount = tieredJd.niceToHaveKeywords.filter((keyword) => matchedKeywordSet.has(keyword)).length;
   const mustHaveRate = mustCount > 0 ? (mustMatchedCount / mustCount) * 100 : 0;
   const niceToHaveRate = niceCount > 0 ? (niceMatchedCount / niceCount) * 100 : 0;
 

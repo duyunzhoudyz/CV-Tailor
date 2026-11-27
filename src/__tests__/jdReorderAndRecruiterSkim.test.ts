@@ -113,6 +113,69 @@ We are a global fintech team.`;
     expect(gapReport.weightedMatchRate!).toBeGreaterThanOrEqual(70);
   });
 
+  it.each(['加分：', '加分:', '【加分项】', '【加分条件】', '【加分】', '[加分项]'])('recognizes %s as a bonus section header', (header) => {
+    const tiered = parseTieredJdRequirements(`任职要求：\n- 精通 TypeScript\n${header}\n- 熟悉 Rust`, 'frontend');
+    expect(tiered.mustHaveKeywords.map((keyword) => keyword.toLowerCase())).toContain('typescript');
+    expect(tiered.niceToHaveKeywords.map((keyword) => keyword.toLowerCase())).toContain('rust');
+    expect(tiered.mustHaveText).not.toContain('Rust');
+    expect(tiered.niceToHaveText).toBe('- 熟悉 Rust');
+  });
+
+  it.each(['负责高优先级故障响应', '排查优先级反转', '实现优先队列', '编写优先调度策略'])('keeps %s mandatory', (requirement) => {
+    const tiered = parseTieredJdRequirements(`${requirement}\n熟悉 Rust 优先`, 'backend');
+    expect(tiered.mustHaveText).toBe(requirement);
+    expect(tiered.niceToHaveText).toBe('熟悉 Rust 优先');
+  });
+
+  it.each(['本科及以上', '硕士及以上'])('keeps %s, tenure and certification gates mandatory in a bonus block', (degree) => {
+    const requirements = [degree, '5年以上后端工作经验', '必须持有 PMP 证书', '精通 Kubernetes'];
+    const tiered = parseTieredJdRequirements(['【加分项】', '熟悉 Rust', ...requirements].join('\n'), 'backend');
+    expect(tiered.mustHaveText.split('\n')).toEqual(requirements);
+    expect(tiered.niceToHaveText).toBe('熟悉 Rust');
+    expect(tiered.hardGates).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'degree', rawRequirement: degree }),
+      expect.objectContaining({ kind: 'years', rawRequirement: '5年以上' }),
+      expect.objectContaining({ kind: 'language-cert', rawRequirement: 'PMP' }),
+    ]));
+  });
+
+  it.each(['其他说明', '补充说明：', '工作地点', '职位信息', '【注意事项】', '[Relocation]', '办公地址：'])(
+    'ends the bonus block at %s and still picks up explicit hard requirements', (header) => {
+      const rawLines = ['加分项：', '熟悉 Rust', header, '上海混合办公', '本科及以上', '4年以上前端经验', '必须持有 PMP 证书'];
+      const tiered = parseTieredJdRequirements(rawLines.join('\n'), 'frontend');
+      expect(tiered.niceToHaveText).toBe('熟悉 Rust');
+      expect(tiered.mustHaveText.split('\n')).toEqual(rawLines.slice(-3));
+    },
+  );
+
+  it('uses the ordered union of tiered keywords for the four gap categories', () => {
+    const jd = `任职要求：
+- 精通 TypeScript、React 19 和 Playwright
+加分项：
+- 熟悉 Rust 和 TypeScript
+关于我们：
+- 团队也使用 Kubernetes`;
+    const doc = cloneDoc(DEFAULT_RESUME_DOCUMENT);
+    const report = analyzeJdGapWithMaster({ currentDoc: doc, targetJd: jd });
+    const tiered = parseTieredJdRequirements(jd, doc.targetProfile.roleCategory, doc);
+    const expected = [...tiered.mustHaveKeywords, ...tiered.niceToHaveKeywords];
+    expect(tiered.niceToHaveKeywords.map((keyword) => keyword.toLowerCase())).toContain('rust');
+    expect(report.extractedKeywords).toEqual(expected);
+    expect(report.details.map(({ keyword }) => keyword)).toEqual(expected);
+    expect(new Set(expected.map((keyword) => keyword.toLowerCase())).size).toBe(expected.length);
+    expect(expected.map((keyword) => keyword.toLowerCase())).not.toContain('kubernetes');
+    expect([
+      ...report.provenKeywords, ...report.buriedKeywords, ...report.injectableFromMaster, ...report.trueMissingKeywords,
+    ].sort()).toEqual([...expected].sort());
+  });
+
+  it('falls back to flat extraction when there are no tiered keywords', () => {
+    const report = analyzeJdGapWithMaster({ currentDoc: DEFAULT_RESUME_DOCUMENT, targetJd: '关于我们：\n团队使用 Kubernetes' });
+    expect(report.tieredJd?.mustHaveKeywords).toEqual([]);
+    expect(report.tieredJd?.niceToHaveKeywords).toEqual([]);
+    expect(report.extractedKeywords.map((keyword) => keyword.toLowerCase())).toContain('kubernetes');
+  });
+
   it('scores projects deterministically, promotes top-relevant project to projects[0], and strictly preserves experience order 100%', () => {
     const doc = cloneDoc(DEFAULT_RESUME_DOCUMENT);
     doc.targetProfile.roleCategory = 'frontend';
@@ -204,6 +267,7 @@ describe('W2-C: 6-Second Recruiter Skim Readability Engine', () => {
   it('evaluates all 5 dimensions accurately including visual walls (single/dual col & EN) and foreign EN avatar warning', () => {
     const doc = cloneDoc(DEFAULT_RESUME_DOCUMENT);
     doc.locale = 'en-US';
+    doc.enTranslation = undefined;
     doc.basics.hasAvatar = true;
     doc.layout.showAvatar = true;
     doc.basics.headline = '';
@@ -256,6 +320,55 @@ describe('W2-C: 6-Second Recruiter Skim Readability Engine', () => {
     doc.layout.showAvatar = false;
     const afterHide = evaluateRecruiterSkimReadability(doc, audit, { locale: 'en-US' });
     expect(afterHide.hasForeignAvatarWarning).toBe(false);
+  });
+
+  it('scans translated evidence and applies Chinese length rules to untranslated bullets in English mode', () => {
+    const doc = cloneDoc(DEFAULT_RESUME_DOCUMENT);
+    const [experience] = doc.experience;
+    const englishBullet = 'Implemented OpenTelemetry instrumentation across the payments platform, cutting request latency by 47%.';
+    const fallbackBullet = '重构订单查询链路并补齐超时降级策略，降低跨服务调用失败率。';
+    const longZhBullet = fallbackBullet.repeat(4);
+    doc.locale = 'en-US';
+    doc.targetRole = 'Platform Engineer';
+    doc.targetJd = 'Requirements:\n- OpenTelemetry';
+    doc.basics.headline = '求职简历';
+    doc.basics.summary = '参与监控工作。';
+    doc.experience = [{ ...experience, techStack: [], bullets: [
+      { id: 'translated', text: '负责监控工作。' },
+      { id: 'fallback', text: fallbackBullet },
+      { id: 'long-zh', text: longZhBullet },
+    ] }];
+    doc.projects = [];
+    doc.enTranslation = {
+      basics: { headline: 'Platform Engineer', summary: 'Platform engineer who helped improve reliability across 16 services.' },
+      experience: {
+        [experience.id]: {
+          company: 'Northstar Labs', role: 'Platform Engineer',
+          bullets: { translated: englishBullet, fallback: '   ' },
+        },
+      },
+    };
+
+    const audit = auditResumeDocument(doc);
+    expect(audit.bulletDiagnostics).toMatchObject([
+      { bulletId: 'translated', text: englishBullet, startsWithWeakVerb: false, hasMetric: true, parentTitle: 'Northstar Labs · Platform Engineer' },
+      { bulletId: 'fallback', text: fallbackBullet, lengthStatus: 'optimal' },
+      { bulletId: 'long-zh', text: longZhBullet },
+    ]);
+    expect(audit.jdMatch.evidenceDetails).toContainEqual(expect.objectContaining({
+      keyword: expect.stringMatching(/^opentelemetry$/i), evidenceLevel: 'experience-proven',
+    }));
+
+    const report = evaluateRecruiterSkimReadability(doc, audit, { activeTemplateId: 'ats-standard', locale: 'en-US' });
+    expect(report.checks.find(({ id }) => id === 'headline-snap')?.status).toBe('pass');
+    expect(report.topFoldMetricTokens).toContain('47%');
+    expect(report.topFoldMatchedMustKeywords.map((keyword) => keyword.toLowerCase())).toContain('opentelemetry');
+    expect(report.leftEdgeLeadStream).toMatchObject([
+      { bulletId: 'translated', leadText: 'Implemented OpenTelemetry', isStrongLead: true, parentTitle: 'Northstar Labs · Platform Engineer' },
+      { bulletId: 'fallback', leadText: fallbackBullet.slice(0, 5), isStrongLead: true },
+      { bulletId: 'long-zh', leadText: longZhBullet.slice(0, 5) },
+    ]);
+    expect(report.wallOfTextBulletIds).toEqual(['long-zh']);
   });
 
   it('applies stricter Chinese visual-wall threshold (>68 chars) for multi-column templates vs single-column (>98 chars)', () => {
@@ -333,6 +446,7 @@ describe('W2-C: RecruiterSkimInspector UI & Studio Integration', () => {
     const user = userEvent.setup();
     const doc = cloneDoc(DEFAULT_RESUME_DOCUMENT);
     doc.locale = 'en-US';
+    doc.enTranslation = undefined;
     doc.basics.hasAvatar = true;
     doc.layout.showAvatar = true;
     doc.basics.headline = '';
