@@ -206,6 +206,15 @@ const STRONG_ACTION_VERBS = [
   '搭建',
   '攻克',
   '优化',
+  '调优',
+  '压降',
+  '重塑',
+  '提速',
+  '改进',
+  '降低',
+  '加快',
+  '牵头',
+  '推进',
   '落地',
   '推动',
   '驱动',
@@ -222,12 +231,80 @@ const STRONG_ACTION_VERBS = [
   'engineered',
   'spearheaded',
   'optimized',
+  'optimised',
+  'tuned',
+  'improved',
+  'coordinated',
+  'headed',
   'reduced',
   'accelerated',
   'delivered',
   'built',
+  'developed',
+  'created',
   'led',
 ];
+
+export type OwnershipTier = 0 | 1 | 2;
+
+const VERBS_BY_TIER = [
+  [
+    ...WEAK_OPENING_PATTERNS,
+    ...STRONG_ACTION_VERBS,
+    ...Object.values(ROLE_CATEGORY_PROFILES).flatMap(({ extraStrongVerbs }) => extraStrongVerbs),
+    '承担', '协同构建', '配合落地', '联合攻坚', '开发', '交付', '维护', '部署', '修复', '升级',
+    '复盘', '分析', '对接', '执行', '完成', '实现', '提升', '缩短', '减少',
+    'refactored', 'implemented', 'designed', 'deployed', 'maintained',
+    'analyzed', 'assessed', 'automated', 'advanced', 'participated in', 'supported',
+    'collaborated on', 'contributed to',
+  ],
+  ['主导', '牵头', '统筹', '带领', '领导', '总负责', '掌舵', 'led', 'spearheaded', 'headed', 'drove', 'owned'],
+  [
+    ...['独立', '独自', '单独'].flatMap((qualifier) =>
+      ['负责', '承担', '完成', '交付', '主导', '设计', '开发', '落地', '推进'].map((verb) => qualifier + verb)),
+    '全权负责', 'independently', 'solely', 'sole owner',
+  ],
+] as const;
+
+const verbTiers = new Map<string, OwnershipTier>(VERBS_BY_TIER.flatMap((verbs, index) =>
+  verbs.map((verb) => [verb, index as OwnershipTier] as const)
+));
+const openingVerbs = [...verbTiers.keys()].sort((a, b) => b.length - a.length);
+const zhOpening = new RegExp(`^(?:${openingVerbs.filter((verb) => !/^[a-z]/.test(verb)).join('|')})(?!器|师)`, 'u');
+const enOpening = new RegExp(`^(?:${openingVerbs.filter((verb) => /^[a-z]/.test(verb)).join('|')})(?=\\s|$|[,.;:!?])`, 'i');
+const openingPrefix = /^\s*[•·\-*●▪■◆▸➢➤▶–—]*\s*(?:(?:\d{1,2}[.)、]|\(\d{1,2}\)|[①②③④⑤⑥⑦⑧⑨⑩])\s*)?(?:(?:在[^，,；;。\r\n]{1,48}?(?:过程中|期间)|在(?:本?项目|团队)中)[，,]?\s*)?(?:(?:主要|曾经?|日常)\s*|(?:successfully|effectively)\s+)?/i;
+
+export interface OpeningVerb {
+  verb: string;
+  ownershipTier: OwnershipTier;
+  start: number;
+  end: number;
+}
+
+export function readOpeningVerb(text: string): OpeningVerb | undefined {
+  const start = text.match(openingPrefix)?.[0].length ?? 0;
+  const lead = text.slice(start);
+  if (/^领导(?:力|交办)/.test(lead)) return;
+  const match = lead.match(zhOpening)?.[0] ?? lead.match(enOpening)?.[0];
+  if (!match || match === 'LED') return;
+  const verb = match.toLowerCase().replace(/^optimised$/, 'optimized');
+  return { verb, ownershipTier: verbTiers.get(verb) ?? 0, start, end: start + match.length };
+}
+
+export function findRepeatedOpeningVerbs<T extends { text: string }>(bullets: readonly T[]) {
+  if (bullets.length < 4) return [];
+  const groups = new Map<string, Array<{ bullet: T; opening: OpeningVerb }>>();
+  for (const bullet of bullets) {
+    const opening = readOpeningVerb(bullet.text);
+    if (!opening) continue;
+    const group = groups.get(opening.verb);
+    if (group) group.push({ bullet, opening });
+    else groups.set(opening.verb, [{ bullet, opening }]);
+  }
+  return [...groups.values()]
+    .filter((group) => group.length >= 3 || group.length / bullets.length > 0.35)
+    .sort((a, b) => b.length - a.length);
+}
 
 const VAGUE_FILLER_WORDS = ['很多', '不少', '大幅', '显著', '一定程度', '较好地', '各种', '等等'];
 
@@ -1072,6 +1149,10 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
   // 3. Action Verb Score
   const weakVerbBullets = bulletDiagnostics.filter((b) => b.startsWithWeakVerb);
   const strongVerbCount = bulletDiagnostics.filter((b) => b.hasActionVerb && !b.startsWithWeakVerb).length;
+  const dominantOpening = findRepeatedOpeningVerbs(allBullets)[0];
+  const repeatedVerbPenalty = dominantOpening
+    ? Math.max(2, Math.round((dominantOpening.length / totalBulletsCount) * 8))
+    : 0;
   const verbScore =
     totalBulletsCount === 0
       ? 30
@@ -1081,7 +1162,7 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
             100,
             Math.round(
               ((totalBulletsCount - weakVerbBullets.length) / totalBulletsCount) * 70 +
-                (strongVerbCount / totalBulletsCount) * 30
+                (strongVerbCount / totalBulletsCount) * 30 - repeatedVerbPenalty
             )
           )
         );
@@ -1097,6 +1178,25 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
         section: weakVerbBullets[0].section,
         bulletId: weakVerbBullets[0].bulletId,
       },
+    });
+  }
+
+  let repeatedOpeningMessage: string | undefined;
+  if (dominantOpening) {
+    const { bullet, opening } = dominantOpening[0];
+    const isEn = doc.locale === 'en-US';
+    repeatedOpeningMessage = isEn
+      ? `The opening verb “${opening.verb}” repeats across ${dominantOpening.length} of ${totalBulletsCount} bullets.`
+      : `起笔动词高度重复。「${opening.verb}」用于 ${totalBulletsCount} 条要点中的 ${dominantOpening.length} 条。`;
+    checklist.push({
+      id: 'repeated-opening-verbs',
+      severity: 'medium',
+      module: isEn ? 'Action verbs' : '动词多样性',
+      message: repeatedOpeningMessage,
+      fixHint: isEn
+        ? 'Open Prose Tightening to find alternatives that match each bullet’s scope of ownership.'
+        : '在文风精炼卡片中按要点选用符合原职责范围的替代动词。',
+      targetRef: { section: bullet.section, bulletId: bullet.id },
     });
   }
 
@@ -1300,10 +1400,11 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
       label: '行动动词力度',
       score: verbScore,
       weight: weights.verbs,
-      summary:
+      summary: repeatedOpeningMessage ?? (
         weakVerbBullets.length === 0
           ? '全部要点均采用主动高价值动词起笔'
-          : `发现 ${weakVerbBullets.length} 处「负责/参与」等弱起笔表达`,
+          : `发现 ${weakVerbBullets.length} 处「负责/参与」等弱起笔表达`
+      ),
     },
     {
       key: 'layout',
