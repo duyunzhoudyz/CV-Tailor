@@ -1,6 +1,7 @@
 import { normalizeBulletText, type ResumeDocument } from '../core/resumeSchema';
 import { getTemplateManifest } from '../templates/renderer/templateManifest';
 import { verifyEditedCandidate } from './aiRiskGuard';
+import { isPredominantlyChinese, resolveLocalizedResumeView } from './localizedView';
 import { findRepeatedOpeningVerbs, readOpeningVerb, type OpeningVerb, type OwnershipTier } from './resumeAuditEngine';
 import { computeReadableDiff, type DiffToken } from './resumeOptimizer';
 
@@ -69,6 +70,35 @@ function matchInitialCase(source: string, replacement: string): string {
   return /^[A-Z]/.test(source) ? replacement[0].toUpperCase() + replacement.slice(1) : replacement;
 }
 
+const openingVerbSynonyms: Partial<Record<string, string>> = {
+  负责: '承担',
+  设计: '规划',
+  构建: '搭建',
+  搭建: '构建',
+  重构: '改造',
+  开发: '研发',
+  实现: '完成',
+  推动: '推进',
+  推进: '推动',
+  落地: '实施',
+  交付: '完成交付',
+  治理: '整治',
+  维护: '维持',
+  自研: '自主研发',
+  攻克: '解决',
+  architected: 'designed',
+  engineered: 'developed',
+  designed: 'devised',
+  implemented: 'put in place',
+  refactored: 'restructured',
+  delivered: 'provided',
+  deployed: 'rolled out',
+  launched: 'rolled out',
+  migrated: 'transitioned',
+  drove: 'advanced',
+  reduced: 'decreased',
+};
+
 function verbReplacements(text: string, opening: OpeningVerb) {
   const { verb, ownershipTier, start, end } = opening;
   const tail = text.slice(end);
@@ -135,9 +165,14 @@ function verbReplacements(text: string, opening: OpeningVerb) {
     case '独立承担':
       alternatives = ['独立负责'];
       break;
-    case '负责':
-      if (/(?:工作|职责|任务|管理|维护|开发|设计|建设|协调|调研|分析|测试|复核|改造|交付)(?:[、与及和]|$)/.test(zhObject)) alternatives = ['承担'];
+    case 'scaled': {
+      const direction = tail.match(/^\s+(up|down|back)\b/i);
+      alternatives = direction
+        ? [direction[1].toLowerCase() === 'up' ? 'expanded' : 'downsized']
+        : ['adjusted the scale of'];
+      if (direction) replacementTail = tail.slice(direction[0].length);
       break;
+    }
     case '参与':
     case '协助':
     case '配合': {
@@ -163,6 +198,10 @@ function verbReplacements(text: string, opening: OpeningVerb) {
     case 'helped':
       if (/^\s+with\s+/i.test(tail)) alternatives = ['assisted'];
       break;
+    default: {
+      const synonym = openingVerbSynonyms[verb];
+      if (synonym) alternatives = [synonym];
+    }
   }
 
   if (!zhObject && !enObject) return [];
@@ -234,7 +273,9 @@ export function tightenSingleBulletProse(
   };
   let tightenedText = text.trim();
 
-  if (locale === 'zh-CN' || /\p{Script=Han}/u.test(tightenedText)) {
+  const isZhBullet = isPredominantlyChinese(tightenedText) ||
+    (locale !== 'en-US' && /^[^\p{L}]*\p{Script=Han}/u.test(tightenedText));
+  if (isZhBullet) {
     tightenedText = tightenedText
       .replace(/^在(?:(?:日常)?(?:项目)?开发|项目实施|项目执行|日常工作|工作)(?:的)?(?:过程中|期间)[，,]?\s*(?=\S)/, (shell) => remove(shell))
       .replace(/^在([^，,。；;\r\n]+?)(?:的)?过程中([，,])/, (_, context: string, comma: string) =>
@@ -247,9 +288,7 @@ export function tightenSingleBulletProse(
       .replace(/(?:从而|进而)(?=使)|有效(?=(?:提升|提高|降低|减少|缩短|改善)了)|成功地?(?=(?:实现|完成|上线|交付|部署))/g, (shell) => remove(shell))
       .replace(/通过(?:使用|采用)(?=\s*\S)/g, (shell) => remove('通过', shell.slice(2)))
       .replace(/以便能够/g, () => remove('能够', '以便'));
-  }
-
-  if (locale === 'en-US' || /[a-z]/i.test(tightenedText)) {
+  } else {
     tightenedText = tightenedText
       .replace(enActivityShell, (shell, lead: string, wrapper: string) => {
         const noun = wrapper.trim().toLowerCase().replace(/^(?:the\s+)|\s+of$/g, '');
@@ -293,12 +332,13 @@ function estimateLines(width: number, columns: number): LineMeasurement {
 const skillPrefix = /^\s*(?:(?:精通|熟练(?:掌握|使用|运用|应用)|熟悉(?!度)|了解(?!度))\s*|(?:proficient in|skilled (?:in|with)|familiar with|experienced (?:in|with)|(?:working |basic )?knowledge of|expert in)\s+)(?:[：:]\s*)?/i;
 
 export function analyzeResumeProseTightening(
-  doc: ResumeDocument,
+  rawDoc: ResumeDocument,
   options?: {
     isMultiColumn?: boolean;
     measuredBulletLineMap?: ReadonlyMap<string, { lines: number; lastLineRatio: number }>;
   },
 ): ProseTightenerReport {
+  const doc = resolveLocalizedResumeView(rawDoc);
   const bullets: ProseBullet[] = [
     ...doc.experience.flatMap(({ company, role, bullets: items }) => items.map((bullet) => ({
       ...bullet, section: 'experience' as const, parentTitle: [company, role].filter(Boolean).join(' · '),
@@ -322,7 +362,9 @@ export function analyzeResumeProseTightening(
 
   const manifest = getTemplateManifest(doc.layout.templateId);
   const isMultiColumn = options?.isMultiColumn ?? (manifest.shell === 'sidebar' || manifest.shell === 'split');
-  const baseColumns = (isMultiColumn ? 29 : 43) * (fontWidthMultiplier[doc.layout.fontScale] ?? 1);
+  const hasNarrowSectionRail = manifest.layoutVariant === 'editorial-monograph' ||
+    manifest.layoutVariant === 'atelier-swiss' || manifest.layoutVariant === 'swiss-grid';
+  const baseColumns = (isMultiColumn ? 29 : hasNarrowSectionRail ? 31 : 43) * (fontWidthMultiplier[doc.layout.fontScale] ?? 1);
   const widowCandidates: WidowLineCandidate[] = [];
   for (const bullet of bullets) {
     const width = visualWidth(bullet.text);

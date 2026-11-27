@@ -12,7 +12,8 @@ import {
   replaceResumeOpeningVerb,
   tightenSingleBulletProse,
 } from '@/methodology/proseTightenerEngine';
-import { auditResumeDocument } from '@/methodology/resumeAuditEngine';
+import { resolveLocalizedResumeView } from '@/methodology/localizedView';
+import { auditResumeDocument, readOpeningVerb } from '@/methodology/resumeAuditEngine';
 
 const optimizationBullets = [
   '优化 SQL 查询路径，调整执行计划并降低平均响应时间 25%。',
@@ -83,11 +84,17 @@ describe('resume prose tightening', () => {
     expect(verbScore(diversified)).toBe(100);
   });
 
-  it('uses the 35% rule only when there are at least four nonempty bullets', () => {
-    const partial = makeDoc([optimizationBullets[0], optimizationBullets[1], '重构支付接口']);
-    expect(analyzeResumeProseTightening(partial).repeatedVerbClusters).toEqual([]);
-    const mixed = makeDoc([...partial.experience[0].bullets.map(({ text }) => text), '设计灰度发布策略']);
-    expect(analyzeResumeProseTightening(mixed).repeatedVerbClusters[0]).toMatchObject({ count: 2, ratio: 0.5 });
+  it('requires three repeated openings before penalizing a short resume', () => {
+    const bullets = [optimizationBullets[0], optimizationBullets[1], '重构支付接口', '设计灰度发布策略'];
+    for (const doc of [makeDoc(bullets), makeDoc([...bullets, '搭建故障监控平台'])]) {
+      expect(analyzeResumeProseTightening(doc).repeatedVerbClusters).toEqual([]);
+      expect(auditResumeDocument(doc).actionableChecklist).not.toContainEqual(expect.objectContaining({
+        id: 'repeated-opening-verbs',
+      }));
+    }
+    const doc = makeDoc([...bullets, optimizationBullets[2]]);
+    expect(analyzeResumeProseTightening(doc).repeatedVerbClusters[0]).toMatchObject({ count: 3, ratio: 0.6 });
+    expect(auditResumeDocument(doc).actionableChecklist).toContainEqual(expect.objectContaining({ id: 'repeated-opening-verbs' }));
   });
 
   it('keeps collaboration and leadership in their original scope', () => {
@@ -112,9 +119,9 @@ describe('resume prose tightening', () => {
   });
 
   it('recognizes ownership qualifiers before the opening action', () => {
-    const doc = makeDoc(['独立负责支付系统维护', '独立负责回滚方案设计', '统筹监控平台建设', '优化接口性能']);
+    const doc = makeDoc(['独立负责支付系统维护', '独立负责回滚方案设计', '独立负责监控策略开发', '优化接口性能']);
     const [cluster] = analyzeResumeProseTightening(doc).repeatedVerbClusters;
-    expect(cluster).toMatchObject({ verb: '独立负责', count: 2, ownershipTier: 2 });
+    expect(cluster).toMatchObject({ verb: '独立负责', count: 3, ownershipTier: 2 });
     expect(cluster.occurrences[0].recommendedAlternatives).toEqual(['独立承担']);
     expect(replaceResumeOpeningVerb(doc.experience[0].bullets[0].text, '独立承担')).toBe('独立承担支付系统维护');
   });
@@ -132,6 +139,51 @@ describe('resume prose tightening', () => {
       ['tuned'], ['reduced'], ['reduced'],
     ]);
     expect(replaceResumeOpeningVerb(doc.experience[0].bullets[0].text, 'tuned')).toBe('Tuned SQL queries with PostgreSQL 15.4.');
+  });
+
+  it.each([
+    ['负责', '告警平台，覆盖 8 个服务。', '承担'],
+    ['设计', '故障监控方案，覆盖 8 个服务。', '规划'],
+    ['构建', '自动化测试平台，覆盖 8 个服务。', '搭建'],
+    ['搭建', '持续集成平台，覆盖 8 个服务。', '构建'],
+    ['重构', '订单查询模块，覆盖 8 个服务。', '改造'],
+    ['开发', '告警系统，覆盖 8 个服务。', '研发'],
+    ['实现', '跨机房容灾功能，覆盖 8 个服务。', '完成'],
+    ['推动', '日志标准统一，覆盖 8 个服务。', '推进'],
+    ['推进', '监控体系升级，覆盖 8 个服务。', '推动'],
+    ['落地', '自动化部署方案，覆盖 8 个服务。', '实施'],
+    ['交付', '统一日志平台，覆盖 8 个服务。', '完成交付'],
+    ['治理', '接口重复告警，覆盖 8 个服务。', '整治'],
+    ['维护', '故障应急流程，覆盖 8 个服务。', '维持'],
+    ['自研', '查询分析工具，覆盖 8 个服务。', '自主研发'],
+    ['攻克', '缓存一致性问题，覆盖 8 个服务。', '解决'],
+    ['Architected', ' a gateway for 8 services.', 'designed'],
+    ['Engineered', ' a test harness for 8 services.', 'developed'],
+    ['Designed', ' a rollout plan for 8 services.', 'devised'],
+    ['Implemented', ' a failover policy for 8 services.', 'put in place'],
+    ['Refactored', ' the retry logic for 8 services.', 'restructured'],
+    ['Delivered', ' training for 8 teams.', 'provided'],
+    ['Deployed', ' a new configuration for 8 services.', 'rolled out'],
+    ['Launched', ' a pilot for 8 teams.', 'rolled out'],
+    ['Scaled', ' a processing cluster from 8 nodes to 4 nodes.', 'adjusted the scale of'],
+    ['Migrated', ' workloads for 8 services.', 'transitioned'],
+    ['Drove', ' the tool adoption initiative across 8 teams.', 'advanced'],
+    ['Reduced', ' median response time by 8%.', 'decreased'],
+  ])('offers a verified opening alternative for %s', (verb, rest, alternative) => {
+    const source = verb + rest;
+    const expectedVerb = /^[A-Z]/.test(verb) ? alternative[0].toUpperCase() + alternative.slice(1) : alternative;
+    const rewritten = replaceResumeOpeningVerb(source, alternative);
+    expect(rewritten).toBe(expectedVerb + rest);
+    expect(readOpeningVerb(rewritten!)?.ownershipTier).toBeLessThanOrEqual(readOpeningVerb(source)!.ownershipTier);
+    expect(verifyEditedCandidate(source, rewritten!).passed).toBe(true);
+  });
+
+  it('preserves scaling direction and disallows a stronger ownership claim', () => {
+    expect(replaceResumeOpeningVerb('Scaled down the cluster to 8 nodes.', 'downsized')).toBe('Downsized the cluster to 8 nodes.');
+    expect(replaceResumeOpeningVerb('Scaled up the cluster to 8 nodes.', 'expanded')).toBe('Expanded the cluster to 8 nodes.');
+    expect(replaceResumeOpeningVerb('Scaled down the cluster to 8 nodes.', 'expanded')).toBeUndefined();
+    expect(replaceResumeOpeningVerb('Implemented a rollout plan for 8 services.', 'drove')).toBeUndefined();
+    expect(replaceResumeOpeningVerb('负责告警平台，覆盖 8 个服务。', '主导')).toBeUndefined();
   });
 
   it('removes Chinese grammatical shells without losing the exact entity or P99 result', () => {
@@ -189,6 +241,85 @@ describe('resume prose tightening', () => {
     expect(measure(1, 0.9)).toEqual([]);
     expect(measure(2, 0.18)).toEqual([]);
     expect(measure(3, 0.125)[0]).toMatchObject({ estimatedLines: 3, lastLineFillRatio: 0.125, tightenedLines: 2, linesSaved: 1 });
+  });
+
+  it.each(['editorial-monograph-pro', 'atelier-swiss-pro', 'swiss-minimal'])('uses the narrow section rail width for %s', (templateId) => {
+    const text = '在项目开发过程中，重构订单查询接口并补齐限流降级与故障监控策略。';
+    const doc = makeDoc([text]);
+    expect(analyzeResumeProseTightening(doc).widowCandidates).toEqual([]);
+    const report = analyzeResumeProseTightening({ ...doc, layout: { ...doc.layout, templateId } });
+    expect(report.widowCandidates).toMatchObject([{ bulletId: 'experience-0', estimatedLines: 2, tightenedLines: 1, linesSaved: 1 }]);
+    expect(report.widowCandidates[0].lastLineFillRatio).toBeCloseTo((text.length - 31) / 31);
+  });
+
+  it('projects all translated section types by ID, retains blank fallbacks, and leaves the source intact', () => {
+    const base = makeDoc(['工作要点', '保留中文要点'], ['项目要点']);
+    const [experience] = base.experience;
+    const [project] = base.projects;
+    const [education] = base.education;
+    const doc: ResumeDocument = {
+      ...base,
+      locale: 'en-US',
+      skills: [skillGroup],
+      customSections: [{ id: 'volunteering', title: '志愿经历', items: ['社区科普'] }],
+      enTranslation: {
+        basics: { fullName: 'Jane Chen', headline: 'Platform Engineer', summary: 'Operates distributed systems.', location: '  ' },
+        experience: {
+          [experience.id]: { company: 'Northstar', role: 'Engineer', bullets: { 'experience-0': 'Built monitoring tools.', 'experience-1': ' ' } },
+        },
+        projects: {
+          [project.id]: { name: 'Release Dashboard', role: 'Contributor', summary: 'Aggregates release metrics.', bullets: { 'project-0': 'Shipped a dashboard.' } },
+        },
+        education: { [education.id]: { school: 'Example University', degree: 'Bachelor', major: 'Computer Science' } },
+        skills: { stack: { category: 'Tech stack', items: ['Proficient in TypeScript', ' ', 'Redis'] } },
+        certifications: ['Project Management Professional'],
+        customSections: { volunteering: { title: 'Volunteering', items: ['Science outreach'] } },
+      },
+    };
+    const before = structuredClone(doc);
+    const view = resolveLocalizedResumeView(doc);
+    expect(view).toMatchObject({
+      id: doc.id,
+      basics: { fullName: 'Jane Chen', headline: 'Platform Engineer', summary: 'Operates distributed systems.', location: doc.basics.location },
+      experience: [{ id: experience.id, company: 'Northstar', role: 'Engineer', bullets: [
+        { id: 'experience-0', text: 'Built monitoring tools.', methodologyTag: 'XYZ' },
+        { id: 'experience-1', text: '保留中文要点' },
+      ] }],
+      projects: [{ id: project.id, name: 'Release Dashboard', role: 'Contributor', summary: 'Aggregates release metrics.', bullets: [{ id: 'project-0', text: 'Shipped a dashboard.' }] }],
+      education: [{ id: education.id, school: 'Example University', degree: 'Bachelor', major: 'Computer Science' }],
+      skills: [{ id: 'stack', category: 'Tech stack', items: ['Proficient in TypeScript', 'Redis'] }],
+      certifications: ['Project Management Professional'],
+      customSections: [{ id: 'volunteering', title: 'Volunteering', items: ['Science outreach'] }],
+    });
+    expect(doc).toEqual(before);
+    for (const unlocalizedDoc of [{ ...doc, locale: 'bilingual' as const }, { ...doc, locale: 'zh-CN' as const }, { ...doc, enTranslation: undefined }]) {
+      expect(resolveLocalizedResumeView(unlocalizedDoc)).toBe(unlocalizedDoc);
+    }
+  });
+
+  it('tightens translated prose and falls back to Chinese rules for untranslated bullets', () => {
+    const english = 'Successfully deployed the pipeline in order to reduce P99 latency by 32%.';
+    const chinese = '在项目开发过程中，保留 in order to 标记以验证导入文本，覆盖 40% 的现网样本。';
+    const base = makeDoc(['开发系统。', chinese]);
+    const doc: ResumeDocument = {
+      ...base,
+      locale: 'en-US',
+      skills: [skillGroup],
+      enTranslation: {
+        experience: { [base.experience[0].id]: { company: 'Northstar', bullets: { 'experience-0': english } } },
+        skills: { stack: { category: 'Tech stack', items: ['Proficient in TypeScript'] } },
+      },
+    };
+    const report = analyzeResumeProseTightening(doc, {
+      measuredBulletLineMap: new Map(doc.experience[0].bullets.map(({ id }) => [id, { lines: 2, lastLineRatio: 0.1 }])),
+    });
+    expect(report.widowCandidates).toMatchObject([
+      { bulletId: 'experience-0', parentTitle: expect.stringContaining('Northstar'), originalText: english, tightenedText: 'deployed the pipeline to reduce P99 latency by 32%.', linesSaved: 1 },
+      { bulletId: 'experience-1', originalText: chinese, tightenedText: '保留 in order to 标记以验证导入文本，覆盖 40% 的现网样本。', linesSaved: 1 },
+    ]);
+    expect(report.skillPrefixPollutions).toEqual([
+      { groupId: 'stack', category: 'Tech stack', rawItem: 'Proficient in TypeScript', cleanedItem: 'TypeScript' },
+    ]);
   });
 
   it('finds skill proficiency prefixes and preserves names, versions, and unprefixed skills', () => {

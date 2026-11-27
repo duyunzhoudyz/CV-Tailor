@@ -11,6 +11,7 @@ import {
   extractJobMetadataFromJd,
   parseTieredJdRequirements,
 } from './jdGapAnalyzer';
+import { isPredominantlyChinese, resolveLocalizedResumeView } from './localizedView';
 import type { AuditTargetRef, ResumeAuditReport } from './resumeAuditEngine';
 import { getTemplateManifest } from '../templates/renderer/templateManifest';
 
@@ -263,7 +264,7 @@ function extractMetricAnchorsFromText(rawText: string): string[] {
 function extractLeadText(text: string, isEnDoc: boolean): string {
   const trimmed = text.trim();
   if (!trimmed) return '';
-  if (isEnDoc || isMostlyEnglish(trimmed)) {
+  if (!isPredominantlyChinese(trimmed) && (isEnDoc || isMostlyEnglish(trimmed))) {
     const words = trimmed.split(/\s+/).filter(Boolean);
     return words.slice(0, 2).join(' ');
   }
@@ -321,7 +322,7 @@ export function evaluateRecruiterSkimReadability(
   audit: ResumeAuditReport,
   options?: EvaluateRecruiterSkimOptions
 ): RecruiterSkimReport {
-  const doc = normalizeResumeDocument(rawDoc);
+  const doc = normalizeResumeDocument(resolveLocalizedResumeView(rawDoc));
   const uiLocale = options?.locale ?? 'zh-CN';
   const isEn = uiLocale === 'en-US';
   const profile = doc.targetProfile || DEFAULT_TARGET_PROFILE;
@@ -704,7 +705,7 @@ export function evaluateRecruiterSkimReadability(
   for (const item of orderedBullets) {
     const trimmed = item.text.trim();
     if (!trimmed) continue;
-    const isBulletEnglish = doc.locale === 'en-US' || isMostlyEnglish(trimmed);
+    const isBulletEnglish = !isPredominantlyChinese(trimmed) && (isEnContentDoc || isMostlyEnglish(trimmed));
     const isWall = isBulletEnglish
       ? countWords(trimmed) > enWallWordThreshold
       : trimmed.length > zhWallThreshold;

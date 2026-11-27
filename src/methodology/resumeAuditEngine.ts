@@ -10,6 +10,7 @@ import {
   getCareerStageProfile,
   getRoleCategoryProfile,
 } from './careerProfiles';
+import { isPredominantlyChinese, resolveLocalizedResumeView } from './localizedView';
 
 export type MethodologyFramework = 'XYZ' | 'STAR' | 'CAR' | 'ATS';
 
@@ -256,6 +257,9 @@ const VERBS_BY_TIER = [
     '复盘', '分析', '对接', '执行', '完成', '实现', '提升', '缩短', '减少',
     'refactored', 'implemented', 'designed', 'deployed', 'maintained',
     'analyzed', 'assessed', 'automated', 'advanced', 'participated in', 'supported',
+    '改造', '研发', '实施', '整治', '维持', '自主研发', '解决',
+    'devised', 'put in place', 'restructured', 'provided', 'rolled out', 'launched', 'scaled', 'migrated',
+    'expanded', 'downsized', 'adjusted the scale of', 'transitioned', 'decreased',
     'collaborated on', 'contributed to',
   ],
   ['主导', '牵头', '统筹', '带领', '领导', '总负责', '掌舵', 'led', 'spearheaded', 'headed', 'drove', 'owned'],
@@ -302,7 +306,7 @@ export function findRepeatedOpeningVerbs<T extends { text: string }>(bullets: re
     else groups.set(opening.verb, [{ bullet, opening }]);
   }
   return [...groups.values()]
-    .filter((group) => group.length >= 3 || group.length / bullets.length > 0.35)
+    .filter((group) => group.length >= 3)
     .sort((a, b) => b.length - a.length);
 }
 
@@ -602,7 +606,7 @@ export function composeCoachingDraft(
  * Guaranteed 100% reproducible output for identical ResumeDocument inputs.
  */
 export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
-  const doc = normalizeResumeDocument(rawDoc);
+  const doc = normalizeResumeDocument(resolveLocalizedResumeView(rawDoc));
   const profile = doc.targetProfile || DEFAULT_TARGET_PROFILE;
   const stageProfile = getCareerStageProfile(profile.careerStage);
   const roleProfile = getRoleCategoryProfile(profile.roleCategory);
@@ -693,7 +697,8 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
     const vagueMatched = VAGUE_FILLER_WORDS.filter((w) => trimmed.includes(w));
 
     let lengthStatus: BulletDiagnosticItem['lengthStatus'] = 'optimal';
-    if (isMostlyEnglish(trimmed) || doc.locale === 'en-US') {
+    const isZhBullet = isPredominantlyChinese(trimmed) || doc.locale === 'zh-CN';
+    if (!isZhBullet && (isMostlyEnglish(trimmed) || doc.locale === 'en-US')) {
       const wordCount = trimmed.split(/\s+/).filter(Boolean).length;
       lengthStatus = wordCount < 10 ? 'too-short' : wordCount > 48 ? 'too-long' : 'optimal';
     } else {

@@ -264,8 +264,11 @@ function formatInputNumber(value: number): string {
   return Object.is(rounded, -0) ? '0' : String(rounded);
 }
 
-function formatValueWithUnit(value: number, unit: QuantMetricUnit, isEn: boolean): string {
-  const numStr = formatInputNumber(value);
+function formatValueWithUnit(value: number, unit: QuantMetricUnit, isEn: boolean): string | null {
+  const displayValue = isEn && unit === '万用户' ? roundOneDecimal(value * 10) : value;
+  if (!Number.isFinite(displayValue)) return null;
+  const numStr = formatInputNumber(displayValue);
+  if (value > 0 && Number(numStr) === 0) return null;
   if (isEn) {
     switch (unit) {
       case 'ms':
@@ -287,7 +290,7 @@ function formatValueWithUnit(value: number, unit: QuantMetricUnit, isEn: boolean
       case '个模块':
         return `${numStr} modules`;
       case '万用户':
-        return `${formatInputNumber(roundOneDecimal(value * 10))}K users`;
+        return `${numStr}K users`;
     }
   }
   switch (unit) {
@@ -449,6 +452,7 @@ export function computeQuantificationOptions(
       return [];
     }
     const valStr = formatValueWithUnit(val, input.unit, isEn);
+    if (valStr === null) return [];
     let metricPhrase: string;
     if (isEn) {
       if (input.unit === '%') {
@@ -510,18 +514,65 @@ export function computeQuantificationOptions(
 
   const beforeStr = formatValueWithUnit(before, input.unit, isEn);
   const afterStr = formatValueWithUnit(after, input.unit, isEn);
+  if (beforeStr === null || afterStr === null) return [];
+
+  const absDiff = Math.abs(after - before);
+  const relDelta = roundOneDecimal((absDiff / before) * 100);
+  if (!Number.isFinite(relDelta)) return [];
+
   const zhAfterBeforeSpace = /[A-Za-z0-9%]$/.test(beforeStr) ? ' ' : '';
   const options: ComputedMetricOption[] = [];
 
   if (input.unit === '%') {
     const isIncrease = after > before;
-    const ppDiff = roundOneDecimal(Math.abs(after - before));
-    const relPct = roundOneDecimal((Math.abs(after - before) / before) * 100);
+    const ppDiff = roundOneDecimal(absDiff) || Number(absDiff.toFixed(3));
+    if (!Number.isFinite(ppDiff)) return [];
     const sign = isIncrease ? '+' : '-';
 
+    const ppFact = ppDiff > 0
+      ? isEn
+        ? `${sign}${ppDiff} pp, `
+        : `绝对变化 ${sign}${ppDiff} 个百分点 (pp)，`
+      : '';
     const rawFactPrefix = isEn
-      ? `${metricLabel} baseline ${beforeStr} -> ${afterStr} (${sign}${ppDiff} pp, relative ${sign}${relPct}%)`
-      : `${metricLabel}原值 ${beforeStr} → ${afterStr}（绝对变化 ${sign}${ppDiff} 个百分点 (pp)，相对变化 ${sign}${relPct}%）`;
+      ? `${metricLabel} baseline ${beforeStr} -> ${afterStr} (${ppFact}relative ${sign}${relDelta}%)`
+      : `${metricLabel}原值 ${beforeStr} → ${afterStr}（${ppFact}相对变化 ${sign}${relDelta}%）`;
+
+    const relOption = buildSelfVerifiedOption({
+      id: 'full-anchor',
+      label: isEn
+        ? `Relative Change (${sign}%)`
+        : isIncrease
+          ? '相对提升对比版 (%)'
+          : '相对降幅对比版 (%)',
+      metricPhrase: isEn
+        ? isIncrease
+          ? `improving ${metricLabel} from ${beforeStr} to ${afterStr} (relative +${relDelta}%)`
+          : `cutting ${metricLabel} from ${beforeStr} to ${afterStr} (relative -${relDelta}%)`
+        : isIncrease
+          ? `将${metricLabel}由 ${beforeStr} 提升至 ${afterStr}（相对提升 +${relDelta}%）`
+          : `将${metricLabel}由 ${beforeStr} 压降至 ${afterStr}（相对降幅 ${relDelta}%）`,
+      rawFactPrefix,
+      originalBullet,
+      isEn,
+    });
+
+    const maskedOption = buildSelfVerifiedOption({
+      id: 'masked-ratio',
+      label: isEn ? 'Confidential Masked Ratio' : '在职脱敏比例版',
+      metricPhrase: isEn
+        ? isIncrease
+          ? `delivering a +${relDelta}% relative lift in ${metricLabel}`
+          : `delivering a ${relDelta}% relative reduction in ${metricLabel}`
+        : isIncrease
+          ? `实现${metricLabel}相对提升 +${relDelta}%`
+          : `实现${metricLabel}相对降幅 ${relDelta}%`,
+      rawFactPrefix,
+      originalBullet,
+      isEn,
+    });
+
+    if (ppDiff === 0) return maskFirst ? [maskedOption, relOption] : [relOption, maskedOption];
 
     const ppOption = buildSelfVerifiedOption({
       id: 'percentage-points',
@@ -542,46 +593,11 @@ export function computeQuantificationOptions(
       isEn,
     });
 
-    const relOption = buildSelfVerifiedOption({
-      id: 'full-anchor',
-      label: isEn
-        ? `Relative Change (${sign}%)`
-        : isIncrease
-          ? '相对提升对比版 (%)'
-          : '相对降幅对比版 (%)',
-      metricPhrase: isEn
-        ? isIncrease
-          ? `improving ${metricLabel} from ${beforeStr} to ${afterStr} (relative +${relPct}%)`
-          : `cutting ${metricLabel} from ${beforeStr} to ${afterStr} (relative -${relPct}%)`
-        : isIncrease
-          ? `将${metricLabel}由 ${beforeStr} 提升至 ${afterStr}（相对提升 +${relPct}%）`
-          : `将${metricLabel}由 ${beforeStr} 压降至 ${afterStr}（相对降幅 ${relPct}%）`,
-      rawFactPrefix,
-      originalBullet,
-      isEn,
-    });
-
-    const maskedOption = buildSelfVerifiedOption({
-      id: 'masked-ratio',
-      label: isEn ? 'Confidential Masked Ratio' : '在职脱敏比例版',
-      metricPhrase: isEn
-        ? isIncrease
-          ? `delivering a +${relPct}% relative lift in ${metricLabel}`
-          : `delivering a ${relPct}% relative reduction in ${metricLabel}`
-        : isIncrease
-          ? `实现${metricLabel}相对提升 +${relPct}%`
-          : `实现${metricLabel}相对降幅 ${relPct}%`,
-      rawFactPrefix,
-      originalBullet,
-      isEn,
-    });
-
     return maskFirst ? [maskedOption, ppOption, relOption] : [ppOption, relOption, maskedOption];
   }
 
   // Non-percentage before -> after
   const isReduction = before > after;
-  const relDelta = roundOneDecimal((Math.abs(before - after) / before) * 100);
   const rawFactPrefix = isEn
     ? `${metricLabel} baseline ${beforeStr} -> ${afterStr}`
     : `${metricLabel}原值 ${beforeStr} → ${afterStr}`;
@@ -617,17 +633,15 @@ export function computeQuantificationOptions(
     });
 
     let multiplierOption: ComputedMetricOption | null = null;
-    if (after > 0) {
+    if (after > 0 && isTimeUnit(input.unit)) {
       const speedup = roundOneDecimal(before / after);
-      if (speedup >= 1.2) {
+      if (Number.isFinite(speedup) && speedup >= 1.2) {
         multiplierOption = buildSelfVerifiedOption({
           id: 'multiplier',
           label: isEn ? 'Speedup Multiplier Highlight' : '提速倍数亮点版',
           metricPhrase: isEn
             ? `cutting ${metricLabel} from ${beforeStr} to ${afterStr} (${speedup}x faster)`
-            : isTimeUnit(input.unit)
-              ? `将${metricLabel}由 ${beforeStr}${zhAfterBeforeSpace}${zhVerb} ${afterStr}（提速 ${speedup} 倍）`
-              : `将${metricLabel}由 ${beforeStr}${zhAfterBeforeSpace}${zhVerb} ${afterStr}（优化 ${speedup} 倍）`,
+            : `将${metricLabel}由 ${beforeStr}${zhAfterBeforeSpace}${zhVerb} ${afterStr}（提速 ${speedup} 倍）`,
           rawFactPrefix,
           originalBullet,
           isEn,
@@ -671,7 +685,7 @@ export function computeQuantificationOptions(
   });
 
   const multiplierOption =
-    mult >= 1.5
+    Number.isFinite(mult) && mult >= 1.5
       ? buildSelfVerifiedOption({
           id: 'multiplier',
           label: isEn ? 'Growth Multiplier Highlight' : '倍增亮点版',
@@ -908,8 +922,6 @@ function compactZhConciseClause(clause: string): string {
     .replace(/通过(?:引入|采用|使用|利用)/g, '采用')
     .replace(/并且/g, '并')
     .replace(/以及/g, '与')
-    .replace(/的和/g, '与')
-    .replace(/和(?=[\u4e00-\u9fffA-Za-z])/g, '与')
     .replace(/\s+/g, ' ')
     .trim();
 }

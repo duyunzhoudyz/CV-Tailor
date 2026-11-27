@@ -76,6 +76,28 @@ describe('W2-A quantificationCoach: dimension routing & auto-delta math', () => 
     }
   });
 
+  it.each([
+    { locale: 'zh-CN', unit: 'MB', beforeValue: 4.8, afterValue: 1.4, delta: '70.8%' },
+    { locale: 'en-US', unit: 'MB', beforeValue: 4.8, afterValue: 1.4, delta: '70.8%' },
+    { locale: 'zh-CN', unit: 'QPS', beforeValue: 1200, afterValue: 400, delta: '66.7%' },
+    { locale: 'en-US', unit: 'QPS', beforeValue: 1200, afterValue: 400, delta: '66.7%' },
+  ] as const)('offers only anchored and masked relative changes for $unit reductions ($locale)', ({ delta, ...input }) => {
+    const options = computeQuantificationOptions('调整服务配置。', {
+      ...input,
+      dimension: input.unit === 'MB' ? 'cost' : 'scale',
+      mode: 'before-after',
+      metricLabel: input.unit === 'MB' ? 'Bundle' : 'Throughput',
+    });
+
+    expect(options.map((option) => option.id)).toEqual(['full-anchor', 'masked-ratio']);
+    expect(options[0].metricPhrase).toContain(String(input.beforeValue));
+    expect(options[0].metricPhrase).toContain(String(input.afterValue));
+    for (const option of options) {
+      expect(option.metricPhrase).toContain(delta);
+      expect(option.metricPhrase).not.toMatch(/提速|优化\s*[\d.]+\s*倍|x faster/);
+    }
+  });
+
   it('strictly distinguishes percentage points (+6 个百分点 (pp)) vs relative lift (+50%) for 12% -> 18%', () => {
     const original = '优化商品详情页下单漏斗与支付弹窗交互。';
     const options = computeQuantificationOptions(original, {
@@ -131,6 +153,46 @@ describe('W2-A quantificationCoach: dimension routing & auto-delta math', () => 
     }
   });
 
+  it.each([
+    { locale: 'zh-CN', expected: '+0.04 个百分点 (pp)' },
+    { locale: 'en-US', expected: '+0.04 percentage points / pp' },
+  ] as const)('keeps small percentage-point changes nonzero ($locale)', ({ locale, expected }) => {
+    const options = computeQuantificationOptions('调整漏斗流程。', {
+      dimension: 'scale',
+      mode: 'before-after',
+      metricLabel: 'Conversion',
+      beforeValue: 10,
+      afterValue: 10.04,
+      unit: '%',
+      locale,
+    });
+
+    expect(options.find((option) => option.id === 'percentage-points')?.metricPhrase).toContain(expected);
+    expect(options.find((option) => option.id === 'full-anchor')?.metricPhrase).toContain('+0.4%');
+    for (const option of options) {
+      expect(option.verifiedFactText).not.toMatch(/\+0 (?:pp|个百分点)/);
+    }
+  });
+
+  it('omits percentage-point claims below the display precision', () => {
+    const options = computeQuantificationOptions('调整漏斗流程。', {
+      dimension: 'scale',
+      mode: 'before-after',
+      metricLabel: '转化率',
+      beforeValue: 0.1,
+      afterValue: 0.1004,
+      unit: '%',
+      confidentialMask: true,
+    });
+
+    expect(options.map((option) => option.id)).toEqual(['masked-ratio', 'full-anchor']);
+    expect(options[1].metricPhrase).toContain('0.1004%');
+    expect(options[1].metricPhrase).toContain('+0.4%');
+    for (const option of options) {
+      expect(option.verifiedFactText).not.toContain('百分点');
+    }
+  });
+
   it('prioritizes masked-ratio when confidentialMask is enabled and preserves P99 statQualifier closure', () => {
     const original = '主导核心模块改造，实现 [待补充指标: 性能提升 X%]。';
     const options = computeQuantificationOptions(original, {
@@ -154,6 +216,39 @@ describe('W2-A quantificationCoach: dimension routing & auto-delta math', () => 
       expect(check.passed).toBe(true);
       expect(check.unverifiedNumbers).toEqual([]);
       expect(check.warnings).toEqual([]);
+    }
+  });
+
+  it.each([
+    { beforeValue: 1e-320, afterValue: 1, unit: '分钟' },
+    { beforeValue: 1, afterValue: 0.00001, unit: '分钟' },
+    { beforeValue: 0.00001, afterValue: 0, unit: 'MB' },
+    { beforeValue: 0.0001, afterValue: Number.MAX_VALUE, unit: '分钟' },
+    { beforeValue: 1, afterValue: 1e306, unit: '%' },
+    { beforeValue: 1, afterValue: 0.001, unit: '万用户', locale: 'en-US' },
+  ] as const)('rejects positive values that display as zero or overflow ($beforeValue → $afterValue $unit)', (input) => {
+    expect(computeQuantificationOptions('调整服务配置。', {
+      ...input,
+      dimension: 'efficiency',
+      mode: 'before-after',
+      metricLabel: '实测指标',
+    })).toEqual([]);
+  });
+
+  it('omits an overflowing time multiplier while keeping the finite relative reduction', () => {
+    const options = computeQuantificationOptions('调整导出流程。', {
+      dimension: 'efficiency',
+      mode: 'before-after',
+      metricLabel: '导出耗时',
+      beforeValue: Number.MAX_VALUE,
+      afterValue: 0.1,
+      unit: '分钟',
+    });
+
+    expect(options.map((option) => option.id)).toEqual(['full-anchor', 'masked-ratio']);
+    for (const option of options) {
+      expect(option.metricPhrase).toContain('100%');
+      expect(option.verifiedFactText).not.toMatch(/Infinity|NaN/);
     }
   });
 
@@ -299,6 +394,20 @@ describe('W2-A buildMultiStyleLocalRewrites: zero-key 3-style lab & ownership lo
       );
       expect(distinctFromOrig.size).toBeGreaterThanOrEqual(2);
     }
+  });
+
+  it('preserves 和 inside Chinese entities and compounds in the concise rewrite', () => {
+    const candidates = buildMultiStyleLocalRewrites({
+      bulletText: '在项目开发过程中优化协和医院的和谐就诊流程，监测设备饱和度。',
+      locale: 'zh-CN',
+    });
+    const concise = candidates.find((candidate) => candidate.style === 'concise-onepage');
+
+    expect(concise?.rewrittenText).toContain('协和医院');
+    expect(concise?.rewrittenText).toContain('和谐就诊流程');
+    expect(concise?.rewrittenText).toContain('饱和度');
+    expect(concise?.rewrittenText).not.toContain('在项目开发过程中');
+    expect(concise?.riskClean).toBe(true);
   });
 
   it('upgrades neutral 负责 to Tier-0 verbs, incorporates matching bullet verifiedFacts, and tightens concise charDelta', () => {
