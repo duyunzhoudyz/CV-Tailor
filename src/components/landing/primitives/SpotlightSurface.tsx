@@ -57,6 +57,7 @@ export const SpotlightSurface: React.FC<SpotlightSurfaceProps> = ({
 
   return (
     <Tag
+      {...props}
       data-slot="spotlight"
       className={cx('group/spotlight relative isolate', className)}
       onPointerMove={(event: React.PointerEvent<HTMLElement>) => {
@@ -71,7 +72,6 @@ export const SpotlightSurface: React.FC<SpotlightSurfaceProps> = ({
           target.style.setProperty('--spotlight-y', `${clientY - bounds.top}px`);
         });
       }}
-      {...props}
     >
       <span
         aria-hidden="true"

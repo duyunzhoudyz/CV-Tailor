@@ -356,6 +356,9 @@
   --color-status-dot-green-halo:    var(--color-green-100);
   --color-status-dot-yellow-halo:   var(--color-yellow-200);
   --color-status-dot-indigo-halo:   var(--color-indigo-100);
+  --color-status-dot-green-core:    var(--color-green-500);
+  --color-status-dot-yellow-core:   var(--color-yellow-500);
+  --color-status-dot-indigo-core:   var(--color-indigo-500);
 
   /* Date range selection: the connecting band and its start/end caps. */
   --color-date-range-background:      var(--color-accent-100);
@@ -795,6 +798,9 @@
   --color-status-dot-green-halo:    var(--color-status-dot-green-halo);
   --color-status-dot-yellow-halo:   var(--color-status-dot-yellow-halo);
   --color-status-dot-indigo-halo:   var(--color-status-dot-indigo-halo);
+  --color-status-dot-green-core:    var(--color-status-dot-green-core);
+  --color-status-dot-yellow-core:   var(--color-status-dot-yellow-core);
+  --color-status-dot-indigo-core:   var(--color-status-dot-indigo-core);
   --color-date-range-background:      var(--color-date-range-background);
   --color-date-range-edge-background: var(--color-date-range-edge-background);
   --color-calendar-event-blue-background:    var(--color-calendar-event-blue-background);

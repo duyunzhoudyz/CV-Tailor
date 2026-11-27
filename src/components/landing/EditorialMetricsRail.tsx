@@ -24,22 +24,23 @@ export const EditorialMetricsRail: React.FC<EditorialMetricsRailProps> = ({ copy
           {copy.metricsItems.map((metric, idx) => (
             <div
               key={metric.value + metric.label}
-              className="group relative flex flex-col justify-between gap-2 px-5 py-7 transition-colors duration-200 hover:bg-background-secondary-default/55 sm:px-6 lg:py-8"
+              className="group relative flex flex-col px-5 py-7 transition-colors duration-200 hover:bg-background-secondary-default/55 sm:px-6 lg:py-8"
             >
-              <div className="flex items-baseline justify-between gap-2">
-                <dd className="font-mono text-display-4-semibold tracking-[-0.03em] text-text-primary tabular-nums sm:text-display-3-semibold">
+              <dt className="text-body-semibold text-text-primary">{metric.label}</dt>
+              <dd className="order-first mb-auto flex items-baseline justify-between gap-2 pb-2">
+                <span className="font-mono text-display-4-semibold tracking-[-0.03em] text-text-primary tabular-nums sm:text-display-3-semibold">
                   {metric.value}
-                </dd>
-                <span className="font-mono text-caption-2-medium text-text-tertiary tabular-nums">
+                </span>
+                <span
+                  aria-hidden="true"
+                  className="font-mono text-caption-2-medium text-text-secondary tabular-nums"
+                >
                   0{idx + 1}
                 </span>
-              </div>
-              <div>
-                <dt className="text-body-semibold text-text-primary">{metric.label}</dt>
-                <p className="mt-1 text-caption-1-regular leading-relaxed text-text-secondary">
-                  {metric.detail}
-                </p>
-              </div>
+              </dd>
+              <dd className="mt-1 text-caption-1-regular leading-relaxed text-text-secondary">
+                {metric.detail}
+              </dd>
             </div>
           ))}
         </dl>

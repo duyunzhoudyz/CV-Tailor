@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
 import {
   RiArchiveLine,
@@ -162,6 +162,12 @@ const MINING_DIMENSIONS = [
 
 type XrayTabKey = 'hr6s' | 'ats' | 'pack';
 
+const XRAY_TABS: ReadonlyArray<{ key: XrayTabKey; zh: string; en: string }> = [
+  { key: 'hr6s', zh: 'HR 6秒视线', en: '6s HR Scan' },
+  { key: 'ats', zh: 'ATS CMap 透视', en: 'ATS CMap' },
+  { key: 'pack', zh: '一岗投递包 ZIP', en: 'Delivery ZIP' },
+];
+
 const ATS_MINI_DIMENSIONS = [
   { key: 'ats', labelZh: 'ATS 结构', labelEn: 'ATS', score: 98 },
   { key: 'method', labelZh: 'XYZ 深度', labelEn: 'XYZ', score: 94 },
@@ -181,8 +187,49 @@ export const BentoWorkflowSection: React.FC<BentoWorkflowSectionProps> = ({ loca
   const [xrayTab, setXrayTab] = useState<XrayTabKey>('hr6s');
   const [maskedPreview, setMaskedPreview] = useState<boolean>(false);
 
+  const roleOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const xrayTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
   const activeRole = RADAR_ROLES.find((item) => item.id === selectedRoleId) ?? RADAR_ROLES[0];
   const activeRecast = RECAST_STYLES.find((item) => item.key === recastStyle) ?? RECAST_STYLES[0];
+
+  const handleRoleListboxKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const currentIndex = RADAR_ROLES.findIndex((item) => item.id === activeRole.id);
+    const count = RADAR_ROLES.length;
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowDown') {
+      nextIndex = (currentIndex + 1) % count;
+    } else if (event.key === 'ArrowUp') {
+      nextIndex = (currentIndex - 1 + count) % count;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = count - 1;
+    }
+    if (nextIndex === null) return;
+    event.preventDefault();
+    setSelectedRoleId(RADAR_ROLES[nextIndex].id);
+    roleOptionRefs.current[nextIndex]?.focus();
+  };
+
+  const handleXrayTablistKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const currentIndex = XRAY_TABS.findIndex((tab) => tab.key === xrayTab);
+    const count = XRAY_TABS.length;
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowRight') {
+      nextIndex = (currentIndex + 1) % count;
+    } else if (event.key === 'ArrowLeft') {
+      nextIndex = (currentIndex - 1 + count) % count;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = count - 1;
+    }
+    if (nextIndex === null) return;
+    event.preventDefault();
+    setXrayTab(XRAY_TABS[nextIndex].key);
+    xrayTabRefs.current[nextIndex]?.focus();
+  };
 
   return (
     <section
@@ -238,15 +285,20 @@ export const BentoWorkflowSection: React.FC<BentoWorkflowSectionProps> = ({ loca
                 className="mt-5 space-y-2"
                 role="listbox"
                 aria-label={copy.bentoMasterTitle}
+                onKeyDown={handleRoleListboxKeyDown}
               >
                 {RADAR_ROLES.map((item, idx) => {
                   const selected = item.id === activeRole.id;
                   return (
                     <button
                       key={item.id}
+                      ref={(node) => {
+                        roleOptionRefs.current[idx] = node;
+                      }}
                       type="button"
                       role="option"
                       aria-selected={selected}
+                      tabIndex={selected ? 0 : -1}
                       onClick={() => setSelectedRoleId(item.id)}
                       className={cx(
                         'flex w-full cursor-pointer flex-col gap-2 rounded-2xl border p-3.5 text-start transition-colors duration-150 outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
@@ -272,7 +324,7 @@ export const BentoWorkflowSection: React.FC<BentoWorkflowSectionProps> = ({ loca
                             {isEn ? item.roleEn : item.roleZh}
                           </span>
                         </div>
-                        <span className="shrink-0 font-mono text-body-2-semibold text-accent-600 tabular-nums">
+                        <span className="shrink-0 font-mono text-body-2-semibold text-status-blue-text tabular-nums">
                           {item.fit}%
                         </span>
                       </div>
@@ -411,7 +463,7 @@ export const BentoWorkflowSection: React.FC<BentoWorkflowSectionProps> = ({ loca
               {/* Recast Live Output */}
               <div className="mt-3 rounded-2xl border border-accent-500/35 bg-status-blue-background/30 p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-caption-2-semibold text-accent-600">
+                  <span className="text-caption-2-semibold text-status-blue-text">
                     {isEn ? activeRecast.tagEn : activeRecast.tagZh}
                   </span>
                   <span className="inline-flex items-center gap-1 text-caption-2-semibold text-status-lime-text">
@@ -474,7 +526,7 @@ export const BentoWorkflowSection: React.FC<BentoWorkflowSectionProps> = ({ loca
                   aria-pressed={fittedOnePage}
                   data-testid="bento-pagination-toggle"
                   onClick={() => setFittedOnePage((prev) => !prev)}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border-button-default bg-background-secondary-default px-3 py-1 text-caption-1-semibold text-accent-600 transition-colors hover:border-accent-500 hover:bg-background-primary-default outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border-button-default bg-background-secondary-default px-3 py-1 text-caption-1-semibold text-status-blue-text transition-colors hover:border-accent-500 hover:bg-background-primary-default outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
                 >
                   <RiContractUpDownLine className="size-3.5" aria-hidden="true" />
                   <span>
@@ -559,7 +611,7 @@ export const BentoWorkflowSection: React.FC<BentoWorkflowSectionProps> = ({ loca
                   {/* 297mm Physical Cutline */}
                   <div className="mt-3 flex items-center gap-2">
                     <span className="h-px flex-1 border-t border-dashed border-accent-500" />
-                    <span className="font-mono text-caption-2-semibold text-accent-600 tabular-nums">
+                    <span className="font-mono text-caption-2-semibold text-status-blue-text tabular-nums">
                       297mm CUTLINE
                     </span>
                     <span className="h-px flex-1 border-t border-dashed border-accent-500" />
@@ -612,22 +664,23 @@ export const BentoWorkflowSection: React.FC<BentoWorkflowSectionProps> = ({ loca
                 <div
                   role="tablist"
                   aria-label={copy.bentoXrayTitle}
+                  onKeyDown={handleXrayTablistKeyDown}
                   className="inline-flex flex-wrap items-center gap-0.5 rounded-xl border border-separator-border bg-segmented-control-background p-1"
                 >
-                  {(
-                    [
-                      { key: 'hr6s', zh: 'HR 6秒视线', en: '6s HR Scan' },
-                      { key: 'ats', zh: 'ATS CMap 透视', en: 'ATS CMap' },
-                      { key: 'pack', zh: '一岗投递包 ZIP', en: 'Delivery ZIP' },
-                    ] as const
-                  ).map((tab) => {
+                  {XRAY_TABS.map((tab, idx) => {
                     const selected = xrayTab === tab.key;
                     return (
                       <button
                         key={tab.key}
+                        ref={(node) => {
+                          xrayTabRefs.current[idx] = node;
+                        }}
+                        id={`bento-xray-tab-${tab.key}`}
                         type="button"
                         role="tab"
                         aria-selected={selected}
+                        aria-controls="bento-xray-panel"
+                        tabIndex={selected ? 0 : -1}
                         onClick={() => setXrayTab(tab.key)}
                         className={cx(
                           'relative cursor-pointer rounded-lg px-2.5 py-1 text-caption-2-semibold transition-colors outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
@@ -659,7 +712,13 @@ export const BentoWorkflowSection: React.FC<BentoWorkflowSectionProps> = ({ loca
               </p>
 
               {/* Dynamic Interactive Tab Panel */}
-              <div className="mt-5 rounded-2xl border border-separator-border bg-background-secondary-default/65 p-4">
+              <div
+                id="bento-xray-panel"
+                role="tabpanel"
+                aria-labelledby={`bento-xray-tab-${xrayTab}`}
+                tabIndex={0}
+                className="mt-5 rounded-2xl border border-separator-border bg-background-secondary-default/65 p-4 outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+              >
                 {xrayTab === 'hr6s' ? (
                   <motion.div
                     key="hr6s"
@@ -704,7 +763,7 @@ export const BentoWorkflowSection: React.FC<BentoWorkflowSectionProps> = ({ loca
                             key={zone.sec}
                             className="rounded-xl border border-separator-border bg-background-primary-default p-3"
                           >
-                            <span className="font-mono text-caption-2-semibold text-accent-600 tabular-nums">
+                            <span className="font-mono text-caption-2-semibold text-status-blue-text tabular-nums">
                               {zone.sec}
                             </span>
                             <p className="mt-1 text-caption-1-medium text-text-primary">
@@ -743,7 +802,7 @@ export const BentoWorkflowSection: React.FC<BentoWorkflowSectionProps> = ({ loca
                     >
                       <div className="rounded-xl border border-border-button-default bg-background-primary-default p-3.5 font-mono text-caption-2-regular">
                         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-separator-border pb-2">
-                          <span className="text-accent-600">[PDF CMap &amp; Linear Stream Check]</span>
+                          <span className="text-status-blue-text">[PDF CMap &amp; Linear Stream Check]</span>
                           <span className="inline-flex items-center gap-1 text-status-lime-text">
                             <RiShieldCheckLine className="size-3.5" aria-hidden="true" />
                             {isEn ? '100% Extractable · 0 Garbled Glyphs' : '字符映射完好 · 0 乱码'}

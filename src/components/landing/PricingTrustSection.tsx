@@ -136,7 +136,7 @@ export const PricingTrustSection: React.FC<PricingTrustSectionProps> = ({
                   {copy.pricingMonthlyUnit}
                 </span>
               </div>
-              <p className="mt-1.5 text-caption-1-semibold text-accent-600">
+              <p className="mt-1.5 text-caption-1-semibold text-status-blue-text">
                 {copy.pricingMonthlySub}
               </p>
 
@@ -151,7 +151,7 @@ export const PricingTrustSection: React.FC<PricingTrustSectionProps> = ({
                     className="flex items-start gap-2.5 text-body-2-regular text-text-primary"
                   >
                     <RiCheckLine
-                      className="mt-0.5 size-4 shrink-0 text-accent-600"
+                      className="mt-0.5 size-4 shrink-0 text-status-blue-text"
                       aria-hidden="true"
                     />
                     <span>{point}</span>
@@ -190,8 +190,11 @@ export const PricingTrustSection: React.FC<PricingTrustSectionProps> = ({
 
             <div className="relative">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="inline-flex items-center gap-1.5 text-title-3-semibold text-accent-600">
-                  <RiVipCrownLine className="size-5 shrink-0" aria-hidden="true" />
+                <h3 className="inline-flex items-center gap-1.5 text-title-3-semibold text-text-primary">
+                  <RiVipCrownLine
+                    className="size-5 shrink-0 text-status-blue-text"
+                    aria-hidden="true"
+                  />
                   <span>{copy.pricingLifetimeTitle}</span>
                 </h3>
                 <Chip color="orange" variant="caption" className="rounded-full px-2.5">
@@ -200,14 +203,14 @@ export const PricingTrustSection: React.FC<PricingTrustSectionProps> = ({
               </div>
 
               <div className="mt-5 flex items-baseline gap-1.5">
-                <span className="text-display-2-semibold tracking-[-0.03em] text-accent-600 tabular-nums">
+                <span className="text-display-2-semibold tracking-[-0.03em] text-status-blue-text tabular-nums">
                   {copy.pricingLifetimePrice}
                 </span>
                 <span className="text-body-2-medium text-text-secondary">
                   {copy.pricingLifetimeUnit}
                 </span>
               </div>
-              <p className="mt-1.5 text-caption-1-semibold text-accent-600">
+              <p className="mt-1.5 text-caption-1-semibold text-status-blue-text">
                 {copy.pricingLifetimeSub}
               </p>
 
@@ -222,7 +225,7 @@ export const PricingTrustSection: React.FC<PricingTrustSectionProps> = ({
                     className="flex items-start gap-2.5 text-body-2-medium text-text-primary"
                   >
                     <RiCheckLine
-                      className="mt-0.5 size-4 shrink-0 text-accent-600"
+                      className="mt-0.5 size-4 shrink-0 text-status-blue-text"
                       aria-hidden="true"
                     />
                     <span>{point}</span>
@@ -278,7 +281,7 @@ export const PricingTrustSection: React.FC<PricingTrustSectionProps> = ({
                   className="flex items-start gap-2 text-body-2-regular text-text-primary"
                 >
                   <RiSparkling2Line
-                    className="mt-0.5 size-4 shrink-0 text-accent-600"
+                    className="mt-0.5 size-4 shrink-0 text-status-blue-text"
                     aria-hidden="true"
                   />
                   <span>{item}</span>
@@ -329,7 +332,7 @@ export const PricingTrustSection: React.FC<PricingTrustSectionProps> = ({
                     </th>
                     <th
                       scope="col"
-                      className="px-5 py-3.5 text-start text-body-2-semibold text-accent-600"
+                      className="px-5 py-3.5 text-start text-body-2-semibold text-status-blue-text"
                     >
                       {copy.pricingColPro}
                     </th>
@@ -418,11 +421,11 @@ export const PricingTrustSection: React.FC<PricingTrustSectionProps> = ({
                 >
                   <div>
                     <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 rounded-full border border-separator-border bg-background-secondary-default px-2.5 py-0.5 font-mono text-caption-2-semibold text-accent-600">
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-separator-border bg-background-secondary-default px-2.5 py-0.5 font-mono text-caption-2-semibold text-status-blue-text">
                         <RiShieldCheckLine className="size-3.5" aria-hidden="true" />
                         <span>{pillar.badge}</span>
                       </span>
-                      <span className="font-mono text-caption-1-semibold text-text-tertiary tabular-nums">
+                      <span className="font-mono text-caption-1-semibold text-text-secondary tabular-nums">
                         {pillar.index}
                       </span>
                     </div>
@@ -444,7 +447,7 @@ export const PricingTrustSection: React.FC<PricingTrustSectionProps> = ({
             <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <RiCodeSSlashLine className="size-4 text-accent-600" aria-hidden="true" />
+                  <RiCodeSSlashLine className="size-4 text-status-blue-text" aria-hidden="true" />
                   <h3 className="text-headline-semibold text-text-primary">
                     {copy.devTransparencyTitle}
                   </h3>
@@ -493,7 +496,7 @@ export const PricingTrustSection: React.FC<PricingTrustSectionProps> = ({
                           </div>
                           <code
                             dir="ltr"
-                            className="mt-1 inline-block rounded-md bg-background-primary-default px-1.5 py-0.5 font-mono text-caption-2-medium text-accent-600"
+                            className="mt-1 inline-block rounded-md bg-background-primary-default px-1.5 py-0.5 font-mono text-caption-2-medium text-status-blue-text"
                           >
                             {proto.endpoint}
                           </code>

@@ -1176,4 +1176,161 @@ describe('Route B Wave 2 Modal & Panel Upgrades', () => {
     expect(pageText).not.toContain('（占位）');
     expect(screen.getByTestId('landing-faq-section')).toBeInTheDocument();
   });
+
+  it('[Codex P1-01 + DSH P1 + P2] enforces collaborative qualifier retention on same-word verbs, listbox/tablist keyboard roving focus, slider ArrowUp/ArrowDown, and en-US swatch/before-draft localization', () => {
+    // 1. Codex P1-01: 4 required regression assertions (same-word verb requires retained collaborative qualifier)
+    const beforeZh = buildBeforeDraftDocument('zh-CN');
+    const afterZhKeptCollab = buildAfterFlagshipDocument('zh-CN', 'executive-ivory-pro', '#7C2D36');
+    // (a) 「协助搭建…」→「在项目中搭建…」必须 passed: false
+    const afterZhDroppedCollab = structuredClone(afterZhKeptCollab);
+    afterZhDroppedCollab.experience[1].bullets[1].text =
+      '在项目中搭建基于 pnpm Workspace 的跨业务线组件库（46 个 WCAG 无障碍基础组件），统一 6 条产品线交互规范，使新页面交付周期缩短 35%。';
+    expect(
+      hasOwnershipEscalation(
+        beforeZh.experience[1].bullets[1].text,
+        afterZhDroppedCollab.experience[1].bullets[1].text,
+      ),
+    ).toBe(true);
+    expect(verifyCurtainBeforeAfterPairs(beforeZh, afterZhDroppedCollab, 'zh-CN').passed).toBe(
+      false,
+    );
+
+    // (b) 「协助搭建…」→「协作搭建…」保持 passed: true
+    expect(
+      hasOwnershipEscalation(
+        beforeZh.experience[1].bullets[1].text,
+        afterZhKeptCollab.experience[1].bullets[1].text,
+      ),
+    ).toBe(false);
+    expect(verifyCurtainBeforeAfterPairs(beforeZh, afterZhKeptCollab, 'zh-CN').passed).toBe(true);
+
+    // (c) `Assisted the team that built…` → `Successfully Built…` 必须 passed: false
+    const beforeEnWithBuilt = buildBeforeDraftDocument('en-US');
+    const afterEnDroppedCollab = buildAfterFlagshipDocument(
+      'en-US',
+      'executive-ivory-pro',
+      '#7C2D36',
+    );
+    const exp2Id = beforeEnWithBuilt.experience[1].id;
+    beforeEnWithBuilt.enTranslation!.experience![exp2Id].bullets!['before-e2-b2'] =
+      'Assisted the team that built a pnpm Workspace cross-team UI library with 46 WCAG-compliant primitives across 6 product lines, shortening new feature delivery cycles by 35%.';
+    afterEnDroppedCollab.enTranslation!.experience![exp2Id].bullets!['after-e2-b2'] =
+      'Successfully Built a pnpm Workspace cross-team UI library of 46 WCAG-compliant primitives across 6 product lines, shortening new feature delivery cycles by 35%.';
+    expect(
+      hasOwnershipEscalation(
+        beforeEnWithBuilt.enTranslation!.experience![exp2Id].bullets!['before-e2-b2'],
+        afterEnDroppedCollab.enTranslation!.experience![exp2Id].bullets!['after-e2-b2'],
+      ),
+    ).toBe(true);
+    expect(
+      verifyCurtainBeforeAfterPairs(beforeEnWithBuilt, afterEnDroppedCollab, 'en-US').passed,
+    ).toBe(false);
+
+    // (d) `Assisted with…` → `Co-built…` 保持 passed: true
+    const beforeEnDefault = buildBeforeDraftDocument('en-US');
+    const afterEnDefault = buildAfterFlagshipDocument('en-US', 'executive-ivory-pro', '#7C2D36');
+    expect(
+      hasOwnershipEscalation(
+        beforeEnDefault.enTranslation!.experience![exp2Id].bullets!['before-e2-b2'],
+        afterEnDefault.enTranslation!.experience![exp2Id].bullets!['after-e2-b2'],
+      ),
+    ).toBe(false);
+    expect(verifyCurtainBeforeAfterPairs(beforeEnDefault, afterEnDefault, 'en-US').passed).toBe(
+      true,
+    );
+
+    // 2. Codex P2-04: English before-draft carries English techStack & skills entries
+    const exp1Id = beforeEnDefault.experience[0].id;
+    const proj1Id = beforeEnDefault.projects[0].id;
+    expect(beforeEnDefault.enTranslation?.experience?.[exp1Id]?.techStack).toEqual([
+      'Frontend Pages',
+      'API Integration',
+    ]);
+    expect(beforeEnDefault.enTranslation?.projects?.[proj1Id]?.techStack).toEqual([
+      'State Machine',
+      'JSON Parsing',
+    ]);
+    expect(beforeEnDefault.enTranslation?.skills?.['before-sk-1']?.category).toBe('General Skills');
+
+    // 3. Render LandingPage in en-US and verify slider ArrowUp/ArrowDown, listbox/tablist keyboard nav, & localized swatches
+    localStorage.setItem(UI_LOCALE_STORAGE_KEY, 'en-US');
+    render(
+      <I18nProvider>
+        <LandingPage
+          onEnterStudio={vi.fn()}
+          onOpenAts={vi.fn()}
+          hasExistingLocalData={false}
+          isDark={false}
+          onToggleDark={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    // Localized English ink swatches in both Hero Curtain & Signature Gallery
+    expect(screen.getAllByRole('button', { name: 'Oxford Burgundy' })).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: 'Graphite Black' })).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: '牛津酒红' })).not.toBeInTheDocument();
+
+    // Slider ArrowUp increases, ArrowDown decreases
+    const slider = screen.getByRole('slider');
+    const beforeVal = Number(slider.getAttribute('aria-valuenow'));
+    fireEvent.keyDown(slider, { key: 'ArrowUp' });
+    const afterUp = Number(slider.getAttribute('aria-valuenow'));
+    expect(afterUp).toBeGreaterThan(beforeVal);
+    fireEvent.keyDown(slider, { key: 'ArrowDown' });
+    expect(Number(slider.getAttribute('aria-valuenow'))).toBeLessThan(afterUp);
+
+    // Both listboxes support roving tabIndex and ArrowDown/ArrowUp/Home/End focus navigation
+    const listboxes = screen.getAllByRole('listbox');
+    expect(listboxes).toHaveLength(2);
+    for (const listbox of listboxes) {
+      const options = Array.from(listbox.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+      expect(options.length).toBeGreaterThanOrEqual(3);
+      expect(options[0].tabIndex).toBe(0);
+      expect(options[1].tabIndex).toBe(-1);
+
+      options[0].focus();
+      fireEvent.keyDown(listbox, { key: 'ArrowDown' });
+      expect(options[1]).toHaveAttribute('aria-selected', 'true');
+      expect(options[1].tabIndex).toBe(0);
+      expect(document.activeElement).toBe(options[1]);
+
+      fireEvent.keyDown(listbox, { key: 'End' });
+      const last = options[options.length - 1];
+      expect(last).toHaveAttribute('aria-selected', 'true');
+      expect(document.activeElement).toBe(last);
+
+      fireEvent.keyDown(listbox, { key: 'Home' });
+      expect(options[0]).toHaveAttribute('aria-selected', 'true');
+      expect(document.activeElement).toBe(options[0]);
+    }
+
+    // Bento X-Ray tablist + tabpanel ARIA linkage and ArrowRight/ArrowLeft/End/Home navigation
+    const tablist = screen.getByRole('tablist');
+    const tabs = Array.from(tablist.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    const tabpanel = screen.getByRole('tabpanel');
+    expect(tabs).toHaveLength(3);
+    expect(tabs[0]).toHaveAttribute('id', 'bento-xray-tab-hr6s');
+    expect(tabs[0]).toHaveAttribute('aria-controls', 'bento-xray-panel');
+    expect(tabs[0].tabIndex).toBe(0);
+    expect(tabs[1].tabIndex).toBe(-1);
+    expect(tabpanel).toHaveAttribute('id', 'bento-xray-panel');
+    expect(tabpanel).toHaveAttribute('aria-labelledby', 'bento-xray-tab-hr6s');
+    expect(tabpanel.tabIndex).toBe(0);
+
+    tabs[0].focus();
+    fireEvent.keyDown(tablist, { key: 'ArrowRight' });
+    expect(tabs[1]).toHaveAttribute('aria-selected', 'true');
+    expect(document.activeElement).toBe(tabs[1]);
+    expect(tabpanel).toHaveAttribute('aria-labelledby', 'bento-xray-tab-ats');
+
+    fireEvent.keyDown(tablist, { key: 'End' });
+    expect(tabs[2]).toHaveAttribute('aria-selected', 'true');
+    expect(document.activeElement).toBe(tabs[2]);
+    expect(tabpanel).toHaveAttribute('aria-labelledby', 'bento-xray-tab-pack');
+
+    fireEvent.keyDown(tablist, { key: 'ArrowLeft' });
+    expect(tabs[1]).toHaveAttribute('aria-selected', 'true');
+    expect(document.activeElement).toBe(tabs[1]);
+  });
 });

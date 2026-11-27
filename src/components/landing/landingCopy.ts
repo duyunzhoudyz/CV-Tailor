@@ -39,6 +39,22 @@ export function formatAtsCompat(compat: '极高' | '高', locale: UiLocale): str
   return compat;
 }
 
+export const SWATCH_LABELS_EN: Record<string, string> = {
+  'oxford-burgundy': 'Oxford Burgundy',
+  'graphite-black': 'Graphite Black',
+  'klein-blue': 'Klein Blue',
+  'royal-navy': 'Royal Navy',
+  'teal-jade': 'Teal Jade',
+};
+
+export function formatPaletteName(
+  palette: { id: string; name: string },
+  locale: UiLocale,
+): string {
+  if (locale === 'en-US') return SWATCH_LABELS_EN[palette.id] ?? palette.name;
+  return palette.name;
+}
+
 export interface LandingMetricItem {
   value: string;
   label: string;
