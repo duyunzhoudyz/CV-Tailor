@@ -220,6 +220,35 @@ const SECTION_LABELS: Record<ResumeLocale, Record<ResumeSectionKey, string>> = {
   },
 };
 
+const SECTION_ENGLISH_SUBTITLES: Record<ResumeSectionKey, string> = {
+  summary: 'SUMMARY',
+  experience: 'EXPERIENCE',
+  projects: 'PROJECTS',
+  skills: 'SKILLS',
+  education: 'EDUCATION',
+  certifications: 'CERTIFICATIONS',
+};
+
+const ACADEMIC_PUBLICATION_TITLE_RE = /论文|发表|专利|出版|著作|Publication|Paper|Patent/i;
+
+function isPureLatinText(text: string): boolean {
+  const trimmed = text.trim();
+  return trimmed.length > 0 && !/[\u4e00-\u9fff\u3400-\u4dbf]/.test(trimmed);
+}
+
+function formatShortUrl(raw: string): string {
+  return cleanText(raw)
+    .trim()
+    .replace(/^https?:\/\/(?:www\.)?/i, '')
+    .replace(/\/+$/, '');
+}
+
+function formatDegreeDisplay(raw: string): string {
+  return cleanText(raw)
+    .trim()
+    .replace(/\s*·\s*/g, ' / ');
+}
+
 function cleanText(raw: string): string {
   return sanitizePrintableText(raw);
 }
@@ -350,9 +379,8 @@ function formatDisplayDate(raw: string, locale: ResumeLocale): string {
 
 function renderFormattedBulletText(
   rawText: string,
-  accentColor: string,
-  highlightMetrics: boolean,
-  badgeTone: 'plain' | 'editorial' = 'plain'
+  highlightColor: string,
+  highlightMetrics: boolean
 ): React.ReactNode {
   const text = cleanText(rawText);
   if (!highlightMetrics) return text;
@@ -375,23 +403,8 @@ function renderFormattedBulletText(
       );
     }
     if (/^(\d|\$|P9)/.test(part)) {
-      if (badgeTone === 'editorial') {
-        return (
-          <strong
-            key={idx}
-            className="rounded-[3px] px-1 py-[0.5px] font-semibold tabular-nums"
-            style={{
-              color: accentColor,
-              backgroundColor: '#FAF5EB',
-              border: '0.5px solid #E7D8BE',
-            }}
-          >
-            {part}
-          </strong>
-        );
-      }
       return (
-        <strong key={idx} className="font-semibold tabular-nums" style={{ color: accentColor }}>
+        <strong key={idx} className="font-semibold tabular-nums" style={{ color: highlightColor }}>
           {part}
         </strong>
       );
@@ -401,7 +414,7 @@ function renderFormattedBulletText(
 }
 
 function joinStack(items: string[]): string {
-  return items.map((item) => cleanText(item).trim()).filter(Boolean).join(' · ');
+  return items.map((item) => cleanText(item).trim()).filter(Boolean).join(' / ');
 }
 
 /** 英文模式取译文；双语模式大小写不敏感去重合并，避免重复标签与 React key 冲突 */
@@ -448,7 +461,8 @@ interface RenderContext {
   redactText: (raw: string) => string;
   avatarUrl: string | null;
   avatarShape: AvatarShape;
-  metricBadgeTone: 'plain' | 'editorial';
+  isMonochromeMbb: boolean;
+  metricHighlightColor: string;
   onSelectCanvasBlock?: (target: CanvasSelectTarget) => void;
 }
 
@@ -457,6 +471,7 @@ const HEADING_FONT_STYLE: React.CSSProperties = {
 };
 
 const PAGE_PADDING_VAR = 'var(--rs-pad-y) var(--rs-pad-x)';
+const BANNER_BODY_PADDING_VAR = '11px var(--rs-pad-x) var(--rs-pad-y)';
 const LINE_HEIGHT_VAR = 'var(--rs-lh)';
 
 function mapSectionKeyToCanvasTarget(key: ResumeSectionKey): CanvasTargetSection {
@@ -525,12 +540,12 @@ const ResumeAvatar: React.FC<{
   );
 };
 
-/** 拆分姓与名，供现代 Deedy 模板呈现「姓轻名重」印刷反差 */
+/** 仅对多词纯拉丁英文名施加克制的同深色系字重反差；中文姓名一律深墨纯黑粗体，杜绝淡灰姓氏 */
 function splitNameForDeedy(fullName: string): { lightPart: string; boldPart: string } {
   const trimmed = fullName.trim();
   if (!trimmed) return { lightPart: '', boldPart: 'Candidate' };
-  if (/^[\u4e00-\u9fa5]{2,4}$/.test(trimmed)) {
-    return { lightPart: trimmed.slice(0, 1), boldPart: trimmed.slice(1) };
+  if (!isPureLatinText(trimmed)) {
+    return { lightPart: '', boldPart: trimmed };
   }
   const parts = trimmed.split(/\s+/);
   if (parts.length >= 2) {
@@ -539,94 +554,30 @@ function splitNameForDeedy(fullName: string): { lightPart: string; boldPart: str
   return { lightPart: '', boldPart: trimmed };
 }
 
-/** 汇总板块时间跨度，用于编辑部典藏左导览年份锚点 */
-function getSectionDateAnchor(sectionKey: ResumeSectionKey, ctx: RenderContext): string {
-  const collectDates = (rows: Array<{ startDate?: string; endDate?: string }>): string => {
-    const starts = rows.map((r) => cleanText(r.startDate || '').trim()).filter(Boolean);
-    const ends = rows.map((r) => formatDisplayDate(r.endDate || '', ctx.locale)).filter(Boolean);
-    if (starts.length === 0 && ends.length === 0) return '';
-    const earliest = starts[starts.length - 1] || starts[0] || '';
-    const latest = ends[0] || '';
-    if (earliest && latest && earliest !== latest) return `${earliest} — ${latest}`;
-    return latest || earliest;
-  };
-  if (sectionKey === 'experience') return collectDates(ctx.doc.experience);
-  if (sectionKey === 'projects') return collectDates(ctx.doc.projects);
-  if (sectionKey === 'education') return collectDates(ctx.doc.education);
-  if (sectionKey === 'skills') return `${ctx.doc.skills.length} ${ctx.locale === 'en-US' ? 'Domains' : '核心域'}`;
-  if (sectionKey === 'certifications') return `${ctx.doc.certifications.length} ${ctx.locale === 'en-US' ? 'Items' : '项荣誉'}`;
-  return ctx.doc.basics.yearsOfExperience ? cleanText(ctx.doc.basics.yearsOfExperience) : '';
-}
-
-interface ExecutiveKpiItem {
-  value: string;
-  label: string;
-}
-
-/** 从摘要、经历与基础信息中无幻觉抽取最多 3 条高光量化 KPI（供典藏象牙旗舰首屏速览） */
-function extractExecutiveKpis(doc: ResumeDocument, locale: ResumeLocale): ExecutiveKpiItem[] {
-  const en = doc.enTranslation;
-  const kpis: ExecutiveKpiItem[] = [];
-  const seenValues = new Set<string>();
-
-  const pushUnique = (value: string, label: string) => {
-    const cleanVal = value.trim();
-    const cleanLbl = label.trim();
-    if (!cleanVal || seenValues.has(cleanVal.toLowerCase()) || kpis.length >= 3) return;
-    seenValues.add(cleanVal.toLowerCase());
-    kpis.push({ value: cleanVal, label: cleanLbl });
-  };
-
-  const sources: string[] = [];
-  if (locale === 'en-US') {
-    if (en?.basics?.summary) sources.push(en.basics.summary);
-    doc.experience.forEach((e) => {
-      const enExp = en?.experience?.[e.id];
-      e.bullets.forEach((b) => sources.push(enExp?.bullets?.[b.id] || b.text));
-    });
-  } else {
-    if (doc.basics.summary) sources.push(doc.basics.summary);
-    doc.experience.forEach((e) => e.bullets.forEach((b) => sources.push(b.text)));
-    doc.projects.forEach((p) => p.bullets.forEach((b) => sources.push(b.text)));
-  }
-
-  const metricRegex =
-    /([\u4e00-\u9fa5A-Za-z]{2,8})\s*(?:提升|降低|缩短|增长|下降|降至|达|超过|突破|覆盖|支撑|to|by|of)?\s*(\d+(?:\.\d+)?\s*(?:%|％|倍|万|亿|ms|s|K|M|QPS|TPS|\+))/gi;
-
-  for (const text of sources) {
-    if (kpis.length >= 3) break;
-    const cleaned = cleanText(text);
-    let match: RegExpExecArray | null;
-    metricRegex.lastIndex = 0;
-    while ((match = metricRegex.exec(cleaned)) !== null && kpis.length < 3) {
-      const ctxLabel = match[1].replace(/^(通过|实现|并将|从而|累计|使|将|让)/, '').trim();
-      const metricVal = match[2].replace(/\s+/g, '');
-      if (ctxLabel.length >= 2) {
-        pushUnique(metricVal, ctxLabel.slice(0, 10));
-      }
-    }
-  }
-
-  // 不足 3 条时用确定性档案锚点兜底，绝不编造数字
-  const yoe = pickInlineText(doc.basics.yearsOfExperience || '', en?.basics?.yearsOfExperience, locale);
-  if (kpis.length < 3 && yoe) {
-    pushUnique(yoe, locale === 'en-US' ? 'Track Record' : '核心从业年限');
-  }
-  if (kpis.length < 3 && doc.experience.length > 0) {
-    pushUnique(
-      `${doc.experience.length}${locale === 'en-US' ? ' Roles' : ' 段经历'}`,
-      locale === 'en-US' ? 'Career Milestones' : '关键履历节点'
-    );
-  }
-  if (kpis.length < 3 && doc.education[0]) {
-    const edu = doc.education[0];
-    const deg = pickInlineText(edu.degree || edu.school, en?.education?.[edu.id]?.degree, locale);
-    const school = pickInlineText(edu.school, en?.education?.[edu.id]?.school, locale);
-    if (deg) pushUnique(deg, school.slice(0, 12) || (locale === 'en-US' ? 'Education' : '最高学历'));
-  }
-
-  return kpis.slice(0, 3);
-}
+const InlineSlashItems: React.FC<{
+  items: string[];
+  separatorColor?: string;
+}> = ({ items, separatorColor = '#CBD5E1' }) => {
+  if (items.length === 0) return null;
+  return (
+    <span className="inline-flex flex-wrap items-baseline">
+      {items.map((item, idx) => (
+        <span key={`${item}-${idx}`} className="inline">
+          {item}
+          {idx < items.length - 1 ? (
+            <span
+              className="mx-1.5 select-none"
+              style={{ color: separatorColor }}
+              aria-hidden="true"
+            >
+              /
+            </span>
+          ) : null}
+        </span>
+      ))}
+    </span>
+  );
+};
 
 const LocalizedParagraph: React.FC<{
   zh: string;
@@ -637,15 +588,15 @@ const LocalizedParagraph: React.FC<{
   const cleanEn = ctx.redactText(cleanText(enText || '').trim());
   const bodySize = 'var(--rs-fs)';
   const metaSize = 'var(--rs-fs-meta)';
+  const inkColor = ctx.isMonochromeMbb ? '#000000' : '#1E293B';
 
   if (ctx.locale === 'en-US') {
     return (
-      <p className="text-left text-slate-800" style={{ fontSize: bodySize }}>
+      <p className="text-left" style={{ fontSize: bodySize, color: inkColor }}>
         {renderFormattedBulletText(
           cleanEn || cleanZh,
-          ctx.palette.accent,
-          ctx.highlightMetrics,
-          ctx.metricBadgeTone
+          ctx.metricHighlightColor,
+          ctx.highlightMetrics
         )}
       </p>
     );
@@ -653,20 +604,20 @@ const LocalizedParagraph: React.FC<{
   if (ctx.locale === 'bilingual') {
     return (
       <div className="space-y-1">
-        <p className="text-left text-slate-800" style={{ fontSize: bodySize }}>
-          {renderFormattedBulletText(cleanZh, ctx.palette.accent, ctx.highlightMetrics, ctx.metricBadgeTone)}
+        <p className="text-left" style={{ fontSize: bodySize, color: inkColor }}>
+          {renderFormattedBulletText(cleanZh, ctx.metricHighlightColor, ctx.highlightMetrics)}
         </p>
         {cleanEn ? (
-          <p className="text-left text-slate-600" style={{ fontSize: metaSize }}>
-            {renderFormattedBulletText(cleanEn, ctx.palette.accent, ctx.highlightMetrics, ctx.metricBadgeTone)}
+          <p className="text-left" style={{ fontSize: metaSize, color: '#475569' }}>
+            {renderFormattedBulletText(cleanEn, ctx.metricHighlightColor, ctx.highlightMetrics)}
           </p>
         ) : null}
       </div>
     );
   }
   return (
-    <p className="text-left text-slate-800" style={{ fontSize: bodySize }}>
-      {renderFormattedBulletText(cleanZh, ctx.palette.accent, ctx.highlightMetrics, ctx.metricBadgeTone)}
+    <p className="text-left" style={{ fontSize: bodySize, color: inkColor }}>
+      {renderFormattedBulletText(cleanZh, ctx.metricHighlightColor, ctx.highlightMetrics)}
     </p>
   );
 };
@@ -683,9 +634,8 @@ const LocalizedBulletContent: React.FC<{
       <>
         {renderFormattedBulletText(
           cleanEn || cleanZh,
-          ctx.palette.accent,
-          ctx.highlightMetrics,
-          ctx.metricBadgeTone
+          ctx.metricHighlightColor,
+          ctx.highlightMetrics
         )}
       </>
     );
@@ -694,36 +644,44 @@ const LocalizedBulletContent: React.FC<{
     return (
       <span className="inline-block w-full">
         <span className="block">
-          {renderFormattedBulletText(cleanZh, ctx.palette.accent, ctx.highlightMetrics, ctx.metricBadgeTone)}
+          {renderFormattedBulletText(cleanZh, ctx.metricHighlightColor, ctx.highlightMetrics)}
         </span>
-        <span className="mt-0.5 block text-slate-600" style={{ fontSize: 'var(--rs-fs-meta)' }}>
-          {renderFormattedBulletText(cleanEn, ctx.palette.accent, ctx.highlightMetrics, ctx.metricBadgeTone)}
+        <span className="mt-0.5 block" style={{ fontSize: 'var(--rs-fs-meta)', color: '#475569' }}>
+          {renderFormattedBulletText(cleanEn, ctx.metricHighlightColor, ctx.highlightMetrics)}
         </span>
       </span>
     );
   }
   return (
     <>
-      {renderFormattedBulletText(cleanZh, ctx.palette.accent, ctx.highlightMetrics, ctx.metricBadgeTone)}
+      {renderFormattedBulletText(cleanZh, ctx.metricHighlightColor, ctx.highlightMetrics)}
     </>
   );
 };
 
 const SectionHeading: React.FC<{
   title: string;
+  sectionKey?: ResumeSectionKey;
   ctx: RenderContext;
   inverted?: boolean;
-}> = ({ title, ctx, inverted = false }) => {
+}> = ({ title, sectionKey, ctx, inverted = false }) => {
   const { accent, textOnAccent, dividerOnAccent } = ctx.palette;
   const sectionFs = 'var(--rs-fs-sec)';
   const metaFs = 'var(--rs-fs-meta)';
+  const latinTitle = isPureLatinText(title);
 
   if (inverted) {
     return (
       <h2
         data-resume-section-title="true"
-        className="border-b pb-1 font-bold tracking-wide"
-        style={{ fontSize: metaFs, color: textOnAccent, borderColor: dividerOnAccent }}
+        className="border-b pb-1 font-bold"
+        style={{
+          fontSize: metaFs,
+          color: textOnAccent,
+          borderColor: dividerOnAccent,
+          letterSpacing: latinTitle ? '0.06em' : '0',
+          ...HEADING_FONT_STYLE,
+        }}
       >
         {title}
       </h2>
@@ -735,12 +693,14 @@ const SectionHeading: React.FC<{
       return (
         <h2
           data-resume-section-title="true"
-          className="mb-2 flex items-center justify-between border-l-[3.5px] px-2.5 py-1 font-semibold tracking-wide"
+          className="mb-1.5 flex items-center justify-between border-l-[3px] px-2.5 py-0.5 font-semibold"
           style={{
             borderColor: accent,
             backgroundColor: `${accent}10`,
             color: accent,
             fontSize: sectionFs,
+            letterSpacing: latinTitle ? '0.04em' : '0',
+            ...HEADING_FONT_STYLE,
           }}
         >
           <span>{title}</span>
@@ -751,36 +711,70 @@ const SectionHeading: React.FC<{
       return (
         <div
           data-resume-section-title="true"
-          className="mb-2 border-b border-double pb-1"
-          style={{ borderColor: accent }}
+          className="mb-1.5 flex items-center gap-3"
         >
-          <h2 className="font-bold tracking-wider" style={{ color: accent, fontSize: sectionFs }}>
+          <div
+            className="h-[3px] flex-1 border-t border-b"
+            style={{ borderColor: `${accent}48` }}
+          />
+          <h2
+            className={latinTitle ? 'shrink-0 font-bold uppercase' : 'shrink-0 font-bold'}
+            style={{
+              color: accent,
+              fontSize: sectionFs,
+              letterSpacing: latinTitle ? '0.08em' : '0',
+              ...HEADING_FONT_STYLE,
+            }}
+          >
             {title}
           </h2>
+          <div
+            className="h-[3px] flex-1 border-t border-b"
+            style={{ borderColor: `${accent}48` }}
+          />
         </div>
       );
 
     case 'tech-modular':
       return (
-        <div data-resume-section-title="true" className="mb-2 flex items-center gap-2.5">
-          <span className="inline-block h-2.5 w-2.5 shrink-0 rounded-[2px]" style={{ backgroundColor: accent }} />
-          <h2 className="shrink-0 font-bold tracking-tight" style={{ color: '#0F172A', fontSize: sectionFs }}>
+        <div data-resume-section-title="true" className="mb-1.5 flex items-center gap-2">
+          <span
+            className="inline-block h-2 w-2 shrink-0 rounded-[2px]"
+            style={{ backgroundColor: accent }}
+          />
+          <h2
+            className="shrink-0 font-bold"
+            style={{
+              color: '#0F172A',
+              fontSize: sectionFs,
+              letterSpacing: '0',
+              ...HEADING_FONT_STYLE,
+            }}
+          >
             {title}
           </h2>
-          <div className="h-[1px] flex-1 bg-slate-200" />
+          <div className="h-[1px] flex-1" style={{ backgroundColor: '#E2E8F0' }} />
         </div>
       );
 
     case 'geek-pill':
       return (
-        <div data-resume-section-title="true" className="mb-2 flex items-center gap-2">
+        <div data-resume-section-title="true" className="mb-1.5 flex items-center gap-2">
           <h2
-            className="shrink-0 rounded px-2 py-0.5 font-bold tracking-wide"
-            style={{ backgroundColor: accent, color: textOnAccent, fontSize: metaFs }}
+            className="flex shrink-0 items-baseline gap-1 font-bold"
+            style={{
+              color: '#0F172A',
+              fontSize: sectionFs,
+              letterSpacing: latinTitle ? '0.04em' : '0',
+              ...HEADING_FONT_STYLE,
+            }}
           >
-            {title}
+            <span className="font-mono font-bold" style={{ color: accent }} aria-hidden="true">
+              //
+            </span>
+            <span>{title}</span>
           </h2>
-          <div className="h-[1.5px] flex-1" style={{ backgroundColor: `${accent}35` }} />
+          <div className="h-[1px] flex-1" style={{ backgroundColor: `${accent}35` }} />
         </div>
       );
 
@@ -788,11 +782,22 @@ const SectionHeading: React.FC<{
       return (
         <div
           data-resume-section-title="true"
-          className="mb-2 flex items-center gap-2 border-b pb-1"
-          style={{ borderColor: '#e2e8f0' }}
+          className="mb-1.5 flex items-center gap-2 pb-1"
+          style={{ borderBottom: '0.75px solid #CBD5E1' }}
         >
-          <span className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: accent }} />
-          <h2 className="font-bold tracking-wide" style={{ color: accent, fontSize: sectionFs }}>
+          <span
+            className="inline-block h-1.5 w-1.5 shrink-0 rounded-full"
+            style={{ backgroundColor: accent }}
+          />
+          <h2
+            className="font-bold"
+            style={{
+              color: accent,
+              fontSize: sectionFs,
+              letterSpacing: latinTitle ? '0.04em' : '0',
+              ...HEADING_FONT_STYLE,
+            }}
+          >
             {title}
           </h2>
         </div>
@@ -800,21 +805,41 @@ const SectionHeading: React.FC<{
 
     case 'ai-bar':
       return (
-        <div data-resume-section-title="true" className="mb-2 flex items-center gap-2">
-          <span className="h-3.5 w-1 shrink-0 rounded-full" style={{ backgroundColor: accent }} />
-          <h2 className="shrink-0 font-bold tracking-tight" style={{ color: accent, fontSize: sectionFs }}>
+        <div data-resume-section-title="true" className="mb-1.5 flex items-center gap-2">
+          <span
+            className="h-3 w-[2.5px] shrink-0 rounded-full"
+            style={{ backgroundColor: accent }}
+          />
+          <h2
+            className="shrink-0 font-bold"
+            style={{
+              color: accent,
+              fontSize: sectionFs,
+              letterSpacing: '0',
+              ...HEADING_FONT_STYLE,
+            }}
+          >
             {title}
           </h2>
-          <div className="h-[1px] flex-1" style={{ backgroundColor: `${accent}25` }} />
+          <div className="h-[1px] flex-1" style={{ backgroundColor: `${accent}28` }} />
         </div>
       );
 
     case 'mbb-caps':
       return (
-        <div data-resume-section-title="true" className="mb-1.5 border-b border-slate-900 pb-0.5">
+        <div
+          data-resume-section-title="true"
+          className="mb-1 pb-0.5"
+          style={{ borderBottom: '1px solid #000000' }}
+        >
           <h2
-            className="font-bold tracking-[0.08em] uppercase text-slate-950"
-            style={{ fontSize: metaFs }}
+            className={latinTitle ? 'font-bold uppercase' : 'font-bold'}
+            style={{
+              fontSize: sectionFs,
+              color: '#000000',
+              letterSpacing: latinTitle ? '0.08em' : '0',
+              ...HEADING_FONT_STYLE,
+            }}
           >
             {title}
           </h2>
@@ -825,39 +850,109 @@ const SectionHeading: React.FC<{
       return (
         <div
           data-resume-section-title="true"
-          className="mb-2 flex items-center justify-between border-b pb-1"
-          style={{ borderColor: `${accent}35` }}
+          className="mb-1.5 flex items-center justify-between pb-1"
+          style={{ borderBottom: `0.75px solid ${accent}40` }}
         >
-          <h2 className="flex items-center gap-1.5 font-bold tracking-tight" style={{ color: accent, fontSize: sectionFs }}>
-            <span className="inline-block size-1.5 rounded-full" style={{ backgroundColor: accent }} />
+          <h2
+            className="flex items-center gap-1.5 font-bold"
+            style={{
+              color: accent,
+              fontSize: sectionFs,
+              letterSpacing: '0',
+              ...HEADING_FONT_STYLE,
+            }}
+          >
+            <span
+              className="inline-block size-1.5 rounded-full"
+              style={{ backgroundColor: accent }}
+            />
             <span>{title}</span>
           </h2>
         </div>
       );
 
-    case 'bilingual-bold':
+    case 'bilingual-bold': {
+      if (ctx.manifest.layoutVariant === 'global-hybrid') {
+        let primaryLabel = title;
+        let englishSub = '';
+        if (ctx.locale === 'bilingual' && title.includes(' · ')) {
+          const [zhPart, enPart] = title.split(' · ');
+          primaryLabel = zhPart.trim();
+          englishSub = (enPart || '').trim().toUpperCase();
+        } else if (ctx.locale === 'zh-CN' && sectionKey) {
+          englishSub = SECTION_ENGLISH_SUBTITLES[sectionKey] || '';
+        }
+        const primaryIsLatin = isPureLatinText(primaryLabel);
+        return (
+          <div
+            data-resume-section-title="true"
+            className="mb-1.5 flex items-baseline justify-between gap-2 pb-1"
+            style={{ borderBottom: `1.25px solid ${accent}` }}
+          >
+            <h2
+              className={primaryIsLatin ? 'font-bold uppercase' : 'font-bold'}
+              style={{
+                color: accent,
+                fontSize: sectionFs,
+                letterSpacing: primaryIsLatin ? '0.06em' : '0',
+                ...HEADING_FONT_STYLE,
+              }}
+            >
+              {primaryLabel}
+            </h2>
+            {englishSub ? (
+              <span
+                data-global-bilingual-subtitle="true"
+                className="shrink-0 font-mono font-semibold uppercase"
+                style={{
+                  fontSize: '10.5px',
+                  color: '#64748B',
+                  letterSpacing: '0.08em',
+                }}
+              >
+                {englishSub}
+              </span>
+            ) : null}
+          </div>
+        );
+      }
+
       return (
         <div
           data-resume-section-title="true"
-          className="mb-2 flex items-baseline justify-between border-b-2 pb-1"
-          style={{ borderColor: accent }}
+          className="mb-1.5 flex items-baseline justify-between pb-1"
+          style={{ borderBottom: `1.5px solid ${accent}` }}
         >
-          <h2 className="font-bold tracking-tight uppercase" style={{ color: accent, fontSize: sectionFs, ...HEADING_FONT_STYLE }}>
+          <h2
+            className={latinTitle ? 'font-bold uppercase' : 'font-bold'}
+            style={{
+              color: accent,
+              fontSize: sectionFs,
+              letterSpacing: latinTitle ? '0.05em' : '0',
+              ...HEADING_FONT_STYLE,
+            }}
+          >
             {title}
           </h2>
         </div>
       );
+    }
 
     case 'deedy-caps':
       return (
         <div
           data-resume-section-title="true"
-          className="mb-1.5 flex items-center gap-2 border-b pb-0.5"
-          style={{ borderColor: `${accent}30` }}
+          className="mb-1.5 flex items-center gap-2 pb-0.5"
+          style={{ borderBottom: `0.75px solid ${accent}38` }}
         >
           <h2
-            className="font-bold tracking-[0.12em] uppercase"
-            style={{ color: accent, fontSize: metaFs, ...HEADING_FONT_STYLE }}
+            className={latinTitle ? 'font-bold uppercase' : 'font-bold'}
+            style={{
+              color: accent,
+              fontSize: sectionFs,
+              letterSpacing: latinTitle ? '0.1em' : '0',
+              ...HEADING_FONT_STYLE,
+            }}
           >
             {title}
           </h2>
@@ -868,41 +963,48 @@ const SectionHeading: React.FC<{
       return (
         <div
           data-resume-section-title="true"
-          className="mb-2 flex items-center gap-3"
+          className="mb-1.5 flex items-center gap-2.5"
         >
           <h2
-            className="shrink-0 font-bold tracking-[0.06em]"
-            style={{ color: ctx.paletteTokens.ink, fontSize: sectionFs, ...HEADING_FONT_STYLE }}
+            className="shrink-0 font-bold"
+            style={{
+              color: ctx.paletteTokens.ink,
+              fontSize: sectionFs,
+              letterSpacing: latinTitle ? '0.06em' : '0',
+              ...HEADING_FONT_STYLE,
+            }}
           >
             {title}
           </h2>
           <div
-            className="h-[3px] flex-1 border-t border-b"
-            style={{ borderColor: `${accent}45` }}
+            className="h-[1px] flex-1"
+            style={{ backgroundColor: `${accent}42` }}
           />
         </div>
       );
 
     case 'kinetic-axis':
       return (
-        <div data-resume-section-title="true" className="mb-2 flex items-center gap-2">
+        <div data-resume-section-title="true" className="mb-1.5 flex items-center gap-2">
           <span
-            className="inline-block size-2 shrink-0 rounded-full"
-            style={{
-              backgroundColor: accent,
-              boxShadow: `0 0 0 3px ${ctx.paletteTokens.softBg}`,
-            }}
+            className="inline-block size-1.5 shrink-0 rounded-full"
+            style={{ backgroundColor: accent }}
           />
           <h2
-            className="shrink-0 font-bold tracking-tight"
-            style={{ color: ctx.paletteTokens.ink, fontSize: sectionFs, ...HEADING_FONT_STYLE }}
+            className="shrink-0 font-bold"
+            style={{
+              color: ctx.paletteTokens.ink,
+              fontSize: sectionFs,
+              letterSpacing: '0',
+              ...HEADING_FONT_STYLE,
+            }}
           >
             {title}
           </h2>
           <div
             className="h-[1px] flex-1"
             style={{
-              backgroundImage: `linear-gradient(to right, ${accent}55, transparent)`,
+              backgroundImage: `linear-gradient(to right, ${accent}48, transparent)`,
             }}
           />
         </div>
@@ -913,10 +1015,18 @@ const SectionHeading: React.FC<{
       return (
         <div
           data-resume-section-title="true"
-          className="mb-2 border-b pb-1"
-          style={{ borderColor: `${accent}45` }}
+          className="mb-1.5 pb-0.5"
+          style={{ borderBottom: `0.75px solid ${accent}45` }}
         >
-          <h2 className="font-bold tracking-tight" style={{ color: accent, fontSize: sectionFs, ...HEADING_FONT_STYLE }}>
+          <h2
+            className="font-bold"
+            style={{
+              color: accent,
+              fontSize: sectionFs,
+              letterSpacing: latinTitle ? '0.04em' : '0',
+              ...HEADING_FONT_STYLE,
+            }}
+          >
             {title}
           </h2>
         </div>
@@ -924,40 +1034,36 @@ const SectionHeading: React.FC<{
   }
 };
 
-const TechStackBadges: React.FC<{ stack: string[]; variant?: 'default' | 'deedy' | 'kinetic'; accent?: string; softBg?: string }> = ({
-  stack,
-  variant = 'default',
-  accent,
-  softBg,
-}) => {
-  if (stack.length === 0) return null;
+const TechStackBadges: React.FC<{ stack: string[]; ctx: RenderContext }> = ({ stack, ctx }) => {
+  const mode = ctx.manifest.tokens.techStackStyle;
+  if (stack.length === 0 || mode === 'hidden') return null;
+
+  if (mode === 'inline-slash') {
+    return (
+      <div
+        data-tech-stack-style="inline-slash"
+        className="mt-0.5 font-mono"
+        style={{ fontSize: '10.5px', lineHeight: 1.35, color: '#64748B' }}
+      >
+        <InlineSlashItems items={stack} separatorColor="#CBD5E1" />
+      </div>
+    );
+  }
+
   return (
-    <div className="mt-1 flex flex-wrap gap-1">
+    <div data-tech-stack-style="compact-pills" className="mt-1 flex flex-wrap gap-1">
       {stack.map((tech, techIdx) => (
         <span
           key={`${tech}-${techIdx}`}
-          className={
-            variant === 'deedy'
-              ? 'rounded-[3px] border px-1.5 py-[0.5px] font-mono text-[10px] font-medium'
-              : variant === 'kinetic'
-                ? 'rounded-full border px-2 py-[0.5px] font-mono text-[10px] font-medium'
-                : 'rounded border border-slate-200 bg-slate-50 px-1.5 py-[1px] font-mono text-[10.5px] text-slate-700'
-          }
-          style={
-            variant === 'deedy'
-              ? {
-                  borderColor: `${accent || '#0F172A'}28`,
-                  backgroundColor: softBg || '#F1F5F9',
-                  color: accent || '#0F172A',
-                }
-              : variant === 'kinetic'
-                ? {
-                    borderColor: `${accent || '#1D4ED8'}30`,
-                    backgroundColor: softBg || '#EFF6FF',
-                    color: accent || '#1D4ED8',
-                  }
-                : undefined
-          }
+          className="inline-flex items-center rounded-[3px] px-1.5 font-mono font-medium"
+          style={{
+            fontSize: '10.5px',
+            lineHeight: '14px',
+            height: '16px',
+            border: `0.5px solid ${ctx.palette.accent}2E`,
+            backgroundColor: ctx.paletteTokens.softBg,
+            color: '#334155',
+          }}
         >
           {tech}
         </span>
@@ -972,28 +1078,25 @@ const BulletList: React.FC<{
   ctx: RenderContext;
 }> = ({ bullets, enBullets, ctx }) => {
   if (bullets.length === 0) return null;
-  const numbered = Boolean(ctx.manifest.tokens.numberedBullets);
+  const inkColor = ctx.isMonochromeMbb ? '#000000' : '#1E293B';
 
   return (
     <ul
-      className="mt-1.5 flex flex-col pl-4 list-disc marker:text-slate-400"
+      className="mt-1 flex flex-col pl-4 list-disc marker:text-slate-400"
       style={{ gap: 'var(--rs-gap-bullet)' }}
     >
-      {bullets.map((b, idx) => (
+      {bullets.map((b) => (
         <li
           key={b.id}
-          className="text-left text-slate-800"
-          style={{ fontSize: 'var(--rs-fs)' }}
+          className="text-left"
+          style={{ fontSize: 'var(--rs-fs)', color: inkColor }}
         >
-          {numbered ? (
-            <span className="mr-1 font-mono text-[10.5px] text-slate-500">[{idx + 1}]</span>
-          ) : null}
           <LocalizedBulletContent zh={b.text} enText={enBullets?.[b.id]} ctx={ctx} />
           {ctx.doc.layout.showMethodologyBadgesInPreview &&
           b.methodologyTag &&
           b.methodologyTag !== 'RAW' ? (
             <span
-              className="ml-1.5 inline-block rounded px-1 py-0 text-[10px] font-semibold print:hidden"
+              className="ml-1.5 inline-block rounded px-1 py-0 text-[10.5px] font-semibold print:hidden"
               style={{ backgroundColor: `${ctx.palette.accent}14`, color: ctx.palette.accent }}
             >
               {b.methodologyTag}
@@ -1008,14 +1111,11 @@ const BulletList: React.FC<{
 const ExperienceSectionBody: React.FC<{ items: ExperienceItem[]; ctx: RenderContext }> = ({ items, ctx }) => {
   if (items.length === 0) return null;
   const en = ctx.doc.enTranslation;
+  const entityFs = 'calc(var(--rs-fs) * 1.05)';
   const bodyFs = 'var(--rs-fs)';
   const metaFs = 'var(--rs-fs-meta)';
-  const stackVariant =
-    ctx.manifest.layoutVariant === 'deedy-modern'
-      ? 'deedy'
-      : ctx.manifest.layoutVariant === 'kinetic-tech'
-        ? 'kinetic'
-        : 'default';
+  const isTimeline = ctx.manifest.layoutVariant === 'timeline-dot';
+  const isMbb = ctx.isMonochromeMbb;
 
   return (
     <div className="flex flex-col" style={{ gap: 'var(--rs-gap-item)' }}>
@@ -1029,8 +1129,143 @@ const ExperienceSectionBody: React.FC<{ items: ExperienceItem[]; ctx: RenderCont
           ? ''
           : pickInlineText(exp.location || '', enExp?.location, ctx.locale);
         const stack = pickStack(exp.techStack, enExp?.techStack, ctx.locale);
+        const dateLabel = `${formatDisplayDate(exp.startDate, ctx.locale)} – ${formatDisplayDate(exp.endDate, ctx.locale)}`;
         const isSplittable = exp.bullets.length >= 4;
         const clickProps = getCanvasClickProps(ctx, 'experience', exp.id);
+
+        if (isTimeline) {
+          return (
+            <article
+              key={exp.id}
+              data-resume-item={isSplittable ? 'split' : 'avoid'}
+              data-timeline-entry="true"
+              {...clickProps}
+              className={`grid grid-cols-[24mm_1fr] gap-x-3 ${isSplittable ? '' : 'resume-print-block break-inside-avoid'} ${clickProps.className || ''}`.trim()}
+            >
+              <time
+                className="pt-[1px] text-right font-mono font-medium tabular-nums leading-snug"
+                style={{ fontSize: metaFs, color: '#475569' }}
+              >
+                {dateLabel}
+              </time>
+              <div
+                className="relative min-w-0 pl-3.5"
+                style={{ borderLeft: '0.75px solid #CBD5E1' }}
+              >
+                <span
+                  aria-hidden="true"
+                  className="absolute block size-[5px] rounded-full"
+                  style={{
+                    left: '-3px',
+                    top: '6px',
+                    backgroundColor: ctx.palette.accent,
+                  }}
+                />
+                <div
+                  data-resume-heading="true"
+                  className="font-bold leading-snug"
+                  style={{ fontSize: entityFs, color: '#111827', ...HEADING_FONT_STYLE }}
+                >
+                  {comp}
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <span
+                    className="font-semibold"
+                    style={{ color: ctx.palette.accent, fontSize: bodyFs }}
+                  >
+                    {role}
+                  </span>
+                  {dept ? (
+                    <span
+                      className="pl-2"
+                      style={{
+                        borderLeft: '1px solid #CBD5E1',
+                        fontSize: metaFs,
+                        color: '#475569',
+                      }}
+                    >
+                      {dept}
+                    </span>
+                  ) : null}
+                  {loc ? (
+                    <span
+                      className="pl-2"
+                      style={{
+                        borderLeft: '1px solid #CBD5E1',
+                        fontSize: metaFs,
+                        color: '#475569',
+                      }}
+                    >
+                      {loc}
+                    </span>
+                  ) : null}
+                </div>
+                <TechStackBadges stack={stack} ctx={ctx} />
+                <BulletList bullets={exp.bullets} enBullets={enExp?.bullets} ctx={ctx} />
+              </div>
+            </article>
+          );
+        }
+
+        if (isMbb) {
+          return (
+            <article
+              key={exp.id}
+              data-resume-item={isSplittable ? 'split' : 'avoid'}
+              data-wso-quadrant="true"
+              {...clickProps}
+              className={`${isSplittable ? '' : 'resume-print-block break-inside-avoid'} ${clickProps.className || ''}`.trim() || undefined}
+            >
+              <div className="grid grid-cols-[1fr_auto] items-baseline gap-x-3">
+                <div
+                  data-resume-heading="true"
+                  className="min-w-0 font-bold"
+                  style={{ fontSize: entityFs, color: '#000000', ...HEADING_FONT_STYLE }}
+                >
+                  {comp}
+                </div>
+                {loc ? (
+                  <span
+                    className="shrink-0 text-right font-semibold"
+                    style={{ fontSize: metaFs, color: '#000000' }}
+                  >
+                    {loc}
+                  </span>
+                ) : null}
+              </div>
+              <div className="mt-0.5 grid grid-cols-[1fr_auto] items-baseline gap-x-3">
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <span
+                    className={isPureLatinText(role) ? 'italic font-semibold' : 'font-semibold'}
+                    style={{ fontSize: bodyFs, color: '#111111' }}
+                  >
+                    {role}
+                  </span>
+                  {dept ? (
+                    <span
+                      className="pl-2"
+                      style={{
+                        borderLeft: '1px solid #94A3B8',
+                        fontSize: metaFs,
+                        color: '#111111',
+                      }}
+                    >
+                      {dept}
+                    </span>
+                  ) : null}
+                </div>
+                <time
+                  className="shrink-0 text-right font-mono font-medium tabular-nums"
+                  style={{ fontSize: metaFs, color: '#000000' }}
+                >
+                  {dateLabel}
+                </time>
+              </div>
+              <TechStackBadges stack={stack} ctx={ctx} />
+              <BulletList bullets={exp.bullets} enBullets={enExp?.bullets} ctx={ctx} />
+            </article>
+          );
+        }
 
         return (
           <article
@@ -1039,46 +1274,54 @@ const ExperienceSectionBody: React.FC<{ items: ExperienceItem[]; ctx: RenderCont
             {...clickProps}
             className={`${isSplittable ? '' : 'resume-print-block break-inside-avoid'} ${clickProps.className || ''}`.trim() || undefined}
           >
-            <div className="grid grid-cols-[1fr_auto] items-baseline gap-3">
-              <div className="min-w-0" style={{ textWrap: 'balance' }}>
-                <span
-                  data-resume-heading="true"
-                  className="font-bold text-slate-900"
-                  style={{ fontSize: bodyFs, ...HEADING_FONT_STYLE }}
-                >
-                  {comp}
-                </span>
-                <span className="mx-1.5 text-slate-400">·</span>
-                <span
-                  className="inline-block font-semibold"
-                  style={{ color: ctx.palette.accent, fontSize: bodyFs }}
-                >
-                  {role}
-                </span>
-                {(dept || loc) && (
-                  <span
-                    className="ms-2 inline-flex flex-wrap items-baseline gap-x-1 text-slate-500"
-                    style={{ fontSize: metaFs }}
-                  >
-                    {dept ? <span className="inline-block whitespace-nowrap">{dept}</span> : null}
-                    {dept && loc ? <span className="text-slate-300">·</span> : null}
-                    {loc ? <span className="inline-block whitespace-nowrap">{loc}</span> : null}
-                  </span>
-                )}
+            <div className="grid grid-cols-[1fr_auto] items-baseline gap-x-3">
+              <div
+                data-resume-heading="true"
+                className="min-w-0 font-bold"
+                style={{ fontSize: entityFs, color: '#111827', ...HEADING_FONT_STYLE }}
+              >
+                {comp}
               </div>
               <time
-                className="shrink-0 text-right font-mono font-medium tabular-nums text-slate-600"
-                style={{ fontSize: metaFs }}
+                className="shrink-0 text-right font-mono font-medium tabular-nums"
+                style={{ fontSize: metaFs, color: '#475569' }}
               >
-                {formatDisplayDate(exp.startDate, ctx.locale)} – {formatDisplayDate(exp.endDate, ctx.locale)}
+                {dateLabel}
               </time>
             </div>
-            <TechStackBadges
-              stack={stack}
-              variant={stackVariant}
-              accent={ctx.palette.accent}
-              softBg={ctx.paletteTokens.softBg}
-            />
+            <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+              <span
+                className="font-semibold"
+                style={{ color: ctx.palette.accent, fontSize: bodyFs }}
+              >
+                {role}
+              </span>
+              {dept ? (
+                <span
+                  className="pl-2"
+                  style={{
+                    borderLeft: '1px solid #CBD5E1',
+                    fontSize: metaFs,
+                    color: '#475569',
+                  }}
+                >
+                  {dept}
+                </span>
+              ) : null}
+              {loc ? (
+                <span
+                  className="pl-2"
+                  style={{
+                    borderLeft: '1px solid #CBD5E1',
+                    fontSize: metaFs,
+                    color: '#475569',
+                  }}
+                >
+                  {loc}
+                </span>
+              ) : null}
+            </div>
+            <TechStackBadges stack={stack} ctx={ctx} />
             <BulletList bullets={exp.bullets} enBullets={enExp?.bullets} ctx={ctx} />
           </article>
         );
@@ -1090,14 +1333,11 @@ const ExperienceSectionBody: React.FC<{ items: ExperienceItem[]; ctx: RenderCont
 const ProjectsSectionBody: React.FC<{ items: ProjectItem[]; ctx: RenderContext }> = ({ items, ctx }) => {
   if (items.length === 0) return null;
   const en = ctx.doc.enTranslation;
+  const entityFs = 'calc(var(--rs-fs) * 1.05)';
   const bodyFs = 'var(--rs-fs)';
   const metaFs = 'var(--rs-fs-meta)';
-  const stackVariant =
-    ctx.manifest.layoutVariant === 'deedy-modern'
-      ? 'deedy'
-      : ctx.manifest.layoutVariant === 'kinetic-tech'
-        ? 'kinetic'
-        : 'default';
+  const isTimeline = ctx.manifest.layoutVariant === 'timeline-dot';
+  const isMbb = ctx.isMonochromeMbb;
 
   return (
     <div className="flex flex-col" style={{ gap: 'var(--rs-gap-item)' }}>
@@ -1106,9 +1346,140 @@ const ProjectsSectionBody: React.FC<{ items: ProjectItem[]; ctx: RenderContext }
         const pName = ctx.redactText(pickInlineText(proj.name, enProj?.name, ctx.locale));
         const pRole = ctx.redactText(pickInlineText(proj.role, enProj?.role, ctx.locale));
         const pSummary = ctx.redactText(pickInlineText(proj.summary || '', enProj?.summary, ctx.locale));
+        const shortLink = proj.link && !ctx.privacyMask ? formatShortUrl(proj.link) : '';
         const stack = pickStack(proj.techStack, enProj?.techStack, ctx.locale);
+        const hasDate = Boolean(proj.startDate || proj.endDate);
+        const dateLabel = hasDate
+          ? `${formatDisplayDate(proj.startDate, ctx.locale)} – ${formatDisplayDate(proj.endDate, ctx.locale)}`
+          : '';
         const isSplittable = proj.bullets.length >= 4;
         const clickProps = getCanvasClickProps(ctx, 'projects', proj.id);
+
+        if (isTimeline) {
+          return (
+            <article
+              key={proj.id}
+              data-resume-item={isSplittable ? 'split' : 'avoid'}
+              data-timeline-entry="true"
+              {...clickProps}
+              className={`grid grid-cols-[24mm_1fr] gap-x-3 ${isSplittable ? '' : 'resume-print-block break-inside-avoid'} ${clickProps.className || ''}`.trim()}
+            >
+              <time
+                className="pt-[1px] text-right font-mono font-medium tabular-nums leading-snug"
+                style={{ fontSize: metaFs, color: '#475569' }}
+              >
+                {dateLabel}
+              </time>
+              <div
+                className="relative min-w-0 pl-3.5"
+                style={{ borderLeft: '0.75px solid #CBD5E1' }}
+              >
+                <span
+                  aria-hidden="true"
+                  className="absolute block size-[5px] rounded-full"
+                  style={{
+                    left: '-3px',
+                    top: '6px',
+                    backgroundColor: ctx.palette.accent,
+                  }}
+                />
+                <div
+                  data-resume-heading="true"
+                  className="font-bold leading-snug"
+                  style={{ fontSize: entityFs, color: '#111827', ...HEADING_FONT_STYLE }}
+                >
+                  {pName}
+                </div>
+                {(pRole || shortLink) && (
+                  <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                    {pRole ? (
+                      <span
+                        className="font-semibold"
+                        style={{ color: ctx.palette.accent, fontSize: bodyFs }}
+                      >
+                        {pRole}
+                      </span>
+                    ) : null}
+                    {shortLink ? (
+                      <span
+                        className={pRole ? 'pl-2 font-mono' : 'font-mono'}
+                        style={{
+                          ...(pRole ? { borderLeft: '1px solid #CBD5E1' } : {}),
+                          fontSize: metaFs,
+                          color: '#475569',
+                        }}
+                      >
+                        {shortLink}
+                      </span>
+                    ) : null}
+                  </div>
+                )}
+                {pSummary && (
+                  <p className="mt-0.5" style={{ fontSize: metaFs, color: '#475569' }}>
+                    {pSummary}
+                  </p>
+                )}
+                <TechStackBadges stack={stack} ctx={ctx} />
+                <BulletList bullets={proj.bullets} enBullets={enProj?.bullets} ctx={ctx} />
+              </div>
+            </article>
+          );
+        }
+
+        if (isMbb) {
+          return (
+            <article
+              key={proj.id}
+              data-resume-item={isSplittable ? 'split' : 'avoid'}
+              data-wso-quadrant="true"
+              {...clickProps}
+              className={`${isSplittable ? '' : 'resume-print-block break-inside-avoid'} ${clickProps.className || ''}`.trim() || undefined}
+            >
+              <div className="grid grid-cols-[1fr_auto] items-baseline gap-x-3">
+                <div
+                  data-resume-heading="true"
+                  className="min-w-0 font-bold"
+                  style={{ fontSize: entityFs, color: '#000000', ...HEADING_FONT_STYLE }}
+                >
+                  {pName}
+                </div>
+                {shortLink ? (
+                  <span
+                    className="shrink-0 text-right font-mono"
+                    style={{ fontSize: metaFs, color: '#111111' }}
+                  >
+                    {shortLink}
+                  </span>
+                ) : null}
+              </div>
+              {(pRole || hasDate) && (
+                <div className="mt-0.5 grid grid-cols-[1fr_auto] items-baseline gap-x-3">
+                  <span
+                    className={isPureLatinText(pRole) ? 'min-w-0 italic font-semibold' : 'min-w-0 font-semibold'}
+                    style={{ fontSize: bodyFs, color: '#111111' }}
+                  >
+                    {pRole}
+                  </span>
+                  {hasDate ? (
+                    <time
+                      className="shrink-0 text-right font-mono font-medium tabular-nums"
+                      style={{ fontSize: metaFs, color: '#000000' }}
+                    >
+                      {dateLabel}
+                    </time>
+                  ) : null}
+                </div>
+              )}
+              {pSummary && (
+                <p className="mt-0.5" style={{ fontSize: metaFs, color: '#1F2937' }}>
+                  {pSummary}
+                </p>
+              )}
+              <TechStackBadges stack={stack} ctx={ctx} />
+              <BulletList bullets={proj.bullets} enBullets={enProj?.bullets} ctx={ctx} />
+            </article>
+          );
+        }
 
         return (
           <article
@@ -1117,52 +1488,53 @@ const ProjectsSectionBody: React.FC<{ items: ProjectItem[]; ctx: RenderContext }
             {...clickProps}
             className={`${isSplittable ? '' : 'resume-print-block break-inside-avoid'} ${clickProps.className || ''}`.trim() || undefined}
           >
-            <div className="grid grid-cols-[1fr_auto] items-baseline gap-3">
-              <div className="min-w-0" style={{ textWrap: 'balance' }}>
-                <span
-                  data-resume-heading="true"
-                  className="font-bold text-slate-900"
-                  style={{ fontSize: bodyFs, ...HEADING_FONT_STYLE }}
-                >
-                  {pName}
-                </span>
-                {pRole && (
-                  <>
-                    <span className="mx-1.5 text-slate-400">·</span>
-                    <span
-                      className="inline-block font-medium"
-                      style={{ color: ctx.palette.accent, fontSize: bodyFs }}
-                    >
-                      {pRole}
-                    </span>
-                  </>
-                )}
-                {proj.link && !ctx.privacyMask && (
-                  <span className="ms-2 inline-block font-mono text-[10.5px] text-slate-500">
-                    {cleanText(proj.link)}
-                  </span>
-                )}
+            <div className="grid grid-cols-[1fr_auto] items-baseline gap-x-3">
+              <div
+                data-resume-heading="true"
+                className="min-w-0 font-bold"
+                style={{ fontSize: entityFs, color: '#111827', ...HEADING_FONT_STYLE }}
+              >
+                {pName}
               </div>
-              {(proj.startDate || proj.endDate) && (
+              {hasDate && (
                 <time
-                  className="shrink-0 text-right font-mono font-medium tabular-nums text-slate-600"
-                  style={{ fontSize: metaFs }}
+                  className="shrink-0 text-right font-mono font-medium tabular-nums"
+                  style={{ fontSize: metaFs, color: '#475569' }}
                 >
-                  {formatDisplayDate(proj.startDate, ctx.locale)} – {formatDisplayDate(proj.endDate, ctx.locale)}
+                  {dateLabel}
                 </time>
               )}
             </div>
+            {(pRole || shortLink) && (
+              <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                {pRole ? (
+                  <span
+                    className="font-semibold"
+                    style={{ color: ctx.palette.accent, fontSize: bodyFs }}
+                  >
+                    {pRole}
+                  </span>
+                ) : null}
+                {shortLink ? (
+                  <span
+                    className={pRole ? 'pl-2 font-mono' : 'font-mono'}
+                    style={{
+                      ...(pRole ? { borderLeft: '1px solid #CBD5E1' } : {}),
+                      fontSize: metaFs,
+                      color: '#475569',
+                    }}
+                  >
+                    {shortLink}
+                  </span>
+                ) : null}
+              </div>
+            )}
             {pSummary && (
-              <p className="mt-0.5 text-slate-600" style={{ fontSize: metaFs }}>
+              <p className="mt-0.5" style={{ fontSize: metaFs, color: '#475569' }}>
                 {pSummary}
               </p>
             )}
-            <TechStackBadges
-              stack={stack}
-              variant={stackVariant}
-              accent={ctx.palette.accent}
-              softBg={ctx.paletteTokens.softBg}
-            />
+            <TechStackBadges stack={stack} ctx={ctx} />
             <BulletList bullets={proj.bullets} enBullets={enProj?.bullets} ctx={ctx} />
           </article>
         );
@@ -1177,25 +1549,39 @@ const SkillsSectionBody: React.FC<{
   compact?: boolean;
   inverted?: boolean;
   matrixCards?: boolean;
-}> = ({ groups, ctx, compact = false, inverted = false, matrixCards = false }) => {
+  borderlessMatrix?: boolean;
+}> = ({
+  groups,
+  ctx,
+  compact = false,
+  inverted = false,
+  matrixCards = false,
+  borderlessMatrix = false,
+}) => {
   if (groups.length === 0) return null;
   const en = ctx.doc.enTranslation;
   const bodyFs = 'var(--rs-fs)';
   const metaFs = 'var(--rs-fs-meta)';
   const colon = ctx.locale === 'en-US' ? ': ' : '：';
+  const inkColor = ctx.isMonochromeMbb ? '#000000' : '#1E293B';
 
   if (matrixCards) {
+    const isSingle = groups.length === 1;
     return (
-      <div className="grid grid-cols-2 gap-2.5">
-        {groups.map((group) => {
+      <div className={isSingle ? 'grid grid-cols-1 gap-2' : 'grid grid-cols-2 gap-2'}>
+        {groups.map((group, groupIdx) => {
           const enSk = en?.skills?.[group.id];
           const catLabel = pickInlineText(group.category, enSk?.category, ctx.locale);
           const skills = pickStack(group.items, enSk?.items, ctx.locale);
+          const spanFull = !isSingle && groups.length % 2 === 1 && groupIdx === groups.length - 1;
           return (
             <div
               key={group.id}
               data-resume-item="avoid"
-              className="resume-print-block break-inside-avoid rounded-md border p-2.5"
+              data-skill-card-span={spanFull ? 'full' : 'half'}
+              className={`resume-print-block break-inside-avoid rounded-md border p-2${
+                spanFull ? ' col-span-2' : ''
+              }`}
               style={{
                 borderColor: `${ctx.palette.accent}24`,
                 backgroundColor: `${ctx.paletteTokens.softBg}95`,
@@ -1203,7 +1589,7 @@ const SkillsSectionBody: React.FC<{
             >
               <div
                 data-resume-heading="true"
-                className="mb-1.5 flex items-center gap-1.5 font-bold tracking-wide"
+                className="mb-1 flex items-center gap-1.5 font-bold"
                 style={{ fontSize: metaFs, color: ctx.paletteTokens.ink, ...HEADING_FONT_STYLE }}
               >
                 <span
@@ -1216,8 +1602,14 @@ const SkillsSectionBody: React.FC<{
                 {skills.map((skill, idx) => (
                   <span
                     key={`${skill}-${idx}`}
-                    className="rounded border bg-white px-1.5 py-[1px] font-mono text-[10px] text-slate-800"
-                    style={{ borderColor: `${ctx.palette.accent}28` }}
+                    className="rounded border px-1.5 py-[1px] font-mono"
+                    style={{
+                      fontSize: '10.5px',
+                      lineHeight: 1.35,
+                      backgroundColor: '#FFFFFF',
+                      borderColor: `${ctx.palette.accent}28`,
+                      color: '#1E293B',
+                    }}
                   >
                     {skill}
                   </span>
@@ -1230,21 +1622,51 @@ const SkillsSectionBody: React.FC<{
     );
   }
 
+  if (borderlessMatrix) {
+    const isSingle = groups.length === 1;
+    return (
+      <div
+        data-ai-skill-matrix="true"
+        className={isSingle ? 'grid grid-cols-1 gap-y-2' : 'grid grid-cols-2 gap-x-5 gap-y-2'}
+      >
+        {groups.map((group, groupIdx) => {
+          const enSk = en?.skills?.[group.id];
+          const catLabel = pickInlineText(group.category, enSk?.category, ctx.locale);
+          const skills = pickStack(group.items, enSk?.items, ctx.locale);
+          const spanFull = !isSingle && groups.length % 2 === 1 && groupIdx === groups.length - 1;
+          return (
+            <div
+              key={group.id}
+              data-resume-item="avoid"
+              className={`resume-print-block break-inside-avoid${spanFull ? ' col-span-2' : ''}`}
+            >
+              <div
+                data-resume-heading="true"
+                className="mb-0.5 flex items-center gap-1.5 font-bold"
+                style={{ fontSize: metaFs, color: '#111827', ...HEADING_FONT_STYLE }}
+              >
+                <span
+                  className="inline-block h-2.5 w-[2px] rounded-full"
+                  style={{ backgroundColor: ctx.palette.accent }}
+                />
+                <span>{catLabel}</span>
+              </div>
+              <div className="leading-snug" style={{ fontSize: metaFs, color: '#334155' }}>
+                <InlineSlashItems items={skills} />
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
   return (
-    <div className="flex flex-col" style={{ gap: 'var(--rs-gap-item)' }}>
+    <div className="flex flex-col" style={{ gap: compact ? '5px' : 'calc(var(--rs-gap-item) * 0.72)' }}>
       {groups.map((group) => {
         const enSk = en?.skills?.[group.id];
         const catLabel = pickInlineText(group.category, enSk?.category, ctx.locale);
-        const zhJoined = joinStack(group.items);
-        const enJoined = enSk?.items?.length ? joinStack(enSk.items) : '';
-        const itemsText =
-          ctx.locale === 'en-US' && enJoined
-            ? enJoined
-            : ctx.locale === 'bilingual' && enJoined && enJoined.toLowerCase() !== zhJoined.toLowerCase()
-              ? inverted
-                ? `${zhJoined} / ${enJoined}`
-                : `${zhJoined}  |  ${enJoined}`
-              : zhJoined;
+        const itemsList = pickStack(group.items, enSk?.items, ctx.locale);
 
         if (inverted) {
           return (
@@ -1252,8 +1674,8 @@ const SkillsSectionBody: React.FC<{
               <div className="font-semibold" style={{ fontSize: metaFs, color: ctx.palette.textOnAccent }}>
                 {catLabel}
               </div>
-              <div style={{ fontSize: 'calc(var(--rs-fs-meta) - 0.5px)', color: ctx.palette.subtleOnAccent }}>
-                {itemsText}
+              <div style={{ fontSize: metaFs, color: ctx.palette.subtleOnAccent }}>
+                <InlineSlashItems items={itemsList} separatorColor={ctx.palette.dividerOnAccent} />
               </div>
             </div>
           );
@@ -1264,13 +1686,13 @@ const SkillsSectionBody: React.FC<{
             <div key={group.id} data-resume-item="avoid" className="resume-print-block break-inside-avoid">
               <div
                 data-resume-heading="true"
-                className="font-bold text-slate-900"
-                style={{ fontSize: metaFs, ...HEADING_FONT_STYLE }}
+                className="font-bold"
+                style={{ fontSize: metaFs, color: '#0F172A', ...HEADING_FONT_STYLE }}
               >
                 {catLabel}
               </div>
-              <div className="mt-0.5 leading-snug text-slate-700" style={{ fontSize: metaFs }}>
-                {itemsText}
+              <div className="mt-0.5 leading-snug" style={{ fontSize: metaFs, color: '#334155' }}>
+                <InlineSlashItems items={itemsList} />
               </div>
             </div>
           );
@@ -1283,11 +1705,13 @@ const SkillsSectionBody: React.FC<{
             className="resume-print-block grid grid-cols-[auto_1fr] items-baseline gap-1.5 break-inside-avoid"
             style={{ fontSize: bodyFs }}
           >
-            <span className="font-bold text-slate-900" style={HEADING_FONT_STYLE}>
+            <span className="font-bold" style={{ color: '#0F172A', ...HEADING_FONT_STYLE }}>
               {catLabel}
               {colon}
             </span>
-            <span className="text-slate-800">{itemsText}</span>
+            <span style={{ color: inkColor }}>
+              <InlineSlashItems items={itemsList} />
+            </span>
           </div>
         );
       })}
@@ -1303,8 +1727,12 @@ const EducationSectionBody: React.FC<{
 }> = ({ items, ctx, compact = false, inverted = false }) => {
   if (items.length === 0) return null;
   const en = ctx.doc.enTranslation;
+  const entityFs = 'calc(var(--rs-fs) * 1.05)';
   const bodyFs = 'var(--rs-fs)';
   const metaFs = 'var(--rs-fs-meta)';
+  const isTimeline = ctx.manifest.layoutVariant === 'timeline-dot';
+  const isMbb = ctx.isMonochromeMbb;
+  const isCampusAccent = ctx.manifest.layoutVariant === 'campus-accent';
   const gpaPrefix =
     ctx.locale === 'en-US' ? 'GPA: ' : ctx.locale === 'bilingual' ? 'GPA: ' : '学业成绩：';
   const honorPrefix =
@@ -1315,10 +1743,15 @@ const EducationSectionBody: React.FC<{
       {items.map((edu) => {
         const enEdu = en?.education?.[edu.id];
         const school = pickInlineText(edu.school, enEdu?.school, ctx.locale);
-        const degree = pickInlineText(edu.degree, enEdu?.degree, ctx.locale);
+        const degree = formatDegreeDisplay(pickInlineText(edu.degree, enEdu?.degree, ctx.locale));
         const major = pickInlineText(edu.major, enEdu?.major, ctx.locale);
+        const loc = ctx.privacyMask
+          ? ''
+          : pickInlineText(edu.location || '', enEdu?.location, ctx.locale);
         const gpaVal = pickInlineText(edu.gpa || '', enEdu?.gpa, ctx.locale);
         const honorsVal = pickInlineText(edu.honors || '', enEdu?.honors, ctx.locale);
+        const dateLabel = `${formatDisplayDate(edu.startDate, ctx.locale)} – ${formatDisplayDate(edu.endDate, ctx.locale)}`;
+        const degreeMajorCombined = [degree, major].filter(Boolean).join(ctx.locale === 'en-US' ? ', ' : '，');
 
         if (inverted) {
           return (
@@ -1335,11 +1768,9 @@ const EducationSectionBody: React.FC<{
               >
                 {school}
               </div>
-              <div style={{ color: ctx.palette.subtleOnAccent }}>
-                {degree} · {major}
-              </div>
-              <div className="font-mono" style={{ color: ctx.palette.mutedOnAccent }}>
-                {formatDisplayDate(edu.startDate, ctx.locale)} – {formatDisplayDate(edu.endDate, ctx.locale)}
+              <div style={{ color: ctx.palette.subtleOnAccent }}>{degreeMajorCombined}</div>
+              <div className="font-mono tabular-nums" style={{ color: ctx.palette.mutedOnAccent }}>
+                {dateLabel}
               </div>
               {gpaVal ? <div style={{ color: ctx.palette.subtleOnAccent }}>GPA: {gpaVal}</div> : null}
               {honorsVal ? <div style={{ color: ctx.palette.mutedOnAccent }}>{honorsVal}</div> : null}
@@ -1352,21 +1783,213 @@ const EducationSectionBody: React.FC<{
             <div key={edu.id} data-resume-item="avoid" className="resume-print-block break-inside-avoid">
               <div
                 data-resume-heading="true"
-                className="font-bold text-slate-900"
-                style={{ fontSize: bodyFs, ...HEADING_FONT_STYLE }}
+                className="font-bold"
+                style={{ fontSize: bodyFs, color: '#0F172A', ...HEADING_FONT_STYLE }}
               >
                 {school}
               </div>
-              <div className="mt-0.5 font-medium text-slate-800" style={{ fontSize: metaFs }}>
-                {degree} · {major}
-              </div>
-              <div className="font-mono text-slate-500 tabular-nums" style={{ fontSize: metaFs }}>
-                {formatDisplayDate(edu.startDate, ctx.locale)} – {formatDisplayDate(edu.endDate, ctx.locale)}
+              {degreeMajorCombined ? (
+                <div className="mt-0.5 font-medium" style={{ fontSize: metaFs, color: '#1E293B' }}>
+                  {degreeMajorCombined}
+                </div>
+              ) : null}
+              <div className="font-mono tabular-nums" style={{ fontSize: metaFs, color: '#64748B' }}>
+                {dateLabel}
               </div>
               {gpaVal ? (
-                <div className="mt-0.5 text-slate-600" style={{ fontSize: metaFs }}>
+                <div className="mt-0.5" style={{ fontSize: metaFs, color: '#475569' }}>
                   {gpaPrefix}
                   {gpaVal}
+                </div>
+              ) : null}
+              {honorsVal ? (
+                <div className="mt-0.5" style={{ fontSize: metaFs, color: '#475569' }}>
+                  {honorsVal}
+                </div>
+              ) : null}
+            </div>
+          );
+        }
+
+        if (isTimeline) {
+          return (
+            <div
+              key={edu.id}
+              data-resume-item="avoid"
+              data-timeline-entry="true"
+              className="resume-print-block grid grid-cols-[24mm_1fr] gap-x-3 break-inside-avoid"
+            >
+              <time
+                className="pt-[1px] text-right font-mono font-medium tabular-nums leading-snug"
+                style={{ fontSize: metaFs, color: '#475569' }}
+              >
+                {dateLabel}
+              </time>
+              <div
+                className="relative min-w-0 pl-3.5"
+                style={{ borderLeft: '0.75px solid #CBD5E1' }}
+              >
+                <span
+                  aria-hidden="true"
+                  className="absolute block size-[5px] rounded-full"
+                  style={{
+                    left: '-3px',
+                    top: '6px',
+                    backgroundColor: ctx.palette.accent,
+                  }}
+                />
+                <div
+                  data-resume-heading="true"
+                  className="font-bold"
+                  style={{ fontSize: entityFs, color: '#111827', ...HEADING_FONT_STYLE }}
+                >
+                  {school}
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  {major ? (
+                    <span className="font-semibold" style={{ fontSize: bodyFs, color: '#1E293B' }}>
+                      {major}
+                    </span>
+                  ) : null}
+                  {degree ? (
+                    <span
+                      className={major ? 'pl-2' : undefined}
+                      style={{
+                        ...(major ? { borderLeft: '1px solid #CBD5E1' } : {}),
+                        fontSize: metaFs,
+                        color: '#475569',
+                      }}
+                    >
+                      {degree}
+                    </span>
+                  ) : null}
+                </div>
+                {(gpaVal || honorsVal) && (
+                  <div className="mt-0.5" style={{ fontSize: metaFs, color: '#475569' }}>
+                    {[gpaVal ? `${gpaPrefix}${gpaVal}` : '', honorsVal ? `${honorPrefix}${honorsVal}` : '']
+                      .filter(Boolean)
+                      .join('  |  ')}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        }
+
+        if (isMbb) {
+          return (
+            <div
+              key={edu.id}
+              data-resume-item="avoid"
+              data-wso-quadrant="true"
+              className="resume-print-block break-inside-avoid"
+            >
+              <div className="grid grid-cols-[1fr_auto] items-baseline gap-x-3">
+                <span
+                  data-resume-heading="true"
+                  className="font-bold"
+                  style={{ fontSize: entityFs, color: '#000000', ...HEADING_FONT_STYLE }}
+                >
+                  {school}
+                </span>
+                {loc ? (
+                  <span
+                    className="shrink-0 text-right font-semibold"
+                    style={{ fontSize: metaFs, color: '#000000' }}
+                  >
+                    {loc}
+                  </span>
+                ) : null}
+              </div>
+              <div className="mt-0.5 grid grid-cols-[1fr_auto] items-baseline gap-x-3">
+                <span
+                  className={isPureLatinText(degreeMajorCombined) ? 'italic font-semibold' : 'font-semibold'}
+                  style={{ fontSize: bodyFs, color: '#111111' }}
+                >
+                  {degreeMajorCombined}
+                </span>
+                <time
+                  className="shrink-0 text-right font-mono font-medium tabular-nums"
+                  style={{ fontSize: metaFs, color: '#000000' }}
+                >
+                  {dateLabel}
+                </time>
+              </div>
+              {(gpaVal || honorsVal) && (
+                <div className="mt-0.5" style={{ fontSize: metaFs, color: '#111111' }}>
+                  {[gpaVal ? `${gpaPrefix}${gpaVal}` : '', honorsVal ? `${honorPrefix}${honorsVal}` : '']
+                    .filter(Boolean)
+                    .join('  |  ')}
+                </div>
+              )}
+            </div>
+          );
+        }
+
+        if (isCampusAccent) {
+          return (
+            <div
+              key={edu.id}
+              data-resume-item="avoid"
+              data-campus-education-enhanced="true"
+              className="resume-print-block break-inside-avoid"
+            >
+              <div className="grid grid-cols-[1fr_auto] items-baseline gap-x-3">
+                <span
+                  data-resume-heading="true"
+                  className="font-bold"
+                  style={{ fontSize: entityFs, color: '#111827', ...HEADING_FONT_STYLE }}
+                >
+                  {school}
+                </span>
+                <time
+                  className="shrink-0 text-right font-mono font-medium tabular-nums"
+                  style={{ fontSize: metaFs, color: '#475569' }}
+                >
+                  {dateLabel}
+                </time>
+              </div>
+              <div className="mt-0.5 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+                <div className="flex flex-wrap items-baseline gap-x-2">
+                  {major ? (
+                    <span className="font-semibold" style={{ fontSize: bodyFs, color: '#1E293B' }}>
+                      {major}
+                    </span>
+                  ) : null}
+                  {degree ? (
+                    <span
+                      className={major ? 'pl-2' : undefined}
+                      style={{
+                        ...(major ? { borderLeft: '1px solid #CBD5E1' } : {}),
+                        fontSize: metaFs,
+                        color: '#475569',
+                      }}
+                    >
+                      {degree}
+                    </span>
+                  ) : null}
+                </div>
+                {gpaVal ? (
+                  <span
+                    data-campus-gpa-highlight="true"
+                    className="shrink-0 rounded px-1.5 py-[0.5px] font-mono font-semibold tabular-nums"
+                    style={{
+                      fontSize: '10.5px',
+                      color: ctx.palette.accent,
+                      backgroundColor: ctx.paletteTokens.softBg,
+                      border: `0.5px solid ${ctx.palette.accent}38`,
+                    }}
+                  >
+                    GPA {gpaVal}
+                  </span>
+                ) : null}
+              </div>
+              {honorsVal ? (
+                <div className="mt-0.5" style={{ fontSize: metaFs, color: '#334155' }}>
+                  <span className="font-semibold" style={{ color: ctx.palette.accent }}>
+                    {honorPrefix}
+                  </span>
+                  <span>{honorsVal}</span>
                 </div>
               ) : null}
             </div>
@@ -1375,41 +1998,56 @@ const EducationSectionBody: React.FC<{
 
         return (
           <div key={edu.id} data-resume-item="avoid" className="resume-print-block break-inside-avoid">
-            <div className="grid grid-cols-[1fr_auto] items-baseline gap-3">
-              <div>
-                <span
-                  data-resume-heading="true"
-                  className="font-bold text-slate-900"
-                  style={{ fontSize: bodyFs, ...HEADING_FONT_STYLE }}
-                >
-                  {school}
-                </span>
-                {degree && (
-                  <>
-                    <span className="mx-1.5 text-slate-400">·</span>
-                    <span className="font-semibold text-slate-800" style={{ fontSize: bodyFs }}>
-                      {degree}
-                    </span>
-                  </>
-                )}
-                {major && (
-                  <span className="ml-1.5 text-slate-700" style={{ fontSize: bodyFs }}>
-                    {ctx.locale === 'en-US' ? `(${major})` : `（${major}）`}
-                  </span>
-                )}
-              </div>
-              <time
-                className="shrink-0 text-right font-mono font-medium tabular-nums text-slate-600"
-                style={{ fontSize: metaFs }}
+            <div className="grid grid-cols-[1fr_auto] items-baseline gap-x-3">
+              <span
+                data-resume-heading="true"
+                className="font-bold"
+                style={{ fontSize: entityFs, color: '#111827', ...HEADING_FONT_STYLE }}
               >
-                {formatDisplayDate(edu.startDate, ctx.locale)} – {formatDisplayDate(edu.endDate, ctx.locale)}
+                {school}
+              </span>
+              <time
+                className="shrink-0 text-right font-mono font-medium tabular-nums"
+                style={{ fontSize: metaFs, color: '#475569' }}
+              >
+                {dateLabel}
               </time>
             </div>
-            {(gpaVal || honorsVal) && (
-              <div className="mt-0.5 text-slate-600" style={{ fontSize: metaFs }}>
-                {[gpaVal ? `${gpaPrefix}${gpaVal}` : '', honorsVal ? `${honorPrefix}${honorsVal}` : '']
-                  .filter(Boolean)
-                  .join('  |  ')}
+            <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+              {major ? (
+                <span className="font-semibold" style={{ fontSize: bodyFs, color: '#1E293B' }}>
+                  {major}
+                </span>
+              ) : null}
+              {degree ? (
+                <span
+                  className={major ? 'pl-2' : undefined}
+                  style={{
+                    ...(major ? { borderLeft: '1px solid #CBD5E1' } : {}),
+                    fontSize: metaFs,
+                    color: '#475569',
+                  }}
+                >
+                  {degree}
+                </span>
+              ) : null}
+              {gpaVal ? (
+                <span
+                  className="pl-2 font-mono tabular-nums"
+                  style={{
+                    borderLeft: '1px solid #CBD5E1',
+                    fontSize: metaFs,
+                    color: '#475569',
+                  }}
+                >
+                  GPA {gpaVal}
+                </span>
+              ) : null}
+            </div>
+            {honorsVal && (
+              <div className="mt-0.5" style={{ fontSize: metaFs, color: '#475569' }}>
+                {honorPrefix}
+                {honorsVal}
               </div>
             )}
           </div>
@@ -1426,6 +2064,7 @@ const CertificationsSectionBody: React.FC<{
 }> = ({ certs, ctx, inverted = false }) => {
   if (certs.length === 0) return null;
   const en = ctx.doc.enTranslation;
+  const inkColor = ctx.isMonochromeMbb ? '#000000' : '#1E293B';
 
   if (inverted) {
     return (
@@ -1434,7 +2073,7 @@ const CertificationsSectionBody: React.FC<{
         className="flex flex-col"
         style={{
           gap: 'var(--rs-gap-bullet)',
-          fontSize: 'calc(var(--rs-fs-meta) - 0.5px)',
+          fontSize: 'var(--rs-fs-meta)',
           color: ctx.palette.subtleOnAccent,
         }}
       >
@@ -1452,7 +2091,7 @@ const CertificationsSectionBody: React.FC<{
       style={{ gap: 'var(--rs-gap-bullet)' }}
     >
       {certs.map((cert, i) => (
-        <li key={i} className="text-slate-800" style={{ fontSize: 'var(--rs-fs)' }}>
+        <li key={i} style={{ fontSize: 'var(--rs-fs)', color: inkColor }}>
           <LocalizedBulletContent zh={cert} enText={en?.certifications?.[i]} ctx={ctx} />
         </li>
       ))}
@@ -1466,7 +2105,15 @@ const SectionBody: React.FC<{
   compact?: boolean;
   inverted?: boolean;
   matrixSkills?: boolean;
-}> = ({ sectionKey, ctx, compact = false, inverted = false, matrixSkills = false }) => {
+  borderlessSkills?: boolean;
+}> = ({
+  sectionKey,
+  ctx,
+  compact = false,
+  inverted = false,
+  matrixSkills = false,
+  borderlessSkills = false,
+}) => {
   switch (sectionKey) {
     case 'summary':
       if (!ctx.doc.basics.summary) return null;
@@ -1491,6 +2138,7 @@ const SectionBody: React.FC<{
           compact={compact}
           inverted={inverted}
           matrixCards={matrixSkills}
+          borderlessMatrix={borderlessSkills}
         />
       );
     case 'education':
@@ -1519,6 +2167,63 @@ const CustomSectionsList: React.FC<{
   const active = (ctx.doc.customSections || []).filter((cs) => cs.items.length > 0);
   if (active.length === 0) return null;
   const effectiveMode = layoutMode ?? (swissMode ? 'swiss' : 'default');
+  const inkColor = ctx.isMonochromeMbb ? '#000000' : '#1E293B';
+
+  const renderCustomItems = (
+    items: string[],
+    enItems: string[] | undefined,
+    title: string,
+    isShortCustom: boolean,
+    isRowMode: boolean
+  ) => {
+    const isAcademicPub =
+      Boolean(ctx.manifest.tokens.academicPublicationNumbering) &&
+      ACADEMIC_PUBLICATION_TITLE_RE.test(title);
+    const dataItemAttr = isRowMode ? (isShortCustom ? undefined : 'split') : isShortCustom ? 'avoid' : 'split';
+
+    if (isAcademicPub) {
+      return (
+        <ol
+          data-resume-item={dataItemAttr}
+          data-academic-publications="true"
+          className="flex flex-col list-none pl-0"
+          style={{ gap: 'var(--rs-gap-bullet)' }}
+        >
+          {items.map((item, idx) => (
+            <li
+              key={idx}
+              className="grid grid-cols-[24px_1fr] items-baseline gap-x-1.5 text-left"
+              style={{ fontSize: 'var(--rs-fs)', color: inkColor }}
+            >
+              <span
+                className="font-mono font-medium tabular-nums"
+                style={{ fontSize: '10.5px', color: '#475569' }}
+              >
+                [{idx + 1}]
+              </span>
+              <span>
+                <LocalizedBulletContent zh={item} enText={enItems?.[idx]} ctx={ctx} />
+              </span>
+            </li>
+          ))}
+        </ol>
+      );
+    }
+
+    return (
+      <ul
+        data-resume-item={dataItemAttr}
+        className="flex flex-col list-disc pl-4 marker:text-slate-400"
+        style={{ gap: 'var(--rs-gap-bullet)' }}
+      >
+        {items.map((item, idx) => (
+          <li key={idx} style={{ fontSize: 'var(--rs-fs)', color: inkColor }}>
+            <LocalizedBulletContent zh={item} enText={enItems?.[idx]} ctx={ctx} />
+          </li>
+        ))}
+      </ul>
+    );
+  };
 
   return (
     <>
@@ -1540,19 +2245,20 @@ const CustomSectionsList: React.FC<{
               data-resume-section={`custom-${cs.id}`}
               data-resume-section-row="true"
               data-resume-item={isShortCustom ? 'avoid' : undefined}
-              className={`grid grid-cols-[26%_1fr] items-start gap-5 border-t pt-3${
+              className={`grid grid-cols-[24mm_1fr] items-start gap-4 border-t pt-2${
                 isShortCustom ? ' resume-print-block break-inside-avoid' : ''
               }`}
-              style={{ borderColor: `${ctx.palette.accent}22` }}
+              style={{ borderColor: `${ctx.palette.accent}24` }}
             >
-              <div className="pr-2">
-                <div className="mb-1 h-[1.5px] w-6" style={{ backgroundColor: ctx.palette.accent }} />
+              <div className="pr-1">
+                <div className="mb-1 h-[1.5px] w-5" style={{ backgroundColor: ctx.palette.accent }} />
                 <h2
                   data-resume-section-title="true"
-                  className="font-bold tracking-[0.04em]"
+                  className="font-bold leading-snug"
                   style={{
                     fontSize: 'var(--rs-fs-sec)',
                     color: ctx.paletteTokens.ink,
+                    letterSpacing: isPureLatinText(title) ? '0.03em' : '0',
                     ...HEADING_FONT_STYLE,
                   }}
                 >
@@ -1560,17 +2266,7 @@ const CustomSectionsList: React.FC<{
                 </h2>
               </div>
               <div className="min-w-0">
-                <ul
-                  data-resume-item={isShortCustom ? undefined : 'split'}
-                  className="flex flex-col list-disc pl-4 marker:text-slate-400"
-                  style={{ gap: 'var(--rs-gap-bullet)' }}
-                >
-                  {cs.items.map((item, idx) => (
-                    <li key={idx} className="text-slate-800" style={{ fontSize: 'var(--rs-fs)' }}>
-                      <LocalizedBulletContent zh={item} enText={enCs?.items?.[idx]} ctx={ctx} />
-                    </li>
-                  ))}
-                </ul>
+                {renderCustomItems(cs.items, enCs?.items, title, isShortCustom, true)}
               </div>
             </section>
           );
@@ -1584,45 +2280,34 @@ const CustomSectionsList: React.FC<{
               data-resume-section={`custom-${cs.id}`}
               data-resume-section-row="true"
               data-resume-item={isShortCustom ? 'avoid' : undefined}
-              className={`grid grid-cols-12 items-start gap-4 border-t border-slate-200 pt-3${
+              className={`grid grid-cols-[28mm_1fr] items-baseline gap-4 border-t pt-2${
                 isShortCustom ? ' resume-print-block break-inside-avoid' : ''
               }`}
+              style={{ borderColor: '#E2E8F0' }}
             >
-              <div className="col-span-3 flex items-baseline gap-2 pr-1">
+              <div className="flex items-baseline gap-1.5 pr-1">
                 <span
-                  className="font-mono font-bold leading-none tabular-nums select-none"
-                  style={{
-                    fontSize: 'calc(var(--rs-fs-sec) * 1.65)',
-                    color: `${ctx.palette.accent}26`,
-                  }}
+                  className="shrink-0 font-mono font-semibold leading-none tabular-nums select-none"
+                  style={{ fontSize: '10.5px', color: '#64748B' }}
                   aria-hidden="true"
                 >
                   {numLabel}
                 </span>
                 <h2
                   data-resume-section-title="true"
-                  className="font-bold tracking-tight"
+                  className="font-bold leading-snug"
                   style={{
                     fontSize: 'var(--rs-fs-sec)',
                     color: ctx.paletteTokens.ink,
+                    letterSpacing: '0',
                     ...HEADING_FONT_STYLE,
                   }}
                 >
                   {title}
                 </h2>
               </div>
-              <div className="col-span-9 min-w-0">
-                <ul
-                  data-resume-item={isShortCustom ? undefined : 'split'}
-                  className="flex flex-col list-disc pl-4 marker:text-slate-400"
-                  style={{ gap: 'var(--rs-gap-bullet)' }}
-                >
-                  {cs.items.map((item, idx) => (
-                    <li key={idx} className="text-slate-800" style={{ fontSize: 'var(--rs-fs)' }}>
-                      <LocalizedBulletContent zh={item} enText={enCs?.items?.[idx]} ctx={ctx} />
-                    </li>
-                  ))}
-                </ul>
+              <div className="min-w-0">
+                {renderCustomItems(cs.items, enCs?.items, title, isShortCustom, true)}
               </div>
             </section>
           );
@@ -1635,27 +2320,25 @@ const CustomSectionsList: React.FC<{
               data-resume-section={`custom-${cs.id}`}
               data-resume-section-row="true"
               data-resume-item={isShortCustom ? 'avoid' : undefined}
-              className={`grid grid-cols-[36mm_1fr] items-start gap-4 border-t border-slate-200 pt-2.5${
+              className={`grid grid-cols-[28mm_1fr] items-baseline gap-4 border-t pt-2${
                 isShortCustom ? ' resume-print-block break-inside-avoid' : ''
               }`}
+              style={{ borderColor: '#E2E8F0' }}
             >
               <h2
-                className="font-bold tracking-tight"
-                style={{ color: ctx.palette.accent, fontSize: 'var(--rs-fs-sec)', ...HEADING_FONT_STYLE }}
+                className="font-bold leading-snug"
+                style={{
+                  color: '#111827',
+                  fontSize: 'var(--rs-fs-sec)',
+                  letterSpacing: '0',
+                  ...HEADING_FONT_STYLE,
+                }}
               >
                 {title}
               </h2>
-              <ul
-                data-resume-item={isShortCustom ? undefined : 'split'}
-                className="min-w-0 flex flex-col list-disc pl-4 marker:text-slate-400"
-                style={{ gap: 'var(--rs-gap-bullet)' }}
-              >
-                {cs.items.map((item, idx) => (
-                  <li key={idx} className="text-slate-800" style={{ fontSize: 'var(--rs-fs)' }}>
-                    <LocalizedBulletContent zh={item} enText={enCs?.items?.[idx]} ctx={ctx} />
-                  </li>
-                ))}
-              </ul>
+              <div className="min-w-0">
+                {renderCustomItems(cs.items, enCs?.items, title, isShortCustom, true)}
+              </div>
             </section>
           );
         }
@@ -1668,17 +2351,7 @@ const CustomSectionsList: React.FC<{
             className={isSplittable ? undefined : 'resume-print-block break-inside-avoid'}
           >
             <SectionHeading title={title} ctx={ctx} />
-            <ul
-              data-resume-item={isSplittable ? 'split' : 'avoid'}
-              className="flex flex-col list-disc pl-4 marker:text-slate-400"
-              style={{ gap: 'var(--rs-gap-bullet)' }}
-            >
-              {cs.items.map((item, idx) => (
-                <li key={idx} className="text-slate-800" style={{ fontSize: 'var(--rs-fs)' }}>
-                  <LocalizedBulletContent zh={item} enText={enCs?.items?.[idx]} ctx={ctx} />
-                </li>
-              ))}
-            </ul>
+            {renderCustomItems(cs.items, enCs?.items, title, isShortCustom, false)}
           </section>
         );
       })}
@@ -1827,19 +2500,28 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
     [doc, privacyMask]
   );
 
+  const isMonochromeMbb = manifest.layoutVariant === 'mbb-classic';
+  const metricHighlightColor = isMonochromeMbb
+    ? '#000000'
+    : manifest.layoutVariant === 'executive-ivory' ||
+        manifest.layoutVariant === 'editorial-monograph'
+      ? '#111827'
+      : accent;
+
   const ctx: RenderContext = {
     doc,
     manifest,
     locale: effectiveLocale,
     labels,
-    palette,
-    paletteTokens,
+    palette: isMonochromeMbb ? resolveAccentPalette('#000000') : palette,
+    paletteTokens: isMonochromeMbb ? resolvePaletteByHex('#000000') : paletteTokens,
     highlightMetrics,
     privacyMask,
     redactText,
     avatarUrl: avatarUrl || null,
     avatarShape,
-    metricBadgeTone: manifest.layoutVariant === 'editorial-monograph' ? 'editorial' : 'plain',
+    isMonochromeMbb,
+    metricHighlightColor,
     onSelectCanvasBlock,
   };
 
@@ -1852,6 +2534,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
   const displayFullName = privacyMask
     ? maskPrivateName(doc.basics.fullName || rawFullName, effectiveLocale)
     : rawFullName;
+  const isLatinName = isPureLatinText(displayFullName);
 
   const displayHeadline = redactText(pickInlineText(doc.basics.headline, en?.basics?.headline, effectiveLocale));
   const displayLocation = privacyMask
@@ -1863,16 +2546,19 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
     effectiveLocale
   );
 
+  const phoneDisplay = privacyMask ? maskPrivatePhone(doc.basics.phone) : cleanText(doc.basics.phone);
+  const emailDisplay = privacyMask ? maskPrivateEmail(doc.basics.email) : cleanText(doc.basics.email);
+
   const primaryContactItems = [
-    privacyMask ? maskPrivatePhone(doc.basics.phone) : cleanText(doc.basics.phone),
-    privacyMask ? maskPrivateEmail(doc.basics.email) : cleanText(doc.basics.email),
+    phoneDisplay,
+    emailDisplay,
     displayLocation,
     displayYoe,
   ].filter(Boolean);
 
   const linkContactItems = privacyMask
     ? []
-    : [cleanText(doc.basics.github || ''), cleanText(doc.basics.website || '')].filter(Boolean);
+    : [formatShortUrl(doc.basics.github || ''), formatShortUrl(doc.basics.website || '')].filter(Boolean);
 
   const contactItems = [...primaryContactItems, ...linkContactItems];
 
@@ -1906,26 +2592,21 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
       >
         <header
           {...headerClickProps}
-          className={`pb-3.5 ${headerClickProps.className || ''}`.trim()}
+          className={`pb-2.5 ${headerClickProps.className || ''}`.trim()}
           style={{
             borderTop: `0.75pt solid ${accent}`,
             borderBottom: `1.5pt solid ${accent}`,
-            paddingTop: '10px',
+            paddingTop: '8px',
           }}
         >
           <div className="flex items-start justify-between gap-4">
             <div className="min-w-0 flex-1">
-              <div
-                className="mb-1 text-[9.5px] font-medium tracking-[0.22em] uppercase"
-                style={{ color: `${accent}B0` }}
-              >
-                {effectiveLocale === 'en-US' ? 'CURRICULUM VITAE · MONOGRAPH' : '个人履历 · MONOGRAPH'}
-              </div>
               <h1
-                className="font-bold tracking-[0.06em]"
+                className="font-bold"
                 style={{
-                  fontSize: 'calc(var(--rs-fs-name) * 1.42)',
-                  lineHeight: 1.12,
+                  fontSize: 'calc(var(--rs-fs-name) * 1.136)',
+                  lineHeight: 1.15,
+                  letterSpacing: isLatinName ? '0.04em' : '0',
                   color: paletteTokens.ink,
                   ...HEADING_FONT_STYLE,
                 }}
@@ -1934,16 +2615,20 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
               </h1>
               {displayHeadline && (
                 <p
-                  className="mt-1.5 font-medium tracking-[0.03em]"
-                  style={{ fontSize: 'var(--rs-fs-headline)', color: accent }}
+                  className="mt-1 font-medium"
+                  style={{
+                    fontSize: 'var(--rs-fs-headline)',
+                    color: accent,
+                    letterSpacing: isPureLatinText(displayHeadline) ? '0.02em' : '0',
+                  }}
                 >
                   {displayHeadline}
                 </p>
               )}
               {contactItems.length > 0 && (
                 <div
-                  className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-slate-600 tabular-nums"
-                  style={{ fontSize: 'var(--rs-fs-meta)' }}
+                  className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 tabular-nums"
+                  style={{ fontSize: 'var(--rs-fs-meta)', color: '#475569' }}
                 >
                   {contactItems.map((item, idx) => (
                     <span key={idx} className="whitespace-nowrap">
@@ -1954,19 +2639,22 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
               )}
             </div>
             {showAvatarNow ? (
-              <ResumeAvatar ctx={ctx} alt={displayFullName} sizePx={70} />
+              <ResumeAvatar ctx={ctx} alt={displayFullName} sizePx={64} />
             ) : null}
           </div>
-          <div className="mt-3 h-[0.5pt] w-full" style={{ backgroundColor: `${accent}40` }} />
         </header>
 
         <div
           data-resume-flow-column="main"
-          className="mt-4 flex flex-col"
-          style={{ gap: 'calc(var(--rs-gap-sec) + 2px)' }}
+          className="mt-3 flex flex-col"
+          style={{ gap: 'var(--rs-gap-sec)' }}
         >
           {orderedActiveSections.map((sectionKey) => {
-            const anchorText = getSectionDateAnchor(sectionKey, ctx);
+            const rawLabel = labels[sectionKey];
+            const isBilingualSplit = effectiveLocale === 'bilingual' && rawLabel.includes(' · ');
+            const [zhRailLabel, enRailLabel] = isBilingualSplit
+              ? rawLabel.split(' · ')
+              : [rawLabel, ''];
             const isShortRow =
               sectionKey === 'summary' ||
               sectionKey === 'certifications' ||
@@ -1980,32 +2668,37 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
                 data-resume-section-row="true"
                 data-resume-item={isShortRow ? 'avoid' : undefined}
                 {...secClick}
-                className={`grid grid-cols-[26%_1fr] items-start gap-5 border-t pt-3 first:border-t-0 first:pt-0 ${
+                className={`grid grid-cols-[24mm_1fr] items-start gap-4 border-t pt-2 first:border-t-0 first:pt-0 ${
                   isShortRow ? 'resume-print-block break-inside-avoid ' : ''
                 }${secClick.className || ''}`.trim()}
-                style={{ borderColor: `${accent}22` }}
+                style={{ borderColor: `${accent}24` }}
               >
-                <div className="pr-2">
-                  <div className="mb-1 h-[1.5px] w-6" style={{ backgroundColor: accent }} />
+                <div className="pr-1">
+                  <div className="mb-1 h-[1.5px] w-5" style={{ backgroundColor: accent }} />
                   <h2
                     data-resume-section-title="true"
-                    className="font-bold tracking-[0.04em]"
+                    className="font-bold leading-snug"
                     style={{
                       fontSize: 'var(--rs-fs-sec)',
                       color: paletteTokens.ink,
+                      letterSpacing: isPureLatinText(rawLabel) ? '0.03em' : '0',
                       ...HEADING_FONT_STYLE,
                     }}
                   >
-                    {labels[sectionKey]}
+                    {isBilingualSplit ? (
+                      <>
+                        <span className="block">{zhRailLabel}</span>
+                        <span
+                          className="mt-0.5 block font-medium"
+                          style={{ fontSize: '10.5px', color: '#64748B', letterSpacing: '0.02em' }}
+                        >
+                          {enRailLabel}
+                        </span>
+                      </>
+                    ) : (
+                      rawLabel
+                    )}
                   </h2>
-                  {anchorText && (
-                    <div
-                      className="mt-1 font-mono text-[9.5px] tabular-nums"
-                      style={{ color: `${accent}99` }}
-                    >
-                      {anchorText}
-                    </div>
-                  )}
                 </div>
                 <div className="min-w-0">
                   <SectionBody sectionKey={sectionKey} ctx={ctx} />
@@ -2022,11 +2715,21 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
   // ================= 旗舰 2：现代 Deedy（deedy-modern） =================
   if (manifest.layoutVariant === 'deedy-modern') {
     const { lightPart, boldPart } = splitNameForDeedy(displayFullName);
-    const leftSections = orderedActiveSections.filter(
+    const shouldBalanceSummaryLeft =
+      hasSectionData('summary') &&
+      doc.education.length <= 2 &&
+      cleanText(doc.basics.summary || '').length <= 280;
+    const baseLeftSections = orderedActiveSections.filter(
       (k) => k === 'education' || k === 'skills' || k === 'certifications'
     );
+    const leftSections = shouldBalanceSummaryLeft
+      ? (['summary', ...baseLeftSections] as ResumeSectionKey[])
+      : baseLeftSections;
     const rightSections = orderedActiveSections.filter(
-      (k) => k === 'summary' || k === 'experience' || k === 'projects'
+      (k) =>
+        k === 'experience' ||
+        k === 'projects' ||
+        (!shouldBalanceSummaryLeft && k === 'summary')
     );
 
     return (
@@ -2043,29 +2746,31 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
       >
         <header
           {...headerClickProps}
-          className={`border-b pb-2.5 ${headerClickProps.className || ''}`.trim()}
+          className={`border-b pb-2 ${headerClickProps.className || ''}`.trim()}
           style={{ borderColor: `${accent}35` }}
         >
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0 flex-1">
               <h1
-                className="tracking-tight"
                 style={{
-                  fontSize: 'calc(var(--rs-fs-name) * 1.16)',
+                  fontSize: 'calc(var(--rs-fs-name) * 1.09)',
                   lineHeight: 1.15,
+                  letterSpacing: '0',
                   ...HEADING_FONT_STYLE,
                 }}
               >
                 {lightPart ? (
-                  <span className="font-light text-slate-500">{lightPart}</span>
+                  <span className="font-normal" style={{ color: '#1E293B' }}>
+                    {lightPart}
+                  </span>
                 ) : null}
-                <span className="font-bold" style={{ color: paletteTokens.ink }}>
+                <span className="font-bold" style={{ color: '#0F172A' }}>
                   {boldPart}
                 </span>
               </h1>
               {displayHeadline && (
                 <p
-                  className="mt-0.5 font-medium tracking-wide"
+                  className="mt-0.5 font-medium"
                   style={{ fontSize: 'var(--rs-fs-meta)', color: accent }}
                 >
                   {displayHeadline}
@@ -2073,8 +2778,8 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
               )}
               {contactItems.length > 0 && (
                 <div
-                  className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-slate-600 tabular-nums"
-                  style={{ fontSize: 'calc(var(--rs-fs-meta) - 0.6px)' }}
+                  className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono tabular-nums"
+                  style={{ fontSize: 'var(--rs-fs-meta)', color: '#475569' }}
                 >
                   {contactItems.map((item, idx) => (
                     <span key={idx} className="whitespace-nowrap">
@@ -2085,18 +2790,18 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
               )}
             </div>
             {showAvatarNow ? (
-              <ResumeAvatar ctx={ctx} alt={displayFullName} sizePx={62} />
+              <ResumeAvatar ctx={ctx} alt={displayFullName} sizePx={58} />
             ) : null}
           </div>
         </header>
 
-        <div className="mt-3 grid grid-cols-[32%_1fr] items-start gap-5">
+        <div className="mt-2.5 grid grid-cols-[30%_1fr] items-start gap-5">
           <aside
             data-resume-flow-column="sidebar"
             className="flex flex-col border-r pr-4"
             style={{
               gap: 'var(--rs-gap-sec)',
-              borderColor: `${accent}1E`,
+              borderColor: `${accent}20`,
             }}
           >
             {leftSections.map((sectionKey) => {
@@ -2108,7 +2813,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
                   {...secClick}
                   className={secClick.className}
                 >
-                  <SectionHeading title={labels[sectionKey]} ctx={ctx} />
+                  <SectionHeading title={labels[sectionKey]} sectionKey={sectionKey} ctx={ctx} />
                   <SectionBody sectionKey={sectionKey} ctx={ctx} compact />
                 </section>
               );
@@ -2129,7 +2834,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
                   {...secClick}
                   className={secClick.className}
                 >
-                  <SectionHeading title={labels[sectionKey]} ctx={ctx} />
+                  <SectionHeading title={labels[sectionKey]} sectionKey={sectionKey} ctx={ctx} />
                   <SectionBody sectionKey={sectionKey} ctx={ctx} />
                 </section>
               );
@@ -2156,6 +2861,9 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
           : tagline
         : '';
 
+    const swissColTwo = [phoneDisplay, emailDisplay].filter(Boolean);
+    const swissColThree = [displayLocation, displayYoe, ...linkContactItems].filter(Boolean);
+
     return (
       <A4PageCanvas
         manifest={manifest}
@@ -2170,15 +2878,17 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
       >
         <header
           {...headerClickProps}
-          className={`grid grid-cols-12 items-start gap-4 border-t-[2.5px] border-b border-slate-300 py-3.5 ${headerClickProps.className || ''}`.trim()}
-          style={{ borderTopColor: accent }}
+          data-atelier-swiss-header="3col"
+          className={`grid grid-cols-[1fr_auto_auto] items-start gap-x-4 border-t-[2.5px] border-b py-2.5 ${headerClickProps.className || ''}`.trim()}
+          style={{ borderTopColor: accent, borderBottomColor: '#CBD5E1' }}
         >
-          <div className="col-span-8 min-w-0 pr-2">
+          <div className="min-w-0 pr-1">
             <h1
-              className="font-bold tracking-tight"
+              className="font-bold"
               style={{
-                fontSize: 'calc(var(--rs-fs-name) * 1.18)',
+                fontSize: 'calc(var(--rs-fs-name) * 1.136)',
                 lineHeight: 1.12,
+                letterSpacing: '0',
                 color: paletteTokens.ink,
                 ...HEADING_FONT_STYLE,
               }}
@@ -2187,7 +2897,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
             </h1>
             {displayHeadline && (
               <p
-                className="mt-1 font-semibold tracking-wide"
+                className="mt-0.5 font-semibold"
                 style={{ fontSize: 'var(--rs-fs-headline)', color: accent }}
               >
                 {displayHeadline}
@@ -2196,25 +2906,50 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
             {conciseTagline && (
               <p
                 data-atelier-header-tagline="true"
-                className="mt-2 border-l-2 pl-2.5 text-slate-600"
-                style={{ fontSize: 'var(--rs-fs-meta)', borderColor: `${accent}45` }}
+                className="mt-1.5 border-l-2 pl-2"
+                style={{
+                  fontSize: 'var(--rs-fs-meta)',
+                  borderColor: `${accent}45`,
+                  color: '#475569',
+                }}
               >
                 {conciseTagline}
               </p>
             )}
           </div>
 
-          <div className="col-span-4 flex items-start justify-end gap-3 border-l border-slate-200 pl-3">
+          {swissColTwo.length > 0 ? (
             <div
-              className="min-w-0 flex-1 space-y-0.5 text-right font-mono text-slate-600 tabular-nums"
-              style={{ fontSize: 'calc(var(--rs-fs-meta) - 0.5px)' }}
+              className="space-y-0.5 border-l pl-3 font-mono tabular-nums"
+              style={{
+                borderColor: '#E2E8F0',
+                fontSize: 'var(--rs-fs-meta)',
+                color: '#475569',
+              }}
             >
-              {contactItems.map((item, idx) => (
-                <div key={idx} className="break-all">
+              {swissColTwo.map((item, idx) => (
+                <div key={idx} className="whitespace-nowrap">
                   {item}
                 </div>
               ))}
             </div>
+          ) : (
+            <div />
+          )}
+
+          <div className="flex items-start justify-end gap-2.5 border-l pl-3" style={{ borderColor: '#E2E8F0' }}>
+            {swissColThree.length > 0 ? (
+              <div
+                className="space-y-0.5 text-right font-mono tabular-nums"
+                style={{ fontSize: 'var(--rs-fs-meta)', color: '#475569' }}
+              >
+                {swissColThree.map((item, idx) => (
+                  <div key={idx} className="whitespace-nowrap">
+                    {item}
+                  </div>
+                ))}
+              </div>
+            ) : null}
             {showAvatarNow ? (
               <ResumeAvatar ctx={ctx} alt={displayFullName} sizePx={56} />
             ) : null}
@@ -2223,8 +2958,8 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
 
         <div
           data-resume-flow-column="main"
-          className="mt-4 flex flex-col"
-          style={{ gap: 'calc(var(--rs-gap-sec) + 1px)' }}
+          className="mt-3 flex flex-col"
+          style={{ gap: 'var(--rs-gap-sec)' }}
         >
           {orderedActiveSections.map((sectionKey, index) => {
             const numLabel = String(index + 1).padStart(2, '0');
@@ -2241,34 +2976,33 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
                 data-resume-section-row="true"
                 data-resume-item={isShortRow ? 'avoid' : undefined}
                 {...secClick}
-                className={`grid grid-cols-12 items-start gap-4 border-t border-slate-200 pt-3 first:border-t-0 first:pt-0 ${
+                className={`grid grid-cols-[28mm_1fr] items-baseline gap-4 border-t pt-2 first:border-t-0 first:pt-0 ${
                   isShortRow ? 'resume-print-block break-inside-avoid ' : ''
                 }${secClick.className || ''}`.trim()}
+                style={{ borderColor: '#E2E8F0' }}
               >
-                <div className="col-span-3 flex items-baseline gap-2 pr-1">
+                <div className="flex items-baseline gap-1.5 pr-1">
                   <span
-                    className="font-mono font-bold leading-none tabular-nums select-none"
-                    style={{
-                      fontSize: 'calc(var(--rs-fs-sec) * 1.65)',
-                      color: `${accent}26`,
-                    }}
+                    className="shrink-0 font-mono font-semibold leading-none tabular-nums select-none"
+                    style={{ fontSize: '10.5px', color: '#64748B' }}
                     aria-hidden="true"
                   >
                     {numLabel}
                   </span>
                   <h2
                     data-resume-section-title="true"
-                    className="font-bold tracking-tight"
+                    className="font-bold leading-snug"
                     style={{
                       fontSize: 'var(--rs-fs-sec)',
                       color: paletteTokens.ink,
+                      letterSpacing: '0',
                       ...HEADING_FONT_STYLE,
                     }}
                   >
                     {labels[sectionKey]}
                   </h2>
                 </div>
-                <div className="col-span-9 min-w-0">
+                <div className="min-w-0">
                   <SectionBody sectionKey={sectionKey} ctx={ctx} />
                 </div>
               </section>
@@ -2286,8 +3020,6 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
 
   // ================= 旗舰 4：典藏象牙（executive-ivory） =================
   if (manifest.layoutVariant === 'executive-ivory') {
-    const kpiAnchors = extractExecutiveKpis(doc, effectiveLocale);
-
     return (
       <A4PageCanvas
         manifest={manifest}
@@ -2302,7 +3034,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
       >
         <header
           {...headerClickProps}
-          className={`px-9 pt-6 pb-4 ${headerClickProps.className || ''}`.trim()}
+          className={`resume-print-ink-safe-banner px-8 pt-4 pb-3 ${headerClickProps.className || ''}`.trim()}
           style={{
             backgroundColor: '#FBF8F3',
             backgroundImage: `linear-gradient(180deg, ${paletteTokens.softBg} 0%, #FBF8F3 100%)`,
@@ -2310,13 +3042,14 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
           }}
         >
           <div className="flex items-center justify-between gap-4">
-            {showAvatarNow ? <div className="w-[66px] shrink-0" aria-hidden="true" /> : null}
+            {showAvatarNow ? <div className="w-[62px] shrink-0" aria-hidden="true" /> : null}
             <div className="min-w-0 flex-1 text-center">
               <h1
-                className="font-bold tracking-[0.08em]"
+                className="font-bold"
                 style={{
-                  fontSize: 'calc(var(--rs-fs-name) * 1.18)',
-                  lineHeight: 1.18,
+                  fontSize: 'calc(var(--rs-fs-name) * 1.136)',
+                  lineHeight: 1.16,
+                  letterSpacing: isLatinName ? '0.06em' : '0',
                   color: paletteTokens.ink,
                   ...HEADING_FONT_STYLE,
                 }}
@@ -2325,16 +3058,20 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
               </h1>
               {displayHeadline && (
                 <p
-                  className="mt-1 font-semibold tracking-[0.04em]"
-                  style={{ fontSize: 'var(--rs-fs-headline)', color: accent }}
+                  className="mt-1 font-semibold"
+                  style={{
+                    fontSize: 'var(--rs-fs-headline)',
+                    color: accent,
+                    letterSpacing: isPureLatinText(displayHeadline) ? '0.03em' : '0',
+                  }}
                 >
                   {displayHeadline}
                 </p>
               )}
               {contactItems.length > 0 && (
                 <div
-                  className="mt-2 flex flex-wrap justify-center gap-x-3 gap-y-0.5 text-slate-600 tabular-nums"
-                  style={{ fontSize: 'var(--rs-fs-meta)' }}
+                  className="mt-1.5 flex flex-wrap justify-center gap-x-3 gap-y-0.5 tabular-nums"
+                  style={{ fontSize: 'var(--rs-fs-meta)', color: '#475569' }}
                 >
                   {contactItems.map((item, idx) => (
                     <span key={idx} className="whitespace-nowrap">
@@ -2345,54 +3082,12 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
               )}
             </div>
             {showAvatarNow ? (
-              <ResumeAvatar ctx={ctx} alt={displayFullName} sizePx={66} />
+              <ResumeAvatar ctx={ctx} alt={displayFullName} sizePx={62} />
             ) : null}
           </div>
         </header>
 
-        <div style={{ padding: PAGE_PADDING_VAR }}>
-          {kpiAnchors.length > 0 ? (
-            <div
-              data-resume-item="avoid"
-              data-executive-kpi-bar="true"
-              className="resume-print-block mb-3.5 grid break-inside-avoid rounded border px-3 py-2.5"
-              style={{
-                gridTemplateColumns: `repeat(${kpiAnchors.length}, minmax(0, 1fr))`,
-                borderColor: `${accent}2E`,
-                backgroundColor: '#FDFBF7',
-              }}
-            >
-              {kpiAnchors.map((kpi, idx) => (
-                <div
-                  key={`${kpi.value}-${idx}`}
-                  className="px-3 text-center"
-                  style={
-                    idx > 0
-                      ? { borderLeft: `1px solid ${accent}26` }
-                      : undefined
-                  }
-                >
-                  <div
-                    className="font-bold tabular-nums"
-                    style={{
-                      fontSize: 'calc(var(--rs-fs-sec) * 1.25)',
-                      color: accent,
-                      ...HEADING_FONT_STYLE,
-                    }}
-                  >
-                    {kpi.value}
-                  </div>
-                  <div
-                    className="mt-0.5 text-slate-600"
-                    style={{ fontSize: 'calc(var(--rs-fs-meta) - 0.8px)' }}
-                  >
-                    {kpi.label}
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : null}
-
+        <div style={{ padding: BANNER_BODY_PADDING_VAR }}>
           <div
             data-resume-flow-column="main"
             className="flex flex-col"
@@ -2407,7 +3102,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
                   {...secClick}
                   className={secClick.className}
                 >
-                  <SectionHeading title={labels[sectionKey]} ctx={ctx} />
+                  <SectionHeading title={labels[sectionKey]} sectionKey={sectionKey} ctx={ctx} />
                   <SectionBody sectionKey={sectionKey} ctx={ctx} />
                 </section>
               );
@@ -2421,16 +3116,6 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
 
   // ================= 旗舰 5：深空微光（kinetic-tech） =================
   if (manifest.layoutVariant === 'kinetic-tech') {
-    const linkPills = privacyMask
-      ? []
-      : [cleanText(doc.basics.github || ''), cleanText(doc.basics.website || '')].filter(Boolean);
-    const primaryContacts = [
-      privacyMask ? maskPrivatePhone(doc.basics.phone) : cleanText(doc.basics.phone),
-      privacyMask ? maskPrivateEmail(doc.basics.email) : cleanText(doc.basics.email),
-      displayLocation,
-      displayYoe,
-    ].filter(Boolean);
-
     return (
       <A4PageCanvas
         manifest={manifest}
@@ -2445,22 +3130,23 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
       >
         <header
           {...headerClickProps}
-          className={`px-8 py-5 ${headerClickProps.className || ''}`.trim()}
+          className={`resume-print-ink-safe-banner px-7 py-3 ${headerClickProps.className || ''}`.trim()}
           style={{
             backgroundColor: paletteTokens.ink,
             backgroundImage: `linear-gradient(125deg, #090F1D 0%, ${paletteTokens.ink} 68%, ${accent} 145%)`,
-            borderBottom: `3px solid ${accent}`,
+            borderBottom: `2.5px solid ${accent}`,
             color: '#FFFFFF',
           }}
         >
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
                 <h1
-                  className="font-bold tracking-tight text-white"
+                  className="font-bold text-white"
                   style={{
-                    fontSize: 'calc(var(--rs-fs-name) * 1.12)',
-                    lineHeight: 1.18,
+                    fontSize: 'calc(var(--rs-fs-name) * 1.09)',
+                    lineHeight: 1.16,
+                    letterSpacing: '0',
                     ...HEADING_FONT_STYLE,
                   }}
                 >
@@ -2468,35 +3154,25 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
                 </h1>
                 {displayHeadline && (
                   <span
-                    className="font-medium text-white/85"
-                    style={{ fontSize: 'var(--rs-fs-headline)' }}
+                    className="font-medium"
+                    style={{
+                      fontSize: 'var(--rs-fs-headline)',
+                      color: 'rgba(255,255,255,0.86)',
+                    }}
                   >
                     {displayHeadline}
                   </span>
                 )}
               </div>
 
-              {primaryContacts.length > 0 && (
+              {contactItems.length > 0 && (
                 <div
-                  className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-white/80 tabular-nums"
-                  style={{ fontSize: 'var(--rs-fs-meta)' }}
+                  className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 tabular-nums"
+                  style={{ fontSize: 'var(--rs-fs-meta)', color: 'rgba(255,255,255,0.82)' }}
                 >
-                  {primaryContacts.map((item, idx) => (
+                  {contactItems.map((item, idx) => (
                     <span key={idx} className="whitespace-nowrap">
                       {item}
-                    </span>
-                  ))}
-                </div>
-              )}
-
-              {linkPills.length > 0 && (
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  {linkPills.map((link, idx) => (
-                    <span
-                      key={idx}
-                      className="rounded-full border border-white/25 bg-white/10 px-2.5 py-0.5 font-mono text-[10px] text-white/95"
-                    >
-                      {link}
                     </span>
                   ))}
                 </div>
@@ -2504,22 +3180,20 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
             </div>
 
             {showAvatarNow ? (
-              <ResumeAvatar ctx={ctx} alt={displayFullName} sizePx={68} inverted />
+              <ResumeAvatar ctx={ctx} alt={displayFullName} sizePx={56} inverted />
             ) : null}
           </div>
         </header>
 
-        <div style={{ padding: PAGE_PADDING_VAR }}>
+        <div style={{ padding: BANNER_BODY_PADDING_VAR }}>
           <div
             data-resume-flow-column="main"
-            className="flex flex-col border-l-[1.5px] pl-3.5"
-            style={{
-              gap: 'var(--rs-gap-sec)',
-              borderColor: `${accent}30`,
-            }}
+            className="flex flex-col"
+            style={{ gap: 'var(--rs-gap-sec)' }}
           >
             {orderedActiveSections.map((sectionKey) => {
               const secClick = getCanvasClickProps(ctx, mapSectionKeyToCanvasTarget(sectionKey));
+              const showTechAxis = sectionKey === 'experience' || sectionKey === 'projects';
               return (
                 <section
                   key={sectionKey}
@@ -2527,12 +3201,18 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
                   {...secClick}
                   className={secClick.className}
                 >
-                  <SectionHeading title={labels[sectionKey]} ctx={ctx} />
-                  <SectionBody
-                    sectionKey={sectionKey}
-                    ctx={ctx}
-                    matrixSkills={sectionKey === 'skills'}
-                  />
+                  <SectionHeading title={labels[sectionKey]} sectionKey={sectionKey} ctx={ctx} />
+                  <div
+                    data-kinetic-axis-body={showTechAxis ? 'true' : undefined}
+                    className={showTechAxis ? 'border-l-[1.5px] pl-3' : undefined}
+                    style={showTechAxis ? { borderColor: `${accent}35` } : undefined}
+                  >
+                    <SectionBody
+                      sectionKey={sectionKey}
+                      ctx={ctx}
+                      matrixSkills={sectionKey === 'skills'}
+                    />
+                  </div>
                 </section>
               );
             })}
@@ -2545,8 +3225,8 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
 
   // ================= 侧栏壳（biz-card / sidebar-ink） =================
   if (manifest.shell === 'sidebar') {
-    const isInkSidebar = manifest.sidebarBgMode === 'accent';
-    const sidebarWidth = `${manifest.sidebarWidthMm || 58}mm`;
+    const isInkSidebar = manifest.layoutVariant === 'sidebar-ink';
+    const sidebarWidth = `${manifest.sidebarWidthMm || 48}mm`;
     const sidebarSections = orderedActiveSections.filter(
       (k) => k === 'skills' || k === 'education' || k === 'certifications'
     );
@@ -2573,48 +3253,49 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
       >
         <aside
           data-resume-flow-column="sidebar"
-          className={
-            isInkSidebar
-              ? 'flex flex-col px-6'
-              : 'flex flex-col border-r border-slate-200 bg-slate-50/90 px-5'
-          }
+          className="resume-print-ink-safe-sidebar flex flex-col border-r"
           style={
             isInkSidebar
               ? {
-                  backgroundColor: accent,
-                  color: palette.textOnAccent,
+                  backgroundColor: '#F4F7FB',
+                  borderLeft: `3.5mm solid ${accent}`,
+                  borderRightColor: '#E2E8F0',
+                  color: '#0F172A',
                   gap: 'var(--rs-gap-sec)',
                   paddingTop: 'var(--rs-pad-y)',
                   paddingBottom: 'var(--rs-pad-y)',
+                  paddingLeft: '14px',
+                  paddingRight: '14px',
                 }
               : {
+                  backgroundColor: '#F8FAFC',
+                  borderRightColor: '#E2E8F0',
+                  color: '#0F172A',
                   gap: 'var(--rs-gap-sec)',
                   paddingTop: 'var(--rs-pad-y)',
                   paddingBottom: 'var(--rs-pad-y)',
+                  paddingLeft: '14px',
+                  paddingRight: '14px',
                 }
           }
         >
           <header
             {...headerClickProps}
-            className={`${isInkSidebar ? 'border-b pb-4' : 'border-b-2 pb-3.5'} ${headerClickProps.className || ''}`.trim()}
-            style={{ borderColor: isInkSidebar ? palette.dividerOnAccent : accent }}
+            className={`border-b pb-2.5 ${headerClickProps.className || ''}`.trim()}
+            style={{ borderColor: isInkSidebar ? `${accent}45` : '#CBD5E1' }}
           >
             {showAvatarNow ? (
-              <div className="mb-3">
-                <ResumeAvatar
-                  ctx={ctx}
-                  alt={displayFullName}
-                  sizePx={64}
-                  inverted={isInkSidebar}
-                />
+              <div className="mb-2">
+                <ResumeAvatar ctx={ctx} alt={displayFullName} sizePx={56} />
               </div>
             ) : null}
             <h1
-              className={isInkSidebar ? 'font-bold tracking-tight' : 'font-bold tracking-tight text-slate-950'}
+              className="font-bold"
               style={{
-                fontSize: 'var(--rs-fs-name)',
+                fontSize: 'calc(var(--rs-fs-name) * 0.955)',
                 lineHeight: 1.2,
-                color: isInkSidebar ? palette.textOnAccent : undefined,
+                letterSpacing: '0',
+                color: '#0F172A',
                 ...HEADING_FONT_STYLE,
               }}
             >
@@ -2622,24 +3303,24 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
             </h1>
             {displayHeadline && (
               <p
-                className={isInkSidebar ? 'mt-1.5 font-medium' : 'mt-1 font-semibold'}
+                className="mt-1 font-semibold leading-snug"
                 style={{
                   fontSize: 'var(--rs-fs-meta)',
-                  color: isInkSidebar ? palette.subtleOnAccent : accent,
+                  color: accent,
                 }}
               >
                 {displayHeadline}
               </p>
             )}
             <div
-              className={isInkSidebar ? 'mt-3 space-y-1 tabular-nums' : 'mt-2.5 space-y-1 text-slate-600 tabular-nums'}
+              className="mt-2 space-y-0.5 tabular-nums leading-snug"
               style={{
                 fontSize: 'var(--rs-fs-meta)',
-                color: isInkSidebar ? palette.subtleOnAccent : undefined,
+                color: '#475569',
               }}
             >
               {contactItems.map((item, idx) => (
-                <div key={idx} className="break-all">
+                <div key={idx} className="break-words">
                   {item}
                 </div>
               ))}
@@ -2653,15 +3334,10 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
                 key={sectionKey}
                 data-resume-section={sectionKey}
                 {...secClick}
-                className={`${isInkSidebar ? 'space-y-2' : ''} ${secClick.className || ''}`.trim() || undefined}
+                className={secClick.className}
               >
-                <SectionHeading title={labels[sectionKey]} ctx={ctx} inverted={isInkSidebar} />
-                <SectionBody
-                  sectionKey={sectionKey}
-                  ctx={ctx}
-                  compact={!isInkSidebar}
-                  inverted={isInkSidebar}
-                />
+                <SectionHeading title={labels[sectionKey]} sectionKey={sectionKey} ctx={ctx} />
+                <SectionBody sectionKey={sectionKey} ctx={ctx} compact />
               </section>
             );
           })}
@@ -2669,7 +3345,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
 
         <div
           data-resume-flow-column="main"
-          className="flex flex-col px-6"
+          className="flex min-w-0 flex-col px-5"
           style={{
             gap: 'var(--rs-gap-sec)',
             paddingTop: 'var(--rs-pad-y)',
@@ -2679,14 +3355,20 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
           {!isInkSidebar && hasSectionData('summary') && doc.basics.summary ? (
             <section
               data-resume-section="summary"
+              data-biz-summary-bar="true"
               {...getCanvasClickProps(ctx, 'basics')}
-              className={`rounded-lg border p-3.5 ${onSelectCanvasBlock ? 'canvas-interactive-block' : ''}`.trim()}
-              style={{ borderColor: `${accent}25`, backgroundColor: `${accent}08` }}
+              className={`border-l-[2.5px] pl-3 py-0.5 ${onSelectCanvasBlock ? 'canvas-interactive-block' : ''}`.trim()}
+              style={{ borderColor: accent }}
             >
               <div
                 data-resume-section-title="true"
-                className="mb-1 text-[11px] font-bold tracking-wide uppercase"
-                style={{ color: accent, ...HEADING_FONT_STYLE }}
+                className="mb-0.5 font-bold"
+                style={{
+                  fontSize: 'var(--rs-fs-sec)',
+                  color: accent,
+                  letterSpacing: isPureLatinText(labels.summary) ? '0.06em' : '0',
+                  ...HEADING_FONT_STYLE,
+                }}
               >
                 {labels.summary}
               </div>
@@ -2709,7 +3391,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
                 {...secClick}
                 className={secClick.className}
               >
-                <SectionHeading title={labels[sectionKey]} ctx={ctx} />
+                <SectionHeading title={labels[sectionKey]} sectionKey={sectionKey} ctx={ctx} />
                 <SectionBody sectionKey={sectionKey} ctx={ctx} />
               </section>
             );
@@ -2728,7 +3410,32 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
   const isCampusBar = manifest.headerStyle === 'campus-bar';
   const isAiHeader = manifest.headerStyle === 'ai-accent';
   const isMbbHeader = manifest.headerStyle === 'mbb-centered';
+  const isSwissGrid = manifest.layoutVariant === 'swiss-grid';
+  const isExecSerif = manifest.layoutVariant === 'executive-serif';
+  const isAcademicCv = manifest.layoutVariant === 'academic-cv';
   const isBannerShell = manifest.shell === 'banner';
+
+  const headerNameFontSize = isMbbHeader
+    ? 'calc(var(--rs-fs-name) * 0.955)'
+    : isSwissGrid
+      ? 'calc(var(--rs-fs-name) * 1.136)'
+      : isRibbonHeader || isExecSerif || isAiHeader
+        ? 'calc(var(--rs-fs-name) * 1.09)'
+        : isCampusBar || isAcademicCv
+          ? 'calc(var(--rs-fs-name) * 1.045)'
+          : 'var(--rs-fs-name)';
+
+  const globalTaggedContacts = [
+    phoneDisplay ? { tag: 'TEL', val: phoneDisplay } : null,
+    emailDisplay ? { tag: 'EMAIL', val: emailDisplay } : null,
+    displayLocation ? { tag: 'LOC', val: displayLocation } : null,
+    displayYoe ? { tag: 'EXP', val: displayYoe } : null,
+    ...linkContactItems.map((link) => ({ tag: 'WEB', val: link })),
+  ].filter((item): item is { tag: string; val: string } => Boolean(item));
+
+  const splitRightSections = orderedActiveSections.filter(
+    (k) => k === 'skills' || k === 'education' || k === 'certifications'
+  );
 
   return (
     <A4PageCanvas
@@ -2746,33 +3453,49 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
         ...r2FontStyleVars,
       }}
     >
-      {isCampusBar ? <div className="h-2 w-full" style={{ backgroundColor: accent }} /> : null}
+      {isCampusBar ? (
+        <div className="w-full" style={{ height: '2.5px', backgroundColor: accent }} />
+      ) : null}
 
       <header
         {...headerClickProps}
         className={`${
           isRibbonHeader
-            ? 'px-8 py-5'
+            ? 'border-b px-7 pt-3.5 pb-2.5'
             : isGlobalBanner
-              ? 'border-t-4 border-b border-slate-200 bg-slate-50 px-8 py-5'
+              ? 'border-b px-7 pt-3.5 pb-2.5'
               : isCampusBar
-                ? 'border-b border-slate-200 px-8 py-4'
+                ? 'border-b px-7 pt-3 pb-2.5'
                 : isAiHeader
-                  ? 'border-l-4 pl-3.5 pb-3 border-b border-slate-200'
+                  ? 'border-b pb-2.5 pl-3'
                   : isMbbHeader
-                    ? 'pb-2.5 text-center border-b-2 border-slate-950'
-                    : `pb-3 ${isCenteredHeader ? 'text-center border-b-2' : 'border-b-[2px]'}`
+                    ? 'pb-2 text-center'
+                    : isSwissGrid
+                      ? 'pb-2.5'
+                      : `pb-2.5 ${isCenteredHeader ? 'text-center border-b' : 'border-b-[1.5px]'}`
         } ${headerClickProps.className || ''}`.trim()}
         style={
           isRibbonHeader
-            ? { backgroundColor: accent, color: palette.textOnAccent }
+            ? {
+                borderTop: `3px solid ${accent}`,
+                borderBottomColor: '#CBD5E1',
+                backgroundColor: '#FFFFFF',
+              }
             : isGlobalBanner
-              ? { borderTopColor: accent }
-              : isAiHeader
-                ? { borderLeftColor: accent }
-                : isCampusBar || isMbbHeader
-                  ? undefined
-                  : { borderColor: accent }
+              ? {
+                  borderTop: `3px solid ${accent}`,
+                  borderBottomColor: '#CBD5E1',
+                  backgroundColor: '#FFFFFF',
+                }
+              : isCampusBar
+                ? { borderBottomColor: '#CBD5E1' }
+                : isAiHeader
+                  ? { borderLeft: `2.5px solid ${accent}`, borderBottomColor: '#E2E8F0' }
+                  : isMbbHeader
+                    ? { borderBottom: '1.5px solid #000000' }
+                    : isSwissGrid
+                      ? { borderBottom: '2px solid #111827' }
+                      : { borderColor: accent }
         }
       >
         <div
@@ -2788,11 +3511,12 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
             >
               <div className={isCenteredHeader ? 'w-full' : ''}>
                 <h1
-                  className={`font-bold tracking-tight ${isRibbonHeader ? '' : 'text-slate-950'}`}
+                  className={isSwissGrid ? 'font-extrabold' : 'font-bold'}
                   style={{
-                    fontSize: 'var(--rs-fs-name)',
-                    lineHeight: 1.2,
-                    color: isRibbonHeader ? palette.textOnAccent : undefined,
+                    fontSize: headerNameFontSize,
+                    lineHeight: 1.18,
+                    letterSpacing: isLatinName && isCenteredHeader ? '0.04em' : '0',
+                    color: isMbbHeader ? '#000000' : '#0F172A',
                     ...HEADING_FONT_STYLE,
                   }}
                 >
@@ -2800,9 +3524,9 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
                 </h1>
                 {displayHeadline && (
                   <p
-                    className="mt-1 font-semibold"
+                    className="mt-0.5 font-semibold"
                     style={{
-                      color: isRibbonHeader ? palette.subtleOnAccent : accent,
+                      color: isMbbHeader ? '#111111' : isSwissGrid ? '#334155' : accent,
                       fontSize: 'var(--rs-fs-headline)',
                     }}
                   >
@@ -2811,14 +3535,14 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
                 )}
               </div>
 
-              {!isCenteredHeader && contactItems.length > 0 && (
+              {!isCenteredHeader && !isGlobalBanner && contactItems.length > 0 && (
                 <div
                   className={cx(
                     'flex max-w-[64%] flex-col items-end gap-y-0.5 text-end tabular-nums'
                   )}
                   style={{
                     fontSize: 'var(--rs-fs-meta)',
-                    color: isRibbonHeader ? palette.subtleOnAccent : 'var(--sheet-muted)',
+                    color: 'var(--sheet-muted)',
                   }}
                 >
                   {primaryContactItems.length > 0 ? (
@@ -2831,7 +3555,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
                     </div>
                   ) : null}
                   {linkContactItems.length > 0 ? (
-                    <div className="flex flex-wrap justify-end gap-x-3 gap-y-0.5">
+                    <div className="flex flex-wrap justify-end gap-x-3 gap-y-0.5 font-mono">
                       {linkContactItems.map((item, idx) => (
                         <span key={idx} className="whitespace-nowrap">
                           {item}
@@ -2843,10 +3567,32 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
               )}
             </div>
 
+            {isGlobalBanner && globalTaggedContacts.length > 0 && (
+              <div
+                className="mt-1.5 flex flex-wrap items-center gap-x-3.5 gap-y-0.5 tabular-nums"
+                style={{ fontSize: 'var(--rs-fs-meta)', color: '#334155' }}
+              >
+                {globalTaggedContacts.map((item, idx) => (
+                  <span key={idx} className="inline-flex items-baseline gap-1 whitespace-nowrap">
+                    <span
+                      className="font-mono font-semibold"
+                      style={{ fontSize: '10.5px', color: '#64748B', letterSpacing: '0.04em' }}
+                    >
+                      {item.tag}
+                    </span>
+                    <span>{item.val}</span>
+                  </span>
+                ))}
+              </div>
+            )}
+
             {isCenteredHeader && contactItems.length > 0 && (
               <div
-                className="mt-2 flex flex-wrap justify-center gap-x-3 gap-y-0.5 text-slate-600 tabular-nums"
-                style={{ fontSize: 'var(--rs-fs-meta)' }}
+                className="mt-1.5 flex flex-wrap justify-center gap-x-3 gap-y-0.5 tabular-nums"
+                style={{
+                  fontSize: 'var(--rs-fs-meta)',
+                  color: isMbbHeader ? '#000000' : '#475569',
+                }}
               >
                 {contactItems.map((item, idx) => (
                   <span key={idx} className="whitespace-nowrap">
@@ -2858,91 +3604,16 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
           </div>
 
           {showAvatarNow ? (
-            <ResumeAvatar
-              ctx={ctx}
-              alt={displayFullName}
-              sizePx={64}
-              inverted={isRibbonHeader}
-            />
+            <ResumeAvatar ctx={ctx} alt={displayFullName} sizePx={58} />
           ) : null}
         </div>
       </header>
 
-      <div style={isBannerShell ? { padding: PAGE_PADDING_VAR } : undefined}>
-        {manifest.tokens.showSkillRibbon && doc.skills.length > 0 ? (
-          <div
-            data-resume-item="avoid"
-            className="mb-3 flex flex-wrap items-center gap-1.5 rounded-lg border px-3 py-2"
-            style={{ borderColor: `${accent}25`, backgroundColor: `${accent}06` }}
-          >
-            {Array.from(
-              new Set(
-                doc.skills.flatMap((g) => {
-                  const enSk = en?.skills?.[g.id];
-                  const raw = effectiveLocale === 'en-US' && enSk?.items?.length ? enSk.items : g.items;
-                  return raw.map((s) => cleanText(s).trim()).filter(Boolean);
-                })
-              )
-            )
-              .slice(0, 12)
-              .map((skill) => (
-                <span
-                  key={skill}
-                  className="rounded-md bg-white px-2 py-0.5 font-mono text-[10.5px] font-medium shadow-2xs ring-1 ring-slate-200"
-                  style={{ color: accent }}
-                >
-                  {skill}
-                </span>
-              ))}
-          </div>
-        ) : null}
-
-        {manifest.tokens.showCampusEducationHighlight && doc.education[0] ? (
-          <div
-            data-resume-item="avoid"
-            className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3.5 py-2"
-            style={{ borderColor: `${accent}30`, backgroundColor: `${accent}0a` }}
-          >
-            <span className="font-semibold text-slate-900" style={{ fontSize: 'var(--rs-fs-meta)' }}>
-              {pickInlineText(
-                doc.education[0].school,
-                en?.education?.[doc.education[0].id]?.school,
-                effectiveLocale
-              )}
-              {' · '}
-              {pickInlineText(
-                doc.education[0].degree,
-                en?.education?.[doc.education[0].id]?.degree,
-                effectiveLocale
-              )}
-              {doc.education[0].major
-                ? ` · ${pickInlineText(
-                    doc.education[0].major,
-                    en?.education?.[doc.education[0].id]?.major,
-                    effectiveLocale
-                  )}`
-                : ''}
-            </span>
-            {doc.education[0].gpa ? (
-              <span
-                className="rounded-full px-2 py-0.5 font-mono text-[10.5px] font-semibold"
-                style={{ backgroundColor: accent, color: palette.textOnAccent }}
-              >
-                GPA{' '}
-                {pickInlineText(
-                  doc.education[0].gpa,
-                  en?.education?.[doc.education[0].id]?.gpa,
-                  effectiveLocale
-                )}
-              </span>
-            ) : null}
-          </div>
-        ) : null}
-
-        {manifest.layoutVariant === 'swiss-grid' ? (
+      <div style={isBannerShell ? { padding: BANNER_BODY_PADDING_VAR } : undefined}>
+        {isSwissGrid ? (
           <div
             data-resume-flow-column="main"
-            className="mt-3.5 flex flex-col"
+            className="mt-3 flex flex-col"
             style={{ gap: 'var(--rs-gap-sec)' }}
           >
             {orderedActiveSections.map((sectionKey) => {
@@ -2960,13 +3631,19 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
                   data-resume-section-row="true"
                   data-resume-item={isShortSwissRow ? 'avoid' : undefined}
                   {...secClick}
-                  className={`grid grid-cols-[36mm_1fr] items-start gap-4 border-t border-slate-200 pt-2.5 first:border-t-0 first:pt-0${
+                  className={`grid grid-cols-[28mm_1fr] items-baseline gap-4 border-t pt-2 first:border-t-0 first:pt-0${
                     isShortSwissRow ? ' resume-print-block break-inside-avoid' : ''
                   } ${secClick.className || ''}`.trim()}
+                  style={{ borderColor: '#E2E8F0' }}
                 >
                   <h2
-                    className="font-bold tracking-tight"
-                    style={{ color: accent, fontSize: 'var(--rs-fs-sec)', ...HEADING_FONT_STYLE }}
+                    className="font-bold leading-snug"
+                    style={{
+                      color: '#111827',
+                      fontSize: 'var(--rs-fs-sec)',
+                      letterSpacing: '0',
+                      ...HEADING_FONT_STYLE,
+                    }}
                   >
                     {labels[sectionKey]}
                   </h2>
@@ -2980,8 +3657,12 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
           </div>
         ) : manifest.shell === 'split' ? (
           <div
-            className="mt-3.5 grid items-start gap-5"
-            style={{ gridTemplateColumns: `1fr ${manifest.sidebarWidthMm || 58}mm` }}
+            className={splitRightSections.length > 0 ? 'mt-3 grid items-start gap-4' : 'mt-3'}
+            style={
+              splitRightSections.length > 0
+                ? { gridTemplateColumns: `1fr ${manifest.sidebarWidthMm || 46}mm` }
+                : undefined
+            }
           >
             <div
               data-resume-flow-column="main"
@@ -2999,21 +3680,24 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
                       {...secClick}
                       className={secClick.className}
                     >
-                      <SectionHeading title={labels[sectionKey]} ctx={ctx} />
+                      <SectionHeading title={labels[sectionKey]} sectionKey={sectionKey} ctx={ctx} />
                       <SectionBody sectionKey={sectionKey} ctx={ctx} />
                     </section>
                   );
                 })}
               <CustomSectionsList ctx={ctx} />
             </div>
-            <aside
-              data-resume-flow-column="sidebar"
-              className="flex flex-col rounded-md border border-slate-200 bg-slate-50/70 p-3"
-              style={{ gap: 'var(--rs-gap-sec)' }}
-            >
-              {orderedActiveSections
-                .filter((k) => k === 'skills' || k === 'education' || k === 'certifications')
-                .map((sectionKey) => {
+            {splitRightSections.length > 0 ? (
+              <aside
+                data-resume-flow-column="sidebar"
+                className="flex flex-col rounded-md border p-2.5"
+                style={{
+                  gap: 'var(--rs-gap-sec)',
+                  borderColor: '#E2E8F0',
+                  backgroundColor: '#F8FAFC',
+                }}
+              >
+                {splitRightSections.map((sectionKey) => {
                   if (!hasSectionData(sectionKey)) return null;
                   const secClick = getCanvasClickProps(ctx, mapSectionKeyToCanvasTarget(sectionKey));
                   return (
@@ -3023,17 +3707,18 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
                       {...secClick}
                       className={secClick.className}
                     >
-                      <SectionHeading title={labels[sectionKey]} ctx={ctx} />
+                      <SectionHeading title={labels[sectionKey]} sectionKey={sectionKey} ctx={ctx} />
                       <SectionBody sectionKey={sectionKey} ctx={ctx} compact />
                     </section>
                   );
                 })}
-            </aside>
+              </aside>
+            ) : null}
           </div>
         ) : (
           <div
             data-resume-flow-column="main"
-            className="mt-3.5 flex flex-col"
+            className={isBannerShell ? 'flex flex-col' : 'mt-2.5 flex flex-col'}
             style={{ gap: 'var(--rs-gap-sec)' }}
           >
             {orderedActiveSections.map((sectionKey) => {
@@ -3043,11 +3728,16 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
                   key={sectionKey}
                   data-resume-section={sectionKey}
                   {...secClick}
-                  className={`${manifest.tokens.timelineRail ? 'border-l-2 pl-3' : ''} ${secClick.className || ''}`.trim() || undefined}
-                  style={manifest.tokens.timelineRail ? { borderColor: `${accent}35` } : undefined}
+                  className={secClick.className}
                 >
-                  <SectionHeading title={labels[sectionKey]} ctx={ctx} />
-                  <SectionBody sectionKey={sectionKey} ctx={ctx} />
+                  <SectionHeading title={labels[sectionKey]} sectionKey={sectionKey} ctx={ctx} />
+                  <SectionBody
+                    sectionKey={sectionKey}
+                    ctx={ctx}
+                    borderlessSkills={
+                      manifest.layoutVariant === 'ai-matrix' && sectionKey === 'skills'
+                    }
+                  />
                 </section>
               );
             })}

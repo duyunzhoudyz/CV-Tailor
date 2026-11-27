@@ -58,6 +58,8 @@
   color-scheme: light;
   box-sizing: border-box;
   font-family: var(--rs-font-body, var(--font-resume-sans));
+  font-variant-numeric: lining-nums tabular-nums;
+  font-feature-settings: "lnum" 1, "tnum" 1;
   -webkit-print-color-adjust: exact;
   print-color-adjust: exact;
 }
@@ -70,11 +72,11 @@
   font-family: var(--rs-font-heading, var(--rs-font-body, var(--font-resume-sans)));
 }
 
-/* 画布点选联动：仅在屏幕预览态展示克制的虚线悬停反馈，绝不干扰打印输出 */
+/* 画布点选联动：仅在屏幕预览态展示克制的虚线悬停反馈，绝不干扰打印输出或污染出版横线圆角 */
 @media screen {
   [data-resume-sheet="true"] .canvas-interactive-block {
     cursor: pointer;
-    border-radius: 4px;
+    border-radius: 0;
     transition: outline-color 140ms ease, background-color 140ms ease;
     outline: 1px dashed transparent;
     outline-offset: 2px;
@@ -496,6 +498,44 @@
 
   [data-resume-sheet="true"][data-layout-shell="sidebar"] aside[data-resume-flow-column="sidebar"] {
     background-color: transparent !important;
+  }
+
+  /* 办公黑白激光省墨护航：深色/浅彩通栏与侧栏打印态自动降级为纯白高对比线框，杜绝大面积碳粉耗墨 */
+  [data-resume-sheet="true"] .resume-print-ink-safe-banner {
+    background: #ffffff !important;
+    background-color: #ffffff !important;
+    background-image: none !important;
+    color: #111111 !important;
+    border-bottom: 0.75pt solid #111111 !important;
+  }
+
+  [data-resume-sheet="true"][data-layout-variant="executive-ivory"] .resume-print-ink-safe-banner {
+    border-bottom: 2.25pt double #111111 !important;
+  }
+
+  [data-resume-sheet="true"] .resume-print-ink-safe-banner h1,
+  [data-resume-sheet="true"] .resume-print-ink-safe-banner p,
+  [data-resume-sheet="true"] .resume-print-ink-safe-banner span,
+  [data-resume-sheet="true"] .resume-print-ink-safe-banner div {
+    color: #111111 !important;
+  }
+
+  [data-resume-sheet="true"] .resume-print-ink-safe-sidebar {
+    background: #ffffff !important;
+    background-color: #ffffff !important;
+    background-image: none !important;
+    color: #111111 !important;
+    border-right: 0.75pt solid #111111 !important;
+  }
+
+  [data-resume-sheet="true"][data-layout-shell="sidebar"] {
+    background-image: none !important;
+  }
+
+  .a4-sidebar-print-backdrop.resume-print-ink-safe-sidebar {
+    background: #ffffff !important;
+    background-color: #ffffff !important;
+    border-right: 0.75pt solid #111111 !important;
   }
 
   /* 防孤行/寡行 */

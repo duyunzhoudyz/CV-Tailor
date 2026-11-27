@@ -420,7 +420,7 @@ describe('P1-A1 Visual Upgrade, 24 Palettes, Dual Fonts, 5 Signature Templates &
       },
     ];
 
-    // 1) atelier-swiss：含 summary 章节时头部不重复渲染 tagline；自定义模块沿用 12 栏网格续号
+    // 1) atelier-swiss：含 summary 章节时头部不重复渲染 tagline；自定义模块沿用 28mm 左索引网格续号
     const { container: atelierWithSummary } = render(
       React.createElement(ResumeSheetRenderer, {
         document: doc,
@@ -437,7 +437,7 @@ describe('P1-A1 Visual Upgrade, 24 Palettes, Dual Fonts, 5 Signature Templates &
       '[data-resume-section="custom-cs-oss"]'
     );
     expect(atelierCustom?.getAttribute('data-resume-section-row')).toBe('true');
-    expect(atelierCustom?.className).toContain('grid-cols-12');
+    expect(atelierCustom?.className).toContain('grid-cols-[28mm_1fr]');
     expect(atelierCustom?.textContent).toContain('07');
     // 证件照非圆形比例为 1.40（56 * 1.40 = 78）
     const atelierAvatar = atelierWithSummary.querySelector<HTMLImageElement>(
@@ -467,7 +467,7 @@ describe('P1-A1 Visual Upgrade, 24 Palettes, Dual Fonts, 5 Signature Templates &
     expect(atelierNoSummary.querySelector('[data-atelier-header-tagline="true"]')).not.toBeNull();
     cleanup();
 
-    // 2) editorial-monograph：自定义模块沿用左 26% + 右 74% 双列网格行，且正文绑定 CSS 变量
+    // 2) editorial-monograph：自定义模块沿用左 24mm + 右 1fr 双列网格行，且正文绑定 CSS 变量
     const { container: editorialContainer } = render(
       React.createElement(ResumeSheetRenderer, {
         document: doc,
@@ -478,13 +478,13 @@ describe('P1-A1 Visual Upgrade, 24 Palettes, Dual Fonts, 5 Signature Templates &
       '[data-resume-section="custom-cs-oss"]'
     );
     expect(editorialCustom?.getAttribute('data-resume-section-row')).toBe('true');
-    expect(editorialCustom?.className).toContain('grid-cols-[26%_1fr]');
+    expect(editorialCustom?.className).toContain('grid-cols-[24mm_1fr]');
     const editorialSheet = editorialContainer.querySelector<HTMLElement>('[data-resume-sheet="true"]');
     expect(editorialSheet?.style.padding).toBe('var(--rs-pad-y) var(--rs-pad-x)');
     expect(editorialSheet?.style.lineHeight).toBe('var(--rs-lh)');
     cleanup();
 
-    // 3) kinetic-tech：深色渐变顶带必须带有非空实色 backgroundColor 兜底，banner 内层正文绑定 CSS 变量 padding
+    // 3) kinetic-tech：深色渐变顶带必须带有非空实色 backgroundColor 兜底，banner 内层正文消除顶部双距
     const { container: kineticContainer } = render(
       React.createElement(ResumeSheetRenderer, {
         document: doc,
@@ -494,9 +494,196 @@ describe('P1-A1 Visual Upgrade, 24 Palettes, Dual Fonts, 5 Signature Templates &
     const kineticHeader = kineticContainer.querySelector<HTMLElement>('header');
     expect(kineticHeader?.style.backgroundColor).toBeTruthy();
     expect(kineticHeader?.style.backgroundColor).not.toBe('transparent');
+    expect(kineticHeader?.className).toContain('resume-print-ink-safe-banner');
     const kineticBodyWrap = kineticHeader?.nextElementSibling as HTMLElement | null;
-    expect(kineticBodyWrap?.style.padding).toBe('var(--rs-pad-y) var(--rs-pad-x)');
+    expect(kineticBodyWrap?.style.padding).toBe('11px var(--rs-pad-x) var(--rs-pad-y)');
     cleanup();
+  });
+
+  it('enforces Pro Templates V2 roundtable P0 & P1 contracts across all 17 Pro templates', () => {
+    const indexCss = fs.readFileSync(path.resolve(process.cwd(), 'src/index.css'), 'utf-8');
+    // P0-1: zero border-radius pollution on .canvas-interactive-block & global lining tabular figures
+    expect(indexCss).toMatch(/\.canvas-interactive-block\s*\{[^}]*border-radius:\s*0;/);
+    expect(indexCss).toContain('font-variant-numeric: lining-nums tabular-nums;');
+    // Print ink-safe guardrails
+    expect(indexCss).toContain('.resume-print-ink-safe-banner');
+    expect(indexCss).toContain('.resume-print-ink-safe-sidebar');
+
+    // P0-3: manifest.tokens.pagePadXMm/pagePadYMm truly consumed & calibrated standard density + 10.5px floor
+    const stdDensity = getEffectiveDensityMetrics('standard', 0);
+    expect(stdDensity.padXMm).toBe(14);
+    expect(stdDensity.padYMm).toBe(11);
+    expect(stdDensity.lineHeight).toBe(1.4);
+    expect(stdDensity.sectionGapPx).toBe(9);
+    expect(stdDensity.itemGapPx).toBe(6.5);
+    expect(stdDensity.bulletGapPx).toBe(2.5);
+
+    const stdLayout = { ...DEFAULT_RESUME_DOCUMENT.layout, density: 'standard' as const, compactLevel: 0 };
+    const atsVars = buildTemplateCssVars(getTemplateManifest('ats-standard'), stdLayout);
+    const deedyVars = buildTemplateCssVars(getTemplateManifest('deedy-modern-pro'), stdLayout);
+    const mbbVars = buildTemplateCssVars(getTemplateManifest('finance-consulting-pro'), stdLayout);
+    expect(atsVars['--rs-pad-x']).toBe('14mm');
+    expect(atsVars['--rs-pad-y']).toBe('11mm');
+    expect(deedyVars['--rs-pad-x']).toBe('12.5mm');
+    expect(deedyVars['--rs-pad-y']).toBe('10mm');
+    expect(mbbVars['--rs-lh']).toBe('1.34');
+    expect(parseFloat(atsVars['--rs-fs-sec'])).toBeGreaterThanOrEqual(11.5);
+    expect(parseFloat(atsVars['--rs-fs-sec'])).toBeLessThanOrEqual(12);
+    expect(getEffectiveFontScaleMetrics('sm', 100).metaPx).toBeGreaterThanOrEqual(10.5);
+
+    const compactDeedyVars = buildTemplateCssVars(getTemplateManifest('deedy-modern-pro'), {
+      ...stdLayout,
+      density: 'compact',
+    });
+    expect(parseFloat(compactDeedyVars['--rs-pad-x'])).toBeLessThan(12.5);
+
+    const proTemplates = RESUME_TEMPLATES.filter((t) => t.tier === 'pro');
+    expect(proTemplates).toHaveLength(17);
+
+    const hiddenStackIds = new Set([
+      'finance-consulting-pro',
+      'executive-ivory-pro',
+      'executive-slate-pro',
+      'academic-research-pro',
+    ]);
+    const compactPillIds = new Set([
+      'kinetic-tech-pro',
+      'ai-architect-pro',
+      'geek-sample-programmer',
+    ]);
+
+    const doc: ResumeDocument = structuredClone(DEFAULT_RESUME_DOCUMENT);
+    doc.customSections = [
+      {
+        id: 'cs-pub',
+        title: '代表性论文与专利',
+        items: ['Lin Z., et al. High-Throughput Incremental Layout Engine. IEEE TSE, 2025.'],
+      },
+    ];
+
+    for (const tpl of proTemplates) {
+      const manifest = getTemplateManifest(tpl.id);
+      const { container } = render(
+        React.createElement(ResumeSheetRenderer, {
+          document: doc,
+          previewTemplateId: tpl.id,
+        })
+      );
+      const sheet = container.querySelector<HTMLElement>('[data-resume-sheet="true"]')!;
+      expect(sheet).not.toBeNull();
+
+      // P0-2: zero textWrap: balance & zero bare middle-dot separator spans
+      expect(sheet.innerHTML).not.toContain('text-wrap: balance');
+      const bareDotSpans = Array.from(sheet.querySelectorAll('span')).filter(
+        (el) => el.textContent?.trim() === '·'
+      );
+      expect(bareDotSpans).toHaveLength(0);
+
+      // P0-2: stripped https:// from project links
+      const projSection = sheet.querySelector('[data-resume-section="projects"]');
+      expect(projSection?.textContent || '').not.toContain('https://');
+      expect(projSection?.textContent || '').toContain('github.com/linzhiyuan-dev/schemaflow');
+
+      // P0-5: 3-track techStackStyle enforcement
+      if (hiddenStackIds.has(tpl.id)) {
+        expect(manifest.tokens.techStackStyle).toBe('hidden');
+        expect(sheet.querySelector('[data-tech-stack-style]')).toBeNull();
+      } else if (compactPillIds.has(tpl.id)) {
+        expect(manifest.tokens.techStackStyle).toBe('compact-pills');
+        expect(sheet.querySelector('[data-tech-stack-style="compact-pills"]')).not.toBeNull();
+      } else {
+        expect(manifest.tokens.techStackStyle).toBe('inline-slash');
+        expect(sheet.querySelector('[data-tech-stack-style="inline-slash"]')).not.toBeNull();
+      }
+
+      // Template-specific P0-4 & P1 checks
+      if (tpl.id === 'executive-ivory-pro') {
+        expect(sheet.querySelector('[data-executive-kpi-bar]')).toBeNull();
+        expect(sheet.querySelector('header')?.className).toContain('resume-print-ink-safe-banner');
+      }
+
+      if (tpl.id === 'academic-research-pro') {
+        const expSection = sheet.querySelector('[data-resume-section="experience"]');
+        expect(expSection?.textContent || '').not.toContain('[1]');
+        const pubList = sheet.querySelector('[data-academic-publications="true"]');
+        expect(pubList).not.toBeNull();
+        expect(pubList?.textContent || '').toContain('[1]');
+        expect(pubList?.className).toContain('list-none');
+      }
+
+      if (tpl.id === 'campus-honors-pro') {
+        const schoolHits = (sheet.textContent || '').split(doc.education[0].school).length - 1;
+        expect(schoolHits).toBe(1);
+        expect(sheet.querySelector('[data-campus-gpa-highlight="true"]')).not.toBeNull();
+      }
+
+      if (tpl.id === 'ai-architect-pro') {
+        expect(sheet.innerHTML).not.toContain('shadow-2xs');
+        expect(sheet.querySelector('[data-ai-skill-matrix="true"]')).not.toBeNull();
+      }
+
+      if (tpl.id === 'deedy-modern-pro') {
+        const h1 = sheet.querySelector('h1')!;
+        expect(h1.querySelector('.text-slate-500')).toBeNull();
+        expect(h1.querySelectorAll('span')).toHaveLength(1);
+        // Smart column balance moves short summary to left rail
+        const sidebar = sheet.querySelector('aside[data-resume-flow-column="sidebar"]');
+        expect(sidebar?.querySelector('[data-resume-section="summary"]')).not.toBeNull();
+      }
+
+      if (tpl.id === 'editorial-monograph-pro') {
+        expect(sheet.textContent || '').not.toContain('MONOGRAPH');
+        expect(sheet.textContent || '').not.toContain('核心域');
+        expect(sheet.innerHTML).not.toContain('#FAF5EB');
+      }
+
+      if (tpl.id === 'atelier-swiss-pro') {
+        expect(sheet.querySelector('[data-atelier-swiss-header="3col"]')).not.toBeNull();
+        expect(sheet.querySelector('header .break-all')).toBeNull();
+      }
+
+      if (tpl.id === 'kinetic-tech-pro') {
+        const axisBodies = Array.from(sheet.querySelectorAll('[data-kinetic-axis-body="true"]'));
+        expect(axisBodies).toHaveLength(2); // experience & projects only
+        const fullSpanCards = sheet.querySelectorAll('[data-skill-card-span="full"]');
+        expect(fullSpanCards).toHaveLength(1); // 3rd skill group spans full 2 cols (zero orphan cell)
+      }
+
+      if (tpl.id === 'sidebar-ink-pro') {
+        const aside = sheet.querySelector<HTMLElement>('aside[data-resume-flow-column="sidebar"]');
+        expect(aside?.className).toContain('resume-print-ink-safe-sidebar');
+        expect(aside?.style.borderLeft).toContain('3.5mm');
+      }
+
+      if (tpl.id === 'geek-sample-programmer') {
+        expect(sheet.querySelector('header')?.style.borderTop).toContain('3px');
+        expect(sheet.textContent || '').toContain('//');
+      }
+
+      if (tpl.id === 'chinese-latex-clean') {
+        expect(sheet.querySelectorAll('[data-timeline-entry="true"]').length).toBeGreaterThanOrEqual(3);
+      }
+
+      if (tpl.id === 'global-bilingual-pro') {
+        const subs = Array.from(sheet.querySelectorAll('[data-global-bilingual-subtitle="true"]')).map(
+          (el) => el.textContent
+        );
+        expect(subs).toContain('EXPERIENCE');
+        expect(subs).toContain('PROJECTS');
+      }
+
+      if (tpl.id === 'geek-pm-classic') {
+        expect(sheet.querySelector('[data-biz-summary-bar="true"]')).not.toBeNull();
+      }
+
+      if (tpl.id === 'finance-consulting-pro') {
+        expect(sheet.querySelectorAll('[data-wso-quadrant="true"]').length).toBeGreaterThanOrEqual(3);
+        const mbbH1 = sheet.querySelector<HTMLElement>('h1');
+        expect(mbbH1?.style.color).toBe('rgb(0, 0, 0)');
+      }
+
+      cleanup();
+    }
   });
 
   it('ignores canvas click navigation when text is selected or when clicking interactive descendants', () => {

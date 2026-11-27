@@ -126,7 +126,7 @@ export const RESUME_TEMPLATES: ResumeTemplateMeta[] = [
     targetPersonas: '设计工程 / 资深社招 / 品牌',
     atsCompatibility: '高',
     recommendedSectionOrder: ['summary', 'experience', 'projects', 'skills', 'education', 'certifications'],
-    designHighlight: '58mm 深海蓝名片侧栏 + 右侧高对比叙事流',
+    designHighlight: '48mm 浅蓝灰侧栏 + 3.5mm 深海蓝装订竖条，打印省墨锐利',
   },
   {
     id: 'geek-sample-programmer',
@@ -140,7 +140,7 @@ export const RESUME_TEMPLATES: ResumeTemplateMeta[] = [
     targetPersonas: '后端 / 前端 / 移动架构',
     atsCompatibility: '极高',
     recommendedSectionOrder: ['summary', 'experience', 'projects', 'skills', 'education', 'certifications'],
-    designHighlight: '通栏深色标题色带 + 胶囊眉标视觉锚点',
+    designHighlight: 'Staff 终端工程风：3px 深青冠线 + 等宽 // 章节眉标',
   },
   {
     id: 'product-growth-pro',
@@ -154,7 +154,7 @@ export const RESUME_TEMPLATES: ResumeTemplateMeta[] = [
     targetPersonas: '商业化 PM / 增长 / 运营',
     atsCompatibility: '高',
     recommendedSectionOrder: ['summary', 'experience', 'projects', 'skills', 'education', 'certifications'],
-    designHighlight: '主叙事栏 + 58mm 能力速览侧栏，指标醒目高亮',
+    designHighlight: '主叙事栏 + 46mm 紧凑能力侧栏，业务量化指标醒目突出',
   },
   {
     id: 'swiss-minimal',
@@ -164,11 +164,11 @@ export const RESUME_TEMPLATES: ResumeTemplateMeta[] = [
     sourceInspiration: 'mmmlllnnn/ResumeCollection',
     tier: 'pro',
     layoutVariant: 'swiss-grid',
-    defaultAccent: '#334155',
+    defaultAccent: '#1E293B',
     targetPersonas: 'UI/UX 设计 / 创意 / 咨询',
     atsCompatibility: '高',
     recommendedSectionOrder: ['summary', 'experience', 'projects', 'education', 'skills', 'certifications'],
-    designHighlight: '36mm 左导索引列 + 瑞士现代排版留白网格',
+    designHighlight: '28mm 纯黑白包豪斯左索引网格，极致清晰秩序感',
   },
   {
     id: 'executive-slate-pro',
@@ -182,7 +182,7 @@ export const RESUME_TEMPLATES: ResumeTemplateMeta[] = [
     targetPersonas: '总监 / VP / 战略咨询',
     atsCompatibility: '极高',
     recommendedSectionOrder: ['summary', 'experience', 'projects', 'education', 'certifications', 'skills'],
-    designHighlight: '居中权威双线衬线眉栏，放大管理半径与 P&L',
+    designHighlight: '居中衬线大标 + 对称双细线章节眉标，隐藏冗余代码胶囊',
   },
   {
     id: 'chinese-latex-clean',
@@ -192,11 +192,11 @@ export const RESUME_TEMPLATES: ResumeTemplateMeta[] = [
     sourceInspiration: 'zheyuye/resume-chinese',
     tier: 'pro',
     layoutVariant: 'timeline-dot',
-    defaultAccent: '#1D4ED8',
+    defaultAccent: '#1E293B',
     targetPersonas: '硕博校招 / 研发 / 算法',
     atsCompatibility: '极高',
     recommendedSectionOrder: ['education', 'experience', 'projects', 'skills', 'summary', 'certifications'],
-    designHighlight: '左侧时间节点导轨 + 精致中文混排间距',
+    designHighlight: '左侧 24mm 等宽年份列 + 0.5pt 竖轨圆点，深墨黛蓝克制混排',
   },
   {
     id: 'academic-research-pro',
@@ -210,7 +210,7 @@ export const RESUME_TEMPLATES: ResumeTemplateMeta[] = [
     targetPersonas: 'AI 研究员 / 博士 / 教职',
     atsCompatibility: '极高',
     recommendedSectionOrder: ['education', 'summary', 'projects', 'experience', 'certifications', 'skills'],
-    designHighlight: 'LaTeX 期刊衬线比例 + [1][2] 学术悬挂编号',
+    designHighlight: '全衬线牛津深棕学术风 + 论文/专利专属 [1][2] 悬挂编号',
   },
   {
     id: 'global-bilingual-pro',
@@ -224,7 +224,7 @@ export const RESUME_TEMPLATES: ResumeTemplateMeta[] = [
     targetPersonas: 'MNC / 海外研发 / 远程',
     atsCompatibility: '极高',
     recommendedSectionOrder: ['summary', 'experience', 'projects', 'skills', 'education', 'certifications'],
-    designHighlight: '顶部浅色通栏名片卡 + 全篇中英双语混排调校',
+    designHighlight: '3px 国际蓝顶冠线 + 原生中英双栏章节眉标（中文 + 英文副标）',
   },
   {
     id: 'ai-architect-pro',
@@ -238,7 +238,7 @@ export const RESUME_TEMPLATES: ResumeTemplateMeta[] = [
     targetPersonas: 'AI 架构 / Agent / 算法工程',
     atsCompatibility: '极高',
     recommendedSectionOrder: ['summary', 'skills', 'experience', 'projects', 'education', 'certifications'],
-    designHighlight: '左侧竖标强调头 + 顶部技能矩阵胶囊带',
+    designHighlight: '2.5px 靛蓝竖标强调头 + 零重复无框双列架构技能矩阵',
   },
   {
     id: 'geek-pm-classic',
@@ -252,7 +252,7 @@ export const RESUME_TEMPLATES: ResumeTemplateMeta[] = [
     targetPersonas: '高级产品 / 商业分析 / 运营',
     atsCompatibility: '高',
     recommendedSectionOrder: ['summary', 'experience', 'projects', 'skills', 'education', 'certifications'],
-    designHighlight: '温润浅灰左栏 + 顶部核心战功摘要卡片',
+    designHighlight: '48mm 温润浅灰侧栏 + 左侧 2.5px 强调竖线商科导语条',
   },
   {
     id: 'finance-consulting-pro',
@@ -262,11 +262,11 @@ export const RESUME_TEMPLATES: ResumeTemplateMeta[] = [
     sourceInspiration: 'MBB Standard',
     tier: 'pro',
     layoutVariant: 'mbb-classic',
-    defaultAccent: '#111827',
+    defaultAccent: '#000000',
     targetPersonas: '金融投研 / 咨询 / 财务',
     atsCompatibility: '极高',
     recommendedSectionOrder: ['education', 'experience', 'projects', 'skills', 'certifications', 'summary'],
-    designHighlight: '高密度黑白细线权威表头，教育与战功并重',
+    designHighlight: '100% 纯黑零彩色 + 正宗 WSO 四象限双行表头，高密精排',
   },
   {
     id: 'campus-honors-pro',
@@ -280,7 +280,7 @@ export const RESUME_TEMPLATES: ResumeTemplateMeta[] = [
     targetPersonas: '管培生 / 选调 / 央国企',
     atsCompatibility: '极高',
     recommendedSectionOrder: ['education', 'experience', 'projects', 'certifications', 'skills', 'summary'],
-    designHighlight: '顶部翠绿饰条 + 高亮学历与荣誉聚焦栏',
+    designHighlight: '2.5px 翠绿顶冠线 + 增强型教育模块（右侧高亮等宽 GPA 与荣誉）',
   },
 
   // ================= 旗舰惊艳系列 Pro（5 套出版级 / 硅谷级代表作） =================
@@ -296,7 +296,7 @@ export const RESUME_TEMPLATES: ResumeTemplateMeta[] = [
     targetPersonas: '资深专家 / 品牌内容 / 学术出版',
     atsCompatibility: '极高',
     recommendedSectionOrder: ['summary', 'experience', 'projects', 'skills', 'education', 'certifications'],
-    designHighlight: '26pt 高对比衬线大标 + 出版双横线 + 左 26% 轻墨章节导览',
+    designHighlight: '25px 高对比衬线大标 + 出版双横线 + 左 24mm 轻墨章节导览',
   },
   {
     id: 'deedy-modern-pro',
@@ -310,7 +310,7 @@ export const RESUME_TEMPLATES: ResumeTemplateMeta[] = [
     targetPersonas: '硅谷研发 / 全栈架构 / 顶尖校招',
     atsCompatibility: '高',
     recommendedSectionOrder: ['experience', 'projects', 'education', 'skills', 'summary', 'certifications'],
-    designHighlight: '姓轻名重印刷反差 + 32%/68% 精密非对称双栏 + 等宽技术栈标',
+    designHighlight: '30%/70% 智能配重非对称双栏 + 纯墨中文大标 + 等宽斜杠技术栈',
   },
   {
     id: 'atelier-swiss-pro',
@@ -324,7 +324,7 @@ export const RESUME_TEMPLATES: ResumeTemplateMeta[] = [
     targetPersonas: '设计总监 / 产品建筑师 / 战略咨询',
     atsCompatibility: '高',
     recommendedSectionOrder: ['summary', 'experience', 'projects', 'skills', 'education', 'certifications'],
-    designHighlight: '12 栏建筑级网格 + 超大淡墨序号 01–06 + 70/30 非对称名片头',
+    designHighlight: '瑞士三栏紧凑信息头 + 28mm 实色等宽序号 01–06 建筑网格',
   },
   {
     id: 'executive-ivory-pro',
@@ -338,7 +338,7 @@ export const RESUME_TEMPLATES: ResumeTemplateMeta[] = [
     targetPersonas: 'VP / 总监 / 投行合伙人 / 业务一号位',
     atsCompatibility: '极高',
     recommendedSectionOrder: ['summary', 'experience', 'projects', 'education', 'certifications', 'skills'],
-    designHighlight: '温润象牙双线权威眉栏 + 首屏 3 列核心履历 KPI 锚点速览条',
+    designHighlight: '克制象牙双线权威眉栏 + 纯黑量化排版，打印自动转省墨白底',
   },
   {
     id: 'kinetic-tech-pro',
@@ -352,7 +352,7 @@ export const RESUME_TEMPLATES: ResumeTemplateMeta[] = [
     targetPersonas: 'AI 架构 / Agent 工程师 / 技术负责人',
     atsCompatibility: '极高',
     recommendedSectionOrder: ['summary', 'experience', 'projects', 'skills', 'education', 'certifications'],
-    designHighlight: '深墨渐变微光工程师横幅 + 竖向指标轴线 + 结构化技能矩阵卡',
+    designHighlight: '紧凑深空工程师横幅 + 经历专属科技轴线 + 自适应无残格技能矩阵',
   },
 ];
 
