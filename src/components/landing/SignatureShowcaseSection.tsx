@@ -25,7 +25,7 @@ import {
   type ResumeTemplateMeta,
 } from '@/templates/templateCatalog';
 import { cx } from '@/utils/cx';
-import { formatAtsCompat, type LandingCopy } from './landingCopy';
+import { formatAtsCompat, formatPaletteName, type LandingCopy } from './landingCopy';
 import {
   EDITORIAL_EASE_OUT,
   EDITORIAL_SPRING_PILL,
@@ -127,6 +127,7 @@ export const SignatureShowcaseSection: React.FC<SignatureShowcaseSectionProps> =
   const [showAllIndex, setShowAllIndex] = useState<boolean>(false);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const templateOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [stageWidth, setStageWidth] = useState<number>(520);
 
   useEffect(() => {
@@ -174,13 +175,33 @@ export const SignatureShowcaseSection: React.FC<SignatureShowcaseSectionProps> =
     setSelectedAccent(tpl.defaultAccent);
   };
 
+  const handleTemplateListboxKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const currentIndex = trackTemplates.findIndex((tpl) => tpl.id === activeTemplate.id);
+    const count = trackTemplates.length;
+    if (count === 0) return;
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowDown') {
+      nextIndex = (currentIndex + 1) % count;
+    } else if (event.key === 'ArrowUp') {
+      nextIndex = (currentIndex - 1 + count) % count;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = count - 1;
+    }
+    if (nextIndex === null) return;
+    event.preventDefault();
+    handleSelectItem(trackTemplates[nextIndex]);
+    templateOptionRefs.current[nextIndex]?.focus();
+  };
+
   const paperScale = useMemo(() => {
     const usable = Math.max(240, stageWidth - 48);
     return Math.min(0.66, Math.max(0.32, usable / A4_BASE_WIDTH_PX));
   }, [stageWidth]);
 
   const scaledW = Math.round(A4_BASE_WIDTH_PX * paperScale);
-  const scaledH = Math.round(Math.min(620, Math.max(390, A4_BASE_HEIGHT_PX * 0.84 * paperScale)));
+  const scaledH = Math.round(A4_BASE_HEIGHT_PX * paperScale);
 
   return (
     <section
@@ -249,7 +270,12 @@ export const SignatureShowcaseSection: React.FC<SignatureShowcaseSectionProps> =
           >
             {/* Left 5-col Interactive Editorial Index List */}
             <div className="flex flex-col justify-between bg-background-primary-default p-4 sm:p-5 lg:col-span-5">
-              <div className="space-y-2" role="listbox" aria-label={copy.templatesTitle}>
+              <div
+                className="space-y-2"
+                role="listbox"
+                aria-label={copy.templatesTitle}
+                onKeyDown={handleTemplateListboxKeyDown}
+              >
                 {trackTemplates.map((tpl, idx) => {
                   const selected = tpl.id === activeTemplate.id;
                   return (
@@ -259,9 +285,13 @@ export const SignatureShowcaseSection: React.FC<SignatureShowcaseSectionProps> =
                       className="rounded-2xl"
                     >
                       <button
+                        ref={(node) => {
+                          templateOptionRefs.current[idx] = node;
+                        }}
                         type="button"
                         role="option"
                         aria-selected={selected}
+                        tabIndex={selected ? 0 : -1}
                         onClick={() => handleSelectItem(tpl)}
                         className={cx(
                           'relative flex w-full cursor-pointer flex-col gap-1.5 overflow-hidden rounded-2xl border p-4 text-start transition-colors duration-150 outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
@@ -280,17 +310,17 @@ export const SignatureShowcaseSection: React.FC<SignatureShowcaseSectionProps> =
                           />
                         ) : null}
 
-                        <div className="flex items-center justify-between gap-2 ps-1">
-                          <div className="flex min-w-0 items-center gap-2.5">
+                        <div className="flex items-start justify-between gap-2 ps-1 sm:items-center">
+                          <div className="flex min-w-0 items-baseline gap-2.5 sm:items-center">
                             <span
                               className={cx(
-                                'font-mono text-caption-1-semibold tabular-nums',
-                                selected ? 'text-accent-600' : 'text-text-tertiary',
+                                'shrink-0 font-mono text-caption-1-semibold tabular-nums',
+                                selected ? 'text-status-blue-text' : 'text-text-tertiary',
                               )}
                             >
                               0{idx + 1}
                             </span>
-                            <span className="truncate text-body-semibold text-text-primary">
+                            <span className="break-words text-body-semibold text-text-primary sm:truncate">
                               {isEn ? tpl.englishCode : tpl.name.split(' · ')[0]}
                             </span>
                           </div>
@@ -331,7 +361,7 @@ export const SignatureShowcaseSection: React.FC<SignatureShowcaseSectionProps> =
               {/* Left Column Footer Quick Action */}
               <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-separator-border pt-4">
                 <div className="flex items-center gap-1.5 text-caption-1-regular text-text-secondary">
-                  <RiFileTextLine className="size-3.5 shrink-0 text-accent-600" aria-hidden="true" />
+                  <RiFileTextLine className="size-3.5 shrink-0 text-status-blue-text" aria-hidden="true" />
                   <span>{isEn ? '21 ISO A4 layouts in Studio' : '工作台共内置 21 套 ISO A4 版式'}</span>
                 </div>
                 <Button
@@ -348,12 +378,12 @@ export const SignatureShowcaseSection: React.FC<SignatureShowcaseSectionProps> =
             {/* Right 7-col Large Live A4 Paper Spotlight Stage */}
             <div className="flex flex-col bg-background-primary-default lg:col-span-7">
               {/* Stage Top Calibration & Live Ink Swatch Bar */}
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-separator-border px-5 py-3.5">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-separator-border px-5 py-3.5 sm:items-center">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span
                       data-testid="showcase-active-template-title"
-                      className="truncate text-body-semibold text-text-primary"
+                      className="break-words text-body-semibold text-text-primary sm:truncate"
                     >
                       {isEn ? activeTemplate.englishCode : activeTemplate.name}
                     </span>
@@ -361,7 +391,7 @@ export const SignatureShowcaseSection: React.FC<SignatureShowcaseSectionProps> =
                       210 × 297mm
                     </Chip>
                   </div>
-                  <p className="mt-0.5 truncate text-caption-1-regular text-text-secondary">
+                  <p className="mt-0.5 text-caption-1-regular leading-relaxed text-text-secondary">
                     {isEn ? activeTemplate.sourceInspiration : activeTemplate.designHighlight}
                   </p>
                 </div>
@@ -378,7 +408,7 @@ export const SignatureShowcaseSection: React.FC<SignatureShowcaseSectionProps> =
                       <button
                         key={palette.id}
                         type="button"
-                        aria-label={palette.name}
+                        aria-label={formatPaletteName(palette, locale)}
                         aria-pressed={selected}
                         onClick={() => setSelectedAccent(palette.accent)}
                         className={cx(
@@ -483,10 +513,10 @@ export const SignatureShowcaseSection: React.FC<SignatureShowcaseSectionProps> =
                     className="flex min-w-0 cursor-pointer items-center justify-between gap-2.5 rounded-xl border border-separator-border bg-background-secondary-default/55 px-3.5 py-2.5 text-start transition-colors hover:border-accent-500 hover:bg-background-primary-hover outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
                   >
                     <div className="min-w-0">
-                      <div className="truncate text-body-2-medium text-text-primary">
+                      <div className="break-words text-body-2-medium text-text-primary sm:truncate">
                         {isEn ? tpl.englishCode : tpl.name}
                       </div>
-                      <div className="truncate text-caption-2-regular text-text-secondary">
+                      <div className="text-caption-2-regular text-text-secondary sm:truncate">
                         {isEn ? tpl.sourceInspiration : tpl.targetPersonas}
                       </div>
                     </div>

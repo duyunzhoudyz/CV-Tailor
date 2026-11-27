@@ -169,7 +169,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
             transition={{ duration: 0.42, delay: 0.22, ease: EDITORIAL_EASE_OUT }}
             className="mt-5 flex flex-col items-center gap-2"
           >
-            <span className="text-caption-1-medium text-text-tertiary">{copy.heroPresetsLabel}</span>
+            <span className="text-caption-1-medium text-text-secondary">{copy.heroPresetsLabel}</span>
             <div className="flex flex-wrap items-center justify-center gap-2">
               {SAMPLE_PRESETS.map((preset) => (
                 <button
@@ -184,7 +184,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                       : preset.label.split('（')[0]}
                   </span>
                   <RiArrowRightUpLine
-                    className="size-3.5 text-foreground-icon-secondary transition-transform duration-150 motion-reduce:transition-none [@media(hover:hover)_and_(pointer:fine)]:group-hover:translate-x-0.5 [@media(hover:hover)_and_(pointer:fine)]:group-hover:-translate-y-0.5 [@media(hover:hover)_and_(pointer:fine)]:group-hover:text-accent-600"
+                    className="size-3.5 text-foreground-icon-secondary transition-transform duration-150 motion-reduce:transition-none [@media(hover:hover)_and_(pointer:fine)]:group-hover:translate-x-0.5 [@media(hover:hover)_and_(pointer:fine)]:group-hover:-translate-y-0.5 [@media(hover:hover)_and_(pointer:fine)]:group-hover:text-status-blue-text"
                     aria-hidden="true"
                   />
                 </button>
@@ -208,7 +208,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
             <RegistrationCross className="absolute -end-[5.5px] -bottom-[5.5px] hidden sm:block" />
 
             {/* Subtle Top Pressroom Calibration Strip */}
-            <div className="mb-2 flex items-center justify-between px-2.5 pt-0.5 font-mono text-caption-2-medium text-text-tertiary">
+            <div className="mb-2 flex items-center justify-between px-2.5 pt-0.5 font-mono text-caption-2-medium text-text-secondary">
               <span className="truncate">{copy.heroBezelSpec}</span>
               <span className="hidden shrink-0 tabular-nums sm:inline">
                 60 FPS · ZERO FABRICATION
@@ -288,7 +288,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                   </div>
                 </div>
 
-                <span className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-border-button-default bg-background-secondary-default px-3.5 py-2 text-caption-1-semibold text-text-primary shadow-2xs transition-colors group-hover:border-accent-500 group-hover:bg-background-primary-default group-hover:text-accent-600">
+                <span className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-border-button-default bg-background-secondary-default px-3.5 py-2 text-caption-1-semibold text-text-primary shadow-2xs transition-colors group-hover:border-accent-500 group-hover:bg-background-primary-default group-hover:text-status-blue-text">
                   <span>{copy.dropStripButton}</span>
                   <RiArrowRightLine className="size-3.5" aria-hidden="true" />
                 </span>

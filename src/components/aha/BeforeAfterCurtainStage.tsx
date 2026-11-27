@@ -20,6 +20,7 @@ import { auditResumeDocument } from '@/methodology/resumeAuditEngine';
 import { ResumeSheetRenderer } from '@/templates/ResumeSheetRenderer';
 import { CURATED_COLOR_PALETTES } from '@/templates/designTokens';
 import { getTemplateById } from '@/templates/templateCatalog';
+import { formatPaletteName } from '@/components/landing/landingCopy';
 import { cx } from '@/utils/cx';
 
 export interface PendingAtsFileHandoff {
@@ -133,7 +134,11 @@ function resolveSplitPreset(pct: number): SplitPresetKey | null {
 const COLLABORATIVE_BEFORE_ZH_RE = /^\s*(?:协助|参与|配合|帮助|辅助)/;
 const COLLABORATIVE_BEFORE_EN_RE =
   /^\s*(?:(?:Responsible\s+for\s+)?(?:helping|assisting|participating)|Assisted|Participated|Helped|Supported)\b/i;
-const UNILATERAL_AFTER_ZH_RE = /^\s*(?:主导|独立负责|独立完成|独自|牵头|全面负责|搭建|落地|构建)/;
+const COLLABORATIVE_AFTER_ZH_RE = /(?:协助|协作|协同|配合|参与|共同|联合|一起)/;
+const COLLABORATIVE_AFTER_EN_RE =
+  /\b(?:co-?built|co-?led|co-?developed|co-?authored|assisted|collaborated|helped|participated|partnered|supported|together\s+with)\b/i;
+const UNILATERAL_AFTER_ZH_RE =
+  /^\s*(?:主导|独立负责|独立搭建|独立完成|独自|牵头|全面负责|搭建|落地|构建|自研|主持)/;
 const UNILATERAL_AFTER_EN_RE =
   /^\s*(?:Built|Implemented|Led|Architected|Engineered|Spearheaded|Owned|Directed|Founded)\b/i;
 
@@ -141,12 +146,15 @@ const MID_SENTENCE_UNILATERAL_ZH_TERMS = [
   '独立负责',
   '独立搭建',
   '独立完成',
+  '独自',
   '主导',
   '牵头',
   '全面负责',
   '搭建',
   '落地',
   '构建',
+  '自研',
+  '主持',
 ] as const;
 
 const MID_SENTENCE_UNILATERAL_EN_TERMS = [
@@ -168,14 +176,19 @@ export function hasOwnershipEscalation(beforeText: string, afterText: string): b
   if (UNILATERAL_AFTER_ZH_RE.test(afterText) || UNILATERAL_AFTER_EN_RE.test(afterText)) {
     return true;
   }
+  const afterRetainsCollab =
+    COLLABORATIVE_AFTER_ZH_RE.test(afterText) || COLLABORATIVE_AFTER_EN_RE.test(afterText);
   for (const term of MID_SENTENCE_UNILATERAL_ZH_TERMS) {
-    if (afterText.includes(term) && !beforeText.includes(term)) {
+    if (afterText.includes(term) && !(beforeText.includes(term) && afterRetainsCollab)) {
       return true;
     }
   }
   for (const term of MID_SENTENCE_UNILATERAL_EN_TERMS) {
     const standaloneTermRe = new RegExp(`(?<!co-)\\b${term}\\b`, 'i');
-    if (standaloneTermRe.test(afterText) && !standaloneTermRe.test(beforeText)) {
+    if (
+      standaloneTermRe.test(afterText) &&
+      !(standaloneTermRe.test(beforeText) && afterRetainsCollab)
+    ) {
       return true;
     }
   }
@@ -280,6 +293,7 @@ export function buildBeforeDraftDocument(locale: UiLocale): ResumeDocument {
             ...(base.enTranslation.experience ?? {}),
             [base.experience[0].id]: {
               ...(enExp1 ?? {}),
+              techStack: ['Frontend Pages', 'API Integration'],
               bullets: {
                 'before-e1-b1':
                   'Responsible for frontend page development and routine maintenance of the AI document workbench using TypeScript, React 19, and Zod, collaborating with backend to keep multi-model switch errors below 0.4% on schedule.',
@@ -291,6 +305,7 @@ export function buildBeforeDraftDocument(locale: UiLocale): ResumeDocument {
             },
             [base.experience[1].id]: {
               ...(enExp2 ?? {}),
+              techStack: ['Frontend Dev', 'UI Components'],
               bullets: {
                 'before-e2-b1':
                   'Responsible for supply-chain dashboard loading optimization with route-level code splitting, request prefetching, and asset precompression, cutting LCP from 3.4s to 1.2s and lifting weekly retention by 14.5%.',
@@ -303,12 +318,25 @@ export function buildBeforeDraftDocument(locale: UiLocale): ResumeDocument {
             ...(base.enTranslation.projects ?? {}),
             [base.projects[0].id]: {
               ...(enProj1 ?? {}),
+              techStack: ['State Machine', 'JSON Parsing'],
               bullets: {
                 'before-p1-b1':
                   'Worked on truncated LLM JSON stream parsing with a state-machine parser and Zod field normalizer, raising structured parse success from 83.4% to 99.6%.',
                 'before-p1-b2':
                   'Responsible for open-source BYOK and Prompt integration documentation and minimal examples helping developers connect multi-model workflows within 10 minutes.',
               },
+            },
+          },
+          skills: {
+            ...(base.enTranslation.skills ?? {}),
+            'before-sk-1': {
+              category: 'General Skills',
+              items: [
+                'HTML/CSS',
+                'JavaScript',
+                'Page Slicing & API Integration',
+                'Routine Ops Scripts',
+              ],
             },
           },
         }
@@ -755,11 +783,11 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
 
   const handleSliderKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     const step = event.shiftKey ? 15 : 5;
-    if (event.key === 'ArrowLeft') {
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') {
       event.preventDefault();
       hasInteractedRef.current = true;
       applySplitToDom(splitValueRef.current - step, true);
-    } else if (event.key === 'ArrowRight') {
+    } else if (event.key === 'ArrowRight' || event.key === 'ArrowUp') {
       event.preventDefault();
       hasInteractedRef.current = true;
       applySplitToDom(splitValueRef.current + step, true);
@@ -899,7 +927,7 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
                   key={palette.id}
                   type="button"
                   onClick={() => onSelectAccent(palette.accent)}
-                  aria-label={palette.name}
+                  aria-label={formatPaletteName(palette, locale)}
                   aria-pressed={selected}
                   className={cx(
                     'flex size-5 cursor-pointer items-center justify-center rounded-full border transition-transform duration-150 motion-reduce:transition-none outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring focus-visible:ring-offset-1',
@@ -961,7 +989,7 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
                   className={cx(
                     'relative z-10 mt-0.5 w-full truncate',
                     selected
-                      ? 'text-caption-2-medium text-accent-600'
+                      ? 'text-caption-2-medium text-status-blue-text'
                       : 'text-caption-2-regular text-text-secondary',
                   )}
                 >
