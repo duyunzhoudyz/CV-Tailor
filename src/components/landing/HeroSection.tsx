@@ -1,16 +1,14 @@
 import React, { useId } from 'react';
+import { motion, useReducedMotion } from 'motion/react';
 import {
   RiArrowRightLine,
   RiArrowRightUpLine,
-  RiFilePdf2Line,
   RiFileSearchLine,
-  RiGitBranchLine,
   RiLock2Line,
-  RiShieldCheckLine,
   RiUploadCloud2Line,
 } from '@remixicon/react';
 import { Button } from '@/components/base/buttons/button';
-import { Chip } from '@/components/base/badges/chip';
+import { StatusDot } from '@/components/base/badges/status-dot';
 import { BeforeAfterCurtainStage } from '@/components/aha/BeforeAfterCurtainStage';
 import { type UiLocale } from '@/core/i18n';
 import { SAMPLE_PRESETS } from '@/core/sampleResumes';
@@ -20,6 +18,8 @@ import {
   SAMPLE_PRESET_LABELS_EN,
   type LandingCopy,
 } from './landingCopy';
+import { EditorialGridPattern } from './primitives/EditorialGridPattern';
+import { EDITORIAL_EASE_OUT, RegistrationCross } from './primitives/EditorialPrimitives';
 
 export interface HeroSectionProps {
   locale: UiLocale;
@@ -41,11 +41,16 @@ export interface HeroSectionProps {
   onDropFile: (file: File) => void;
 }
 
-const OUTCOME_ICONS = {
-  guard: RiShieldCheckLine,
-  export: RiFilePdf2Line,
-  master: RiGitBranchLine,
-} as const;
+const HERO_HIGHLIGHT_SQUARES: ReadonlyArray<readonly [number, number]> = [
+  [3, 1],
+  [5, 3],
+  [11, 2],
+  [15, 4],
+  [18, 1],
+  [22, 3],
+  [8, 6],
+  [16, 7],
+];
 
 export const HeroSection: React.FC<HeroSectionProps> = ({
   locale,
@@ -63,118 +68,154 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
   onDropFile,
 }) => {
   const dropInputId = useId();
+  const prefersReduced = useReducedMotion();
+
+  const enterInitial = prefersReduced ? false : { opacity: 0, y: 14 };
+  const enterAnimate = { opacity: 1, y: 0 };
 
   return (
-    <section className="relative overflow-hidden">
-      {/* Subtle Swiss Pressroom hairline backdrop grid (pure semantic token) */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 h-[560px] bg-linear-to-b from-background-secondary-default/65 via-background-full/30 to-transparent"
-      />
+    <section className="relative overflow-hidden bg-background-full">
+      {/* Architectural Pressroom Grid + Soft Top Accent Atmosphere */}
+      <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-[760px] overflow-hidden">
+        <EditorialGridPattern
+          width={48}
+          height={48}
+          squares={HERO_HIGHLIGHT_SQUARES}
+          className="[mask-image:radial-gradient(ellipse_78%_70%_at_50%_18%,#000_32%,transparent_100%)]"
+        />
+        <div className="editorial-hero-glow absolute inset-0" />
+      </div>
 
-      <div className="relative mx-auto max-w-7xl px-4 pt-10 pb-16 sm:px-6 lg:px-8 lg:pt-14 lg:pb-24">
-        <div className="grid grid-cols-1 items-start gap-10 lg:grid-cols-12 lg:gap-12">
-          {/* Left Narrative Column */}
-          <div className="flex min-w-0 flex-col lg:col-span-5 lg:pt-4">
-            <div className="flex flex-wrap items-center gap-2">
-              <Chip color="blue" variant="caption" className="gap-1.5 rounded-full px-2.5">
-                <RiShieldCheckLine className="size-3.5" aria-hidden="true" />
-                <span>{copy.heroBadge}</span>
-              </Chip>
+      <div className="relative mx-auto max-w-7xl px-4 pt-8 pb-14 sm:px-6 sm:pt-12 lg:px-8 lg:pt-14 lg:pb-20">
+        {/* TOP HALF: Centered Monumental Editorial Typography */}
+        <div className="mx-auto flex max-w-4xl flex-col items-center text-center">
+          {/* Illuminated Top Status Badge */}
+          <motion.div
+            initial={enterInitial}
+            animate={enterAnimate}
+            transition={{ duration: 0.36, ease: EDITORIAL_EASE_OUT }}
+            className="inline-flex max-w-full items-center gap-2 rounded-full border border-separator-border bg-background-primary-default/90 px-3.5 py-1.5 shadow-xs backdrop-blur-sm"
+          >
+            <StatusDot color="green" />
+            <span className="text-caption-1-semibold text-text-primary">{copy.heroBadge}</span>
+          </motion.div>
+
+          {/* Monumental Tight-Tracked Display Headline */}
+          <motion.h1
+            initial={enterInitial}
+            animate={enterAnimate}
+            transition={{ duration: 0.44, delay: 0.05, ease: EDITORIAL_EASE_OUT }}
+            className="mt-5 text-[2.5rem] leading-[1.08] font-semibold tracking-[-0.035em] text-text-primary [text-wrap:balance] sm:text-[3.5rem] sm:leading-[1.06] lg:text-[4.5rem] lg:leading-[1.05]"
+          >
+            <span className="block">{copy.heroTitleLine1}</span>
+            <span className="editorial-headline-gradient mt-1 block">{copy.heroTitleLine2}</span>
+          </motion.h1>
+
+          {/* Refined Editorial Lede */}
+          <motion.p
+            initial={enterInitial}
+            animate={enterAnimate}
+            transition={{ duration: 0.44, delay: 0.1, ease: EDITORIAL_EASE_OUT }}
+            className="mt-4 max-w-2xl text-body-regular leading-relaxed text-text-secondary sm:text-title-3-regular"
+          >
+            {copy.heroSubtitle}
+          </motion.p>
+
+          {/* Centered Dual Action Pair */}
+          <motion.div
+            initial={enterInitial}
+            animate={enterAnimate}
+            transition={{ duration: 0.44, delay: 0.14, ease: EDITORIAL_EASE_OUT }}
+            className="mt-6 flex flex-wrap items-center justify-center gap-3"
+          >
+            <Button
+              variant="primary"
+              size="medium"
+              trailingIcon={RiArrowRightLine}
+              onClick={() => onEnterStudio()}
+              className="h-11 rounded-xl px-6 shadow-md"
+            >
+              {heroPrimaryLabel}
+            </Button>
+            <Button
+              variant="secondary"
+              size="medium"
+              leadingIcon={RiFileSearchLine}
+              onClick={onOpenAts}
+              className="h-11 rounded-xl px-5"
+            >
+              {copy.heroSecondaryAts}
+            </Button>
+          </motion.div>
+
+          {/* Single-Line Factual Trust Footnote */}
+          <motion.p
+            initial={enterInitial}
+            animate={enterAnimate}
+            transition={{ duration: 0.42, delay: 0.18, ease: EDITORIAL_EASE_OUT }}
+            className="mt-3.5 inline-flex flex-wrap items-center justify-center gap-1.5 text-caption-1-medium text-text-secondary"
+          >
+            <RiLock2Line
+              className="size-3.5 shrink-0 text-status-lime-text"
+              aria-hidden="true"
+            />
+            <span>{copy.heroTrustLine}</span>
+          </motion.p>
+
+          {/* 4 Realistic Candidate Preset Quick-Launch Capsules */}
+          <motion.div
+            initial={enterInitial}
+            animate={enterAnimate}
+            transition={{ duration: 0.42, delay: 0.22, ease: EDITORIAL_EASE_OUT }}
+            className="mt-5 flex flex-col items-center gap-2"
+          >
+            <span className="text-caption-1-medium text-text-tertiary">{copy.heroPresetsLabel}</span>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {SAMPLE_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => onEnterStudio({ sampleId: preset.id })}
+                  className="group inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border-button-default bg-background-primary-default/90 px-3.5 py-1.5 text-caption-1-medium text-text-primary shadow-2xs transition-colors duration-150 hover:border-accent-500 hover:bg-background-secondary-default outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                >
+                  <span>
+                    {locale === 'en-US'
+                      ? SAMPLE_PRESET_LABELS_EN[preset.id] || preset.id
+                      : preset.label.split('（')[0]}
+                  </span>
+                  <RiArrowRightUpLine
+                    className="size-3.5 text-foreground-icon-secondary transition-transform duration-150 motion-reduce:transition-none [@media(hover:hover)_and_(pointer:fine)]:group-hover:translate-x-0.5 [@media(hover:hover)_and_(pointer:fine)]:group-hover:-translate-y-0.5 [@media(hover:hover)_and_(pointer:fine)]:group-hover:text-accent-600"
+                    aria-hidden="true"
+                  />
+                </button>
+              ))}
+            </div>
+          </motion.div>
+        </div>
+
+        {/* BOTTOM HALF: Wide Centered Editorial Gallery Showcase Bezel (max-w-6xl) */}
+        <motion.div
+          initial={prefersReduced ? false : { opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.52, delay: 0.24, ease: EDITORIAL_EASE_OUT }}
+          className="relative mx-auto mt-9 max-w-6xl lg:mt-10"
+        >
+          {/* Outer Architectural Double-Bezel Frame with Pressroom Registration Marks */}
+          <div className="relative rounded-[28px] border border-separator-border bg-background-secondary-default/70 p-2 shadow-xl sm:p-3">
+            <RegistrationCross className="absolute -start-[5.5px] -top-[5.5px] hidden sm:block" />
+            <RegistrationCross className="absolute -end-[5.5px] -top-[5.5px] hidden sm:block" />
+            <RegistrationCross className="absolute -start-[5.5px] -bottom-[5.5px] hidden sm:block" />
+            <RegistrationCross className="absolute -end-[5.5px] -bottom-[5.5px] hidden sm:block" />
+
+            {/* Subtle Top Pressroom Calibration Strip */}
+            <div className="mb-2 flex items-center justify-between px-2.5 pt-0.5 font-mono text-caption-2-medium text-text-tertiary">
+              <span className="truncate">{copy.heroBezelSpec}</span>
+              <span className="hidden shrink-0 tabular-nums sm:inline">
+                60 FPS · ZERO FABRICATION
+              </span>
             </div>
 
-            {/* Balanced Golden Two-Line Editorial Headline — zero orphan word splits */}
-            <h1 className="mt-5 text-display-4-semibold tracking-tight text-text-primary [text-wrap:balance] sm:text-display-3-semibold">
-              <span className="block">{copy.heroTitleLine1}</span>
-              <span className="mt-1 block text-accent-600">{copy.heroTitleLine2}</span>
-            </h1>
-
-            <p className="mt-5 max-w-xl text-body-regular leading-relaxed text-text-secondary sm:text-headline-regular">
-              {copy.heroSubtitle}
-            </p>
-
-            {/* Primary + Secondary CTA Pair */}
-            <div className="mt-7 flex flex-wrap items-center gap-3">
-              <Button
-                variant="primary"
-                size="medium"
-                trailingIcon={RiArrowRightLine}
-                onClick={() => onEnterStudio()}
-                className="h-11 px-5"
-              >
-                {heroPrimaryLabel}
-              </Button>
-              <Button
-                variant="secondary"
-                size="medium"
-                leadingIcon={RiFileSearchLine}
-                onClick={onOpenAts}
-                className="h-11 px-4"
-              >
-                {copy.heroSecondaryAts}
-              </Button>
-            </div>
-
-            {/* Quiet Single-Line Factual Trust Claim */}
-            <p className="mt-4 flex items-center gap-2 text-caption-1-medium text-text-secondary">
-              <RiLock2Line
-                className="size-3.5 shrink-0 text-status-lime-text"
-                aria-hidden="true"
-              />
-              <span>{copy.heroTrustLine}</span>
-            </p>
-
-            {/* 3 Outcome Pills with Distinct Semantic Icons (Guard / Vector PDF / Branch) */}
-            <ul className="mt-7 grid grid-cols-1 gap-2.5 border-t border-separator-border pt-6 sm:grid-cols-3 lg:grid-cols-1">
-              {copy.heroOutcomes.map((item) => {
-                const Icon = OUTCOME_ICONS[item.key];
-                return (
-                  <li
-                    key={item.key}
-                    className="flex items-start gap-3 rounded-2xl border border-separator-border bg-background-primary-default px-3.5 py-3 shadow-2xs"
-                  >
-                    <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-xl bg-status-blue-background/75 text-status-blue-text">
-                      <Icon className="size-4" aria-hidden="true" />
-                    </span>
-                    <div className="min-w-0">
-                      <div className="text-body-2-semibold text-text-primary">{item.label}</div>
-                      <p className="mt-0.5 text-caption-1-regular text-text-secondary">
-                        {item.detail}
-                      </p>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-
-            {/* 4 Direct Realistic Sample Preset Entry Chips */}
-            <div className="mt-6">
-              <p className="text-caption-1-medium text-text-secondary">{copy.heroPresetsLabel}</p>
-              <div className="mt-2.5 flex flex-wrap gap-2">
-                {SAMPLE_PRESETS.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => onEnterStudio({ sampleId: preset.id })}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-border-button-default bg-background-primary-default px-3 py-1 text-caption-1-medium text-text-primary shadow-2xs transition-colors duration-150 hover:border-accent-500 hover:bg-background-secondary-default outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
-                  >
-                    <span>
-                      {locale === 'en-US'
-                        ? SAMPLE_PRESET_LABELS_EN[preset.id] || preset.id
-                        : preset.label.split('（')[0]}
-                    </span>
-                    <RiArrowRightUpLine
-                      className="size-3.5 text-foreground-icon-secondary"
-                      aria-hidden="true"
-                    />
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          {/* Right Signature Stage Column: 60fps Before/After Live A4 Theater + Native Semantic 10s Direct Drop Strip */}
-          <div className="flex min-w-0 flex-col gap-3.5 lg:col-span-7">
+            {/* Upgraded Wide Before/After Live A4 Curtain Stage */}
             <BeforeAfterCurtainStage
               locale={locale}
               activeTemplateId={activeTemplateId}
@@ -190,66 +231,71 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
               useTemplateLabel={copy.stageUseTemplate}
             />
 
-            {/* Native Semantic <label> File Upload Trigger (Fixes L7; preserves drop-zone testid & highlight contract) */}
-            <label
-              htmlFor={dropInputId}
-              data-testid="landing-direct-drop-strip"
-              onDragOver={(event) => {
-                event.preventDefault();
-                onDropActiveChange(true);
-              }}
-              onDragLeave={(event) => {
-                const nextTarget = event.relatedTarget as Node | null;
-                if (nextTarget && event.currentTarget.contains(nextTarget)) return;
-                onDropActiveChange(false);
-              }}
-              onDrop={(event) => {
-                event.preventDefault();
-                onDropActiveChange(false);
-                const dropped = event.dataTransfer.files?.[0];
-                if (dropped) onDropFile(dropped);
-              }}
-              className={cx(
-                'group relative flex cursor-pointer flex-col items-start justify-between gap-3 rounded-2xl border-2 border-dashed px-4 py-3.5 transition-colors duration-150 motion-reduce:transition-none sm:flex-row sm:items-center focus-within:ring-2 focus-within:ring-border-focus-ring focus-within:ring-offset-2',
-                dropActive
-                  ? 'border-accent-500 bg-status-blue-background/45'
-                  : 'border-border-button-hover bg-background-primary-default hover:border-accent-500 hover:bg-background-secondary-default',
-              )}
-            >
-              <input
-                id={dropInputId}
-                type="file"
-                accept={ALLOWED_EXTENSIONS.map((ext) => `.${ext}`).join(',')}
-                aria-label={copy.dropStripTitle}
-                className="sr-only"
-                onChange={(event) => {
-                  const selected = event.target.files?.[0];
-                  event.target.value = '';
-                  if (selected) onDropFile(selected);
+            {/* Tightly Integrated Horizontal 10-Second Local Direct Drop Strip */}
+            <div className="mt-2.5">
+              <label
+                htmlFor={dropInputId}
+                data-testid="landing-direct-drop-strip"
+                onDragOver={(event) => {
+                  event.preventDefault();
+                  onDropActiveChange(true);
                 }}
-              />
+                onDragLeave={(event) => {
+                  const nextTarget = event.relatedTarget as Node | null;
+                  if (nextTarget && event.currentTarget.contains(nextTarget)) return;
+                  onDropActiveChange(false);
+                }}
+                onDrop={(event) => {
+                  event.preventDefault();
+                  onDropActiveChange(false);
+                  const dropped = event.dataTransfer.files?.[0];
+                  if (dropped) onDropFile(dropped);
+                }}
+                className={cx(
+                  'group relative flex cursor-pointer flex-col items-start justify-between gap-3 rounded-2xl border border-dashed px-4 py-3.5 transition-colors duration-150 motion-reduce:transition-none sm:flex-row sm:items-center sm:px-5 focus-within:ring-2 focus-within:ring-border-focus-ring focus-within:ring-offset-2',
+                  dropActive
+                    ? 'border-accent-500 bg-status-blue-background/45'
+                    : 'border-border-button-hover bg-background-primary-default hover:border-accent-500 hover:bg-background-primary-hover',
+                )}
+              >
+                <input
+                  id={dropInputId}
+                  type="file"
+                  accept={ALLOWED_EXTENSIONS.map((ext) => `.${ext}`).join(',')}
+                  aria-label={copy.dropStripTitle}
+                  className="sr-only"
+                  onChange={(event) => {
+                    const selected = event.target.files?.[0];
+                    event.target.value = '';
+                    if (selected) onDropFile(selected);
+                  }}
+                />
 
-              <div className="flex min-w-0 items-center gap-3">
-                <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-status-blue-background text-status-blue-text">
-                  <RiUploadCloud2Line className="size-4.5" aria-hidden="true" />
-                </span>
-                <div className="min-w-0">
-                  <p className="text-body-2-medium text-text-primary">{copy.dropStripTitle}</p>
-                  {dropError ? (
-                    <p role="alert" className="mt-0.5 text-caption-1-medium text-text-error-primary">
-                      {dropError}
+                <div className="flex min-w-0 items-center gap-3.5">
+                  <span className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-accent-500/20 bg-status-blue-background/80 text-status-blue-text">
+                    <RiUploadCloud2Line className="size-5" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-body-2-semibold text-text-primary">{copy.dropStripTitle}</p>
+                    <p className="mt-0.5 text-caption-1-regular text-text-secondary">
+                      {copy.dropStripSub}
                     </p>
-                  ) : null}
+                    {dropError ? (
+                      <p role="alert" className="mt-1 text-caption-1-medium text-text-error-primary">
+                        {dropError}
+                      </p>
+                    ) : null}
+                  </div>
                 </div>
-              </div>
 
-              <span className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-border-button-default bg-background-secondary-default px-3 py-1.5 text-caption-1-semibold text-text-primary transition-colors group-hover:border-accent-500 group-hover:bg-background-primary-default group-hover:text-accent-600">
-                <span>{copy.dropStripButton}</span>
-                <RiArrowRightLine className="size-3.5" aria-hidden="true" />
-              </span>
-            </label>
+                <span className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-border-button-default bg-background-secondary-default px-3.5 py-2 text-caption-1-semibold text-text-primary shadow-2xs transition-colors group-hover:border-accent-500 group-hover:bg-background-primary-default group-hover:text-accent-600">
+                  <span>{copy.dropStripButton}</span>
+                  <RiArrowRightLine className="size-3.5" aria-hidden="true" />
+                </span>
+              </label>
+            </div>
           </div>
-        </div>
+        </motion.div>
       </div>
     </section>
   );

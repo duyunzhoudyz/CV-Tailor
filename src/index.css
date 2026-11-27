@@ -534,3 +534,101 @@
     page-break-after: auto !important;
   }
 }
+
+/*
+ * Editorial Atelier Landing Surface Utilities (Pure BoardUI Semantic Tokens, zero raw colors).
+ * Uses `in oklab` for color-mix with neutrals to avoid Chromium's low-chroma oklch hue shift.
+ */
+.editorial-dot-surface {
+  background-color: color-mix(
+    in oklab,
+    var(--color-background-secondary-default) 84%,
+    var(--color-background-full)
+  );
+  background-image: radial-gradient(
+    color-mix(in oklab, var(--color-text-primary) 11%, transparent) 1px,
+    transparent 1px
+  );
+  background-size: 20px 20px;
+}
+
+.dark .editorial-dot-surface {
+  background-color: color-mix(
+    in oklab,
+    var(--color-background-secondary-default) 92%,
+    var(--color-background-full)
+  );
+  background-image: radial-gradient(
+    color-mix(in oklab, var(--color-text-primary) 12%, transparent) 1px,
+    transparent 1px
+  );
+}
+
+.editorial-hero-glow {
+  background: radial-gradient(
+    ellipse 72% 48% at 50% -4%,
+    color-mix(in oklab, var(--color-accent-500) 13%, transparent),
+    color-mix(in oklab, var(--color-accent-400) 4%, transparent) 46%,
+    transparent 74%
+  );
+}
+
+.dark .editorial-hero-glow {
+  background: radial-gradient(
+    ellipse 72% 48% at 50% -4%,
+    color-mix(in oklab, var(--color-accent-500) 18%, transparent),
+    color-mix(in oklab, var(--color-accent-400) 6%, transparent) 46%,
+    transparent 74%
+  );
+}
+
+.editorial-closing-glow {
+  background: radial-gradient(
+    ellipse 64% 58% at 50% 0%,
+    color-mix(in oklab, var(--color-accent-500) 12%, transparent),
+    transparent 70%
+  );
+}
+
+.dark .editorial-closing-glow {
+  background: radial-gradient(
+    ellipse 64% 58% at 50% 0%,
+    color-mix(in oklab, var(--color-accent-500) 16%, transparent),
+    transparent 70%
+  );
+}
+
+.editorial-headline-gradient {
+  color: var(--color-accent-600);
+  background-image: linear-gradient(
+    115deg,
+    var(--color-accent-700) 0%,
+    var(--color-accent-500) 56%,
+    var(--color-accent-600) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.dark .editorial-headline-gradient {
+  color: var(--color-accent-300);
+  background-image: linear-gradient(
+    115deg,
+    var(--color-accent-300) 0%,
+    var(--color-accent-400) 54%,
+    var(--color-accent-200) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+@media (forced-colors: active) {
+  .editorial-headline-gradient,
+  .dark .editorial-headline-gradient {
+    background-image: none;
+    -webkit-text-fill-color: CanvasText;
+    color: CanvasText;
+  }
+}

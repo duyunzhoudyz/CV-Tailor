@@ -1089,4 +1089,91 @@ describe('Route B Wave 2 Modal & Panel Upgrades', () => {
     expect(screen.getAllByText('已派生至文档库')).toHaveLength(2);
     expect(screen.getByRole('alert')).toHaveTextContent(/已派生 2 份定向版；剩余 1 份因达到免费版文档上限未派生/);
   });
+
+  it('[Grok R2 P2 + Landing Plan A] detects mid-sentence ownership escalation and verifies Editorial Atelier landing interactions with zero duplicate A4 IDs', async () => {
+    const user = userEvent.setup();
+
+    // 1. Mid-sentence ownership escalation detection (ZH & EN) when term did not exist in beforeText
+    expect(
+      hasOwnershipEscalation(
+        '参与团队前端自动化测试和流水线建设，覆盖核心模块 85%。',
+        '协同团队搭建并落地自动化测试流水线，覆盖核心模块 85%。',
+      ),
+    ).toBe(true);
+    expect(
+      hasOwnershipEscalation(
+        '协助团队推进性能优化，提升页面加载体验。',
+        '协同团队构建全链路性能优化体系，提升页面加载体验。',
+      ),
+    ).toBe(true);
+    expect(
+      hasOwnershipEscalation(
+        'Assisted with Vitest and Playwright CI pipelines to reach 85% coverage.',
+        'Partnered across teams and implemented the Vitest CI pipeline to reach 85% coverage.',
+      ),
+    ).toBe(true);
+    expect(
+      hasOwnershipEscalation(
+        'Helped support frontend release workflows across 6 product lines.',
+        'Worked with engineering and led frontend release workflows across 6 product lines.',
+      ),
+    ).toBe(true);
+
+    // Same-word preservation & explicit Co- prefix remain allowed
+    expect(
+      hasOwnershipEscalation(
+        '协助搭建跨业务线组件库，做了 46 个基础组件。',
+        '协作搭建跨业务线组件库（46 个基础组件）。',
+      ),
+    ).toBe(false);
+    expect(
+      hasOwnershipEscalation(
+        'Assisted with a cross-team UI library with 46 primitives.',
+        'Co-built a cross-team UI library of 46 primitives.',
+      ),
+    ).toBe(false);
+
+    // End-to-end pairwise curtain verification rejects mid-sentence escalation
+    const beforeZh = buildBeforeDraftDocument('zh-CN');
+    const midEscalatedZh = buildAfterFlagshipDocument('zh-CN', 'executive-ivory-pro', '#7C2D36');
+    midEscalatedZh.experience[0].bullets[2].text =
+      '协同团队落地前端自动化测试（Vitest / Playwright）与 CI/CD 流水线，覆盖核心模块 85%。';
+    expect(verifyCurtainBeforeAfterPairs(beforeZh, midEscalatedZh, 'zh-CN').passed).toBe(false);
+
+    // 2. Render redesigned Plan A LandingPage and exercise interactive sections
+    render(
+      <I18nProvider>
+        <LandingPage
+          onEnterStudio={vi.fn()}
+          onOpenAts={vi.fn()}
+          hasExistingLocalData={false}
+          isDark={false}
+          onToggleDark={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    // Architectural 4-column metrics rail
+    expect(screen.getByTestId('landing-metrics-rail')).toHaveTextContent('21 套');
+    expect(screen.getByTestId('landing-metrics-rail')).toHaveTextContent('0 虚构');
+
+    // Bento 4D Mining × Zero-Key 3-Style Recast interactive switching
+    await user.click(screen.getByRole('button', { name: '极简一页' }));
+    expect(screen.getByTestId('bento-recast-output')).toHaveTextContent('LCP 3.4s→1.2s');
+
+    // Editorial Spotlight Gallery track switch + zero duplicate #resume-a4-sheet IDs
+    await user.click(screen.getByRole('button', { name: 'ATS 经典' }));
+    expect(screen.getByTestId('showcase-active-template-title')).toHaveTextContent('标准网申');
+    expect(document.querySelectorAll('#resume-a4-sheet')).toHaveLength(0);
+
+    // Transparent pricing numbers & zero forbidden brand/placeholder strings
+    const pageText = document.body.textContent ?? '';
+    expect(pageText).toContain('¥0');
+    expect(pageText).toContain('¥8.8');
+    expect(pageText).toContain('¥28.8');
+    expect(pageText).not.toContain('16688');
+    expect(pageText).not.toContain('TailorCV');
+    expect(pageText).not.toContain('（占位）');
+    expect(screen.getByTestId('landing-faq-section')).toBeInTheDocument();
+  });
 });
