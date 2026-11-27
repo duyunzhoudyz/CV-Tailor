@@ -100,9 +100,14 @@ function main(args) {
   }));
   const lines = (values) => values.length ? values.join('\n') + '\n' : '';
   const out = options.get('--out') ?? DEFAULT_OUT;
-  writeBatch(out, [
-    ['16688-monthly-8.8.txt', monthlyCodes.join('\n')],
-    ['16688-lifetime-28.8.txt', lifetimeCodes.join('\n')],
+  const outputs = [];
+  if (monthlyCodes.length > 0) {
+    outputs.push(['16688-monthly-8.8.txt', monthlyCodes.join('\n')]);
+  }
+  if (lifetimeCodes.length > 0) {
+    outputs.push(['16688-lifetime-28.8.txt', lifetimeCodes.join('\n')]);
+  }
+  outputs.push(
     ['issued-key-hashes.json', JSON.stringify(hashes, null, 2) + '\n'],
     ['server-env-secrets.env', lines([
       'LICENSE_SIGNING_SECRET=' + secret,
@@ -118,7 +123,8 @@ function main(args) {
       '开启发卡白名单时，先把 SHA-256 哈希清单导入服务端，再上架对应库存。',
       '部署与校验步骤见仓库 docs/LICENSE_AND_SHOP_OPERATIONS.md。',
     ])],
-  ]);
+  );
+  writeBatch(out, outputs);
   process.stdout.write('签发并自检通过：月卡 ' + monthly + ' 张，买断卡 ' + lifetime + ' 张。\n');
 }
 

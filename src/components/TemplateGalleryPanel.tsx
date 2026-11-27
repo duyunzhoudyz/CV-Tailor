@@ -89,24 +89,24 @@ export interface TemplateGalleryPanelProps {
 
 const FLAGSHIP_CRAFT_BADGES: Record<string, { zh: string; en: string }> = {
   'executive-ivory-pro': {
-    zh: '自动提炼 3 项高管 KPI 条',
-    en: 'Auto 3-KPI Executive Strip',
+    zh: '象牙双线权威眉栏 · 纯黑量化排版',
+    en: 'Ivory Double-Rule Header · Ink-Safe Print',
   },
   'kinetic-tech-pro': {
-    zh: '深空渐变头图 · 双栏技能矩阵',
-    en: 'Deep-Space Header · Dual Skill Matrix',
+    zh: '深空工程师横幅 · 自适应技能矩阵',
+    en: 'Deep-Space Banner · Adaptive Skill Matrix',
   },
   'editorial-monograph-pro': {
-    zh: '自动年份跨度锚点 · 刊物指标徽章',
-    en: 'Year-Span Anchors · Editorial Metric Badges',
+    zh: '出版双横线 · 24mm 轻墨导览',
+    en: 'Editorial Double Rules · 24mm Guide',
   },
   'atelier-swiss-pro': {
-    zh: '12 栏建筑网格 · 01–06 编号',
-    en: '12-Col Swiss Grid · 01–06 Index',
+    zh: '瑞士三栏头 · 28mm 实色 01–06 网格',
+    en: '3-Col Swiss Header · 28mm 01–06 Grid',
   },
   'deedy-modern-pro': {
-    zh: '姓轻名重印刷反差 · 32/68 硅谷双栏',
-    en: 'Light-Bold Name Contrast · 32/68 Dual-Col',
+    zh: '30/70 智能配重双栏 · 等宽斜杠栈',
+    en: '30/70 Balanced Split · Mono Tech Stack',
   },
 };
 
@@ -159,13 +159,13 @@ function TemplateMiniSvg({
     >
       {variant === 'editorial-monograph' ? (
         <>
-          {/* 出版级双横线编辑部大标 + 26% 轻墨章节导览 */}
+          {/* 出版级双横线编辑部大标 + 左 24mm 轻墨章节导览 */}
           <line x1="7" y1="8" x2="77" y2="8" stroke={accent} strokeWidth="1.8" />
           <line x1="7" y1="10.8" x2="77" y2="10.8" stroke={accent} strokeWidth="0.6" />
           <rect x="7" y="14.5" width="44" height="6" rx="0.8" fill="#0f172a" />
           <rect x="7" y="23" width="56" height="2" rx="0.8" fill={accent} opacity="0.75" />
           <line x1="7" y1="28.5" x2="77" y2="28.5" stroke="#cbd5e1" strokeWidth="0.8" />
-          {/* 左 26% 轻墨导览列 */}
+          {/* 左 24mm 轻墨导览列 */}
           <rect x="7" y="34" width="16" height="2.4" rx="0.8" fill={accent} />
           <rect x="7" y="39" width="13" height="1.8" rx="0.6" fill="#94a3b8" />
           <rect x="27" y="34" width="50" height="2.4" rx="0.8" fill="#1e293b" />
@@ -183,39 +183,38 @@ function TemplateMiniSvg({
         </>
       ) : variant === 'deedy-modern' ? (
         <>
-          {/* 姓轻名重居中印刷头 + 32%/68% 精密非对称双栏 */}
-          <rect x="20" y="8" width="18" height="5" rx="0.8" fill="#64748b" opacity="0.65" />
-          <rect x="40" y="8" width="24" height="5" rx="0.8" fill="#0f172a" />
+          {/* 纯墨居中大标 + 30%/70% 智能配重非对称双栏 */}
+          <rect x="22" y="8" width="40" height="5" rx="0.8" fill="#0f172a" />
           <rect x="16" y="15.5" width="52" height="1.8" rx="0.6" fill={accent} opacity="0.8" />
           <line x1="7" y1="20.5" x2="77" y2="20.5" stroke="#0f172a" strokeWidth="1" />
-          {/* 左侧 32% 栏 */}
-          <rect x="7" y="25" width="17" height="2.6" rx="0.6" fill={accent} />
-          <rect x="7" y="30" width="20" height="2" rx="0.6" fill="#334155" />
-          <rect x="7" y="34" width="18" height="1.8" rx="0.6" fill="#94a3b8" />
-          <rect x="7" y="42" width="15" height="2.6" rx="0.6" fill={accent} />
-          <rect x="7" y="47" width="9" height="3" rx="1" fill={accent} opacity="0.16" />
-          <rect x="18" y="47" width="9" height="3" rx="1" fill={accent} opacity="0.16" />
-          <rect x="7" y="52" width="12" height="3" rx="1" fill={accent} opacity="0.16" />
-          <rect x="7" y="61" width="16" height="2.6" rx="0.6" fill={accent} />
-          <rect x="7" y="66" width="19" height="1.8" rx="0.6" fill="#64748b" />
-          <rect x="7" y="70" width="17" height="1.8" rx="0.6" fill="#94a3b8" />
+          {/* 左侧 30% 栏 */}
+          <rect x="7" y="25" width="16" height="2.6" rx="0.6" fill={accent} />
+          <rect x="7" y="30" width="18" height="2" rx="0.6" fill="#334155" />
+          <rect x="7" y="34" width="16" height="1.8" rx="0.6" fill="#94a3b8" />
+          <rect x="7" y="42" width="14" height="2.6" rx="0.6" fill={accent} />
+          <rect x="7" y="47" width="8.5" height="3" rx="1" fill={accent} opacity="0.16" />
+          <rect x="17" y="47" width="8.5" height="3" rx="1" fill={accent} opacity="0.16" />
+          <rect x="7" y="52" width="11" height="3" rx="1" fill={accent} opacity="0.16" />
+          <rect x="7" y="61" width="15" height="2.6" rx="0.6" fill={accent} />
+          <rect x="7" y="66" width="18" height="1.8" rx="0.6" fill="#64748b" />
+          <rect x="7" y="70" width="16" height="1.8" rx="0.6" fill="#94a3b8" />
           {/* 中间细分割线 */}
-          <line x1="29.5" y1="24" x2="29.5" y2="108" stroke="#e2e8f0" strokeWidth="0.7" />
-          {/* 右侧 68% 主叙事栏 */}
-          <rect x="33" y="25" width="22" height="2.6" rx="0.6" fill={accent} />
-          <rect x="33" y="30" width="44" height="2.2" rx="0.6" fill="#0f172a" />
-          <rect x="33" y="34.5" width="42" height="1.8" rx="0.6" fill="#64748b" />
-          <rect x="33" y="38.5" width="39" height="1.8" rx="0.6" fill="#94a3b8" />
-          <rect x="33" y="46" width="44" height="2.2" rx="0.6" fill="#0f172a" />
-          <rect x="33" y="50.5" width="41" height="1.8" rx="0.6" fill="#64748b" />
-          <rect x="33" y="54.5" width="38" height="1.8" rx="0.6" fill="#94a3b8" />
-          <rect x="33" y="63" width="20" height="2.6" rx="0.6" fill={accent} />
-          <rect x="33" y="68" width="43" height="2" rx="0.6" fill="#334155" />
-          <rect x="33" y="72" width="40" height="1.8" rx="0.6" fill="#94a3b8" />
+          <line x1="27.5" y1="24" x2="27.5" y2="108" stroke="#e2e8f0" strokeWidth="0.7" />
+          {/* 右侧 70% 主叙事栏 */}
+          <rect x="31" y="25" width="22" height="2.6" rx="0.6" fill={accent} />
+          <rect x="31" y="30" width="46" height="2.2" rx="0.6" fill="#0f172a" />
+          <rect x="31" y="34.5" width="44" height="1.8" rx="0.6" fill="#64748b" />
+          <rect x="31" y="38.5" width="41" height="1.8" rx="0.6" fill="#94a3b8" />
+          <rect x="31" y="46" width="46" height="2.2" rx="0.6" fill="#0f172a" />
+          <rect x="31" y="50.5" width="43" height="1.8" rx="0.6" fill="#64748b" />
+          <rect x="31" y="54.5" width="40" height="1.8" rx="0.6" fill="#94a3b8" />
+          <rect x="31" y="63" width="20" height="2.6" rx="0.6" fill={accent} />
+          <rect x="31" y="68" width="45" height="2" rx="0.6" fill="#334155" />
+          <rect x="31" y="72" width="42" height="1.8" rx="0.6" fill="#94a3b8" />
         </>
       ) : variant === 'atelier-swiss' ? (
         <>
-          {/* 70/30 非对称名片头 + 01/02/03 建筑网格 */}
+          {/* 瑞士三栏紧凑信息头 + 28mm 实色 01/02/03 建筑网格 */}
           <rect x="7" y="9" width="38" height="6" rx="0.6" fill="#0f172a" />
           <rect x="7" y="17.5" width="32" height="2" rx="0.6" fill={accent} />
           <rect x="55" y="9" width="22" height="2" rx="0.6" fill="#64748b" />
@@ -248,32 +247,28 @@ function TemplateMiniSvg({
         </>
       ) : variant === 'executive-ivory' ? (
         <>
-          {/* 象牙顶栏 + 上下双细线 + 3 列 KPI 锚点条 */}
-          <rect x="0" y="0" width="84" height="26" fill="#faf7f2" />
-          <line x1="7" y1="5" x2="77" y2="5" stroke={accent} strokeWidth="1.2" />
-          <rect x="21" y="9.5" width="42" height="5" rx="0.8" fill={accent} />
-          <rect x="17" y="17" width="50" height="2" rx="0.6" fill="#64748b" />
-          <line x1="7" y1="24" x2="77" y2="24" stroke={accent} strokeWidth="0.6" />
-          <line x1="7" y1="26" x2="77" y2="26" stroke={accent} strokeWidth="1.2" />
-          {/* 3 列核心 KPI 条 */}
-          <rect x="7" y="30" width="21.5" height="12" rx="1.8" fill="#faf7f2" stroke={accent} strokeOpacity="0.25" strokeWidth="0.6" />
-          <rect x="11" y="33" width="11" height="3" rx="0.6" fill={accent} />
-          <rect x="10" y="37.8" width="15" height="1.6" rx="0.5" fill="#64748b" />
-          <rect x="31.25" y="30" width="21.5" height="12" rx="1.8" fill="#faf7f2" stroke={accent} strokeOpacity="0.25" strokeWidth="0.6" />
-          <rect x="35.5" y="33" width="11" height="3" rx="0.6" fill={accent} />
-          <rect x="34.5" y="37.8" width="15" height="1.6" rx="0.5" fill="#64748b" />
-          <rect x="55.5" y="30" width="21.5" height="12" rx="1.8" fill="#faf7f2" stroke={accent} strokeOpacity="0.25" strokeWidth="0.6" />
-          <rect x="59.5" y="33" width="11" height="3" rx="0.6" fill={accent} />
-          <rect x="58.5" y="37.8" width="15" height="1.6" rx="0.5" fill="#64748b" />
+          {/* 克制象牙双线权威眉栏 + 纯黑量化正文排版 */}
+          <rect x="0" y="0" width="84" height="25" fill="#fbf8f3" />
+          <rect x="21" y="7" width="42" height="5" rx="0.8" fill="#0f172a" />
+          <rect x="25" y="14" width="34" height="2" rx="0.6" fill={accent} />
+          <rect x="17" y="18.5" width="50" height="1.6" rx="0.5" fill="#64748b" />
+          <line x1="0" y1="23.5" x2="84" y2="23.5" stroke={accent} strokeWidth="0.8" />
+          <line x1="0" y1="25.5" x2="84" y2="25.5" stroke={accent} strokeWidth="0.8" />
           {/* 高管正文章节 */}
-          <rect x="7" y="48" width="24" height="2.8" rx="0.8" fill={accent} />
-          <line x1="34" y1="49.4" x2="77" y2="49.4" stroke="#e2e8f0" strokeWidth="0.8" />
-          <rect x="7" y="54" width="70" height="2" rx="0.6" fill="#334155" />
-          <rect x="7" y="58.5" width="64" height="1.8" rx="0.6" fill="#94a3b8" />
-          <rect x="7" y="66.5" width="26" height="2.8" rx="0.8" fill={accent} />
-          <line x1="36" y1="67.9" x2="77" y2="67.9" stroke="#e2e8f0" strokeWidth="0.8" />
-          <rect x="7" y="72.5" width="68" height="2" rx="0.6" fill="#334155" />
-          <rect x="7" y="77" width="60" height="1.8" rx="0.6" fill="#94a3b8" />
+          <rect x="7" y="33" width="24" height="2.8" rx="0.8" fill={accent} />
+          <line x1="34" y1="34.4" x2="77" y2="34.4" stroke="#e2e8f0" strokeWidth="0.8" />
+          <rect x="7" y="39" width="70" height="2" rx="0.6" fill="#0f172a" />
+          <rect x="7" y="43.5" width="64" height="1.8" rx="0.6" fill="#64748b" />
+          <rect x="7" y="48" width="66" height="1.8" rx="0.6" fill="#94a3b8" />
+          <rect x="7" y="56.5" width="26" height="2.8" rx="0.8" fill={accent} />
+          <line x1="36" y1="57.9" x2="77" y2="57.9" stroke="#e2e8f0" strokeWidth="0.8" />
+          <rect x="7" y="62.5" width="68" height="2" rx="0.6" fill="#0f172a" />
+          <rect x="7" y="67" width="62" height="1.8" rx="0.6" fill="#64748b" />
+          <rect x="7" y="71.5" width="60" height="1.8" rx="0.6" fill="#94a3b8" />
+          <rect x="7" y="80" width="22" height="2.8" rx="0.8" fill={accent} />
+          <line x1="32" y1="81.4" x2="77" y2="81.4" stroke="#e2e8f0" strokeWidth="0.8" />
+          <rect x="7" y="86" width="64" height="2" rx="0.6" fill="#334155" />
+          <rect x="7" y="90.5" width="54" height="1.8" rx="0.6" fill="#94a3b8" />
         </>
       ) : variant === 'kinetic-tech' ? (
         <>
@@ -308,20 +303,26 @@ function TemplateMiniSvg({
         </>
       ) : variant === 'sidebar-ink' ? (
         <>
-          <rect x="0" y="0" width="26" height="118" fill={accent} />
-          <rect x="4" y="10" width="16" height="4" rx="1" fill="#ffffff" />
-          <rect x="4" y="17" width="18" height="2" rx="1" fill="#ffffff" opacity="0.65" />
-          <rect x="4" y="34" width="14" height="2.5" rx="1" fill="#ffffff" opacity="0.9" />
-          <rect x="4" y="40" width="18" height="2" rx="1" fill="#ffffff" opacity="0.55" />
-          <rect x="4" y="45" width="15" height="2" rx="1" fill="#ffffff" opacity="0.55" />
-          <rect x="32" y="12" width="24" height="3.5" rx="1" fill={accent} />
-          <rect x="32" y="19" width="46" height="2" rx="1" fill="#475569" />
-          <rect x="32" y="24" width="42" height="2" rx="1" fill="#94a3b8" />
-          <rect x="32" y="38" width="26" height="3.5" rx="1" fill={accent} />
-          <rect x="32" y="45" width="46" height="2" rx="1" fill="#475569" />
-          <rect x="32" y="50" width="44" height="2" rx="1" fill="#94a3b8" />
-          <rect x="32" y="64" width="22" height="3.5" rx="1" fill={accent} />
-          <rect x="32" y="71" width="42" height="2" rx="1" fill="#94a3b8" />
+          {/* 48mm 省墨浅蓝灰侧栏 + 3.5mm 深蓝书脊竖条 */}
+          <rect x="0" y="0" width="21" height="118" fill="#f4f7fb" />
+          <rect x="0" y="0" width="2.2" height="118" fill={accent} />
+          <line x1="21" y1="0" x2="21" y2="118" stroke="#e2e8f0" strokeWidth="0.8" />
+          <rect x="4.5" y="10" width="13.5" height="3.8" rx="0.8" fill="#0f172a" />
+          <rect x="4.5" y="16.5" width="14" height="2" rx="0.8" fill={accent} opacity="0.85" />
+          <line x1="4.5" y1="22.5" x2="18.5" y2="22.5" stroke={accent} strokeOpacity="0.35" strokeWidth="0.7" />
+          <rect x="4.5" y="30" width="11" height="2.4" rx="0.8" fill={accent} />
+          <rect x="4.5" y="35.5" width="14" height="1.8" rx="0.6" fill="#475569" />
+          <rect x="4.5" y="40" width="12" height="1.8" rx="0.6" fill="#94a3b8" />
+          <rect x="4.5" y="50" width="11" height="2.4" rx="0.8" fill={accent} />
+          <rect x="4.5" y="55.5" width="13" height="1.8" rx="0.6" fill="#64748b" />
+          <rect x="26.5" y="12" width="24" height="3.2" rx="0.8" fill={accent} />
+          <rect x="26.5" y="18.5" width="51" height="2" rx="0.8" fill="#334155" />
+          <rect x="26.5" y="23.5" width="46" height="2" rx="0.8" fill="#94a3b8" />
+          <rect x="26.5" y="37" width="26" height="3.2" rx="0.8" fill={accent} />
+          <rect x="26.5" y="43.5" width="51" height="2" rx="0.8" fill="#334155" />
+          <rect x="26.5" y="48.5" width="48" height="2" rx="0.8" fill="#94a3b8" />
+          <rect x="26.5" y="62" width="22" height="3.2" rx="0.8" fill={accent} />
+          <rect x="26.5" y="68.5" width="46" height="2" rx="0.8" fill="#94a3b8" />
         </>
       ) : variant === 'biz-card' ? (
         <>

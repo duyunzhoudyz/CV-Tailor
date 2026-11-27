@@ -23,28 +23,28 @@
 
 | 模板 ID | 模板名称 | 英文代号 | 布局变体 (`layoutVariant`) | 分类 | ATS 兼容度 | 默认主色 | 目标人群与投递场景 | 排版与视觉特征 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `sidebar-ink-pro` | **墨韵侧栏 · 深蓝名片版** | `Ink Sidebar Pro` | `sidebar-ink` | 设计 | 高 | `#1E3A8A` | 设计工程 / 资深社招 / 品牌 | 58mm 深海蓝名片侧栏 + 右侧高对比叙事流（打印态跨页背景贯通） |
-| `geek-sample-programmer` | **极客色带 · 大厂研发专版** | `Geek Ribbon Pro` | `geek-ribbon` | 研发/AI | 极高 | `#0F766E` | 后端 / 前端 / 移动架构 | 通栏深色标题色带 + 胶囊眉标视觉锚点 |
-| `product-growth-pro` | **增长领航 · 商业双栏版** | `Growth Impact Pro` | `metric-split` | 产品/商科 | 高 | `#1D4ED8` | 商业化 PM / 增长 / 运营 | 主叙事栏 + 58mm 能力速览侧栏，指标醒目高亮 |
-| `swiss-minimal` | **瑞士网格 · 国际主义版** | `Swiss Grid Pro` | `swiss-grid` | 设计 | 高 | `#334155` | UI/UX 设计 / 创意 / 咨询 | 36mm 左导索引列 + 瑞士现代排版留白网格 |
-| `executive-slate-pro` | **高管战略 · 典雅衬线版** | `Executive Pro` | `executive-serif` | 管理/学术 | 极高 | `#1E293B` | 总监 / VP / 战略咨询 | 居中双线衬线眉栏，放大管理半径与 P&L |
-| `chinese-latex-clean` | **清雅时间轨 · XeLaTeX 版** | `Timeline LaTeX Pro` | `timeline-dot` | 校招/实习 | 极高 | `#1D4ED8` | 硕博校招 / 研发 / 算法 | 左侧时间节点导轨 + 精致中文混排间距 |
-| `academic-research-pro` | **学术科研 · 期刊悬挂编号** | `Academic CV Pro` | `academic-cv` | 管理/学术 | 极高 | `#7C2D12` | AI 研究员 / 博士 / 教职 | LaTeX 期刊衬线比例 + `[1][2]` 学术悬挂编号 |
-| `global-bilingual-pro` | **跨国精英 · 顶栏双语版** | `Global Hybrid Pro` | `global-hybrid` | 双语/外企 | 极高 | `#0369A1` | MNC / 海外研发 / 远程 | 顶部浅色通栏名片卡 + 全篇中英双语混排调校 |
-| `ai-architect-pro` | **大模型架构 · 极客矩阵版** | `AI Matrix Pro` | `ai-matrix` | 研发/AI | 极高 | `#4338CA` | AI 架构 / Agent / 算法工程 | 左侧竖标强调头 + 顶部技能矩阵胶囊带 |
-| `geek-pm-classic` | **商业策略 · 浅灰双栏卡** | `Biz Card Pro` | `biz-card` | 产品/商科 | 高 | `#0F172A` | 高级产品 / 商业分析 / 运营 | 温润浅灰左栏 + 顶部核心战功摘要卡片 |
-| `finance-consulting-pro` | **投行咨询 · MBB 权威版** | `MBB Finance Pro` | `mbb-classic` | 产品/商科 | 极高 | `#111827` | 金融投研 / 咨询 / 财务 | 高密度黑白细线表头，教育与战功并重 |
-| `campus-honors-pro` | **名校管培 · 翠绿顶栏版** | `Elite Campus Pro` | `campus-accent` | 校招/实习 | 极高 | `#047857` | 管培生 / 选调 / 央国企 | 顶部翠绿饰条 + 高亮学历与荣誉聚焦栏 |
+| `sidebar-ink-pro` | **墨韵侧栏 · 深蓝名片版** | `Ink Sidebar Pro` | `sidebar-ink` | 设计 | 高 | `#1E3A8A` | 设计工程 / 资深社招 / 品牌 | 48mm 浅蓝灰侧栏 + 3.5mm 深海蓝装订竖条，打印省墨锐利 |
+| `geek-sample-programmer` | **极客色带 · 大厂研发专版** | `Geek Ribbon Pro` | `geek-ribbon` | 研发/AI | 极高 | `#0F766E` | 后端 / 前端 / 移动架构 | Staff 终端工程风：3px 深青冠线 + 等宽 `//` 章节眉标 |
+| `product-growth-pro` | **增长领航 · 商业双栏版** | `Growth Impact Pro` | `metric-split` | 产品/商科 | 高 | `#1D4ED8` | 商业化 PM / 增长 / 运营 | 主叙事栏 + 46mm 紧凑能力侧栏，业务量化指标醒目突出 |
+| `swiss-minimal` | **瑞士网格 · 国际主义版** | `Swiss Grid Pro` | `swiss-grid` | 设计 | 高 | `#1E293B` | UI/UX 设计 / 创意 / 咨询 | 28mm 纯黑白包豪斯左索引网格，极致清晰秩序感 |
+| `executive-slate-pro` | **高管战略 · 典雅衬线版** | `Executive Pro` | `executive-serif` | 管理/学术 | 极高 | `#1E293B` | 总监 / VP / 战略咨询 | 居中衬线大标 + 对称双细线章节眉标，隐藏冗余代码胶囊 |
+| `chinese-latex-clean` | **清雅时间轨 · XeLaTeX 版** | `Timeline LaTeX Pro` | `timeline-dot` | 校招/实习 | 极高 | `#1E293B` | 硕博校招 / 研发 / 算法 | 左侧 24mm 等宽年份列 + 0.5pt 竖轨圆点，深墨黛蓝克制混排 |
+| `academic-research-pro` | **学术科研 · 期刊悬挂编号** | `Academic CV Pro` | `academic-cv` | 管理/学术 | 极高 | `#7C2D12` | AI 研究员 / 博士 / 教职 | 全衬线牛津深棕学术风 + 论文/专利专属 `[1][2]` 悬挂编号 |
+| `global-bilingual-pro` | **跨国精英 · 顶栏双语版** | `Global Hybrid Pro` | `global-hybrid` | 双语/外企 | 极高 | `#0369A1` | MNC / 海外研发 / 远程 | 3px 国际蓝顶冠线 + 原生中英双栏章节眉标（中文 + 英文副标） |
+| `ai-architect-pro` | **大模型架构 · 极客矩阵版** | `AI Matrix Pro` | `ai-matrix` | 研发/AI | 极高 | `#4338CA` | AI 架构 / Agent / 算法工程 | 2.5px 靛蓝竖标强调头 + 零重复无框双列架构技能矩阵 |
+| `geek-pm-classic` | **商业策略 · 浅灰双栏卡** | `Biz Card Pro` | `biz-card` | 产品/商科 | 高 | `#0F172A` | 高级产品 / 商业分析 / 运营 | 48mm 温润浅灰侧栏 + 左侧 2.5px 强调竖线商科导语条 |
+| `finance-consulting-pro` | **投行咨询 · MBB 权威版** | `MBB Finance Pro` | `mbb-classic` | 产品/商科 | 极高 | `#000000` | 金融投研 / 咨询 / 财务 | 100% 纯黑零彩色 + 正宗 WSO 四象限双行表头，高密精排 |
+| `campus-honors-pro` | **名校管培 · 翠绿顶栏版** | `Elite Campus Pro` | `campus-accent` | 校招/实习 | 极高 | `#047857` | 管培生 / 选调 / 央国企 | 2.5px 翠绿顶冠线 + 增强型教育模块（右侧高亮等宽 GPA 与荣誉） |
 
 ### 1.3 旗舰系列模板（Signature Pro · 5 套出版与工程代表版式）
 
 | 模板 ID | 模板名称 | 英文代号 | 布局变体 (`layoutVariant`) | 分类 | ATS 兼容度 | 默认主色 | 目标人群与投递场景 | 排版与视觉特征 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `editorial-monograph-pro` | **编辑部典藏 · 衬线叙事旗舰** | `Editorial Monograph` | `editorial-monograph` | 旗舰系列 | 极高 | `#1B365D` | 资深专家 / 品牌内容 / 学术出版 | 26pt 高对比衬线大标 + 出版双横线 + 左 26% 轻墨章节导览 |
-| `deedy-modern-pro` | **现代 Deedy · 硅谷高密旗舰** | `Modern Deedy Pro` | `deedy-modern` | 旗舰系列 | 高 | `#0F172A` | 硅谷研发 / 全栈架构 / 顶尖校招 | 姓轻名重印刷反差 + 32%/68% 非对称双栏 + 等宽技术栈标 |
-| `atelier-swiss-pro` | **瑞士画廊 · 建筑网格旗舰** | `Atelier Swiss Pro` | `atelier-swiss` | 旗舰系列 | 高 | `#334155` | 设计总监 / 产品建筑师 / 战略咨询 | 12 栏建筑级网格 + 淡墨序号 01–06 + 70/30 非对称名片头 |
-| `executive-ivory-pro` | **典藏象牙 · 董事会战略旗舰** | `Executive Ivory Pro` | `executive-ivory` | 旗舰系列 | 极高 | `#7F1D1D` | VP / 总监 / 投行合伙人 / 业务一号位 | 温润象牙双线眉栏 + 首屏 3 列核心履历 KPI 锚点速览条 |
-| `kinetic-tech-pro` | **深空微光 · 前沿 AI 旗舰** | `Kinetic Tech Pro` | `kinetic-tech` | 旗舰系列 | 极高 | `#1D4ED8` | AI 架构 / Agent 工程师 / 技术负责人 | 深墨渐变工程师横幅 + 竖向指标轴线 + 结构化技能矩阵卡 |
+| `editorial-monograph-pro` | **编辑部典藏 · 衬线叙事旗舰** | `Editorial Monograph` | `editorial-monograph` | 旗舰系列 | 极高 | `#1B365D` | 资深专家 / 品牌内容 / 学术出版 | 25px 高对比衬线大标 + 出版双横线 + 左 24mm 轻墨章节导览 |
+| `deedy-modern-pro` | **现代 Deedy · 硅谷高密旗舰** | `Modern Deedy Pro` | `deedy-modern` | 旗舰系列 | 高 | `#0F172A` | 硅谷研发 / 全栈架构 / 顶尖校招 | 30%/70% 智能配重非对称双栏 + 纯墨中文大标 + 等宽斜杠技术栈 |
+| `atelier-swiss-pro` | **瑞士画廊 · 建筑网格旗舰** | `Atelier Swiss Pro` | `atelier-swiss` | 旗舰系列 | 高 | `#334155` | 设计总监 / 产品建筑师 / 战略咨询 | 瑞士三栏紧凑信息头 + 28mm 实色等宽序号 01–06 建筑网格 |
+| `executive-ivory-pro` | **典藏象牙 · 董事会战略旗舰** | `Executive Ivory Pro` | `executive-ivory` | 旗舰系列 | 极高 | `#7F1D1D` | VP / 总监 / 投行合伙人 / 业务一号位 | 克制象牙双线权威眉栏 + 纯黑量化排版，打印自动转省墨白底 |
+| `kinetic-tech-pro` | **深空微光 · 前沿 AI 旗舰** | `Kinetic Tech Pro` | `kinetic-tech` | 旗舰系列 | 极高 | `#1D4ED8` | AI 架构 / Agent 工程师 / 技术负责人 | 紧凑深空工程师横幅 + 经历专属科技轴线 + 自适应无残格技能矩阵 |
 
 ---
 

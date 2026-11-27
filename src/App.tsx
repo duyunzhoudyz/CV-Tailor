@@ -298,12 +298,34 @@ const TONAL_SOFT_ACTIVE_CLASS =
   'border-accent-500/30 bg-status-blue-background text-status-blue-text shadow-none hover:border-accent-500/45 hover:bg-status-blue-background/85 active:scale-[0.97] transition-[background-color,border-color,color,transform] duration-150';
 
 const FLAGSHIP_TRYON_CRAFT_LABELS: Record<string, { zh: string; en: string }> = {
-  'executive-ivory-pro': { zh: '自动提炼 3 项高管 KPI 条', en: 'Auto 3-KPI Executive Strip' },
-  'deedy-modern-pro': { zh: '32/68 硅谷双栏', en: '32/68 Silicon Split' },
-  'kinetic-tech-pro': { zh: '深空技能矩阵', en: 'Deep-Space Skill Matrix' },
-  'editorial-monograph-pro': { zh: '出版双横线 · 年份锚点', en: 'Editorial Rules · Year Anchors' },
-  'atelier-swiss-pro': { zh: '12 栏建筑网格 · 01–06 编号', en: '12-Col Swiss Grid' },
+  'executive-ivory-pro': {
+    zh: '象牙双线权威眉栏 · 打印省墨',
+    en: 'Ivory Double-Rule Header · Print Safe',
+  },
+  'deedy-modern-pro': {
+    zh: '30/70 智能配重双栏',
+    en: '30/70 Balanced Dual-Col',
+  },
+  'kinetic-tech-pro': {
+    zh: '深空工程师横幅 · 科技轴线',
+    en: 'Deep-Space Header · Tech Rail',
+  },
+  'editorial-monograph-pro': {
+    zh: '出版双横线 · 24mm 轻墨导览',
+    en: 'Editorial Rules · 24mm Margin Guide',
+  },
+  'atelier-swiss-pro': {
+    zh: '瑞士三栏头 · 01–06 建筑网格',
+    en: '3-Col Swiss Header · 01–06 Grid',
+  },
 };
+
+function hasCustomSectionOrder(doc: ResumeDocument): boolean {
+  const baseOrder = getTemplateById(doc.layout.templateId).recommendedSectionOrder;
+  const currentOrder = doc.layout.sectionOrder;
+  if (currentOrder.length !== baseOrder.length) return true;
+  return currentOrder.some((section, index) => section !== baseOrder[index]);
+}
 
 interface PendingBatchReviewState {
   proposal: BatchPolishResult;
@@ -1751,6 +1773,7 @@ const AppInner: React.FC = () => {
       : resumeDoc.layout.accentColor || currentTemplate.defaultAccent;
   const currentCompactLevel = effectiveRenderDoc.layout.compactLevel ?? 0;
   const canvasTransitionKey = `${effectiveDisplayTemplateId}|${effectiveDisplayAccent}|${Math.round(currentCompactLevel)}|${effectiveRenderDoc.layout.density}|${effectiveRenderDoc.layout.fontScale}`;
+  const effectiveSectionOrderKey = effectiveRenderDoc.layout.sectionOrder.join(',');
   const metricsVersionKey = useMemo(
     () =>
       [
@@ -1762,6 +1785,7 @@ const AppInner: React.FC = () => {
         effectiveRenderDoc.layout.compactLevel ?? 0,
         effectiveRenderDoc.layout.headingFont || 'auto',
         effectiveRenderDoc.layout.bodyFont || 'auto',
+        effectiveSectionOrderKey,
         resumeDoc.locale,
       ].join('::'),
     [
@@ -1773,6 +1797,7 @@ const AppInner: React.FC = () => {
       effectiveRenderDoc.layout.compactLevel,
       effectiveRenderDoc.layout.headingFont,
       effectiveRenderDoc.layout.bodyFont,
+      effectiveSectionOrderKey,
       resumeDoc.locale,
     ]
   );
@@ -1944,7 +1969,11 @@ const AppInner: React.FC = () => {
         if (previewTpl.id === explicitPreviewTemplateId && previewTpl.tier === 'pro') {
           setPreviewTemplateId(previewTpl.id);
           setPreviewAccentColor(previewTpl.defaultAccent);
-          setPreviewLayoutPatch(null);
+          setPreviewLayoutPatch(
+            !hasCustomSectionOrder(resumeDoc)
+              ? { sectionOrder: previewTpl.recommendedSectionOrder }
+              : null
+          );
           setPreviewMode('a4-paper');
         }
       }
@@ -1991,6 +2020,11 @@ const AppInner: React.FC = () => {
       ) {
         setPreviewTemplateId(previewTpl.id);
         setPreviewAccentColor(previewTpl.defaultAccent);
+        setPreviewLayoutPatch(
+          !hasCustomSectionOrder(target)
+            ? { sectionOrder: previewTpl.recommendedSectionOrder }
+            : null
+        );
         setPreviewMode('a4-paper');
       }
     }
@@ -2503,7 +2537,13 @@ const AppInner: React.FC = () => {
 
   const handleApplyRelevanceReorder = useCallback(
     (nextDoc: ResumeDocument, summary: string) => {
-      updateResumeDoc(nextDoc, false);
+      updateResumeDoc(
+        {
+          ...nextDoc,
+          layout: latestResumeDocRef.current.layout,
+        },
+        false
+      );
       toast.success(summary);
     },
     [updateResumeDoc]
@@ -2761,6 +2801,11 @@ const AppInner: React.FC = () => {
       ) {
         setPreviewTemplateId(handoffTpl.id);
         setPreviewAccentColor(params.handoffPreviewAccentColor || handoffTpl.defaultAccent);
+        setPreviewLayoutPatch(
+          !hasCustomSectionOrder(doc)
+            ? { sectionOrder: handoffTpl.recommendedSectionOrder }
+            : null
+        );
         setPreviewMode('a4-paper');
       }
     }
@@ -2914,9 +2959,14 @@ const AppInner: React.FC = () => {
       if (options?.templateId) {
         const tpl = getTemplateById(options.templateId);
         if (tpl.tier === 'pro' && !capabilities.allowProTemplates) {
+          const current = latestResumeDocRef.current;
           setPreviewTemplateId(tpl.id);
           setPreviewAccentColor(options.accentColor || tpl.defaultAccent);
-          setPreviewLayoutPatch(null);
+          setPreviewLayoutPatch(
+            !hasCustomSectionOrder(current)
+              ? { sectionOrder: tpl.recommendedSectionOrder }
+              : null
+          );
           setPreviewMode('a4-paper');
           navigateToRoute('studio');
           return;
@@ -3568,13 +3618,17 @@ const AppInner: React.FC = () => {
           ? resolvedTpl.defaultAccent
           : current.layout.accentColor;
 
-      // Preserve user's customized sectionOrder rather than overwriting with template defaults (P1-04)
+      // Preserve user's customized sectionOrder; otherwise commit try-on or template recommended order
       const nextLayout: ResumeDocument['layout'] = {
         ...current.layout,
         ...(patchToApply ?? {}),
         templateId: resolvedTpl.id,
         accentColor: resolvedAccent,
-        sectionOrder: current.layout.sectionOrder,
+        sectionOrder:
+          patchToApply?.sectionOrder ??
+          (!hasCustomSectionOrder(current)
+            ? resolvedTpl.recommendedSectionOrder
+            : current.layout.sectionOrder),
       };
       const nextDoc: ResumeDocument = {
         ...current,
@@ -4701,13 +4755,15 @@ const AppInner: React.FC = () => {
                   toast.success(`已切换「${tpl.name}」`);
                 }}
                 onPreviewProTemplate={(tpl) => {
-                  setPreviewTemplateId((prev) => {
-                    const next = prev === tpl.id ? null : tpl.id;
-                    setPreviewAccentColor(next ? tpl.defaultAccent : null);
-                    setPreviewLayoutPatch(next ? { sectionOrder: tpl.recommendedSectionOrder } : null);
-                    if (!next) setIsTryOnCompareMode(false);
-                    return next;
-                  });
+                  const next = previewTemplateId === tpl.id ? null : tpl.id;
+                  setPreviewTemplateId(next);
+                  setPreviewAccentColor(next ? tpl.defaultAccent : null);
+                  setPreviewLayoutPatch(
+                    next && !hasCustomSectionOrder(resumeDoc)
+                      ? { sectionOrder: tpl.recommendedSectionOrder }
+                      : null
+                  );
+                  if (!next) setIsTryOnCompareMode(false);
                   setPreviewMode('a4-paper');
                 }}
                 onChangeLayout={(patch) => {
@@ -4717,7 +4773,13 @@ const AppInner: React.FC = () => {
                     for (const [k, v] of Object.entries(patch) as Array<
                       [keyof ResumeDocument['layout'], ResumeDocument['layout'][keyof ResumeDocument['layout']]]
                     >) {
-                      if (k === 'accentColor' || k === 'compactLevel' || k === 'density' || k === 'fontScale') {
+                      if (
+                        k === 'accentColor' ||
+                        k === 'compactLevel' ||
+                        k === 'density' ||
+                        k === 'fontScale' ||
+                        k === 'sectionOrder'
+                      ) {
                         (sandboxKeys as Record<string, unknown>)[k] = v;
                       } else {
                         (restPatch as Record<string, unknown>)[k] = v;
@@ -6275,7 +6337,7 @@ const AppInner: React.FC = () => {
               ) : previewMode === 'ats-xray' ? (
                 <Suspense fallback={<Skeleton className="h-[600px] w-full max-w-[210mm] rounded-3xl" />}>
                   <AtsXrayInspector
-                    document={resumeDoc}
+                    document={effectiveRenderDoc}
                     audit={auditReport}
                     activeTemplateId={effectiveDisplayTemplateId}
                     rawExtractedText={resumeDoc.importMeta?.rawText || undefined}
@@ -6288,7 +6350,7 @@ const AppInner: React.FC = () => {
               ) : (
                 <Suspense fallback={<Skeleton className="h-[600px] w-full max-w-[210mm] rounded-3xl" />}>
                   <RecruiterSkimInspector
-                    document={resumeDoc}
+                    document={effectiveRenderDoc}
                     audit={auditReport}
                     activeTemplateId={effectiveDisplayTemplateId}
                     onLocateIssue={handleLocateIssue}

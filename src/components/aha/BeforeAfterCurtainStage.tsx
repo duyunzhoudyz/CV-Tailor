@@ -99,11 +99,11 @@ export const FLAGSHIP_CRAFT_TAGS: Record<
   (typeof HERO_FLAGSHIP_TEMPLATES)[number],
   { zh: string; en: string }
 > = {
-  'executive-ivory-pro': { zh: '自动高管 KPI 条', en: 'Auto Executive KPI Bar' },
-  'deedy-modern-pro': { zh: '32/68 硅谷双栏', en: '32/68 Silicon Split' },
-  'kinetic-tech-pro': { zh: '深空技能矩阵', en: 'Deep-Space Skill Matrix' },
-  'editorial-monograph-pro': { zh: '年份锚点', en: 'Year Margin Anchors' },
-  'atelier-swiss-pro': { zh: '12 栏建筑编号', en: '12-Col Architectural Index' },
+  'executive-ivory-pro': { zh: '象牙双线权威眉栏', en: 'Ivory Double-Rule Header' },
+  'deedy-modern-pro': { zh: '30/70 智能配重双栏', en: '30/70 Balanced Dual-Col' },
+  'kinetic-tech-pro': { zh: '深空横幅 · 科技轴线', en: 'Deep-Space · Tech Rail' },
+  'editorial-monograph-pro': { zh: '24mm 出版导览', en: '24mm Editorial Guide' },
+  'atelier-swiss-pro': { zh: '三栏头 · 01–06 网格', en: '3-Col · 01–06 Swiss Grid' },
 };
 
 const HERO_SWATCH_PALETTE_IDS = [

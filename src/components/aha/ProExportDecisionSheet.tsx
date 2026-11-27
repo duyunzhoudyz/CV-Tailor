@@ -36,24 +36,24 @@ const A4_ASPECT_RATIO = 297 / 210;
 
 const CRAFT_HIGHLIGHT_MAP: Record<string, { zh: string; en: string }> = {
   'executive-ivory-pro': {
-    zh: '自动提炼 3 项高管 KPI 条',
-    en: 'Auto 3-KPI Executive Strip',
+    zh: '象牙双线权威眉栏 · 打印自动省墨',
+    en: 'Ivory Double-Rule Header · Ink-Safe Print',
   },
   'deedy-modern-pro': {
-    zh: '32/68 硅谷双栏 · 姓轻名重反差',
-    en: '32/68 Silicon Split · Contrast Type',
+    zh: '30/70 智能配重双栏 · 等宽斜杠栈',
+    en: '30/70 Balanced Dual-Col · Mono Stack',
   },
   'kinetic-tech-pro': {
-    zh: '深空技能矩阵 · 竖向指标轴线',
-    en: 'Deep-Space Skill Matrix · Metric Rail',
+    zh: '深空工程师横幅 · 经历专属科技轴线',
+    en: 'Deep-Space Header · Experience Tech Rail',
   },
   'editorial-monograph-pro': {
-    zh: '出版双横线 · 年份跨度锚点',
-    en: 'Editorial Rules · Year Margin Anchors',
+    zh: '出版双横线 · 24mm 轻墨章节导览',
+    en: 'Editorial Double Rules · 24mm Margin Guide',
   },
   'atelier-swiss-pro': {
-    zh: '12 栏建筑网格 · 01–06 编号',
-    en: '12-Col Swiss Grid · 01–06 Index',
+    zh: '瑞士三栏头 · 28mm 实色 01–06 网格',
+    en: '3-Col Swiss Header · 28mm 01–06 Grid',
   },
 };
 

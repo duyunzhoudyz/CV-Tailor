@@ -13,7 +13,7 @@ node scripts/admin-license-cli.mjs verify-stock secrets/shop-keys-output/16688-l
 1. 首批签发会生成 32 字节随机 HMAC 密钥与 Ed25519 密钥对。后续批次先在本机加载已部署的 `LICENSE_SIGNING_SECRET` 和 `LICENSE_ED25519_PRIVATE_KEY`，再用新的输出目录签发。可用 `--batch A2` 指定两位防混淆批次前缀。脚本逐条验签、检查批内重复，并保护已有批次文件。
 2. `server-env-secrets.env` 包含服务端密钥和前端公钥，按下节配置。`issued-key-hashes.json` 仅包含 SHA-256 哈希与套餐。`USAGE.txt` 提供本地交接说明。
 3. CLI 需要 Node.js 22.18 或更新版本。使用 Node.js 22.13 至 22.17 时，在 `node` 后加 `--experimental-strip-types`。在本机设置签发密钥和 Upstash REST 凭据后运行 `verify-stock`。它验证签名、套餐、重复行及 Redis 核销状态。Redis 白名单开启时，先录入哈希再校验库存。
-4. 只将通过校验的 `16688-monthly-8.8.txt` 和 `16688-lifetime-28.8.txt` 分别导入小铺相应商品的自动发货库存。文件为 UTF-8、无 BOM、LF 换行，每行一张，末尾无空行。每笔订单发一张，已导入批次须在本机标记，以免重发尚未核销的库存。
+4. 只将通过校验的 `16688-monthly-8.8.txt` 和 `16688-lifetime-28.8.txt` 分别导入小铺相应商品的自动发货库存（仅补货单一套餐时，脚本只生成该套餐对应的文本文件，不输出 0 字节空文件）。文件为 UTF-8、无 BOM、LF 换行，每行一张，末尾无空行。每笔订单发一张，已导入批次须在本机标记，以免重发尚未核销的库存。
 5. 明文库存、私钥和买家备份均须限制访问。交接仅开放给负责发卡和部署的人员。用 `git check-ignore secrets/shop-keys-output/server-env-secrets.env` 检查默认路径。仓库 lint 扫描已跟踪文件和未忽略的新文件，报告匹配位置。
 
 ## 部署 Cloudflare Pages
