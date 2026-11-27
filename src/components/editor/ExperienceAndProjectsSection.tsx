@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { Key } from 'react-aria-components';
 import {
   RiAddLine,
@@ -13,6 +13,7 @@ import {
   ExperienceItem,
   ProjectItem,
   ResumeDocument,
+  VerifiedFact,
   createStableId,
 } from '@/core/resumeSchema';
 import type { ByokConfig } from '@/byok/byokClient';
@@ -115,26 +116,69 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
   );
   const profile = doc.targetProfile || DEFAULT_TARGET_PROFILE;
 
-  const handleReorderExperience = useCallback(
-    (nextExperience: ExperienceItem[]) => {
-      onChangeDocument({
-        ...doc,
-        updatedAt: new Date().toISOString(),
-        experience: nextExperience,
+  // Keep synchronous ref so back-to-back updates in one click (e.g. bullet text + verifiedFacts) never clobber each other
+  const latestDocRef = useRef<ResumeDocument>(doc);
+  latestDocRef.current = doc;
+
+  const commitDocument = useCallback(
+    (updater: (current: ResumeDocument) => ResumeDocument) => {
+      const next = updater(latestDocRef.current);
+      latestDocRef.current = next;
+      onChangeDocument(next);
+    },
+    [onChangeDocument]
+  );
+
+  const handleAppendVerifiedFact = useCallback(
+    (fact: { targetRef: string; factText: string; question?: string }) => {
+      const cleanText = fact.factText.trim();
+      if (!cleanText) return;
+      commitDocument((current) => {
+        const existing = current.verifiedFacts || [];
+        if (
+          existing.some(
+            (item) => item.targetRef === fact.targetRef && item.answer.trim() === cleanText
+          )
+        ) {
+          return current;
+        }
+        const nextFact: VerifiedFact = {
+          id: createStableId('fact'),
+          question: fact.question?.trim() || '内联量化挖掘核实数据',
+          answer: cleanText,
+          targetRef: fact.targetRef,
+          createdAt: new Date().toISOString(),
+        };
+        return {
+          ...current,
+          updatedAt: new Date().toISOString(),
+          verifiedFacts: [...existing, nextFact],
+        };
       });
     },
-    [doc, onChangeDocument]
+    [commitDocument]
+  );
+
+  const handleReorderExperience = useCallback(
+    (nextExperience: ExperienceItem[]) => {
+      commitDocument((current) => ({
+        ...current,
+        updatedAt: new Date().toISOString(),
+        experience: nextExperience,
+      }));
+    },
+    [commitDocument]
   );
 
   const handleReorderProjects = useCallback(
     (nextProjects: ProjectItem[]) => {
-      onChangeDocument({
-        ...doc,
+      commitDocument((current) => ({
+        ...current,
         updatedAt: new Date().toISOString(),
         projects: nextProjects,
-      });
+      }));
     },
-    [doc, onChangeDocument]
+    [commitDocument]
   );
 
   const expDrag = useDragReorder(doc.experience, handleReorderExperience);
@@ -170,9 +214,12 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
     };
 
     const patchExperience = (expIdx: number, patch: Partial<ExperienceItem>) => {
-      const next = [...doc.experience];
-      next[expIdx] = { ...next[expIdx], ...patch };
-      onChangeDocument({ ...doc, updatedAt: new Date().toISOString(), experience: next });
+      commitDocument((current) => {
+        const next = [...current.experience];
+        if (!next[expIdx]) return current;
+        next[expIdx] = { ...next[expIdx], ...patch };
+        return { ...current, updatedAt: new Date().toISOString(), experience: next };
+      });
     };
 
     const moveExperience = (expIdx: number, dir: -1 | 1) => {
@@ -388,6 +435,8 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                       byokConfig={byokConfig}
                       hasUsableByok={hasUsableByok}
                       verifiedFacts={doc.verifiedFacts}
+                      factTargetRef={`experience:${exp.id}:${bullet.id}`}
+                      onAppendVerifiedFact={handleAppendVerifiedFact}
                       isHighlighted={highlightedBulletId === bullet.id}
                       onUpdateText={(nextText, tag) => {
                         const nextBullets = [...exp.bullets];
@@ -518,9 +567,12 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
     };
 
   const patchProject = (projIdx: number, patch: Partial<ProjectItem>) => {
-    const next = [...doc.projects];
-    next[projIdx] = { ...next[projIdx], ...patch };
-    onChangeDocument({ ...doc, updatedAt: new Date().toISOString(), projects: next });
+    commitDocument((current) => {
+      const next = [...current.projects];
+      if (!next[projIdx]) return current;
+      next[projIdx] = { ...next[projIdx], ...patch };
+      return { ...current, updatedAt: new Date().toISOString(), projects: next };
+    });
   };
 
   const moveProject = (projIdx: number, dir: -1 | 1) => {
@@ -737,6 +789,8 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                     byokConfig={byokConfig}
                     hasUsableByok={hasUsableByok}
                     verifiedFacts={doc.verifiedFacts}
+                    factTargetRef={`projects:${proj.id}:${bullet.id}`}
+                    onAppendVerifiedFact={handleAppendVerifiedFact}
                     isHighlighted={highlightedBulletId === bullet.id}
                     onUpdateText={(nextText, tag) => {
                       const nextBullets = [...proj.bullets];
