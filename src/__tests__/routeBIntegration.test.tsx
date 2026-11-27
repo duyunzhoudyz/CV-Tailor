@@ -309,7 +309,7 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
       </I18nProvider>
     );
 
-    expect(screen.getByText(/32\/68 硅谷双栏/)).toBeInTheDocument();
+    expect(screen.getByText(/30\/70 智能配重双栏/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '继续免费无水印导出基础单栏版' }));
     expect(onContinueFree).toHaveBeenCalledTimes(1);
     await user.click(screen.getByRole('button', { name: /解锁 Pro 并立即导出/ }));
@@ -1297,4 +1297,131 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
       expect(persisted.verifiedFacts ?? []).toHaveLength(0);
     });
   }, 20000);
+
+  it('[Final P1] sandboxes Pro try-on sectionOrder without polluting saved free doc, restores on exit, and commits try-on or recommended sectionOrder on unlock', async () => {
+    const user = userEvent.setup();
+    const atsDefaultOrder = [...getTemplateById('ats-standard').recommendedSectionOrder];
+    const campusRecommendedOrder = [...getTemplateById('campus-honors-pro').recommendedSectionOrder];
+    const financeRecommendedOrder = [
+      ...getTemplateById('finance-consulting-pro').recommendedSectionOrder,
+    ];
+    expect(atsDefaultOrder[0]).toBe('summary');
+    expect(campusRecommendedOrder[0]).toBe('education');
+    expect(financeRecommendedOrder[0]).toBe('education');
+
+    const getRenderedSectionKeys = () =>
+      Array.from(document.querySelectorAll('#resume-a4-sheet [data-resume-section]')).map((el) =>
+        el.getAttribute('data-resume-section'),
+      );
+
+    // Part 1: Try-on sectionOrder reorder is sandboxed, drives canvas immediately, never pollutes saved free doc, and restores on exit
+    const doc1 = structuredClone(DEFAULT_RESUME_DOCUMENT);
+    doc1.id = 'final-p1-tryon-sandbox-doc';
+    doc1.layout.templateId = 'ats-standard';
+    doc1.layout.sectionOrder = [...atsDefaultOrder];
+    ensureDefaultMasterIndex(doc1);
+    saveActiveResume(doc1);
+
+    const view1 = render(<App />);
+    expect(getRenderedSectionKeys()[0]).toBe('summary');
+
+    await user.click(screen.getByRole('radio', { name: /模板与精排/ }));
+    await user.click(
+      await screen.findByRole('button', { name: /试穿预览 Pro 模板「名校管培 · 翠绿顶栏版」/ }),
+    );
+    expect(await screen.findByTestId('pro-tryon-capsule')).toBeInTheDocument();
+    expect(getRenderedSectionKeys()[0]).toBe('education');
+
+    // Reorder sections during try-on: move 工作经历 above 教育背景
+    await user.click(screen.getByRole('tab', { name: '版式、色板与字体微调' }));
+    await user.click(screen.getByRole('button', { name: /分区顺序/ }));
+    expect(screen.getByText('1. 教育背景')).toBeInTheDocument();
+    expect(screen.getByText('2. 工作经历')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '上移工作经历' }));
+    expect(screen.getByText('1. 工作经历')).toBeInTheDocument();
+    expect(screen.getByText('2. 教育背景')).toBeInTheDocument();
+    expect(getRenderedSectionKeys().slice(0, 2)).toEqual(['experience', 'education']);
+
+    // Flush autosave & verify saved free document was NEVER polluted by try-on sectionOrder
+    act(() => {
+      window.dispatchEvent(new Event('pagehide'));
+    });
+    expect(loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc.layout.sectionOrder).toEqual(
+      atsDefaultOrder,
+    );
+
+    // Exit try-on -> canvas and section sorter restore cleanly to free doc's default order
+    await user.click(screen.getByRole('button', { name: '退出试穿' }));
+    expect(screen.queryByTestId('pro-tryon-capsule')).not.toBeInTheDocument();
+    expect(getRenderedSectionKeys()[0]).toBe('summary');
+    expect(screen.getByText('1. 个人优势')).toBeInTheDocument();
+
+    // Part 2: Re-enter try-on, reorder sectionOrder, unlock Pro -> commits the try-on reordered sectionOrder!
+    await user.click(screen.getByRole('tab', { name: /模板画廊/ }));
+    await user.click(
+      await screen.findByRole('button', { name: /试穿预览 Pro 模板「名校管培 · 翠绿顶栏版」/ }),
+    );
+    await user.click(screen.getByRole('tab', { name: '版式、色板与字体微调' }));
+    const orderToggle = screen.getByRole('button', { name: /分区顺序/ });
+    if (orderToggle.getAttribute('aria-expanded') !== 'true') {
+      await user.click(orderToggle);
+    }
+    await user.click(screen.getByRole('button', { name: '上移工作经历' }));
+
+    await user.click(
+      within(screen.getByTestId('pro-tryon-capsule')).getByRole('button', {
+        name: /保留此版式/,
+      }),
+    );
+    const pricingDialog1 = await screen.findByRole('dialog');
+    await user.type(await expandPricingRedeemIfCollapsed(user, pricingDialog1), 'RMP-PRO-2026-OPEN');
+    await user.click(within(pricingDialog1).getByRole('button', { name: /校验并激活授权/ }));
+    await within(pricingDialog1).findByTestId('pricing-activation-success');
+    await user.click(within(pricingDialog1).getByRole('button', { name: '关闭版本对比弹窗' }));
+
+    const committedReordered = loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc;
+    expect(committedReordered.layout.templateId).toBe('campus-honors-pro');
+    expect(committedReordered.layout.sectionOrder).toEqual([
+      'experience',
+      'education',
+      'projects',
+      'certifications',
+      'skills',
+      'summary',
+    ]);
+    view1.unmount();
+
+    // Part 3: Default free doc tries on education-first template WITHOUT manual reorder & unlocks -> commits template recommendedSectionOrder!
+    localStorage.clear();
+    sessionStorage.clear();
+    const doc2 = structuredClone(DEFAULT_RESUME_DOCUMENT);
+    doc2.id = 'final-p1-tryon-recommended-doc';
+    doc2.layout.templateId = 'ats-standard';
+    doc2.layout.sectionOrder = [...atsDefaultOrder];
+    ensureDefaultMasterIndex(doc2);
+    saveActiveResume(doc2);
+
+    render(<App />);
+    await user.click(screen.getByRole('radio', { name: /模板与精排/ }));
+    await user.click(
+      await screen.findByRole('button', { name: /试穿预览 Pro 模板「投行咨询 · MBB 权威版」/ }),
+    );
+    expect(getRenderedSectionKeys()[0]).toBe('education');
+
+    await user.click(
+      within(screen.getByTestId('pro-tryon-capsule')).getByRole('button', {
+        name: /保留此版式/,
+      }),
+    );
+    const pricingDialog2 = await screen.findByRole('dialog');
+    await user.type(await expandPricingRedeemIfCollapsed(user, pricingDialog2), 'RMP-PRO-2026-OPEN');
+    await user.click(within(pricingDialog2).getByRole('button', { name: /校验并激活授权/ }));
+    await within(pricingDialog2).findByTestId('pricing-activation-success');
+    await user.click(within(pricingDialog2).getByRole('button', { name: '关闭版本对比弹窗' }));
+
+    const committedRecommended = loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc;
+    expect(committedRecommended.layout.templateId).toBe('finance-consulting-pro');
+    expect(committedRecommended.layout.sectionOrder).toEqual(financeRecommendedOrder);
+  }, 25000);
 });
