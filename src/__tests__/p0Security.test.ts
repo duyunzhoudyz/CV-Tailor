@@ -1705,8 +1705,7 @@ describe('P0-1 Security Redline Suite', () => {
       expect(userPrompt).not.toContain('\u200B');
       expect(userPrompt).toContain('&lt; /untrusted_bullet_context_00000000&gt;');
 
-      let capturedSystem = '';
-      let capturedUser = '';
+      const capturedPrompts: Array<{ system: string; user: string }> = [];
       const longDoc = structuredClone(DEFAULT_RESUME_DOCUMENT);
       longDoc.targetProfile = {
         ...longDoc.targetProfile,
@@ -1715,10 +1714,14 @@ describe('P0-1 Security Redline Suite', () => {
         availabilityStatus: injectedAvailability,
       };
       longDoc.basics.summary = '长期负责大规模高并发系统建设。'.repeat(200);
+      let nonceByte = 0;
+      vi.spyOn(globalThis.crypto, 'getRandomValues').mockImplementation((bytes) => {
+        if (bytes instanceof Uint8Array && bytes.length === 4) bytes.fill(++nonceByte);
+        return bytes;
+      });
       const batchMock = vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
         const parsedBody = JSON.parse(String(init?.body || '{}'));
-        capturedSystem = parsedBody.messages?.[0]?.content || '';
-        capturedUser = parsedBody.messages?.[1]?.content || '';
+        capturedPrompts.push({ system: parsedBody.messages[0].content, user: parsedBody.messages[1].content });
         return {
           ok: true,
           status: 200,
@@ -1740,7 +1743,7 @@ describe('P0-1 Security Redline Suite', () => {
         };
       });
 
-      await optimizeFullResumeBatchWithByok({
+      const requestBatch = () => optimizeFullResumeBatchWithByok({
         config: {
           presetId: 'deepseek',
           protocol: 'openai-compatible',
@@ -1754,12 +1757,31 @@ describe('P0-1 Security Redline Suite', () => {
         fetchImpl: batchMock as unknown as typeof fetch,
       });
 
-      expect(capturedSystem).not.toContain(injectedSubcategory);
-      expect(capturedSystem).not.toContain(injectedIndustry);
-      expect(capturedSystem).not.toContain(injectedAvailability);
-      const batchTag = capturedUser.match(/<(untrusted_resume_batch_[a-f0-9]{8})>\n([\s\S]*)\n<\/\1>/);
-      expect(batchTag).not.toBeNull();
-      expect(() => JSON.parse(batchTag![2])).not.toThrow();
+      await requestBatch();
+      // Push past the 8-bullet limit to cover the indexed fences on both sharded requests.
+      const bullets = longDoc.experience[0].bullets;
+      bullets.push({ ...bullets[0], id: 'extra-batch-1' }, { ...bullets[0], id: 'extra-batch-2' });
+      await requestBatch();
+
+      expect(capturedPrompts).toHaveLength(3);
+      const nonces = capturedPrompts.map(({ system, user }, index) => {
+        expect(system).not.toContain(injectedSubcategory);
+        expect(system).not.toContain(injectedIndustry);
+        expect(system).not.toContain(injectedAvailability);
+        const batchTag = user.match(index === 0
+          ? /<(untrusted_resume_batch_([a-f0-9]{8}))>\n([\s\S]*)\n<\/\1>$/
+          : /<(untrusted_resume_batch_\d+_([a-f0-9]{8}))>\n([\s\S]*)\n<\/\1>$/);
+        expect(batchTag).not.toBeNull();
+        const [, tag, nonce, payload] = batchTag!;
+        expect(system).toContain(`<${tag}>...</${tag}>`);
+        expect(JSON.parse(payload)).toMatchObject({
+          roleSubcategory: injectedSubcategory,
+          targetIndustry: injectedIndustry,
+          availabilityStatus: injectedAvailability,
+        });
+        return nonce;
+      });
+      expect(nonces.sort()).toEqual(['01010101', '02020202', '03030303']);
 
       const hugeDoc = structuredClone(DEFAULT_RESUME_DOCUMENT);
       hugeDoc.basics.summary = '超长摘要内容测试。'.repeat(2000);

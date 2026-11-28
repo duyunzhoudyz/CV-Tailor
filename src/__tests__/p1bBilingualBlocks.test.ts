@@ -463,8 +463,8 @@ describe('P1-B2 EnglishTranslationModal UI Interactions', () => {
     await user.click(screen.getByRole('tab', { name: /术语表 Glossary/ }));
     const srcInput = screen.getByLabelText('中文原词');
     const enInput = screen.getByLabelText('英文固定译名');
-    await user.type(srcInput, '云矩智能');
-    await user.type(enInput, 'Yunju AI');
+    fireEvent.change(srcInput, { target: { value: '云矩智能' } });
+    fireEvent.change(enInput, { target: { value: 'Yunju AI' } });
     await user.click(screen.getByRole('button', { name: '添加词条' }));
 
     expect(screen.getByText('云矩智能')).toBeInTheDocument();
@@ -571,10 +571,10 @@ describe('P1-B2 EnglishTranslationModal UI Interactions', () => {
     const firstSkillInput = skillInputs[0] as HTMLInputElement;
 
     await user.click(firstSkillInput);
-    await user.type(firstSkillInput, 'TypeScript, ');
+    fireEvent.change(firstSkillInput, { target: { value: 'TypeScript, ' } });
     expect(firstSkillInput.value).toBe('TypeScript, ');
 
-    await user.type(firstSkillInput, 'React');
+    fireEvent.change(firstSkillInput, { target: { value: 'TypeScript, React' } });
     expect(firstSkillInput.value).toBe('TypeScript, React');
 
     // Blur commits normalized array into overlay

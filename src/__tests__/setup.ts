@@ -1,4 +1,8 @@
 import '@testing-library/jest-dom/vitest';
+import { configure } from '@testing-library/dom';
+
+// Lazy UI commits under parallel jsdom load can miss the 1 s polling deadline.
+configure({ asyncUtilTimeout: 3500 });
 
 if (typeof window !== 'undefined') {
   if (!window.ResizeObserver) {

@@ -56,24 +56,31 @@ async function expandPricingRedeemIfCollapsed(
   return within(container).findByLabelText('商业版授权码');
 }
 
+// jsdom cannot save a blob via navigation; leave the download anchor and click event intact.
+function preventDownloadNavigation(event: MouseEvent) {
+  if (event.target instanceof HTMLAnchorElement && event.target.hasAttribute('download')) event.preventDefault();
+}
+
 describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & Studio Assembly', () => {
   beforeEach(() => {
     localStorage.clear();
     sessionStorage.clear();
     document.documentElement.classList.remove('dark');
-    window.location.hash = '#/studio';
+    window.history.replaceState(null, '', '/#/studio');
     vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    document.addEventListener('click', preventDownloadNavigation);
   });
 
   afterEach(() => {
     cleanup();
+    document.removeEventListener('click', preventDownloadNavigation);
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     localStorage.clear();
     sessionStorage.clear();
     document.documentElement.classList.remove('dark');
-    window.location.hash = '';
     window.history.replaceState(null, '', '/');
   });
 
@@ -101,10 +108,11 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
 
     // Turn privacy mask ON to verify buildSafeExportBasename redacts PDF documentTitle
     await user.click(screen.getByRole('button', { name: '脱敏' }));
+    expect(screen.getByRole('button', { name: '已脱敏' })).toHaveAttribute('aria-pressed', 'true');
 
     // Trigger PDF export -> opens ProExportDecisionSheet instead of silently downgrading
-    await user.click(screen.getByRole('button', { name: '导出 PDF' }));
-    const dialog = await screen.findByRole('dialog');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '导出 PDF' })); });
+    const dialog = await screen.findByRole('dialog', { name: /保留当前.*旗舰版式导出/ });
     expect(within(dialog).getByText(/保留当前「典藏象牙 · 董事会战略旗舰」旗舰版式导出？/)).toBeInTheDocument();
     expect(within(dialog).getByTestId('pro-export-card-flagship')).toBeInTheDocument();
     expect(within(dialog).getByTestId('pro-export-card-free')).toBeInTheDocument();
@@ -113,9 +121,9 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
     // Choose free watermark-free single-column export
     await user.click(within(dialog).getByRole('button', { name: '继续免费无水印导出基础单栏版' }));
 
-    await waitFor(() => {
-      expect(printSpy).toHaveBeenCalledTimes(1);
-    });
+    // The print spy starts before React restores the try-on sheet; wait for the completion card.
+    const peakEndCard = await screen.findByTestId('peak-end-interview-card');
+    expect(printSpy).toHaveBeenCalledTimes(1);
     // Redacted PDF title uses TailorCV-Anonymous-Resume (zero candidate real name leak!)
     expect(printSpy.mock.calls[0]?.[0]?.documentTitle).toContain('CV-Tailor-Anonymous-Resume');
     expect(printSpy.mock.calls[0]?.[0]?.documentTitle).not.toContain('林知远');
@@ -127,7 +135,6 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
     );
 
     // Peak-End card appears after export and jumps straight to free interview outline tab in JobDeliveryPackModal
-    const peakEndCard = await screen.findByTestId('peak-end-interview-card');
     expect(peakEndCard).toHaveTextContent('简历已就绪');
     await user.click(within(peakEndCard).getByRole('button', { name: /顺手看 2 道/ }));
 
@@ -461,23 +468,20 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
     // 1. Summary inline fix
     await user.click(fixTriggers[0]);
     let inlineInput = within(reviewDialog).getByLabelText('就地修正改写文本（实时复验）');
-    await user.clear(inlineInput);
-    await user.type(inlineInput, '参与后端服务接口维护与迭代，配合业务稳定上线，实测 P99 降低 28%。');
+    fireEvent.change(inlineInput, { target: { value: '参与后端服务接口维护与迭代，配合业务稳定上线，实测 P99 降低 28%。' } });
     expect(within(reviewDialog).getByText('Risk Guard 实时复验通过 · 已绿灯放行')).toBeInTheDocument();
     await user.click(within(reviewDialog).getByRole('button', { name: '保存修正并勾选采纳' }));
 
     // 2. Experience bullet inline fix
     await user.click(within(reviewDialog).getAllByRole('button', { name: '就地修正数字/措辞' })[1]);
     inlineInput = within(reviewDialog).getByLabelText('就地修正改写文本（实时复验）');
-    await user.clear(inlineInput);
-    await user.type(inlineInput, '参与订单查询接口优化，实测 P99 降低 28%。');
+    fireEvent.change(inlineInput, { target: { value: '参与订单查询接口优化，实测 P99 降低 28%。' } });
     await user.click(within(reviewDialog).getByRole('button', { name: '保存修正并勾选采纳' }));
 
     // 3. Project bullet inline fix
     await user.click(within(reviewDialog).getAllByRole('button', { name: '就地修正数字/措辞' })[2]);
     inlineInput = within(reviewDialog).getByLabelText('就地修正改写文本（实时复验）');
-    await user.clear(inlineInput);
-    await user.type(inlineInput, '参与风控规则模块联调与维护，保障规则按期上线。');
+    fireEvent.change(inlineInput, { target: { value: '参与风控规则模块联调与维护，保障规则按期上线。' } });
     await user.click(within(reviewDialog).getByRole('button', { name: '保存修正并勾选采纳' }));
 
     await user.click(within(reviewDialog).getByRole('button', { name: /采纳已选 \(3\)/ }));
@@ -795,16 +799,15 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
     );
 
     await waitFor(() => {
-      expect(firstZip).toHaveBeenCalledTimes(1);
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
     });
-    expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+    expect(firstZip).toHaveBeenCalledTimes(1);
 
     // Close and reopen DeliveryPack -> MUST NOT auto-trigger another ZIP download
     dialog = await screen.findByRole('dialog');
     await user.click(within(dialog).getByRole('button', { name: '关闭岗位投递包弹窗' }));
     await openDeliveryPackFromLeftNav(user);
     dialog = await screen.findByRole('dialog');
-    await new Promise((r) => setTimeout(r, 50));
     expect(firstZip).toHaveBeenCalledTimes(1);
 
     // Start an in-flight ZIP export, close modal before it resolves -> download MUST be silently cancelled
@@ -1162,14 +1165,14 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
     // P2-02: Switch to ATS X-Ray, click section locate button to jump to Editor -> manually switch Editor section -> MUST NOT snap back!
     await user.click(screen.getByRole('radio', { name: /ATS 解析透视/ }));
     const locateBtns = await screen.findAllByRole('button', { name: '定位编辑' });
-    await user.click(locateBtns[0]);
-    // Now manually switch editor section to Education
-    const eduBtn = await screen.findByRole('button', { name: /^教育/ });
-    await user.click(eduBtn);
+    // The manual switch must win before the queued locate scroll, regardless of host load.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    fireEvent.click(locateBtns[0]);
+    const editorNav = within(screen.getByRole('group', { name: '编辑分区导航' }));
+    const eduBtn = editorNav.getByRole('button', { name: /^教育/ });
+    fireEvent.click(eduBtn);
+    await act(async () => { await vi.advanceTimersByTimeAsync(150); });
     expect(eduBtn).toHaveAttribute('aria-pressed', 'true');
-    // Wait past scroll timeout and confirm it stayed on Education (never snapped back!)
-    await new Promise((r) => setTimeout(r, 120));
-    expect(screen.getByRole('button', { name: /^教育/ })).toHaveAttribute('aria-pressed', 'true');
   }, 20000);
 
   it('[F2 P0-01] enforces live storage multi-doc quota even when UI docIndex is stale and preserves pasted JD on quota block or write failure', async () => {
