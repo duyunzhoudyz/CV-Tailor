@@ -154,10 +154,10 @@ describe('resumemaker-pro Core Determinism, BYOK & Methodology Suite', () => {
     expect(md).toContain('## 工作与实习经历');
   });
 
-  it('prioritizes domestic providers, uses DeepSeek V4.1 Flash, supports OpenAI-compatible & Ollama model fetching', async () => {
+  it('prioritizes domestic providers, defaults to deepseek-flash, and supports OpenAI-compatible & Ollama model fetching', async () => {
     // Keep domestic providers first; official presets cover all canonical protocols.
     expect(PROVIDER_PRESETS[0].id).toBe('deepseek');
-    expect(DEFAULT_BYOK_CONFIG.model).toBe('deepseek-v4.1-flash');
+    expect(DEFAULT_BYOK_CONFIG.model).toBe('deepseek-flash');
     expect(new Set(PROVIDER_PRESETS.map((p) => p.protocol)).size).toBe(5);
     expect(PROVIDER_PRESETS.map((p) => p.id)).toEqual(expect.arrayContaining(['openai', 'anthropic', 'gemini']));
 

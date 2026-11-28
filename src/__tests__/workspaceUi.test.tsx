@@ -1289,7 +1289,7 @@ describe('resumemaker-pro Web Workspace Integration', () => {
 
     // Custom non-official endpoint renders explicit cloud relay opt-in checkbox, unchecked by default
     const proxyCheckbox = screen.getByRole('checkbox', {
-      name: /允许自定义端点在直连跨域失败时使用云中继/,
+      name: '直连受阻时允许经本站中继',
     });
     expect(proxyCheckbox).not.toBeChecked();
 
@@ -1334,7 +1334,7 @@ describe('resumemaker-pro Web Workspace Integration', () => {
 
     // Opt in to custom cloud proxy (re-query live checkbox after URL edit) and verify saved flag
     const liveProxyCheckbox = screen.getByRole('checkbox', {
-      name: /允许自定义端点在直连跨域失败时使用云中继/,
+      name: '直连受阻时允许经本站中继',
     });
     expect(liveProxyCheckbox).not.toBeChecked();
     await user.click(liveProxyCheckbox);
@@ -1410,7 +1410,7 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     );
   }, 15000);
 
-  it.each(['connection', 'vision'] as const)('[R3 P1-05] withdrawing consent aborts both model lists and the pending %s request before any relay', async (diagnostic) => {
+  it.each(['connection', 'vision'] as const)('[R3 P1-05] manual listing supersedes auto listing; withdrawing consent aborts the remaining list and %s before any relay', async (diagnostic) => {
     const user = userEvent.setup();
     vi.useFakeTimers();
     const requests: Array<{ kind: string; signal: AbortSignal | null | undefined; response: ReturnType<typeof deferred<Response>> }> = [];
@@ -1427,17 +1427,18 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     render(<ByokSettingsModal isOpen config={customGateway} onSave={vi.fn()} onClose={vi.fn()} />);
     await act(async () => { await vi.advanceTimersByTimeAsync(650); });
     vi.useRealTimers();
-    expect(requests.map(({ kind }) => kind)).toEqual(['models']);
+    const requestStates = () => requests.map(({ kind, signal }) => [kind, signal?.aborted]);
+    expect(requestStates()).toEqual([['models', false]]);
 
     await user.click(screen.getByRole('button', { name: '拉取模型' }));
+    expect(requestStates()).toEqual([['models', true], ['models', false]]);
     await user.click(screen.getByRole('button', { name: '测试连通' }));
-    expect(requests.map(({ kind }) => kind)).toEqual(['models', 'models', diagnostic]);
-    expect(requests.every(({ signal }) => signal?.aborted === false)).toBe(true);
-    const checkbox = screen.getByRole('checkbox', { name: /允许自定义端点.*云中继/ });
+    expect(requestStates()).toEqual([['models', true], ['models', false], [diagnostic, false]]);
+    const checkbox = screen.getByRole('checkbox', { name: '直连受阻时允许经本站中继' });
     expect(checkbox).toBeChecked();
     await user.click(checkbox);
     expect(checkbox).not.toBeChecked();
-    expect(requests.every(({ signal }) => signal?.aborted === true)).toBe(true);
+    expect(requestStates()).toEqual([['models', true], ['models', true], [diagnostic, true]]);
 
     // Simulate a fetch implementation that reports CORS failure only after the UI has revoked consent.
     await act(async () => { requests.forEach(({ response }) => response.reject(new TypeError('CORS'))); });
@@ -1482,12 +1483,16 @@ describe('resumemaker-pro Web Workspace Integration', () => {
       return connectivityResponse();
     }));
     render(<I18nProvider><ByokSettingsModal isOpen config={customGateway} onSave={vi.fn()} onClose={vi.fn()} /></I18nProvider>);
+    expect(screen.getByRole('checkbox', { name: 'Allow this site to relay requests if direct access fails' })).toBeChecked();
     await user.click(screen.getByRole('button', { name: 'Fetch models' }));
     expect(await screen.findByText('Model authentication failed.')).toBeVisible();
     expect(screen.getByText('Check your API key, provider quota, and protocol.')).toBeVisible();
+    expect(screen.getByRole('alert')).not.toHaveTextContent(/\p{Script=Han}/u);
     await user.click(screen.getByRole('button', { name: 'Test connection' }));
-    expect(await screen.findByText('The vision test returned HTTP 429. Showing an estimate based on the model.')).toBeVisible();
-    expect(screen.queryByText(/实测遇临时状态|模型鉴权失败/)).not.toBeInTheDocument();
+    const reason = await screen.findByText('The vision test returned HTTP 429. Try again.');
+    expect(reason).toBeVisible();
+    expect(screen.getByText('Vision: Unverified')).toBeVisible();
+    expect(reason.closest('[role="status"]')).not.toHaveTextContent(/\p{Script=Han}/u);
   });
 
   it.each(['document', 'template'] as const)('[R3 P1-02] the real print iframe keeps the original sheet when the %s changes during font loading', async (change) => {
@@ -1652,32 +1657,35 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     const view1 = render(<App />);
     await user.click(screen.getByRole('button', { name: '基础' }));
     const nameInput1 = await screen.findByDisplayValue('林知远');
-    await user.clear(nameInput1);
-    await user.type(nameInput1, '已撤销临时姓名');
-    await user.click(screen.getByRole('button', { name: '撤销' }));
-    await user.click(screen.getByRole('button', { name: '返回官网首页' }));
+    // Dispatch the edit, undo, and leave without yielding to the autosave timer.
+    fireEvent.change(nameInput1, { target: { value: '已撤销临时姓名' } });
+    fireEvent.click(screen.getByRole('button', { name: '撤销' }));
+    fireEvent.click(screen.getByRole('button', { name: '返回官网首页' }));
     await waitFor(() => {
       expect(window.location.hash).toBe('#/');
     });
     expect(loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc.basics.fullName).toBe('林知远');
-    expect(localStorage.getItem(ACTIVE_RESUME_LAST_GOOD_KEY)).not.toContain('已撤销临时姓名');
+    // First Studio entry registers the master in the library, without populating either active slot.
+    expect(loadResumeDocumentById(DEFAULT_RESUME_DOCUMENT.id)?.basics.fullName).toBe('林知远');
+    expect(localStorage.getItem(ACTIVE_RESUME_KEY)).toBeNull();
+    expect(localStorage.getItem(ACTIVE_RESUME_LAST_GOOD_KEY)).toBeNull();
 
     // Re-enter Studio, edit -> Undo -> Redo -> leave -> persists redone name
     const enterBtns = await screen.findAllByRole('button', { name: /继续编辑本地简历|继续编辑/ });
     await user.click(enterBtns[0]);
     await user.click(await screen.findByRole('button', { name: '基础' }));
     const nameInputRedo = await screen.findByDisplayValue('林知远');
-    await user.clear(nameInputRedo);
-    await user.type(nameInputRedo, '重做保留姓名');
-    await user.click(screen.getByRole('button', { name: '撤销' }));
-    await user.click(screen.getByRole('button', { name: '重做' }));
-    await user.click(screen.getByRole('button', { name: '返回官网首页' }));
+    fireEvent.change(nameInputRedo, { target: { value: '重做保留姓名' } });
+    fireEvent.click(screen.getByRole('button', { name: '撤销' }));
+    fireEvent.click(screen.getByRole('button', { name: '重做' }));
+    fireEvent.click(screen.getByRole('button', { name: '返回官网首页' }));
     await waitFor(() => {
       expect(window.location.hash).toBe('#/');
     });
     expect(loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc.basics.fullName).toBe(
       '重做保留姓名'
     );
+    expect(localStorage.getItem(ACTIVE_RESUME_LAST_GOOD_KEY)).toContain('重做保留姓名');
     view1.unmount();
 
     // 2. Write failure on leave preserves pending draft so pagehide succeeds once storage recovers
@@ -1686,8 +1694,6 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     const view2 = render(<App />);
     await user.click(screen.getByRole('button', { name: '基础' }));
     const nameInput2 = await screen.findByDisplayValue('林知远');
-    await user.clear(nameInput2);
-    await user.type(nameInput2, '故障恢复补写姓名');
 
     const origSetItem = Storage.prototype.setItem;
     let blockActiveWrite = true;
@@ -1702,10 +1708,9 @@ describe('resumemaker-pro Web Workspace Integration', () => {
       return origSetItem.call(this, key, value);
     });
 
-    await user.click(screen.getByRole('button', { name: '返回官网首页' }));
-    await waitFor(() => {
-      expect(window.location.hash).toBe('#/');
-    });
+    fireEvent.change(nameInput2, { target: { value: '故障恢复补写姓名' } });
+    fireEvent.click(screen.getByRole('button', { name: '返回官网首页' }));
+    await screen.findAllByRole('button', { name: /继续编辑本地简历|继续编辑/ });
     // Storage failed on leave -> old name still on disk
     expect(loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc.basics.fullName).toBe('林知远');
 
@@ -1743,8 +1748,7 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     render(<App />);
     await user.click(screen.getByRole('button', { name: '基础' }));
     const nameInput3 = await screen.findByDisplayValue('陈甲');
-    await user.clear(nameInput3);
-    await user.type(nameInput3, '即将删除脏草稿');
+    fireEvent.change(nameInput3, { target: { value: '即将删除脏草稿' } });
 
     // Open DocumentHubDrawer via left 「多岗」 panel and confirm deleting active docA
     await openDocHubFromLeftNav(user);
@@ -1764,7 +1768,8 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     });
     expect(loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc.id).toBe('del-survive-b');
     expect(loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc.basics.fullName).toBe('陈乙');
-    expect(localStorage.getItem(ACTIVE_RESUME_LAST_GOOD_KEY)).not.toContain('即将删除脏草稿');
+    const lastGood = JSON.parse(localStorage.getItem(ACTIVE_RESUME_LAST_GOOD_KEY)!);
+    expect(lastGood.data).toMatchObject({ id: docB.id, basics: { fullName: '陈乙' } });
   }, 15000);
 
   it('[R3 P1-01a] consumes online queued during an expiry check and applies the same-ticket renewal', async () => {

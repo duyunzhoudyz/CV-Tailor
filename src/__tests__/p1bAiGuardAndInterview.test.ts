@@ -226,48 +226,51 @@ describe('P1-B3a Post-LLM Risk Guard, Vision 3-Tier Probe, SSE Stream & Intervie
       expect((stripped.basics as { fullName: string }).fullName).toBe(heavyDoc.basics.fullName);
     });
 
-    it('probes vision with 1x1 transparent PNG + max_tokens=1, caches 7d per baseUrl+model, honors override, and never negative-caches 429', async () => {
+    it('verifies swapped colors and a no-image control, caches for 7 days, honors override, and retries after 429', async () => {
+      const nowMs = 1_700_000_000_000;
+      const weekMs = 7 * 24 * 60 * 60 * 1000;
+      const queueSuccessfulProbe = (fetchMock: ReturnType<typeof vi.fn<typeof fetch>>) => {
+        for (const [left, right] of [['red', 'blue'], ['blue', 'red'], ['unknown', 'unknown']]) {
+          fetchMock.mockResolvedValueOnce(Response.json({
+            choices: [{ message: { content: JSON.stringify({ left, right }) }, finish_reason: 'stop' }],
+          }));
+        }
+      };
+
       // Tier 1: user override skips network entirely
-      const unusedFetch = vi.fn();
+      const unusedFetch = vi.fn<typeof fetch>();
       const forcedSupported = await probeVisionCapability(
         makeTestConfig({ visionOverride: 'supported', model: 'plain-text-model' }),
-        unusedFetch as unknown as typeof fetch
+        unusedFetch
       );
       expect(forcedSupported.supported).toBe(true);
       expect(forcedSupported.source).toBe('user-override');
       expect(unusedFetch).not.toHaveBeenCalled();
 
-      // Tier 3 -> Tier 2: live 200 probe writes 7-day cache
-      const liveOkFetch = vi.fn().mockResolvedValue(
-        new Response(JSON.stringify({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        })
-      );
+      const liveOkFetch = vi.fn<typeof fetch>();
+      queueSuccessfulProbe(liveOkFetch);
       const cfgA = makeTestConfig({ model: 'custom-multimodal-x' });
-      const firstProbe = await probeVisionCapability(cfgA, liveOkFetch as unknown as typeof fetch, {
-        nowMs: 1_700_000_000_000,
-      });
-      expect(firstProbe.supported).toBe(true);
-      expect(firstProbe.source).toBe('live-probe');
-      expect(liveOkFetch).toHaveBeenCalledTimes(1);
+      const firstProbe = await probeVisionCapability(cfgA, liveOkFetch, { nowMs });
+      expect(firstProbe).toMatchObject({ supported: true, source: 'live-probe', cached: true });
+      expect(liveOkFetch).toHaveBeenCalledTimes(3);
 
-      const sentPayload = JSON.parse(String(liveOkFetch.mock.calls[0][1]?.body || '{}'));
-      expect(sentPayload.max_tokens).toBe(1);
-      expect(JSON.stringify(sentPayload.messages)).toContain('data:image/png;base64,');
+      const [firstImage, reversedImage, control] = liveOkFetch.mock.calls.map(([, init]) => String(init?.body));
+      expect(firstImage).toContain('data:image/png;base64,');
+      expect(reversedImage).toContain('data:image/png;base64,');
+      expect(reversedImage).not.toBe(firstImage);
+      expect(control).not.toContain('data:image/png;');
 
-      // Second call hits 7-day cache without network call
-      const cachedProbe = await probeVisionCapability(
-        cfgA,
-        liveOkFetch as unknown as typeof fetch,
-        { nowMs: 1_700_000_000_000 + 3 * 86400 * 1000 }
-      );
-      expect(cachedProbe.supported).toBe(true);
-      expect(cachedProbe.source).toBe('cache');
-      expect(liveOkFetch).toHaveBeenCalledTimes(1);
+      const cachedProbe = await probeVisionCapability(cfgA, liveOkFetch, { nowMs: nowMs + weekMs - 1 });
+      expect(cachedProbe).toMatchObject({ supported: true, source: 'cache' });
+      expect(liveOkFetch).toHaveBeenCalledTimes(3);
+
+      queueSuccessfulProbe(liveOkFetch);
+      const expiredProbe = await probeVisionCapability(cfgA, liveOkFetch, { nowMs: nowMs + weekMs + 1 });
+      expect(expiredProbe).toMatchObject({ supported: true, source: 'live-probe' });
+      expect(liveOkFetch).toHaveBeenCalledTimes(6);
 
       // 400 with image unsupported message caches negative result
-      const unsupportedFetch = vi.fn().mockResolvedValue(
+      const unsupportedFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
         new Response(
           JSON.stringify({ error: { message: 'This model does not support image_url input' } }),
           { status: 400, headers: { 'content-type': 'application/json' } }
@@ -276,8 +279,8 @@ describe('P1-B3a Post-LLM Risk Guard, Vision 3-Tier Probe, SSE Stream & Intervie
       const textOnlyCfg = makeTestConfig({ model: 'text-only-v1' });
       const negFirst = await probeVisionCapability(
         textOnlyCfg,
-        unsupportedFetch as unknown as typeof fetch,
-        { nowMs: 1_700_000_000_000 }
+        unsupportedFetch,
+        { nowMs }
       );
       expect(negFirst.supported).toBe(false);
       expect(negFirst.source).toBe('live-probe');
@@ -285,45 +288,26 @@ describe('P1-B3a Post-LLM Risk Guard, Vision 3-Tier Probe, SSE Stream & Intervie
 
       const negCached = await probeVisionCapability(
         textOnlyCfg,
-        unsupportedFetch as unknown as typeof fetch,
-        { nowMs: 1_700_000_000_000 + 1000 }
+        unsupportedFetch,
+        { nowMs: nowMs + 1000 }
       );
       expect(negCached.supported).toBe(false);
       expect(negCached.source).toBe('cache');
       expect(unsupportedFetch).toHaveBeenCalledTimes(1);
 
       // 429 rate-limit must NOT write negative cache so next call retries live
-      const rateLimitThenOkFetch = vi
-        .fn()
-        .mockResolvedValueOnce(
-          new Response('Too Many Requests', {
-            status: 429,
-            headers: { 'content-type': 'text/plain' },
-          })
-        )
-        .mockResolvedValueOnce(
-          new Response(JSON.stringify({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] }), {
-            status: 200,
-            headers: { 'content-type': 'application/json' },
-          })
-        );
+      const rateLimitThenOkFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
+        new Response('Too Many Requests', { status: 429 })
+      );
+      queueSuccessfulProbe(rateLimitThenOkFetch);
       const retryCfg = makeTestConfig({ model: 'flaky-vision-model' });
-      const r1 = await probeVisionCapability(
-        retryCfg,
-        rateLimitThenOkFetch as unknown as typeof fetch,
-        { nowMs: 1_700_000_000_000 }
-      );
-      expect(r1.source).toBe('heuristic-fallback');
-      expect(r1.cached).toBe(false);
+      const r1 = await probeVisionCapability(retryCfg, rateLimitThenOkFetch, { nowMs });
+      expect(r1).toMatchObject({ supported: false, source: 'pending', cached: false, httpStatus: 429 });
+      expect(rateLimitThenOkFetch).toHaveBeenCalledTimes(1);
 
-      const r2 = await probeVisionCapability(
-        retryCfg,
-        rateLimitThenOkFetch as unknown as typeof fetch,
-        { nowMs: 1_700_000_000_000 + 5000 }
-      );
-      expect(r2.source).toBe('live-probe');
-      expect(r2.supported).toBe(true);
-      expect(rateLimitThenOkFetch).toHaveBeenCalledTimes(2);
+      const r2 = await probeVisionCapability(retryCfg, rateLimitThenOkFetch, { nowMs: nowMs + 5000 });
+      expect(r2).toMatchObject({ supported: true, source: 'live-probe' });
+      expect(rateLimitThenOkFetch).toHaveBeenCalledTimes(4);
     });
   });
 
