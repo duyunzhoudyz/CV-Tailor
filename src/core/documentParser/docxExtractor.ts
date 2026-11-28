@@ -27,7 +27,10 @@ function decodeXmlEntities(text: string): string {
   return text.replace(/&(amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);/g, (_, entity: string) => {
     if (!entity.startsWith('#')) return NAMED_ENTITIES[entity];
     const codePoint = entity[1] === 'x' ? parseInt(entity.slice(2), 16) : parseInt(entity.slice(1), 10);
-    return codePoint > 0 && codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : '';
+    const validXmlChar = codePoint === 0x9 || codePoint === 0xa || codePoint === 0xd ||
+      (codePoint >= 0x20 && codePoint <= 0xd7ff) || (codePoint >= 0xe000 && codePoint <= 0xfffd) ||
+      (codePoint >= 0x10000 && codePoint <= 0x10ffff);
+    return validXmlChar ? String.fromCodePoint(codePoint) : '';
   });
 }
 
@@ -35,17 +38,54 @@ function normalizeTextBlock(text: string): string {
   return text.replace(/ +/g, ' ').replace(/^ +| +$| *([\t\n]) */g, '$1');
 }
 
+const HTML_BLOCK_END = /<\/(?:h[1-6]|p|li|div)>/gi;
+
+function htmlText(html: string): string {
+  const decoded = decodeXmlEntities(html.replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, ''));
+  return normalizeTextBlock(decoded);
+}
+
 function htmlToStructuredLines(html: string): { lines: string[]; links: string[] } {
-  const links = Array.from(html.matchAll(/href="(https?:\/\/[^"]+)"/gi), (match) => match[1]);
-  const lines = html
-    .split(/<\/(?:h[1-6]|p|li|tr|div)>/gi)
-    .map((block) => block
-      .split(/<\/t[dh]>/gi)
-      .map((cell) => normalizeTextBlock(decodeXmlEntities(cell.replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, ''))))
-      .filter(Boolean)
-      .join('\t')
-    )
-    .filter(Boolean);
+  const links = Array.from(html.matchAll(/href="(https?:\/\/[^"\s]+)"/gi), (match) => decodeXmlEntities(match[1]));
+  const lines: string[] = [];
+  // Close rows after their cells, including nested tables without mixing their columns into the parent row.
+  const rows: Array<{ cells: string[]; cell?: { start: number; parts: string[] } }> = [];
+  const appendBlocks = (fragment: string) => {
+    for (const block of fragment.split(HTML_BLOCK_END)) {
+      const text = htmlText(block);
+      if (text) lines.push(text);
+    }
+  };
+  let outsideStart = 0;
+  for (const match of html.matchAll(/<(\/?)(tr|td|th)(?=[\s>])[^>]*>/gi)) {
+    const [tag, closing, name] = match;
+    const end = match.index + tag.length;
+    const row = rows.at(-1);
+    if (name.toLowerCase() !== 'tr') {
+      if (!row) continue;
+      if (!closing) row.cell = { start: end, parts: [] };
+      else if (row.cell) {
+        const text = htmlText(html.slice(row.cell.start, match.index).replace(HTML_BLOCK_END, '\n')).trim();
+        if (text) row.cell.parts.push(text);
+        row.cells.push(row.cell.parts.join('\n'));
+        row.cell = undefined;
+      }
+    } else if (!closing) {
+      if (!row) appendBlocks(html.slice(outsideStart, match.index));
+      else if (row.cell) {
+        const text = htmlText(html.slice(row.cell.start, match.index).replace(HTML_BLOCK_END, '\n')).trim();
+        if (text) row.cell.parts.push(text);
+      }
+      rows.push({ cells: [] });
+    } else if (row) {
+      rows.pop();
+      const parentCell = rows.at(-1)?.cell;
+      if (row.cells.some(Boolean)) (parentCell?.parts ?? lines).push(row.cells.join('\t'));
+      if (parentCell) parentCell.start = end;
+      else outsideStart = end;
+    }
+  }
+  appendBlocks(html.slice(outsideStart));
   return { lines, links: Array.from(new Set(links)) };
 }
 
@@ -162,6 +202,7 @@ export async function extractDocxResume(file: File): Promise<DocxExtractionResul
   const textboxLines: string[] = [];
   const footerLines: string[] = [];
   // Mammoth can read additional parts through relationships. Check every file before it runs.
+  let bodyChanged = false;
   for (const entry of Object.values(zip.files)) {
     if (entry.dir) continue;
     const isBody = entry.name === 'word/document.xml';
@@ -170,6 +211,17 @@ export async function extractDocxResume(file: File): Promise<DocxExtractionResul
       : /^word\/footer\d*\.xml$/i.test(entry.name) ? footerLines
       : undefined;
     const content = await readEntry(entry, target !== undefined);
+    if (isBody) {
+      // Mammoth drops carriage returns and omits page/column breaks from its HTML.
+      const normalizedBody = content.replace(
+        /(<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>)|<w:(cr|br)\b[^>]*\/>/g,
+        (tag, protectedMarkup: string | undefined, kind: string | undefined) =>
+          !protectedMarkup && (kind === 'cr' || /\sw:type\s*=\s*(?:"(?:page|column)"|'(?:page|column)')/.test(tag))
+            ? '<w:br/>' : tag,
+      );
+      bodyChanged = normalizedBody !== content;
+      if (bodyChanged) zip.file(entry.name, normalizedBody);
+    }
     if (!target) continue;
     try {
       for (const block of extractXmlTextNodes(content, isBody)) target.push(block);
@@ -179,10 +231,11 @@ export async function extractDocxResume(file: File): Promise<DocxExtractionResul
   }
 
   const { default: mammoth } = await import('mammoth');
+  const normalizedBuffer = bodyChanged ? await zip.generateAsync({ type: 'arraybuffer', compression: 'DEFLATE' }) : arrayBuffer;
   const mammothInput =
     typeof Buffer !== 'undefined' && typeof process !== 'undefined' && process.versions?.node
-      ? { buffer: Buffer.from(arrayBuffer) }
-      : { arrayBuffer };
+      ? { buffer: Buffer.from(normalizedBuffer) }
+      : { arrayBuffer: normalizedBuffer };
   const mammothRes = await mammoth.convertToHtml(mammothInput, {
     // Text extraction discards image tags, so Mammoth need not inflate images again.
     convertImage: mammoth.images.imgElement(async () => ({ src: '' })),

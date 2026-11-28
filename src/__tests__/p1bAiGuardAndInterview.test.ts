@@ -92,7 +92,7 @@ describe('P1-B3a Post-LLM Risk Guard, Vision 3-Tier Probe, SSE Stream & Intervie
     it('flags hallucinated numbers with UNVERIFIED_NUMBER and sets defaultChecked=false, while allowing verifiedFacts whitelist', () => {
       const originalText = '负责订单查询接口性能优化，改写了缓存逻辑。';
       const hallucinatedRewrite =
-        '负责优化订单查询链路，引入多级缓存使 P99 延迟降低 62%，大促 QPS 提升至 15000。';
+        '负责优化订单查询链路，引入多级缓存使 P99 延迟降低 62%，大促峰值 QPS 提升至 15000。';
 
       const flagged = auditAiBulletProposal({
         originalText,
@@ -109,12 +109,20 @@ describe('P1-B3a Post-LLM Risk Guard, Vision 3-Tier Probe, SSE Stream & Intervie
       const whitelisted = auditAiBulletProposal({
         originalText,
         rewrittenText: hallucinatedRewrite,
-        verifiedFacts: ['压测实测 P99 延迟大概降了 62%，峰值 QPS 到 15000'],
+        verifiedFacts: ['压测实测 P99 延迟下降 62%，峰值 QPS 到 15000'],
       });
       expect(whitelisted.passed).toBe(true);
       expect(whitelisted.hasHardRisk).toBe(false);
       expect(whitelisted.defaultChecked).toBe(true);
       expect(whitelisted.warnings).toHaveLength(0);
+
+      const lostPeak = auditAiBulletProposal({
+        originalText,
+        rewrittenText: hallucinatedRewrite.replace('峰值 ', ''),
+        verifiedFacts: ['压测实测 P99 延迟下降 62%，峰值 QPS 到 15000'],
+      });
+      expect(lostPeak.hasHardRisk).toBe(true);
+      expect(lostPeak.unverifiedNumbers).toEqual(['15000']);
     });
 
     it('blocks cross-unit numeric hallucinations (e.g. 3人/5个 must never whitelist 3倍/¥5万/5%) while allowing same-family grounded metrics', () => {
@@ -1068,6 +1076,78 @@ describe('P1-B3a Post-LLM Risk Guard, Vision 3-Tier Probe, SSE Stream & Intervie
       expect(k8sOfflineQ).toBeDefined();
       expect(k8sOfflineQ!.question).not.toContain('简历中提到了「Kubernetes」');
       expect(offlinePack.keywordDefenseNotes.map((n) => n.keyword)).toContain('GraphQL');
+    });
+
+    it('marks ungrounded tools and claimed alternatives in the target entry without warning on documented actions', async () => {
+      const doc = structuredClone(DEFAULT_RESUME_DOCUMENT);
+      const [experience] = doc.experience;
+      const [project] = doc.projects;
+      project.techStack.push('uvu');
+      project.bullets[0].text += '使用 tap 测试解析器。';
+      doc.targetJd += '\n岗位要求使用 Cypress。';
+      doc.skills[0].items.push('Storybook / 组件开发');
+      const fields = {
+        category: 'architecture-depth', whyAsked: '核实工程贡献和选型依据',
+        followUpProbes: ['如何复盘？', '如何评估效果？'], redFlagsToAvoid: ['别虚构行动'],
+      };
+      const pressureQuestions = [
+        {
+          ...fields, id: 'comparison', linkedSource: experience.company,
+          question: `在${experience.company}当时为什么采用异步排版？`,
+          starAnswerFramework: {
+            situationTask: '键入延迟偏高',
+            action: '我当时对比了全量重渲染、纯虚拟列表、Worker 异步排版。',
+            result: '将键入延迟降至 42ms',
+          },
+        },
+        {
+          ...fields, id: 'tools', linkedSource: experience.company,
+          question: '你在这段经历用 Cypress 做了哪些浏览器回归？',
+          starAnswerFramework: {
+            situationTask: '当时已引入 Storybook。',
+            action: '我用 Vitest 补齐了组件单元测试。',
+            result: '项目已覆盖 uvu 的主要场景。',
+          },
+        },
+        {
+          ...fields, id: 'wrong-link', linkedSource: project.name,
+          question: `在${experience.company}中如何处理单测失败？`,
+          starAnswerFramework: {
+            situationTask: '需要补足组件回归用例',
+            action: '我当时用 tap 补齐了测试。',
+            result: '按实说明覆盖范围',
+          },
+        },
+        {
+          ...fields, id: 'grounded', linkedSource: project.name,
+          question: `在${project.name}中如何使用 Vitest？`,
+          starAnswerFramework: {
+            situationTask: '验证容错状态机解析器',
+            action: '用 Vitest 与 uvu 编写测试用例。若当时对比了两套方案，请描述真实选型。',
+            result: '按真实数据说明验证结果',
+          },
+        },
+      ];
+      const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({
+        model: 'deepseek-flash', choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({
+          pitch1Min: '面试官您好，我的主要经历是前端工作台架构和解析器研发。',
+          pitch3Min: '面试官您好，我从工作台架构、解析器研发和工程测试三个方面介绍我的真实经历，并说明各项目的贡献范围。',
+          pressureQuestions, keywordDefenseNotes: [],
+        }) } }],
+      }));
+      const result = await generateInterviewPrepPackWithByok({ config: makeTestConfig(), doc, fetchImpl });
+      const [comparison, tools, wrongLink, grounded] = result.pressureQuestions;
+      const caution = '[仅作话术参考，若该段实际未采用请替换为真实工具/方案]';
+      expect(comparison.question).toBe(pressureQuestions[0].question);
+      expect(comparison.starAnswerFramework.action).toBe(caution + pressureQuestions[0].starAnswerFramework.action);
+      expect(comparison.starAnswerFramework.result).toBe(pressureQuestions[0].starAnswerFramework.result);
+      expect(tools.question).toBe(caution + pressureQuestions[1].question);
+      for (const field of ['situationTask', 'action', 'result'] as const) {
+        expect(tools.starAnswerFramework[field]).toBe(caution + pressureQuestions[1].starAnswerFramework[field]);
+      }
+      expect(wrongLink.starAnswerFramework.action).toBe(caution + pressureQuestions[2].starAnswerFramework.action);
+      expect(grounded.question).toBe(pressureQuestions[3].question);
+      expect(grounded.starAnswerFramework).toEqual(pressureQuestions[3].starAnswerFramework);
     });
 
     it('prevents empty forcedKeywords/modifiedBullets prompt deadlock, returns keywordDefenseNotes=[], and rejects 1-question 1-probe truncated online shells', async () => {

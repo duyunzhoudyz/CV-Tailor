@@ -238,7 +238,7 @@ function parseExperienceBlock(lines: string[]): ExperienceItem[] {
         role,
         department: '',
         location,
-        employmentType: inferExperienceEmploymentType(`${company} ${role}`),
+        employmentType: inferExperienceEmploymentType(role),
         startDate: normalizeImportedDate(nextDateOnly[1]),
         endDate: normalizeImportedDate(nextDateOnly[2]),
         techStack: [],
@@ -278,7 +278,7 @@ function parseExperienceBlock(lines: string[]): ExperienceItem[] {
         role,
         department: '',
         location,
-        employmentType: inferExperienceEmploymentType(`${company} ${role}`),
+        employmentType: inferExperienceEmploymentType(role),
         startDate,
         endDate,
         techStack: [],
@@ -289,13 +289,14 @@ function parseExperienceBlock(lines: string[]): ExperienceItem[] {
 
     if (!current) {
       const parts = line.split(/\s*(?:\||—|–|·|\t)\s*/).map((s) => s.trim()).filter(Boolean);
+      const role = parts[1] || '职位待补充';
       current = {
         id: createStableId('exp'),
         company: (parts[0] || line).slice(0, 40),
-        role: parts[1] || '职位待补充',
+        role,
         department: '',
         location: parts[2] || '',
-        employmentType: inferExperienceEmploymentType(line),
+        employmentType: inferExperienceEmploymentType(role),
         startDate: '',
         endDate: '',
         techStack: [],
@@ -637,9 +638,10 @@ export function mapRawTextToResumeByRules(params: {
       }
     }
   }
-  const yoeMatch = (headerCorpus || rawText).match(
-    /(?<!\d)(\d{1,2}\s*年(?:以上)?(?:工作)?经验|20\d{2}\s*届(?:应届[本硕博]?)?|\d{1,2}\+?\s*years?(?:\s+of)?\s+experience)/i
-  );
+  const profileCorpus = headerCorpus || rawText;
+  const cohort = profileCorpus.match(/(?<!\d)20\d{2}\s*届(?:应届[本硕博]?)?/);
+  const years = profileCorpus.match(/(?<!\d)(?:\d{1,2}\s*年(?:以上)?(?:工作)?经验|\d{1,2}\+?\s*years?(?:\s+of)?\s+experience)/i);
+  const yearsOfExperience = years?.[0] ?? cohort?.[0] ?? '';
 
   const experience = parseExperienceBlock(buckets.experience);
   const projects = parseProjectBlock(buckets.projects);
@@ -661,7 +663,7 @@ export function mapRawTextToResumeByRules(params: {
     headline: headlineCandidate,
     ...anchors,
     location: extractedLocation,
-    yearsOfExperience: yoeMatch?.[1] ?? '',
+    yearsOfExperience,
     summary,
   };
   const core = collectCoreResumeFields({ basics, experience, projects, skills, education, certifications });
@@ -689,8 +691,8 @@ export function mapRawTextToResumeByRules(params: {
   const latestEduYearMatch = education[0]?.endDate?.match(/(20\d{2})/);
   const inferred = inferTargetProfileFromContent({
     headline: headlineCandidate,
-    summary,
-    yearsOfExperience: yoeMatch ? yoeMatch[1] : '',
+    summary: cohort ? `${summary} ${cohort[0]}` : summary,
+    yearsOfExperience,
     experienceDates: experience,
     educationEndYear: latestEduYearMatch ? Number(latestEduYearMatch[1]) : null,
   });

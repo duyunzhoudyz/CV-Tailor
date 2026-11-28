@@ -32,6 +32,7 @@ import {
   getRoleCategoryProfile,
 } from './careerProfiles';
 import { extractJsonObjectFromText } from './resumeOptimizer';
+import { detectUnverifiedJdSkillsAdded } from './aiRiskGuard';
 
 export type FollowUpIssueCode =
   | 'MISSING_METRIC'
@@ -638,6 +639,68 @@ export function selectHighRiskForcedKeywords(
     .map((item) => item.kw);
 }
 
+const INTERVIEW_SOURCE_CHECK = '[仅作话术参考，若该段实际未采用请替换为真实工具/方案]';
+
+function hasUnverifiedComparison(text: string, sources: string[]): boolean {
+  return text.split(/[。！？；;\n]/).some((sentence) => {
+    const comparison = sentence.match(/对比|比较|对照|评估|权衡|调研|试过|测试了|尝试了|(?:做过|做了)选型|\b(?:compared|evaluated|weighed|benchmarked|considered)\b/i);
+    if (comparison?.index === undefined) return false;
+    const prefix = sentence.slice(0, comparison.index);
+    if (/(?:如果|假如|若|是否|有没有|有无|可先|可以|建议|不妨|如何|\b(?:if|whether|could|would|might)\b)[^，,]*$/i.test(prefix)) return false;
+    const claim = sentence.slice(comparison.index).trim().replace(/[.!?]+$/, '');
+    const hasOptions = /(?:多[个种套项]|[两三四五几各][个种套项]|[2-9]\s*[个种套项]|不同|其他|备选|哪些)(?:技术)?(?:备选)?(?:方案|选项|实现|策略|做法)|[、，,]|\b(?:and|versus|vs\.?|alternatives?|options?)\b|(?:与|以及|和)/i.test(claim);
+    if (!hasOptions || /^(?:对比|比较|对照)(?:了)?\s*(?:上线|优化|调整|改造|上线优化)?前(?:与|和)?后/.test(claim)) return false;
+    return !sources.length || sources.some((source) => !includesKeywordIgnoreCase(source, claim));
+  });
+}
+
+function buildInterviewGroundingCheck(doc: ResumeDocument) {
+  const entries = [
+    ...doc.experience.map((entry) => ({
+      id: entry.id, name: entry.company, label: `${entry.company} · ${entry.role}`, techStack: entry.techStack,
+      text: [entry.company, entry.role, entry.department, ...entry.bullets.map((b) => b.text)].join('\n'),
+    })),
+    ...doc.projects.map((entry) => ({
+      id: entry.id, name: entry.name, label: entry.name, techStack: entry.techStack,
+      text: [entry.name, entry.role, entry.summary, ...entry.bullets.map((b) => b.text)].join('\n'),
+    })),
+  ];
+  const globalSkills = [...doc.skills.flatMap((group) => group.items), ...entries.flatMap((entry) => entry.techStack)];
+  const skillCorpus = [doc.targetJd, ...globalSkills, ...entries.map((entry) => entry.text)].join('\n');
+  const roleCategory = doc.targetProfile?.roleCategory;
+
+  return (q: InterviewStarQuestion): InterviewStarQuestion => {
+    const source = q.linkedSource.trim().toLowerCase();
+    const fromLink = entries.filter((entry) => source === entry.id.toLowerCase() || source === entry.label.toLowerCase() ||
+      includesKeywordIgnoreCase(source, entry.name) || (source.length >= 4 && includesKeywordIgnoreCase(entry.label, source)));
+    const inQuestion = entries.filter((entry) => includesKeywordIgnoreCase(q.question, entry.name));
+    const quoted = Array.from(q.question.matchAll(/[「“]([^」”]{4,})[」”]/g), (m) => m[1]);
+    const targets = inQuestion.length ? inQuestion : fromLink.length ? fromLink
+      : entries.filter((entry) => quoted.some((phrase) => includesKeywordIgnoreCase(entry.text, phrase)));
+    if (!targets.length && doc.experience.length && /(?:最近|最新)(?:的|一段)?(?:工作|任职)?经历|\bmost recent (?:job|role)\b/i.test(q.question)) {
+      targets.push(entries[0]);
+    }
+    // A historical question with no resolvable entry cannot borrow evidence from the whole résumé.
+    const checkUnknownSource = !targets.length && (q.category === 'resume-change' ||
+      /(?:这段|该段|该项目|你在.{1,40}(?:中|时)|当时|\bin (?:that|your) (?:project|role)\b)/i.test(q.question));
+    const sources = targets.map((entry) => entry.text);
+    const check = (text: string) => {
+      const usesUnverifiedTool = (entry?: (typeof entries)[number]) => detectUnverifiedJdSkillsAdded({
+        originalText: entry?.text ?? '', rewrittenText: text, techStack: entry?.techStack, factsText: '',
+        targetJd: skillCorpus, jdKeywords: globalSkills, roleCategory,
+      }).length > 0;
+      return (checkUnknownSource && usesUnverifiedTool()) || targets.some(usesUnverifiedTool) || hasUnverifiedComparison(text, sources)
+        ? `${INTERVIEW_SOURCE_CHECK}${text}` : text;
+    };
+    const { situationTask, action, result } = q.starAnswerFramework;
+    return {
+      ...q,
+      question: check(q.question),
+      starAnswerFramework: { situationTask: check(situationTask), action: check(action), result: check(result) },
+    };
+  };
+}
+
 /**
  * Generates a Pro Interview Prep Pack via BYOK (1-min/3-min pitches + 4 distinct STAR pressure questions)
  * with zero-deadlock conditional rules, career-stage/education context, and strict Zod + Nonce fencing.
@@ -701,6 +764,7 @@ export async function generateInterviewPrepPackWithByok(params: {
         bullets: e.bullets.slice(0, 5).map((b) => sanitizeUntrustedText(b.text, 240)),
       })),
       projects: stripped.projects.slice(0, 4).map((p) => ({
+        techStack: p.techStack.slice(0, 10),
         name: sanitizeUntrustedText(p.name, 80),
         projectType: p.projectType,
         bullets: p.bullets.slice(0, 4).map((b) => sanitizeUntrustedText(b.text, 240)),
@@ -746,9 +810,10 @@ ${upgradePack.promptSnippet}
 ${forcedKeywordDirective}
 ${modifiedBulletDirective}
    - 其余题位结合 weakSpots（"weakness"）与求职阶段核心拷问（"architecture-depth" 或 "behavioral"，贴合校招届别/空窗期/转岗/晋升实际视角）补足至 4 道互异题。
-3. 严禁假前提提问铁律：针对目标 JD 要求但候选人原简历（experience / projects / existingSkills）**未提及**的技术或经历提问时，题干**必须采用条件式迁移表述**（如：「岗位要求 Kubernetes，结合你现有的 Kafka/Redis 经历，你会如何迁移设计？」），**严禁虚构「你简历中提到了 Kubernetes」或「你主导了某项未出现的改造」**！
+3. 严禁假前提提问铁律：针对目标 JD 要求但候选人原简历未提及的技术或经历，题干必须采用条件式迁移表述（如：「岗位要求 Kubernetes，结合你现有的 Kafka/Redis 经历，你会如何迁移设计？」）。与具体经历相关的题，linkedSource 必须填该段在输入中的公司或项目全名。仅在 JD、其他经历或通用技能池出现的工具（如 Vitest），严禁写成该段已经使用的确定动作，也不得作为题干前提。
 4. 严禁代编技术参数铁律：在 starAnswerFramework（situationTask / action / result）与自我介绍中，凡原简历与 verifiedFacts **未提供**的具体数值、阈值、Top-K（严禁脑补 top20/top5 等参数）、并发量、分块大小或提升比例，**一律严禁代编**，必须使用 \`[请填入你当时的实际参数/做法]\` 引导槽位提示用户按真实记忆填空。
-5. 仅输出严格合法 JSON，不要附带任何 Markdown 说明文字：
+5. 严禁在 starAnswerFramework.action 将原文未记载的多方案对比写成既成事实（如「我当时对比了全量重渲染、纯虚拟列表、Worker 异步排版」）。即使原文记载采用某一方案，也不代表对比过其余方案。缺证据时只写「若你当时确实做过方案比较，请填入真实候选方案、比较依据和结论」。
+6. 仅输出严格合法 JSON，不要附带任何 Markdown 说明文字：
 {
   "pitch1Min": "≤140字1分钟自我介绍",
   "pitch3Min": "≤260字3分钟结构化自我介绍",
@@ -800,6 +865,7 @@ ${buildUntrustedDataGuard([wrapped.tagName])}`;
   });
 
   // Normalize category locks & align keywordDefenseNotes strictly with selectedForcedKeywords
+  const checkGrounding = buildInterviewGroundingCheck(params.doc);
   const normalizedQuestions = rawParsed.pressureQuestions.map((q) => {
     let nextCategory = q.category;
     if (nextCategory === 'forced-keyword') {
@@ -817,7 +883,7 @@ ${buildUntrustedDataGuard([wrapped.tagName])}`;
     if (cleanModifiedBullets.length === 0 && nextCategory === 'resume-change') {
       nextCategory = 'architecture-depth';
     }
-    return nextCategory === q.category ? q : { ...q, category: nextCategory };
+    return checkGrounding(nextCategory === q.category ? q : { ...q, category: nextCategory });
   });
 
   let alignedDefenseNotes: InterviewPrepPack['keywordDefenseNotes'] = [];

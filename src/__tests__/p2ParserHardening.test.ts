@@ -5,6 +5,7 @@ import { extractPdfResume } from '../core/documentParser/pdfExtractor';
 import { reconstructPageReadingOrder, stripRepeatedPageChrome } from '../core/documentParser/layoutOrder';
 import { mapRawTextToResumeByRules } from '../core/documentParser/ruleResumeMapper';
 import { DEFAULT_RESUME_DOCUMENT } from '../core/sampleResumes';
+import { inferTargetProfileFromContent } from '../methodology/careerProfiles';
 
 const { getDocument } = vi.hoisted(() => ({ getDocument: vi.fn() }));
 vi.mock('pdfjs-dist', () => ({ GlobalWorkerOptions: {}, getDocument }));
@@ -292,6 +293,41 @@ describe('Wave 2B resilient resume import', () => {
       }
     } finally {
       vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['undated', ['实习僧 | 前端工程师']],
+    ['date on the next line', ['实习僧 | 前端工程师', '2018.06—至今']],
+    ['date on the same line', ['兼职猫 | 前端工程师 | 2018.06—至今']],
+  ])('keeps an eight-year CS graduate from the class of 2022 at senior level (%s)', async (_, employment) => {
+    const rawText = [
+      '姓名：林知远', '求职意向：前端工程师（2022届）', '8年工作经验',
+      '个人简介', 'CS graduate，负责校招面试并带教实习生。', '工作经历',
+      ...employment, '• 维护前端组件。', '开源公司 | 研发实习生 | 2017.06—2017.09', '• 编写回归脚本。',
+    ].join('\n');
+    const { document } = await parseResumeRawText({ rawText });
+    expect(document.basics.yearsOfExperience).toBe('8年工作经验');
+    expect(document.experience.map(({ employmentType }) => employmentType)).toEqual(['full-time', 'internship']);
+    expect(document.targetProfile).toMatchObject({ careerStage: 'employed-active', roleLevel: 'senior' });
+  });
+
+  it('limits campus signals by cohort, by explicit graduate wording, and by years of experience', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-06-15T00:00:00Z'));
+    try {
+      for (const headline of ['2022届 前端工程师', '2030届 前端工程师', 'CS graduate']) {
+        expect(inferTargetProfileFromContent({ headline }).careerStage).toBe('employed-active');
+      }
+      for (const headline of ['2025届 前端工程师', '2029届 前端工程师', 'Recent graduate']) {
+        expect(inferTargetProfileFromContent({ headline }).careerStage).toBe('campus-grad');
+      }
+      for (const summary of ['负责校招面试', '带教实习生']) {
+        expect(inferTargetProfileFromContent({ summary, yearsOfExperience: '8年' }))
+          .toMatchObject({ careerStage: 'employed-active', roleLevel: 'senior' });
+      }
+    } finally {
       vi.useRealTimers();
     }
   });

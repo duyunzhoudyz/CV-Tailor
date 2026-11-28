@@ -44,6 +44,7 @@ type TranslationBlock =
 type TranslatedFields = Record<string, string | string[] | Record<string, string>> | string[];
 
 const READ_ONLY_FIELDS = new Set(['dateRange', 'employmentType', 'projectType']);
+const HAN_SCRIPT = /\p{Script=Han}/u;
 const own = (entry: Record<string, unknown> | undefined, key: string): unknown =>
   entry && Object.hasOwn(entry, key) ? entry[key] : undefined;
 const record = (value: unknown): Record<string, unknown> | undefined =>
@@ -202,8 +203,15 @@ function numericFacts(text: string): string[] {
     .replace(/^([一二三四五六七八九])$/g, toArabicDigit)
     .replace(/(英语\s*)([四六])(?=\s*(?:\(|$))/g, (_, label: string, digit: string) => label + toArabicDigit(digit))
     .replace(/\bCET\s*[-‐‑–—]?\s*([46])\b/gi, 'CET-$1')
-    // The full test name and its CET acronym can print the same level twice.
-    .replace(/((?:英语\s*|English Test\s+(?:Band|Level)\s+)([46])\s*[级級]?)\s*(?:\(\s*CET-\2\s*\)|CET-\2\b)/gi, '$1');
+    .replace(/\bTEM\s*[-‐‑–—]?\s*([48])\b/gi, 'TEM-$1')
+    .replace(/\bJLPT\s*N\s*([1-5])\b/gi, 'JLPT N$1')
+    // Equivalent certificate labels must count their level only once, in either order.
+    .replace(/((?:英语\s*|English Test\s+(?:Band|Level)\s+)([46])\s*[级級]?)\s*(?:\(\s*CET-\2\s*\)|CET-\2\b)/gi, '$1')
+    .replace(/(\bCET-([46]))\s*\(\s*英语\s*\2\s*[级級]\s*\)/gi, '$1')
+    .replace(/((?:英语专业|Test for English Majors\s+(?:Band|Level)\s+)([48])\s*[级級]?)\s*\(\s*TEM-\2\s*\)/gi, '$1')
+    .replace(/(\bTEM-([48]))\s*\(\s*英语专业\s*\2\s*[级級]\s*\)/gi, '$1')
+    .replace(/((?:日本[语語]能力[测測][试試]\s*|Japanese Language Proficiency Test\s+(?:Level\s+)?N?)([1-5])\s*[级級]?)\s*\(\s*JLPT N\2\s*\)/gi, '$1')
+    .replace(/(\bJLPT N([1-5]))\s*\(\s*日本[语語]能力[测測][试試]\s*\2\s*[级級]\s*\)/gi, '$1');
   const facts: string[] = [];
   for (const match of normalized.matchAll(/[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?/g)) {
     const before = normalized.slice(0, match.index);
@@ -323,19 +331,27 @@ function validateBlock(
     // Older overlays may omit these auxiliary fields when the source was kept as-is.
     if (!verifyFacts && item === undefined && (
       (block.section === 'basics' && (field === 'location' || field === 'yearsOfExperience')) ||
-      (field === 'techStack' && Array.isArray(source) && source.every((part) => typeof part === 'string' && !/\p{Script=Han}/u.test(part)))
+      (field === 'techStack' && (source as string[]).every((token) => !HAN_SCRIPT.test(token)))
     )) continue;
     const checked = typeof source === 'string' ? validateText(source, item, verifyFacts)
       : field === 'bullets' ? validateBullets(source as Bullet[], item, verifyFacts)
         : validateList(source as string[], item, verifyFacts);
-    if (checked !== undefined) {
+    if (checked !== undefined && (field !== 'techStack' || !(checked as string[]).some((token) => HAN_SCRIPT.test(token)))) {
       translated[field] = checked;
     } else if (verifyFacts && field === 'techStack') {
       const tokens = source as string[];
-      const repaired = Array.isArray(item) && item.length === tokens.length
-        ? tokens.map((token, index) => validateText(token, item[index], true) ?? token)
-        : tokens;
-      translated[field] = validateList(tokens, repaired, false) ?? tokens;
+      const canRepair = Array.isArray(item) && item.length === tokens.length;
+      const repaired: string[] = [];
+      for (let index = 0; index < tokens.length; index++) {
+        const token = tokens[index];
+        const translation = canRepair ? validateText(token, item[index], true) : undefined;
+        if (translation && !HAN_SCRIPT.test(translation)) repaired.push(translation);
+        else if (!HAN_SCRIPT.test(token)) repaired.push(token);
+        else return undefined;
+      }
+      const checkedRepair = validateList(tokens, repaired, false);
+      if (!checkedRepair && tokens.some((token) => HAN_SCRIPT.test(token))) return undefined;
+      translated[field] = checkedRepair ?? tokens;
       restoredTechStack = true;
     } else {
       return undefined;

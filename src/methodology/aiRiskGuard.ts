@@ -543,7 +543,7 @@ function countTokenOverlap(a: Set<string>, b: Set<string>): number {
   return overlap;
 }
 
-type StatQualifier = '' | 'p99' | 'p95' | 'p90' | 'p50' | 'avg' | 'max' | 'min';
+type StatQualifier = '' | 'p99' | 'p95' | 'p90' | 'p50' | 'avg' | 'daily-avg' | 'monthly-avg' | 'max' | 'min';
 type NumericComparator = 'exact' | 'gt' | 'gte' | 'lt' | 'lte' | 'approx';
 
 interface ContextualNumericClaim {
@@ -562,9 +562,11 @@ const STAT_QUALIFIER_PATTERNS: ReadonlyArray<readonly [Exclude<StatQualifier, ''
   ['p99', /\bp99\b/gi],
   ['p95', /\bp95\b/gi],
   ['p90', /\bp90\b/gi],
-  ['p50', /\bp50\b|\bmedian\b|中位数|中位值/gi],
-  ['avg', /\b(?:avg|average|mean)\b|平均|均值|日均|月均/gi],
-  ['max', /\b(?:max|maximum)\b|最高|最大/gi],
+  ['p50', /\bp50\b|\bmedian\b|中位[数值]?/gi],
+  ['avg', /\b(?:avg|average|mean)\b|平均|均值/gi],
+  ['daily-avg', /\bdaily\s+(?:avg|average|mean)\b|日均|日平均/gi],
+  ['monthly-avg', /\bmonthly\s+(?:avg|average|mean)\b|月均|月平均/gi],
+  ['max', /\b(?:max|maximum|peak)\b|最高|最大|峰值/gi],
   ['min', /\b(?:min|minimum)\b|最低|最小/gi],
 ];
 
@@ -1326,6 +1328,7 @@ function extractMetricDomainsFromSlice(
 }
 
 function tokenizeClauseMetricNouns(slice: string, stripGenericMetricNouns = false): Set<string> {
+  for (const [, pattern] of STAT_QUALIFIER_PATTERNS) slice = slice.replace(pattern, ' ');
   let cleaned = slice
     .replace(/\d+(?:,\d{3})*(?:\.\d+)?\s*(?:%|％|个?百分点|pp|pt|ms|s|秒|分钟|小时|倍|x|万亿元|万元|亿元|千元|元|美元|人民币|万亿|万|亿|千|百|mb|gb|tb|qps|tps|rpm|rps|fps|人|个|条|家|次|天|周|个月|月|年)?/gi, ' ')
     .replace(METRIC_STOPWORDS_ZH_REGEX, ' ')
@@ -1357,6 +1360,7 @@ function tokenizeClauseMetricNouns(slice: string, stripGenericMetricNouns = fals
 function narrowSpanSubClause(masked: string, spanStart: number, spanEnd: number): {
   clauseSlice: string;
   subClauseSlice: string;
+  subClauseStart: number;
   clauseStart: number;
   clauseEnd: number;
 } {
@@ -1385,6 +1389,7 @@ function narrowSpanSubClause(masked: string, spanStart: number, spanEnd: number)
   return {
     clauseSlice: masked.slice(clauseStart, clauseEnd),
     subClauseSlice: masked.slice(segStart, segEnd),
+    subClauseStart: segStart,
     clauseStart,
     clauseEnd,
   };
@@ -1396,6 +1401,7 @@ interface ExactBaselinePair {
   beforeVal: number;
   afterVal: number;
   unitFamily: NumberClaimFamily;
+  statQualifier: StatQualifier;
   domains: Set<MetricSemanticDomain>;
   objectTokens: Set<string>;
   specificSubjectTokens: Set<string>;
@@ -1432,6 +1438,9 @@ function extractExactNonPercentBaselinePairs(
       continue;
     }
 
+    const { subClauseSlice, subClauseStart } = narrowSpanSubClause(masked, fullStart, fullEnd);
+    const statQualifier = detectStatQualifier(masked, fullStart + m[0].indexOf(leftNumStr), subClauseStart);
+
     const effLeftUnit = leftUnitRaw || rightUnitRaw;
     const effRightUnit = rightUnitRaw || leftUnitRaw;
     if (!effLeftUnit && !effRightUnit) {
@@ -1441,13 +1450,13 @@ function extractExactNonPercentBaselinePairs(
       if (Number.isFinite(a) && Number.isFinite(b) && a > 0 && b >= 0 && a !== b) {
         const leftComp = detectNumericComparator(masked, fullStart, fullStart + leftNumStr.length, leftNumStr, fullStart - 16);
         if (leftComp === 'exact') {
-          const { subClauseSlice } = narrowSpanSubClause(masked, fullStart, fullEnd);
           pairs.push({
             rawFrom: leftNumStr,
             rawTo: rightNumStr,
             beforeVal: a,
             afterVal: b,
             unitFamily: 'plain',
+            statQualifier,
             domains: extractMetricDomainsFromSlice(subClauseSlice, 'plain'),
             objectTokens: tokenizeClauseMetricNouns(subClauseSlice, false),
             specificSubjectTokens: tokenizeClauseMetricNouns(subClauseSlice, true),
@@ -1480,13 +1489,13 @@ function extractExactNonPercentBaselinePairs(
     const a = leftClass.numericValue;
     const b = rightClass.numericValue;
     if (Number.isFinite(a) && Number.isFinite(b) && a > 0 && b >= 0 && a !== b) {
-      const { subClauseSlice } = narrowSpanSubClause(masked, fullStart, fullEnd);
       pairs.push({
         rawFrom: `${leftNumStr}${effLeftUnit}`,
         rawTo: `${rightNumStr}${effRightUnit}`,
         beforeVal: a,
         afterVal: b,
         unitFamily: leftClass.family,
+        statQualifier,
         domains: extractMetricDomainsFromSlice(subClauseSlice, leftClass.family, leftClass.unitSubkind),
         objectTokens: tokenizeClauseMetricNouns(subClauseSlice, false),
         specificSubjectTokens: tokenizeClauseMetricNouns(subClauseSlice, true),
@@ -1511,6 +1520,8 @@ function isDerivedClaimHomologousToBaseline(
   pair: ExactBaselinePair,
   rewrittenMasked: string
 ): boolean {
+  if (claim.statQualifier !== pair.statQualifier) return false;
+
   const { clauseSlice, subClauseSlice, clauseStart } = narrowSpanSubClause(
     rewrittenMasked,
     claim.start,
@@ -2001,7 +2012,7 @@ function collectCandidateJdHardSkills(
   return filtered;
 }
 
-function detectUnverifiedJdSkillsAdded(params: {
+export function detectUnverifiedJdSkillsAdded(params: {
   originalText: string;
   rewrittenText: string;
   techStack?: string[];

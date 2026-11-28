@@ -944,6 +944,19 @@ describe('Wave 2A: RiskGuard Bidirectional Contract (24+ Relax / Tighten / DERIV
     expect(fabricated.warnings.some((w) => w.code === 'UNVERIFIED_NUMBER')).toBe(true);
     expect(fabricated.unverifiedNumbers).toContain('93.2%');
   });
+
+  it.each([
+    ['P99', 'P99', true], ['P99', 'P95', false], ['P99', '平均', false], ['P99', '', false],
+    ['中位', 'P50', true], ['峰值', '平均', false], ['日均', '平均', false],
+    ['日均', '日平均', true], ['', 'P99', false],
+  ] as const)('requires the same statistical measure for a derived ratio (%s → %s)', (source, target, allowed) => {
+    const result = auditAiBulletProposal({
+      originalText: `将订单查询接口 ${source} 延迟由 480ms 降至 60ms。`,
+      rewrittenText: `订单查询接口 ${target} 延迟下降 87.5%。`,
+    });
+    expect(result.hasHardRisk).toBe(!allowed);
+    expect(result.warnings.map((warning) => warning.code)).toEqual([allowed ? 'DERIVED_RATIO' : 'UNVERIFIED_NUMBER']);
+  });
 });
 
 describe('Wave 2A: Nullish Schema Tolerance, Dangling Conjunction Cleanup & 52-Bullet Sharded Batch Polish', () => {

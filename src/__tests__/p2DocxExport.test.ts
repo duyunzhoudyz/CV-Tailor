@@ -500,6 +500,38 @@ describe('P2-02 DOCX import hardening', () => {
     expect(result.hadTextBoxes).toBe(true);
   });
 
+  it('preserves body table rows, in-cell paragraphs, manual/page/column breaks and decoded link targets', async () => {
+    const zip = await buildDocxImportFixture();
+    const cell = (...text: string[]) => `<w:tc>${text.map((t) => `<w:p><w:r><w:t>${t}</w:t></w:r></w:p>`).join('')}</w:tc>`;
+    zip.file('word/document.xml', `<w:document xmlns:w="${WORD_NS}" xmlns:r="${REL_NS}"><w:body>
+      <w:p><w:r><w:t>表格上方</w:t></w:r></w:p>
+      <w:tbl><w:tblPr/><w:tblGrid><w:gridCol/><w:gridCol/><w:gridCol/></w:tblGrid>
+        <w:tr>${cell('姓名')}${cell('林知远', '林先生')}${cell('上海')}</w:tr>
+        <w:tr>${cell('任职')}${cell('')}${cell('前端工程师')}</w:tr>
+        <w:tr>${cell('项目')}<w:tc><w:p><w:r><w:t>组内</w:t></w:r></w:p>
+          <w:tbl><w:tblPr/><w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid>
+            <w:tr>${cell('甲')}${cell('乙')}</w:tr>
+          </w:tbl><w:p><w:r><w:t>组尾</w:t></w:r></w:p>
+        </w:tc>${cell('状态')}</w:tr>
+      </w:tbl>
+      <w:p><w:r><w:t>A</w:t><w:cr/><w:t>B</w:t><w:br w:type="page"/><w:t>C</w:t><w:br w:type='column'/><w:t>D</w:t></w:r></w:p>
+      <w:p><w:hyperlink r:id="rIdPortfolio"><w:r><w:t>作品集</w:t></w:r></w:hyperlink></w:p>
+    </w:body></w:document>`);
+    zip.file('word/_rels/document.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rIdPortfolio" Type="${REL_NS}/hyperlink" Target="https://example.test/portfolio?a=1&amp;b=2" TargetMode="External"/>
+    </Relationships>`);
+    const result = await extractDocxResume(await importDocxFile(zip));
+    expect(result.rawText).toContain('表格上方\n姓名\t林知远\n林先生\t上海\n任职\t\t前端工程师\n项目\t组内\n甲\t乙\n组尾\t状态\nA\nB\nC\nD\n作品集');
+    expect(result.links).toEqual(['https://example.test/portfolio?a=1&b=2']);
+  });
+
+  it('drops illegal numeric XML entities without stripping legal whitespace or supplementary characters', async () => {
+    const zip = await buildDocxImportFixture();
+    zip.file('word/header1.xml', `<w:hdr xmlns:w="${WORD_NS}"><w:p><w:r><w:t>A&#0;&#1;&#8;&#xB;&#xC;&#xE;&#x1F;&#xD800;&#xDFFF;&#xFFFE;B&#9;C&#10;D&#x1F680;</w:t></w:r></w:p></w:hdr>`);
+    const result = await extractDocxResume(await importDocxFile(zip));
+    expect(result.rawText.startsWith('AB\tC\nD🚀\n')).toBe(true);
+  });
+
   it('keeps the body and other supplemental parts when a header has incomplete XML', async () => {
     const zip = await buildDocxImportFixture();
     zip.file('word/header1.xml', `<w:hdr xmlns:w="${WORD_NS}"><w:p><w:r><w:t>坏页眉</w:t></w:r></w:hdr>`);

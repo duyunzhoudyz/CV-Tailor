@@ -1884,10 +1884,10 @@ function estimateFullTimeExperienceYears(
     }
   }
 
-  // A stated total may include internships or part-time work; use only dated full-time roles in that case.
+  // With excluded roles, prefer dated full-time work; otherwise keep the stated years if a full-time role exists.
   if (!excludedCount && explicitYears !== null) return explicitYears;
   if (totalFullTimeMonths) return totalFullTimeMonths / 12;
-  return excludedCount === experienceDates.length ? 0 : null;
+  return excludedCount === experienceDates.length ? 0 : explicitYears;
 }
 
 /**
@@ -1944,9 +1944,9 @@ export function inferTargetProfileFromContent(input: {
   const stageCorpus = `${combined} ${yoe}`;
   const currentYear = new Date().getFullYear();
 
-  const explicitGradMatch = /(应届|校招|秋招|春招|管培生|202\d\s*届|203\d\s*届|\bfresh\s*grad|\bnew\s*grad|\bgraduate\b)/i.test(
-    stageCorpus
-  );
+  const explicitGradMatch = /应届|校招|秋招|春招|管培生|\b(?:fresh|new|recent)\s+grad(?:uate)?\b/i.test(stageCorpus) ||
+    Array.from(stageCorpus.matchAll(/(?<!\d)(\d{4})\s*届/g), (match) => Number(match[1]))
+      .some((year) => year >= currentYear - 1 && year <= currentYear + 3);
   const explicitInternMatch =
     /(找实习|暑期实习|日常实习|实习生|在读|大二|大三|研一|研二|博一|博二|\bintern(?:ship)?\b)/i.test(
       stageCorpus
@@ -1954,11 +1954,12 @@ export function inferTargetProfileFromContent(input: {
 
   const explicitYears = parseExplicitYearsOfExperience(input.yearsOfExperience || '', combined);
   const effectiveYears = estimateFullTimeExperienceYears(input.experienceDates, explicitYears);
+  const hasCampusExperienceRange = effectiveYears === null || effectiveYears < 2;
 
-  if (explicitInternMatch || (input.educationEndYear && input.educationEndYear > currentYear && !explicitGradMatch && (effectiveYears === null || effectiveYears < 1))) {
+  if ((explicitInternMatch && hasCampusExperienceRange) || (input.educationEndYear && input.educationEndYear > currentYear && !explicitGradMatch && (effectiveYears === null || effectiveYears < 1))) {
     careerStage = 'campus-intern';
   } else if (
-    explicitGradMatch ||
+    (explicitGradMatch && hasCampusExperienceRange) ||
     (input.educationEndYear && input.educationEndYear >= currentYear && (effectiveYears === null || effectiveYears < 1.5))
   ) {
     careerStage = 'campus-grad';

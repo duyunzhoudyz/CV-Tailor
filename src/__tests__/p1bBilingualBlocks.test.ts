@@ -726,6 +726,21 @@ describe('Wave 2B sharded English translation', () => {
     expect(invalid.overlay.blockMeta?.certifications).toBeUndefined();
   });
 
+  it('deduplicates the matching levels of acronym-first certificates, but not conflicting levels', async () => {
+    const doc = translationFixture(0);
+    doc.certifications = ['CET-4（英语四级）', 'CET-6（英语六级）', 'TEM-4（英语专业四级）', 'TEM-8（英语专业八级）',
+      ...Array.from('一二三四五', (level, index) => `JLPT N${index + 1}（日本语能力测试${level}级）`)];
+    const certifications = ['CET-4', 'CET-6', 'TEM-4', 'TEM-8', 'JLPT N1', 'JLPT N2', 'JLPT N3', 'JLPT N4', 'JLPT N5'];
+    const translate = () => translateResumeIncrementalWithByok({
+      config: TEST_BYOK_CONFIG, doc, fetchImpl: createJsonFetchMock({ basics: { fullName: 'Zhiyuan Lin' }, certifications }),
+    });
+    const valid = await translate();
+    expect(valid.pendingBlockIds).toEqual([]);
+    expect(valid.overlay.certifications).toEqual(certifications);
+    doc.certifications[1] = 'CET-6（英语四级）';
+    expect((await translate()).pendingBlockIds).toEqual(['certifications']);
+  });
+
   it('restores versioned technology without excusing a missing or falsified bullet', async () => {
     const doc = translationFixture(1);
     const [exp] = doc.experience;
@@ -733,13 +748,14 @@ describe('Wave 2B sharded English translation', () => {
     exp.techStack = ['React 19', '数据管线'];
     exp.bullets[0].text = '将万字文档的键入延迟由 280ms 降至 42ms。';
     const text = 'Cut typing latency for 10,000-character documents from 280 ms to 42 ms.';
-    const translate = (bullets: Array<{ id: string; text: string }>) => translateResumeIncrementalWithByok({
+    const translate = (bullets: Array<{ id: string; text: string }>, techStack?: string[]) => translateResumeIncrementalWithByok({
       config: TEST_BYOK_CONFIG, doc, fetchImpl: createJsonFetchMock({
         basics: { fullName: 'Zhiyuan Lin' },
-        experience: [{ id: exp.id, company: 'Nebula', role: 'Backend Engineer', techStack: ['React', 'Data Pipelines'], bullets }],
+        experience: [{ id: exp.id, company: 'Nebula', role: 'Backend Engineer', techStack, bullets }],
       }),
     });
-    const valid = await translate([{ id: exp.bullets[0].id, text }]);
+    const groundedBullets = [{ id: exp.bullets[0].id, text }];
+    const valid = await translate(groundedBullets, ['React', 'Data Pipelines']);
     expect(valid.pendingBlockIds).toEqual([]);
     expect(valid.overlay.experience?.[exp.id]).toMatchObject({
       techStack: ['React 19', 'Data Pipelines'], bullets: { [exp.bullets[0].id]: text },
@@ -750,11 +766,21 @@ describe('Wave 2B sharded English translation', () => {
       text.replace('10,000-character', '20,000-character'), text.replace('10,000-character', '10,000-word')]
       .map((text) => [{ id: exp.bullets[0].id, text }])];
     for (const bullets of invalidBullets) {
-      const invalid = await translate(bullets);
+      const invalid = await translate(bullets, ['React', 'Data Pipelines']);
       expect(invalid.pendingBlockIds).toEqual(['exp:exp-1']);
       expect(invalid.overlay.blockMeta?.['exp:exp-1']).toBeUndefined();
       expect(invalid.warnings).toEqual([]);
     }
+
+    for (const techStack of [undefined, ['React 19'], ['React 19', '数据管线'], ['React', 'Data Pipeline 2']]) {
+      const invalid = await translate(groundedBullets, techStack);
+      expect(invalid.pendingBlockIds).toEqual(['exp:exp-1']);
+      expect(invalid.overlay.blockMeta?.['exp:exp-1']).toBeUndefined();
+      expect(getEnglishTranslationStatus({ ...doc, enTranslation: invalid.overlay })).toMatchObject({ isComplete: false, isStale: true });
+    }
+    const legacy = structuredClone(valid.overlay);
+    legacy.experience![exp.id].techStack = exp.techStack;
+    expect(getEnglishTranslationStatus({ ...doc, enTranslation: legacy })).toMatchObject({ isComplete: false, staleBlockIds: ['exp:exp-1'] });
   });
 
   it('commits a 16-block resume in 4–6 block shards and keeps successful halves when a retry is still truncated', async () => {
