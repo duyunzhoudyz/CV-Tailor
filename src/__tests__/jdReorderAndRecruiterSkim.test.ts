@@ -664,6 +664,22 @@ describe('Wave 2A: Profile Buzzword Purification, Campus roleLevel Inference & S
     expect(execDirector.roleLevel).toBe('director-exec');
   });
 
+  it.each([{ role: '前端工程师', employmentType: 'part-time' }, { role: '兼职前端工程师' }])(
+    'does not count five years of part-time work as full-time for a 2026 graduate (%j)', (job) => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-06-15T00:00:00Z'));
+      try {
+        const experienceDates = [{ ...job, startDate: '2021.06', endDate: '2026.06' }];
+        expect(inferTargetProfileFromContent({ experienceDates, yearsOfExperience: '5年', educationEndYear: 2026 }))
+          .toMatchObject({ careerStage: 'campus-grad', roleLevel: 'junior' });
+        expect(inferTargetProfileFromContent({ experienceDates, yearsOfExperience: '5年', educationEndYear: 2027 }))
+          .toMatchObject({ careerStage: 'campus-intern', roleLevel: 'intern' });
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('shares getTemplateColumnLengthPolicy across recruiterSkimEngine and Prompt #2 ceiling injection (dual 64/32 vs single 84/35, summary 120/65)', () => {
     const singlePolicy = getTemplateColumnLengthPolicy('ats-standard');
     expect(singlePolicy).toMatchObject({

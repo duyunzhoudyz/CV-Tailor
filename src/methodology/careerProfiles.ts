@@ -1864,41 +1864,30 @@ function parseExplicitYearsOfExperience(yoeRaw: string, combinedText: string): n
 }
 
 function estimateFullTimeExperienceYears(
-  experienceDates?: Array<{ startDate: string; endDate: string; role?: string; employmentType?: string }>
-): { fullTimeYears: number | null; hasOnlyInternships: boolean } {
-  if (!experienceDates || experienceDates.length === 0) {
-    return { fullTimeYears: null, hasOnlyInternships: false };
-  }
+  experienceDates: Array<{ startDate: string; endDate: string; role?: string; employmentType?: string }> | undefined,
+  explicitYears: number | null,
+): number | null {
+  if (!experienceDates?.length) return explicitYears;
   let totalFullTimeMonths = 0;
-  let parsedFullTimeCount = 0;
-  let internCount = 0;
+  let excludedCount = 0;
 
   for (const item of experienceDates) {
-    const isIntern =
-      item.employmentType === 'internship' ||
-      /(?:实习|\bintern(?:ship)?\b)/i.test(item.role || '');
-    if (isIntern) {
-      internCount += 1;
+    if (item.employmentType === 'internship' || item.employmentType === 'part-time' ||
+      /(?:实习|兼职|\bintern(?:ship)?\b|\bpart[- ]time\b)/i.test(item.role || '')) {
+      excludedCount += 1;
       continue;
     }
     const startIdx = parseDateToMonthIndex(item.startDate || '');
     const endIdx = parseDateToMonthIndex(item.endDate || '');
     if (startIdx !== null && endIdx !== null && endIdx >= startIdx) {
       totalFullTimeMonths += Math.max(1, endIdx - startIdx + 1);
-      parsedFullTimeCount += 1;
     }
   }
 
-  if (parsedFullTimeCount === 0) {
-    return {
-      fullTimeYears: null,
-      hasOnlyInternships: internCount > 0 && internCount === experienceDates.length,
-    };
-  }
-  return {
-    fullTimeYears: totalFullTimeMonths / 12,
-    hasOnlyInternships: false,
-  };
+  // A stated total may include internships or part-time work; use only dated full-time roles in that case.
+  if (!excludedCount && explicitYears !== null) return explicitYears;
+  if (totalFullTimeMonths) return totalFullTimeMonths / 12;
+  return excludedCount === experienceDates.length ? 0 : null;
 }
 
 /**
@@ -1963,9 +1952,8 @@ export function inferTargetProfileFromContent(input: {
       stageCorpus
     ) && !explicitGradMatch;
 
-  const { fullTimeYears, hasOnlyInternships } = estimateFullTimeExperienceYears(input.experienceDates);
   const explicitYears = parseExplicitYearsOfExperience(input.yearsOfExperience || '', combined);
-  const effectiveYears = explicitYears ?? fullTimeYears;
+  const effectiveYears = estimateFullTimeExperienceYears(input.experienceDates, explicitYears);
 
   if (explicitInternMatch || (input.educationEndYear && input.educationEndYear > currentYear && !explicitGradMatch && (effectiveYears === null || effectiveYears < 1))) {
     careerStage = 'campus-intern';
@@ -2006,7 +1994,6 @@ export function inferTargetProfileFromContent(input: {
     roleLevel = 'senior';
   } else if (
     /(初级|助理|\bjunior\b|\bjr\.?\b|entry[- ]level)/i.test(roleLead) ||
-    hasOnlyInternships ||
     (effectiveYears !== null && effectiveYears < 2)
   ) {
     roleLevel = 'junior';

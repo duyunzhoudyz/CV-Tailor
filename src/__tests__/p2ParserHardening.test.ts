@@ -3,6 +3,7 @@ import { DEFAULT_BYOK_CONFIG, type ByokConfig } from '../byok/byokClient';
 import { parseResumeFile, parseResumeRawText } from '../core/documentParser';
 import { extractPdfResume } from '../core/documentParser/pdfExtractor';
 import { reconstructPageReadingOrder, stripRepeatedPageChrome } from '../core/documentParser/layoutOrder';
+import { mapRawTextToResumeByRules } from '../core/documentParser/ruleResumeMapper';
 import { DEFAULT_RESUME_DOCUMENT } from '../core/sampleResumes';
 
 const { getDocument } = vi.hoisted(() => ({ getDocument: vi.fn() }));
@@ -266,6 +267,35 @@ describe('Wave 2B resilient resume import', () => {
     }
   });
 
+  it('keeps a 2026 graduate with five years of only part-time work at campus entry level in both imports', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-06-15T00:00:00Z'));
+    const rawText = [
+      '姓名：林知远', '求职意向：前端工程师', '5年工作经验', '工作经历',
+      '星云科技 | 兼职工程师 | 2021.06—2026.06', '• 维护前端组件。',
+      '教育经历', '示例大学 | 本科 | 2022.09—2026.06',
+    ].join('\n');
+    vi.stubGlobal('fetch', parserReply({
+      basics: { fullName: '林知远', headline: '前端工程师', yearsOfExperience: '5年' },
+      experience: [{ company: '星云科技', role: '工程师', startDate: '2021.06', endDate: '2026.06', employmentType: 'part-time' }],
+      education: [{ school: '示例大学', degree: '本科', startDate: '2022.09', endDate: '2026.06' }],
+    }));
+    try {
+      const rule = await parseResumeRawText({ rawText });
+      const ai = await parseResumeRawText({ rawText, useAiRefinement: true, byokConfig: PARSER_CONFIG });
+      expect(ai.parserEngine).toBe('byok-text');
+      expect(ai.document.basics.yearsOfExperience).toBe('5年');
+      expect(rule.document.basics.yearsOfExperience).toBe('5年工作经验');
+      for (const { document } of [rule, ai]) {
+        expect(document.experience[0]?.employmentType).toBe('part-time');
+        expect(document.targetProfile).toMatchObject({ careerStage: 'campus-grad', roleLevel: 'junior' });
+      }
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
   it('handles continued experience headings and mixed date tokens in rule fallback', async () => {
     const rawText = [
       '姓名：林知远', '工作经历', '星云科技 | 平台工程师 | 2021 / 9 ～ 2022年12月', '• 开发内部平台。',
@@ -378,7 +408,9 @@ describe('Wave 2B PDF page-level vision and cleanup', () => {
       });
       expect(result.parserEngine).toBe('rule');
       expect(result.document.experience[0].company).toBe('星云科技');
-      expect(result.mappedCoverageRate).toBeLessThanOrEqual(50);
+      const rule = mapRawTextToResumeByRules({ rawText: result.rawText, fileName: 'fixture.pdf', sourceFormat: 'pdf' });
+      expect(result.mappedCoverageRate).toBe(rule.mappedCoverageRate);
+      expect(result.mappedCoverageRate).toBeGreaterThan(0);
       expect(result.document.importMeta?.mappedCoverageRate).toBe(result.mappedCoverageRate);
       expect(result.warnings.join('\n')).toMatch(/视觉读取未提取到有效.*\n第 2 页未取得/);
       const { messages } = JSON.parse(String(fetchImpl.mock.calls[0][1]?.body));

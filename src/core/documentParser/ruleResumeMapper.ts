@@ -95,7 +95,7 @@ export function inferImportedRoleLevel(
   stage: ResumeDocument['targetProfile']['careerStage'],
   headline: string,
   latestRole: string | undefined,
-  yearsOfExperience: string,
+  inferredLevel: ResumeDocument['targetProfile']['roleLevel'],
 ): ResumeDocument['targetProfile']['roleLevel'] {
   if (stage === 'campus-intern') return 'intern';
   if (stage === 'campus-grad') return 'junior';
@@ -107,12 +107,7 @@ export function inferImportedRoleLevel(
     if (/(初级|助理|应届|\b(?:junior|associate|entry-level)\b)/i.test(title)) return 'junior';
     if (/(实习|\bintern(?:ship)?\b)/i.test(title)) return 'intern';
   }
-  const years = yearsOfExperience.trim().match(/^(\d{1,2})(?:\s*(?:年|\+?\s*years?\b)|$)/i);
-  if (years) {
-    const count = Number(years[1]);
-    return count >= 5 ? 'senior' : count < 2 ? 'junior' : 'mid';
-  }
-  return 'mid';
+  return inferredLevel;
 }
 
 type CoreResumeContent = Pick<ResumeDocument, 'experience' | 'projects' | 'skills' | 'education' | 'certifications'> & {
@@ -210,6 +205,12 @@ function detectResumeLocale(rawText: string): 'zh-CN' | 'en-US' {
   return latinCount > cjkCount * 3 && cjkCount < 25 ? 'en-US' : 'zh-CN';
 }
 
+function inferExperienceEmploymentType(title: string): ExperienceItem['employmentType'] {
+  if (/(?:实习|\bintern(?:ship)?\b)/i.test(title)) return 'internship';
+  if (/(?:兼职|\bpart[- ]time\b)/i.test(title)) return 'part-time';
+  return 'full-time';
+}
+
 function parseExperienceBlock(lines: string[]): ExperienceItem[] {
   const items: ExperienceItem[] = [];
   let current: ExperienceItem | null = null;
@@ -237,7 +238,7 @@ function parseExperienceBlock(lines: string[]): ExperienceItem[] {
         role,
         department: '',
         location,
-        employmentType: /(实习|intern)/i.test(`${company} ${role}`) ? 'internship' : 'full-time',
+        employmentType: inferExperienceEmploymentType(`${company} ${role}`),
         startDate: normalizeImportedDate(nextDateOnly[1]),
         endDate: normalizeImportedDate(nextDateOnly[2]),
         techStack: [],
@@ -277,7 +278,7 @@ function parseExperienceBlock(lines: string[]): ExperienceItem[] {
         role,
         department: '',
         location,
-        employmentType: /(实习|intern)/i.test(`${company} ${role}`) ? 'internship' : 'full-time',
+        employmentType: inferExperienceEmploymentType(`${company} ${role}`),
         startDate,
         endDate,
         techStack: [],
@@ -294,7 +295,7 @@ function parseExperienceBlock(lines: string[]): ExperienceItem[] {
         role: parts[1] || '职位待补充',
         department: '',
         location: parts[2] || '',
-        employmentType: /(实习|intern)/i.test(line) ? 'internship' : 'full-time',
+        employmentType: inferExperienceEmploymentType(line),
         startDate: '',
         endDate: '',
         techStack: [],
@@ -690,11 +691,7 @@ export function mapRawTextToResumeByRules(params: {
     headline: headlineCandidate,
     summary,
     yearsOfExperience: yoeMatch ? yoeMatch[1] : '',
-    experienceDates: experience.map((e) => ({
-      startDate: e.startDate,
-      endDate: e.endDate,
-      role: e.role,
-    })),
+    experienceDates: experience,
     educationEndYear: latestEduYearMatch ? Number(latestEduYearMatch[1]) : null,
   });
 
@@ -710,7 +707,7 @@ export function mapRawTextToResumeByRules(params: {
     targetProfile: {
       ...DEFAULT_TARGET_PROFILE,
       careerStage: inferred.careerStage,
-      roleLevel: inferImportedRoleLevel(inferred.careerStage, basics.headline, experience[0]?.role, basics.yearsOfExperience),
+      roleLevel: inferImportedRoleLevel(inferred.careerStage, basics.headline, experience[0]?.role, inferred.roleLevel),
       roleCategory: inferred.roleCategory,
       roleSubcategory: inferred.roleSubcategory,
       strategyFocus: stageProfile.defaultFocuses,
