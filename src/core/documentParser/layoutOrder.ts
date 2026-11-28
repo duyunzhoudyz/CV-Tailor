@@ -94,10 +94,17 @@ export function reconstructPageReadingOrder(
   spans: PositionedTextSpan[],
   pageWidth: number,
   pageHeight: number
-): { lines: string[]; isTwoColumn: boolean } {
+): { lines: string[]; isTwoColumn: boolean; edgeLineIndices: ReadonlySet<number> } {
+  const finish = (ordered: Array<ReconstructedLine | null>, isTwoColumn: boolean) => ({
+    lines: ordered.map((line) => line?.text ?? ''),
+    isTwoColumn,
+    edgeLineIndices: new Set(ordered.flatMap((line, index) =>
+      line && (line.y <= pageHeight * 0.1 || line.y >= pageHeight * 0.9) ? [index] : []
+    )),
+  });
   const valid = spans.filter((s) => s.str.trim().length > 0 && !s.rotated);
   if (valid.length === 0 || pageWidth <= 0) {
-    return { lines: [], isTwoColumn: false };
+    return finish([], false);
   }
 
   // Separate top full-width header region (top 14% of page without a wide multi-column tab gutter)
@@ -167,44 +174,35 @@ export function reconstructPageReadingOrder(
         pageHeight * 0.12;
 
     if (leftSpans.length >= 6 && rightSpans.length >= 6 && hasVerticalOverlap) {
-      const headerOrdered = clusterSpansIntoLines(headerSpans).map((l) => l.text);
-      const leftOrdered = leftLines.map((l) => l.text);
-      const rightOrdered = rightLines.map((l) => l.text);
+      const headerOrdered = clusterSpansIntoLines(headerSpans);
 
       // When left is a narrow sidebar (<38% width), place the wider main narrative column first
       // so contact/summary/experience reading flow is preserved before sidebar metadata.
       const leftIsNarrowSidebar = splitX / pageWidth < 0.38;
       const bodyLines = leftIsNarrowSidebar
-        ? [...rightOrdered, '', ...leftOrdered]
-        : [...leftOrdered, '', ...rightOrdered];
+        ? [...rightLines, null, ...leftLines]
+        : [...leftLines, null, ...rightLines];
 
-      return {
-        lines: [...headerOrdered, ...bodyLines].filter((l, idx, arr) => l !== '' || arr[idx - 1] !== ''),
-        isTwoColumn: true,
-      };
+      return finish([...headerOrdered, ...bodyLines], true);
     }
   }
 
-  return {
-    lines: topLinesAll.map((l) => l.text),
-    isTwoColumn: false,
-  };
+  return finish(topLinesAll, false);
 }
 
 /**
  * Strips repeated headers, footers, and bare page numbers ("1 / 2", "Page 2") across multi-page resumes.
  */
-export function stripRepeatedPageChrome(pagesLines: string[][]): string[] {
-  if (pagesLines.length <= 1) {
-    return (pagesLines[0] || []).filter((l) => !/^(?:page\s*)?\d+\s*[/of]+\s*\d+$/i.test(l.trim()));
-  }
+export function stripRepeatedPageChrome(pagesLines: string[][], edgeLineIndices?: ReadonlySet<number>[]): string[] {
+  return stripRepeatedPageChromeByPage(pagesLines, edgeLineIndices).flat();
+}
 
+export function stripRepeatedPageChromeByPage(pagesLines: string[][], edgeLineIndices?: ReadonlySet<number>[]): string[][] {
+  const isEdge = (page: number, line: number) => edgeLineIndices?.[page]?.has(line) ??
+    (line < 2 || line >= pagesLines[page].length - 2);
   const edgeCounts = new Map<string, number>();
-  for (const lines of pagesLines) {
-    const edgeSamples = new Set<string>([
-      ...lines.slice(0, 2).map((l) => l.trim()),
-      ...lines.slice(-2).map((l) => l.trim()),
-    ]);
+  for (const [page, lines] of pagesLines.entries()) {
+    const edgeSamples = new Set(lines.filter((_, line) => isEdge(page, line)).map((line) => line.trim()));
     for (const s of edgeSamples) {
       if (s && s.length <= 60) {
         edgeCounts.set(s, (edgeCounts.get(s) || 0) + 1);
@@ -214,19 +212,15 @@ export function stripRepeatedPageChrome(pagesLines: string[][]): string[] {
 
   const repeated = new Set(
     Array.from(edgeCounts.entries())
-      .filter(([, count]) => count >= Math.max(2, Math.ceil(pagesLines.length * 0.6)))
+      .filter(([, count]) => count >= 2)
       .map(([text]) => text)
   );
 
-  const merged: string[] = [];
-  for (const lines of pagesLines) {
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (repeated.has(trimmed)) continue;
-      if (/^(?:page\s*)?\d+\s*(?:[/]|of)\s*\d+$/i.test(trimmed)) continue;
-      if (/^第\s*\d+\s*页(?:\s*共\s*\d+\s*页)?$/.test(trimmed)) continue;
-      merged.push(line);
-    }
-  }
-  return merged;
+  return pagesLines.map((lines, page) => lines.filter((line, index) => {
+    if (!isEdge(page, index)) return true;
+    const trimmed = line.trim();
+    return !repeated.has(trimmed) &&
+      !/^(?:page\s*)?\d+\s*(?:\/|of)\s*\d+$/i.test(trimmed) &&
+      !/^第\s*\d+\s*页(?:\s*共\s*\d+\s*页)?$/.test(trimmed);
+  }));
 }

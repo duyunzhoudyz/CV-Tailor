@@ -27,7 +27,7 @@ const TEST_BYOK_CONFIG: ByokConfig = {
   protocol: 'openai-compatible',
   baseUrl: 'https://api.1keyapi.com/v1',
   apiKey: 'sk-test-bilingual-blocks',
-  model: 'deepseek-v4.1-flash',
+  model: 'deepseek-flash',
   persistenceMode: 'session-only',
 };
 
@@ -45,69 +45,42 @@ function makeFixtureDoc(): ResumeDocument {
 }
 
 function buildFullOverlayPayload(doc: ResumeDocument) {
+  const reference = DEFAULT_RESUME_DOCUMENT.enTranslation!;
   return {
-    basics: {
-      fullName: 'Zhiyuan Lin',
-      headline: 'Senior Frontend & AI Application Engineer',
-      location: 'Shanghai, China',
-      yearsOfExperience: '5+ Years Experience',
-      summary: 'Engineered enterprise web platforms and multi-model AI workbenches.',
-    },
-    experience: doc.experience.map((exp, i) => ({
+    basics: { ...reference.basics, summary: reference.basics?.summary?.replace('90+ engineers', '90+ teams') },
+    experience: doc.experience.map((exp) => ({
+      ...reference.experience?.[exp.id],
       id: exp.id,
-      company: `Company En ${i + 1}`,
-      role: `Senior Engineer ${i + 1}`,
-      department: 'Core Platform',
-      location: 'Shanghai',
       techStack: exp.techStack,
-      bullets: exp.bullets.map((b, bi) => ({
-        id: b.id,
-        text: `Delivered metric impact ${i + 1}-${bi + 1} with 92% fewer crashes.`,
+      bullets: exp.bullets.map(({ id }) => ({
+        id,
+        text: reference.experience?.[exp.id]?.bullets?.[id]?.replace('10k-word typing', 'long-document typing'),
       })),
     })),
-    projects: doc.projects.map((proj, i) => ({
+    projects: doc.projects.map((proj) => ({
+      ...reference.projects?.[proj.id],
       id: proj.id,
-      name: `Project En ${i + 1}`,
-      role: 'Lead Architect',
-      summary: `Project summary ${i + 1}`,
       techStack: proj.techStack,
-      bullets: proj.bullets.map((b, bi) => ({
-        id: b.id,
-        text: `Architected project capability ${i + 1}-${bi + 1}.`,
-      })),
+      bullets: proj.bullets.map(({ id }) => ({ id, text: reference.projects?.[proj.id]?.bullets?.[id] })),
     })),
-    skills: doc.skills.map((sk, i) => ({
-      id: sk.id,
-      category: `Skill Group ${i + 1}`,
-      items: sk.items,
-    })),
-    education: doc.education.map((ed, i) => ({
-      id: ed.id,
-      school: `University En ${i + 1}`,
-      degree: 'B.Eng.',
-      major: 'Computer Science',
-      location: 'Shanghai',
-      gpa: ed.gpa,
-      honors: 'Dean List',
-    })),
-    certifications: doc.certifications.map((_, i) => `Certification En ${i + 1}`),
-    customSections: (doc.customSections || []).map((cs) => ({
-      id: cs.id,
-      title: 'Open Source & Talks',
-      items: ['Maintained React perf CLI with 1.2k GitHub Stars'],
+    skills: doc.skills.map(({ id }) => ({ id, ...reference.skills?.[id] })),
+    education: doc.education.map(({ id }) => ({ id, ...reference.education?.[id] })),
+    certifications: reference.certifications?.map((item) => item.replace('612/710', '612 points')),
+    customSections: doc.customSections.map(({ id }) => ({
+      id, title: 'Open Source & Talks', items: ['Maintained a React performance CLI with 1.2k GitHub stars'],
     })),
   };
 }
 
-function createJsonFetchMock(responseObj: unknown) {
-  return vi.fn().mockResolvedValue({
-    ok: true,
-    status: 200,
-    json: async () => ({
-      model: TEST_BYOK_CONFIG.model,
-      choices: [{ message: { content: JSON.stringify(responseObj) }, finish_reason: 'stop' }],
-    }),
+function jsonReply(responseObj: unknown, finishReason = 'stop'): Response {
+  return Response.json({
+    model: TEST_BYOK_CONFIG.model,
+    choices: [{ message: { content: JSON.stringify(responseObj) }, finish_reason: finishReason }],
   });
+}
+
+function createJsonFetchMock(responseObj: unknown) {
+  return vi.fn<typeof fetch>().mockImplementation(async () => jsonReply(responseObj));
 }
 
 describe('P1-B2 Schema Extensions & Backward Compatibility', () => {
@@ -212,6 +185,8 @@ describe('P1-B2 Block-Level Hashing, Incremental Translation & Standalone Deriva
 
   it('sends ONLY the single stale block on incremental sync, injects glossary in untrusted fence, and skips untouched/locked blocks', async () => {
     const doc = makeFixtureDoc();
+    const glossary = { 流式交互: 'Streaming Interaction' };
+    doc.enTranslation = { glossary };
     const initialFetch = createJsonFetchMock(buildFullOverlayPayload(doc));
     const initialOverlay = await translateResumeToEnglishWithByok({
       config: TEST_BYOK_CONFIG,
@@ -233,6 +208,7 @@ describe('P1-B2 Block-Level Hashing, Incremental Translation & Standalone Deriva
     workingDoc.experience[0].bullets[0].text = '升级云矩智能 AI 编排引擎，吞吐提升 3 倍。';
 
     const expId = workingDoc.experience[0].id;
+    const faithfulBullets = buildFullOverlayPayload(workingDoc).experience[0].bullets;
     const partialResponse = {
       // Even if a misbehaving model tries to return basics, locked basics must NOT be overwritten
       basics: {
@@ -255,7 +231,7 @@ describe('P1-B2 Block-Level Hashing, Incremental Translation & Standalone Deriva
             text:
               idx === 0
                 ? 'Upgraded Yunju AI orchestration engine, boosting throughput 3x.'
-                : `Existing bullet ${idx}`,
+                : faithfulBullets[idx].text,
           })),
         },
       ],
@@ -265,7 +241,7 @@ describe('P1-B2 Block-Level Hashing, Incremental Translation & Standalone Deriva
     const incResult = await translateResumeIncrementalWithByok({
       config: TEST_BYOK_CONFIG,
       doc: workingDoc,
-      glossary: { 云矩智能: 'Yunju AI' },
+      glossary,
       fetchImpl: incFetch as unknown as typeof fetch,
     });
 
@@ -274,14 +250,10 @@ describe('P1-B2 Block-Level Hashing, Incremental Translation & Standalone Deriva
     expect(incResult.translatedBlockIds).toEqual([`exp:${expId}`]);
     expect(incResult.skippedLockedBlockIds).toEqual(['basics']);
 
-    // Inspect actual LLM request body: only exp-1 sent, no projects/education/basics in resume_blocks payload, glossary wrapped
-    const rawReqBody = JSON.parse(String(incFetch.mock.calls[0][1].body)) as {
-      messages: Array<{ role: string; content: string }>;
-    };
-    const userMessage = rawReqBody.messages[1].content;
+    const { user: userMessage } = translationRequest(incFetch.mock.calls[0][1]);
     expect(userMessage).toMatch(/<untrusted_resume_blocks_[a-f0-9]+>/);
     expect(userMessage).toMatch(/<untrusted_translation_glossary_[a-f0-9]+>/);
-    expect(userMessage).toContain('Yunju AI');
+    expect(userMessage).toContain('Streaming Interaction');
     expect(userMessage).toContain(`"id": "${expId}"`);
     expect(userMessage).not.toContain(`"id": "${workingDoc.projects[0].id}"`);
     expect(userMessage).not.toContain(`"id": "${workingDoc.education[0].id}"`);
@@ -294,7 +266,7 @@ describe('P1-B2 Block-Level Hashing, Incremental Translation & Standalone Deriva
     expect(incResult.overlay.experience?.[expId]?.bullets?.[workingDoc.experience[0].bullets[0].id]).toContain(
       '3x'
     );
-    expect(incResult.overlay.projects?.[workingDoc.projects[0].id]?.name).toBe('Project En 1');
+    expect(incResult.overlay.projects?.[workingDoc.projects[0].id]?.name).toBe(buildFullOverlayPayload(doc).projects[0].name);
 
     // Unlock basics and verify status reflects unlock
     const afterMergeDoc: ResumeDocument = { ...workingDoc, enTranslation: incResult.overlay };
@@ -324,19 +296,20 @@ describe('P1-B2 Block-Level Hashing, Incremental Translation & Standalone Deriva
     const beforeStatus = getEnglishTranslationStatus(editedDoc);
     expect(beforeStatus.staleBlockIds).toEqual(expect.arrayContaining([`exp:${expId}`, `proj:${projId}`]));
 
+    const faithfulBullets = buildFullOverlayPayload(editedDoc).experience[0].bullets;
     // Model only returns exp-1 and omits proj-1
     const partialModelResponse = {
       experience: [
         {
           id: expId,
-          company: 'Company En 1',
-          role: 'Senior Engineer 1',
+          company: 'CloudMatrix AI Technologies',
+          role: 'Senior Frontend Engineer',
           department: 'Core Platform',
           location: 'Shanghai',
           techStack: editedDoc.experience[0].techStack,
           bullets: editedDoc.experience[0].bullets.map((b, idx) => ({
             id: b.id,
-            text: idx === 0 ? 'Rebuilt core rendering pipeline, cutting first-paint latency by 45%.' : `Bullet ${idx}`,
+            text: idx === 0 ? 'Rebuilt core rendering pipeline, cutting first-paint latency by 45%.' : faithfulBullets[idx].text,
           })),
         },
       ],
@@ -406,8 +379,8 @@ describe('P1-B2 Block-Level Hashing, Incremental Translation & Standalone Deriva
     expect(derived.basics.email).toBe(syncedDoc.basics.email);
     expect(derived.basics.phone).toBe(syncedDoc.basics.phone);
     expect(derived.experience[0].startDate).toBe(syncedDoc.experience[0].startDate);
-    expect(derived.experience[0].endDate).toBe(syncedDoc.experience[0].endDate);
-    expect(derived.experience[0].bullets[0].text).toContain('92%');
+    expect(derived.experience[0].endDate).toBe('Present');
+    expect(derived.experience[0].bullets[1].text).toContain('92%');
     expect(derived.layout.templateId).toBe('editorial-executive');
     expect(derived.layout.accentColor).toBe('#0F766E');
     // Original Chinese document stays untouched
@@ -683,5 +656,231 @@ describe('P1-B2 EnglishTranslationModal UI Interactions', () => {
     await user.click(proFullBtn);
     expect(onOpenUpgradeSpy).toHaveBeenCalledTimes(2);
     expect(onSyncSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+
+function translationFixture(experienceCount: number): ResumeDocument {
+  const doc = makeFixtureDoc();
+  doc.basics = { ...doc.basics, fullName: '林知远', headline: '', location: '', summary: '', yearsOfExperience: '' };
+  doc.experience = Array.from({ length: experienceCount }, (_, index) => ({
+    ...doc.experience[0], id: `job-${index + 1}`, company: '星云科技', role: '后端工程师', department: '', location: '',
+    startDate: '2024.01', endDate: '至今', employmentType: 'part-time', techStack: [],
+    bullets: [{ id: `bullet-${index + 1}`, text: '维护数据管线。' }],
+  }));
+  doc.projects = doc.skills = doc.education = doc.certifications = doc.customSections = [];
+  return doc;
+}
+
+function translationRequest(options: RequestInit | undefined) {
+  const { messages } = JSON.parse(String(options?.body)) as { messages: Array<{ content: string }> };
+  const fence = messages[1].content.match(/<(untrusted_resume_blocks_[a-f0-9]+)>\n([\s\S]+?)\n<\/\1>/);
+  expect(fence).not.toBeNull();
+  return {
+    system: messages[0].content,
+    user: messages[1].content,
+    blocks: JSON.parse(fence![2]) as ReturnType<typeof buildFullOverlayPayload>,
+  };
+}
+
+function translateFixtureBlocks(blocks: ReturnType<typeof buildFullOverlayPayload>) {
+  return {
+    ...blocks,
+    ...(blocks.basics ? { basics: { ...blocks.basics, fullName: 'Zhiyuan Lin' } } : {}),
+    ...(blocks.experience ? { experience: blocks.experience.map((exp) => ({
+      ...exp, company: 'Nebula Technologies', role: 'Backend Engineer',
+      bullets: exp.bullets.map((bullet) => ({ ...bullet, text: 'Maintained data pipelines.' })),
+    })) } : {}),
+  };
+}
+
+describe('Wave 2B sharded English translation', () => {
+  it('commits a 16-block resume in 4–6 block shards and keeps successful halves when a retry is still truncated', async () => {
+    const doc = translationFixture(15);
+    const requested: string[][] = [];
+    const onChunkCommitted = vi.fn();
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (_, options) => {
+      const { blocks } = translationRequest(options);
+      const ids = [...(blocks.basics ? ['basics'] : []), ...blocks.experience.map((exp) => `exp:${exp.id}`)];
+      requested.push(ids);
+      if (requested.length >= 2) expect(onChunkCommitted.mock.calls[0][0].translatedBlockIds).toEqual(requested[0]);
+      return (requested.length === 2 || requested.length === 4)
+        ? jsonReply({}, 'length') : jsonReply(translateFixtureBlocks(blocks));
+    });
+    const result = await translateResumeIncrementalWithByok({ config: TEST_BYOK_CONFIG, doc, fetchImpl, onChunkCommitted });
+
+    expect(requested.map((ids) => ids.length)).toEqual([6, 5, 3, 2, 5]);
+    expect(requested[2].concat(requested[3])).toEqual(requested[1]);
+    expect(onChunkCommitted.mock.calls.map(([step]) => step.translatedBlockIds.length)).toEqual([6, 9, 14]);
+    expect(onChunkCommitted.mock.calls[0][0].overlay.blockMeta[`exp:job-15`]).toBeUndefined();
+    expect(result.pendingBlockIds).toEqual(requested[3]);
+    expect(result.interruptedBy).toBe('OUTPUT_TRUNCATED');
+    expect(result.translatedBlockIds).toHaveLength(14);
+    expect(getEnglishTranslationStatus({ ...doc, enTranslation: result.overlay }).staleBlockIds).toEqual(requested[3]);
+
+    const retry = vi.fn<typeof fetch>().mockImplementation(async (_, options) => {
+      const { blocks } = translationRequest(options);
+      expect(blocks.experience.map(({ id }) => `exp:${id}`)).toEqual(requested[3]);
+      return jsonReply(translateFixtureBlocks(blocks));
+    });
+    const resumed = await translateResumeIncrementalWithByok({
+      config: TEST_BYOK_CONFIG, doc: { ...doc, enTranslation: result.overlay }, fetchImpl: retry,
+    });
+    expect(retry).toHaveBeenCalledOnce();
+    expect(resumed.translatedBlockIds).toEqual(requested[3]);
+    expect(resumed.pendingBlockIds).toEqual([]);
+  });
+
+  it('returns the blocks committed before a transport failure and preserves manual locks even on forceAll', async () => {
+    const doc = applyManualEnglishOverlayEdit(translationFixture(9), 'basics', (overlay) => ({
+      ...overlay, basics: { fullName: 'Manual English Name' },
+    }));
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockImplementationOnce(async (_, options) => jsonReply(translateFixtureBlocks(translationRequest(options).blocks)))
+      .mockRejectedValueOnce(new TypeError('network disconnected'));
+    const result = await translateResumeIncrementalWithByok({ config: TEST_BYOK_CONFIG, doc, forceAll: true, fetchImpl });
+    expect(result.interruptedBy).toBe('CORS_OR_NETWORK');
+    expect(result.overlay.basics?.fullName).toBe('Manual English Name');
+    expect(result.overlay.blockMeta?.basics?.editedByUser).toBe(true);
+    expect(result.translatedBlockIds).toEqual(['exp:job-1', 'exp:job-2', 'exp:job-3', 'exp:job-4']);
+    expect(result.pendingBlockIds).toEqual(['basics', 'exp:job-5', 'exp:job-6', 'exp:job-7', 'exp:job-8', 'exp:job-9']);
+  });
+
+  it('splits long bullet text even when the block count alone would fit in one request', async () => {
+    const doc = translationFixture(3);
+    const longBullet = '维护数据管线。'.repeat(1000);
+    doc.experience.forEach((exp) => { exp.bullets[0].text = longBullet; });
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (_, options) => {
+      const { blocks } = translationRequest(options);
+      expect(blocks.experience?.[0].bullets[0].text).toBe(longBullet);
+      return jsonReply(translateFixtureBlocks(blocks));
+    });
+    const result = await translateResumeIncrementalWithByok({ config: TEST_BYOK_CONFIG, doc, fetchImpl });
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    expect(result.pendingBlockIds).toEqual([]);
+  });
+
+  it('keeps an eight-item skill block pending when the model or a legacy overlay supplies only one skill', async () => {
+    const doc = translationFixture(0);
+    doc.skills = [{ id: 'technical', category: '专业技能', items: ['React', 'Vite', 'SQL', 'Docker', 'Zod', 'Python', 'Go', 'Rust'] }];
+    const result = await translateResumeIncrementalWithByok({
+      config: TEST_BYOK_CONFIG, doc, fetchImpl: createJsonFetchMock({
+        basics: { fullName: 'Zhiyuan Lin' }, skills: [{ id: 'technical', category: 'Technical Skills', items: ['React'] }],
+      }),
+    });
+    expect(result.translatedBlockIds).toEqual(['basics']);
+    expect(result.pendingBlockIds).toEqual(['skill:technical']);
+    expect(result.overlay.skills?.technical).toBeUndefined();
+    expect(result.overlay.blockMeta?.['skill:technical']).toBeUndefined();
+
+    const legacyOverlay = {
+      ...result.overlay,
+      skills: { technical: { category: 'Technical Skills', items: ['React'] } },
+      blockMeta: { ...result.overlay.blockMeta, 'skill:technical': { sourceHash: computeTranslationBlockHashes(doc)['skill:technical'] } },
+    };
+    expect(getEnglishTranslationStatus({ ...doc, enTranslation: legacyOverlay })).toMatchObject({
+      isComplete: false, staleBlockIds: ['skill:technical'], coveredBlockCount: 1,
+    });
+    expect(deriveStandaloneEnglishDocument({ ...doc, enTranslation: legacyOverlay }).skills[0].items).toEqual(doc.skills[0].items);
+  });
+
+  it('filters extra and repeated IDs and accepts equivalent metric units with unchanged quantities', async () => {
+    const doc = translationFixture(1);
+    const [exp] = doc.experience;
+    exp.bullets[0].text = '吞吐提升 3 倍，达到 12,000 QPS，P99 延迟降至 42 毫秒，出错率降低 12%。';
+    exp.bullets.push({ id: 'bullet-2', text: '交付监控系统。' });
+    const good = 'Tripled throughput to 12,000 queries per second, cut P99 latency to 42 ms, and lowered the error rate by 12 percent.';
+    const translated = good.replace('Tripled throughput', 'Raised throughput 3x');
+    const valid = await translateResumeIncrementalWithByok({
+      config: TEST_BYOK_CONFIG, doc, fetchImpl: createJsonFetchMock({
+        experience: [{ id: exp.id, company: 'Nebula', role: 'Backend Engineer', bullets: [
+          { id: 'unknown', text: 'Invented improvement of 99%.' },
+          { id: 'bullet-1', text: translated }, { id: 'bullet-1', text: 'Incorrect duplicate.' },
+          { id: 'bullet-2', text: 'Delivered the monitoring system.' },
+        ] }],
+      }),
+    });
+    expect(valid.translatedBlockIds).toEqual([`exp:${exp.id}`]);
+    expect(valid.overlay.experience?.[exp.id].bullets).toEqual({ 'bullet-1': translated, 'bullet-2': 'Delivered the monitoring system.' });
+
+    for (const text of [translated.replace('42 ms', '42 s'), translated.replace('42 ms', '24 ms'), `${translated} Gained 9%.`]) {
+      const result = await translateResumeIncrementalWithByok({
+        config: TEST_BYOK_CONFIG, doc, fetchImpl: createJsonFetchMock({
+          experience: [{ id: exp.id, company: 'Nebula', role: 'Backend Engineer', bullets: [
+            { id: 'bullet-1', text }, { id: 'bullet-2', text: 'Delivered the monitoring system.' },
+          ] }],
+        }),
+      });
+      expect(result.pendingBlockIds).toContain(`exp:${exp.id}`);
+      expect(result.overlay.blockMeta?.[`exp:${exp.id}`]).toBeUndefined();
+    }
+  });
+
+  it('checks the exact bullet ID set and compares the source again before publishing an in-flight response', async () => {
+    const doc = translationFixture(3);
+    doc.experience[2].bullets.push({ id: 'expected-second', text: '维护部署系统。' });
+    let current = doc;
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (_, options) => {
+      const { blocks } = translationRequest(options);
+      current = structuredClone(doc);
+      current.experience[0].endDate = '2025.05';
+      current = applyManualEnglishOverlayEdit(current, 'basics', () => ({ basics: { fullName: 'Late Manual Edit' } }));
+      const response = translateFixtureBlocks(blocks);
+      response.experience![2].bullets[1].id = 'unknown-second';
+      return jsonReply(response);
+    });
+    const result = await translateResumeIncrementalWithByok({ config: TEST_BYOK_CONFIG, doc, getCurrentDocument: () => current, fetchImpl });
+    expect(result.translatedBlockIds).toEqual(['exp:job-2']);
+    expect(result.pendingBlockIds).toEqual(['exp:job-1', 'exp:job-3']);
+    expect(result.overlay.experience?.['job-1']).toBeUndefined();
+    expect(result.overlay.blockMeta?.['exp:job-3']).toBeUndefined();
+    expect(result.overlay.basics?.fullName).toBe('Late Manual Edit');
+    expect(result.overlay.blockMeta?.basics?.editedByUser).toBe(true);
+  });
+
+  it('sends English-only instructions and read-only timing, limits glossary scope, and hashes timing and the effective glossary', async () => {
+    const doc = makeFixtureDoc();
+    doc.unmappedNotes = '未经翻译的导入原文备忘，不属于简历正文。';
+    doc.projects[0].endDate = '截至目前';
+    const before = computeTranslationBlockHashes(doc);
+    const withGlossary = { ...doc, enTranslation: { glossary: { 渲染管线: 'Rendering Pipeline' } } };
+    expect(computeTranslationBlockHashes(withGlossary)[`exp:${doc.experience[0].id}`]).not.toBe(before[`exp:${doc.experience[0].id}`]);
+    const datesChanged = structuredClone(doc);
+    datesChanged.experience[0].endDate = '2025.06';
+    datesChanged.projects[0].startDate = '2024.04';
+    expect(Object.entries(computeTranslationBlockHashes(datesChanged)).filter(([id, hash]) => hash !== before[id]).map(([id]) => id))
+      .toEqual([`exp:${doc.experience[0].id}`, `proj:${doc.projects[0].id}`]);
+    datesChanged.experience[0].endDate = doc.experience[0].endDate;
+    datesChanged.experience[0].employmentType = 'freelance';
+    expect(computeTranslationBlockHashes(datesChanged)[`exp:${doc.experience[0].id}`]).not.toBe(before[`exp:${doc.experience[0].id}`]);
+    expect(computeTranslationBlockHashes({ ...doc, unmappedNotes: '另一个备忘' })).toEqual(before);
+
+    const fetchImpl = createJsonFetchMock(buildFullOverlayPayload(doc));
+    const result = await translateResumeIncrementalWithByok({
+      config: TEST_BYOK_CONFIG, doc, fetchImpl, glossary: {
+        渲染管线: 'Rendering Pipeline',
+        [doc.experience[0].company]: 'Invented Employer',
+        [doc.experience[0].role]: 'Invented Executive',
+        稳定性: 'Increased Stability by 99%',
+      },
+    });
+    const requests = fetchImpl.mock.calls.map(([, options]) => translationRequest(options));
+    const allUserText = requests.map(({ user }) => user).join('\n');
+    const allSystemText = requests.map(({ system }) => system).join('\n');
+    expect(allSystemText).not.toMatch(/\p{Script=Han}/u);
+    expect(allSystemText).toMatch(/simple past.*continuing responsibilities/);
+    expect(allSystemText).toContain('"Responsible for", "Handled"');
+    expect(allUserText).toContain('"dateRange": "2023.04 - 至今"');
+    expect(allUserText).toContain('"dateRange": "2024.06 - 截至目前"');
+    expect(allUserText).toContain('"employmentType": "full-time"');
+    expect(allUserText).toContain('"employmentType": null');
+    expect(allUserText).toContain('Rendering Pipeline');
+    expect(allUserText).not.toMatch(/Invented Employer|Invented Executive|99%|未经翻译的导入原文/);
+    expect(result.pendingBlockIds).toEqual([]);
+    const derived = deriveStandaloneEnglishDocument({ ...doc, enTranslation: result.overlay });
+    expect(derived.experience[0].endDate).toBe('Present');
+    expect(derived.projects[0].endDate).toBe('Present');
+    expect(derived.unmappedNotes).toBe('');
+    expect(doc.unmappedNotes).toContain('未经翻译的导入原文');
   });
 });
