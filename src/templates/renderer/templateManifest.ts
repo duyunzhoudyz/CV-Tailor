@@ -198,7 +198,7 @@ export const TEMPLATE_MANIFEST_LIST: TemplateRenderManifest[] = [
     id: 'sidebar-ink-pro',
     layoutVariant: 'sidebar-ink',
     shell: 'sidebar',
-    sidebarWidthMm: 51,
+    sidebarWidthMm: 48,
     sidebarSide: 'left',
     sidebarBgMode: 'accent',
     fontFamily: 'sans',
@@ -208,7 +208,7 @@ export const TEMPLATE_MANIFEST_LIST: TemplateRenderManifest[] = [
       ...DEFAULT_TOKENS,
       defaultAccent: '#1E3A8A',
       pagePadXMm: 11,
-      pagePadYMm: 11,
+      pagePadYMm: 10,
       techStackStyle: 'inline-slash',
     },
   },
@@ -231,7 +231,7 @@ export const TEMPLATE_MANIFEST_LIST: TemplateRenderManifest[] = [
     id: 'product-growth-pro',
     layoutVariant: 'metric-split',
     shell: 'split',
-    sidebarWidthMm: 52,
+    sidebarWidthMm: 46,
     sidebarSide: 'right',
     sidebarBgMode: 'tinted',
     fontFamily: 'sans',
@@ -240,8 +240,8 @@ export const TEMPLATE_MANIFEST_LIST: TemplateRenderManifest[] = [
     tokens: {
       ...DEFAULT_TOKENS,
       defaultAccent: '#1D4ED8',
-      pagePadXMm: 14,
-      pagePadYMm: 11.5,
+      pagePadXMm: 13,
+      pagePadYMm: 10.5,
       techStackStyle: 'inline-slash',
     },
   },
@@ -345,7 +345,7 @@ export const TEMPLATE_MANIFEST_LIST: TemplateRenderManifest[] = [
     id: 'geek-pm-classic',
     layoutVariant: 'biz-card',
     shell: 'sidebar',
-    sidebarWidthMm: 51,
+    sidebarWidthMm: 48,
     sidebarSide: 'left',
     sidebarBgMode: 'neutral',
     fontFamily: 'sans',
@@ -355,7 +355,7 @@ export const TEMPLATE_MANIFEST_LIST: TemplateRenderManifest[] = [
       ...DEFAULT_TOKENS,
       defaultAccent: '#0F172A',
       pagePadXMm: 11,
-      pagePadYMm: 11,
+      pagePadYMm: 10,
       techStackStyle: 'inline-slash',
     },
   },
@@ -416,7 +416,7 @@ export const TEMPLATE_MANIFEST_LIST: TemplateRenderManifest[] = [
     id: 'deedy-modern-pro',
     layoutVariant: 'deedy-modern',
     shell: 'split',
-    sidebarWidthMm: 59,
+    sidebarWidthMm: 56,
     sidebarSide: 'left',
     sidebarBgMode: 'tinted',
     fontFamily: 'sans',
@@ -681,6 +681,7 @@ export type TemplateLayoutCssInput = Pick<
 
 /** 弹性满版求解器专属增量更新的 CSS 变量键，避免覆写外部 R2 字体栈等无关变量 */
 export const ELASTIC_CSS_VAR_KEYS = [
+  '--rs-pad-x',
   '--rs-pad-y',
   '--rs-fs',
   '--rs-fs-body',
@@ -689,6 +690,7 @@ export const ELASTIC_CSS_VAR_KEYS = [
   '--rs-fs-name',
   '--rs-fs-headline',
   '--rs-lh',
+  '--rs-snug-lh',
   '--rs-gap-sec',
   '--rs-section-gap',
   '--rs-gap-item',
@@ -697,7 +699,15 @@ export const ELASTIC_CSS_VAR_KEYS = [
   '--rs-bullet-gap',
   '--rs-sidebar-section-gap',
   '--rs-sidebar-gap',
+  '--rs-sidebar-w',
   '--rs-header-pb-extra',
+  '--rs-elastic-rail-pt-extra',
+  '--rs-elastic-bullet-mt-extra',
+  '--rs-elastic-bullet-gap-extra',
+  '--rs-elastic-item-gap-extra',
+  '--rs-elastic-sidebar-main-px-extra',
+  '--rs-deedy-left-col',
+  '--rs-split-align',
   '--rs-expand-level',
 ] as const;
 
@@ -765,6 +775,16 @@ export function resolveElasticExpandAdjustments(expandLevel: number): ElasticExp
   };
 }
 
+function measureWeightedCharUnits(text: string): number {
+  let units = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    // 全角 CJK / 标点按 1.0 单位计宽，半角 ASCII / 拉丁字符按 0.52 单位计宽
+    units += code > 0x024f ? 1 : 0.52;
+  }
+  return units;
+}
+
 /**
  * 缩略图模式（thumbnailMode）轻量确定性启发式估算：
  * 不执行 DOM 循环测量，根据文档体量与模板壳型估算适度的满版扩展级别，
@@ -794,29 +814,100 @@ export function estimateStaticExpandLevel(
   const projBullets = doc.projects.reduce((acc, item) => acc + item.bullets.length, 0);
   const totalBullets = expBullets + projBullets;
 
-  const summaryChars = (doc.basics.summary || '').trim().length;
-  const bulletChars =
+  const summaryUnits = measureWeightedCharUnits((doc.basics.summary || '').trim());
+  const bulletUnits =
     doc.experience.reduce(
-      (acc, item) => acc + item.bullets.reduce((s, b) => s + b.text.trim().length, 0),
+      (acc, item) =>
+        acc + item.bullets.reduce((s, b) => s + measureWeightedCharUnits(b.text.trim()), 0),
       0
     ) +
     doc.projects.reduce(
-      (acc, item) => acc + item.bullets.reduce((s, b) => s + b.text.trim().length, 0),
+      (acc, item) =>
+        acc + item.bullets.reduce((s, b) => s + measureWeightedCharUnits(b.text.trim()), 0),
       0
     );
+  const skillUnits = doc.skills.reduce(
+    (acc, group) =>
+      acc +
+      measureWeightedCharUnits((group.category || '').trim()) +
+      group.items.reduce((s, item) => s + measureWeightedCharUnits(item.trim()) + 1.1, 0),
+    0
+  );
+  const eduUnits = doc.education.reduce(
+    (acc, edu) =>
+      acc +
+      measureWeightedCharUnits((edu.school || '').trim()) +
+      measureWeightedCharUnits((edu.degree || '').trim()) +
+      measureWeightedCharUnits((edu.major || '').trim()) +
+      measureWeightedCharUnits((edu.gpa || '').trim()) +
+      measureWeightedCharUnits((edu.honors || '').trim()),
+    0
+  );
+  const certUnits = doc.certifications.reduce(
+    (acc, cert) => acc + (typeof cert === 'string' ? measureWeightedCharUnits(cert.trim()) : 0),
+    0
+  );
+  const customUnits = (doc.customSections || []).reduce(
+    (acc, cs) =>
+      acc +
+      measureWeightedCharUnits((cs.title || '').trim()) +
+      cs.items.reduce((s, item) => s + measureWeightedCharUnits(item.trim()), 0),
+    0
+  );
 
-  // 估算等效单页内容占比（以标准 5 年中文社招示例 ≈ 0.72–0.84 为校准锚点）
+  // 估算等效单页内容占比（双栏/侧栏模板独立估算主栏与侧栏高度，任一栏接近饱和或跨页立即返回 0）
   const isDualColumn = manifest.shell === 'split' || manifest.shell === 'sidebar';
-  const charsPerLine = isDualColumn ? 32 : 44;
-  const estimatedLines =
-    4 + // header
-    (summaryChars > 0 ? Math.ceil(summaryChars / charsPerLine) + 1.5 : 0) +
-    expCount * 2.6 +
-    projCount * 2.8 +
-    totalBullets * 0.6 +
-    bulletChars / charsPerLine +
-    (isDualColumn ? 0 : skillGroupCount * 1.6 + eduCount * 2.4 + certCount * 1.1) +
-    customCount * 1.5;
+  const charsPerLine = isDualColumn ? 28 : 42;
+
+  let estimatedLines: number;
+  if (isDualColumn) {
+    const isSplitShell = manifest.shell === 'split';
+    const mainHeaderLines = isSplitShell ? 4 : 0;
+    const sidebarHeaderLines = isSplitShell ? 4 : 7;
+    const summaryInMain = isSplitShell || manifest.layoutVariant === 'sidebar-ink';
+
+    const mainLines =
+      mainHeaderLines +
+      (summaryInMain && summaryUnits > 0 ? Math.ceil(summaryUnits / charsPerLine) + 1.5 : 0) +
+      expCount * 2.5 +
+      projCount * 2.6 +
+      totalBullets * 0.55 +
+      bulletUnits / charsPerLine +
+      customCount * 1.4 +
+      customUnits / charsPerLine;
+
+    const sidebarUnitsPerLine = 13.5;
+    const sidebarLines =
+      sidebarHeaderLines +
+      (!summaryInMain && summaryUnits > 0 ? Math.ceil(summaryUnits / sidebarUnitsPerLine) + 1.5 : 0) +
+      (skillGroupCount > 0 ? 1.6 : 0) +
+      skillGroupCount * 1.25 +
+      skillUnits / sidebarUnitsPerLine +
+      (eduCount > 0 ? 1.6 : 0) +
+      eduCount * 2.4 +
+      eduUnits / sidebarUnitsPerLine +
+      (certCount > 0 ? 1.4 : 0) +
+      certCount * 1.1 +
+      certUnits / sidebarUnitsPerLine;
+
+    estimatedLines = Math.max(mainLines, sidebarLines);
+  } else {
+    estimatedLines =
+      4 + // header
+      (summaryUnits > 0 ? Math.ceil(summaryUnits / charsPerLine) + 1.5 : 0) +
+      expCount * 2.5 +
+      projCount * 2.6 +
+      totalBullets * 0.55 +
+      bulletUnits / charsPerLine +
+      skillGroupCount * 1.15 +
+      skillUnits / charsPerLine +
+      eduCount * 1.8 +
+      eduUnits / charsPerLine +
+      certCount * 0.9 +
+      certUnits / charsPerLine +
+      customCount * 1.4 +
+      customUnits / charsPerLine;
+  }
 
   const densityScale =
     doc.layout.density === 'compact' ? 0.92 : doc.layout.density === 'comfortable' ? 1.12 : 1;
@@ -829,7 +920,7 @@ export function estimateStaticExpandLevel(
     return Math.round(Math.min(35, Math.max(12, baseFill * 80)));
   }
 
-  // 线性映射到安全满版区间：双栏模板默认偏短适当多给 10 级呼吸，始终保留安全余量
+  // 线性映射到安全满版区间：双栏模板默认偏短适当多给 8 级呼吸，始终保留安全余量
   const deficit = 0.925 - baseFill;
   const rawEstimate = deficit * 240 + (isDualColumn ? 8 : 0);
   return Math.max(10, Math.min(78, Math.round(rawEstimate)));
@@ -870,7 +961,19 @@ export function buildTemplateCssVars(
   const isNonStandardDensity = layout.density !== 'standard';
   const padXRatio = isNonStandardDensity ? baseDensity.padXMm / stdDensity.padXMm : 1;
   const padYRatio = isNonStandardDensity ? baseDensity.padYMm / stdDensity.padYMm : 1;
-  const tokenPadX = Number((manifest.tokens.pagePadXMm * padXRatio).toFixed(2));
+  const isDualColumnShell = manifest.shell === 'split' || manifest.shell === 'sidebar';
+  const fullProgress = effectiveExpandLevel > 0 ? effectiveExpandLevel / 100 : 0;
+  const rhythmProgress = effectiveExpandLevel > 0 ? Math.min(1, effectiveExpandLevel / 65) : 0;
+  const dualCeilingProgress =
+    isDualColumnShell && effectiveExpandLevel > 65
+      ? Math.min(1, (effectiveExpandLevel - 65) / 35)
+      : 0;
+
+  let tokenPadX = Number((manifest.tokens.pagePadXMm * padXRatio).toFixed(2));
+  if (effectiveExpandLevel > 0 && manifest.layoutVariant === 'metric-split') {
+    tokenPadX = Number((tokenPadX + 1.0 * fullProgress).toFixed(2));
+  }
+
   const rawTokenPadY = manifest.tokens.pagePadYMm * padYRatio;
   const padYFloor = Math.min(rawTokenPadY, adj.padYFloorMm);
   let tokenPadY =
@@ -879,7 +982,10 @@ export function buildTemplateCssVars(
       : Number(rawTokenPadY.toFixed(2));
   if (effectiveExpandLevel > 0) {
     const padYCeiling = Math.max(tokenPadY, expandAdj.padYCeilingMm);
-    tokenPadY = Number(Math.min(padYCeiling, tokenPadY + expandAdj.padYDeltaMm).toFixed(2));
+    const dualPadExtra = isDualColumnShell ? 1.0 * dualCeilingProgress : 0;
+    tokenPadY = Number(
+      Math.min(padYCeiling, tokenPadY + expandAdj.padYDeltaMm + dualPadExtra).toFixed(2)
+    );
   }
 
   let effectiveLineHeight = density.lineHeight;
@@ -909,12 +1015,6 @@ export function buildTemplateCssVars(
   }
 
   // 双栏/分栏模板单栏板块数仅约为单栏一半，高 expandLevel 下平滑利用全部四维硬上限（24px / 15px / 7px）
-  const isDualColumnShell = manifest.shell === 'split' || manifest.shell === 'sidebar';
-  const dualCeilingProgress =
-    isDualColumnShell && effectiveExpandLevel > 65
-      ? Math.min(1, (effectiveExpandLevel - 65) / 35)
-      : 0;
-
   const baseExpandedSecGap =
     effectiveExpandLevel > 0
       ? Math.min(
@@ -974,9 +1074,10 @@ export function buildTemplateCssVars(
     effectiveExpandLevel > 0
       ? Number((fontScale.headlinePx + expandAdj.headlineDeltaPx).toFixed(2))
       : fontScale.headlinePx;
+  // P2-02: 弹性扩展时严守板块标题 >= 正文字号（避免 sm 档扩展至 100 级后正文反超标题）
   const finalSectionPx =
     effectiveExpandLevel > 0
-      ? Number((fontScale.sectionPx + expandAdj.sectionDeltaPx).toFixed(2))
+      ? Number(Math.max(fontScale.sectionPx + expandAdj.sectionDeltaPx, finalBodyPx).toFixed(2))
       : fontScale.sectionPx;
   const finalMetaPx =
     effectiveExpandLevel > 0
@@ -993,6 +1094,30 @@ export function buildTemplateCssVars(
       : density.sectionGapPx;
   const finalHeaderPbExtraPx =
     effectiveExpandLevel > 0 ? expandAdj.headerPadBottomExtraPx : 0;
+
+  // P1-01: 仅在 expandLevel > 0 时温和扩展侧栏宽度与弹性增量；expandLevel === 0 严格等价于 6abe38b 静态基线
+  const baseSidebarWidthMm = manifest.sidebarWidthMm ?? 0;
+  const sidebarWidthDeltaMm =
+    effectiveExpandLevel > 0 && baseSidebarWidthMm > 0
+      ? manifest.layoutVariant === 'metric-split'
+        ? 6 * fullProgress
+        : 3 * fullProgress
+      : 0;
+  const finalSidebarWidthMm = Number((baseSidebarWidthMm + sidebarWidthDeltaMm).toFixed(2));
+  const finalRailPtExtraPx =
+    effectiveExpandLevel > 0 ? Number((9 * rhythmProgress).toFixed(2)) : 0;
+  const finalBulletGapExtraPx =
+    effectiveExpandLevel > 0 ? Number(Math.max(0, finalBulletGapPx - density.bulletGapPx).toFixed(2)) : 0;
+  const finalBulletMtExtraPx =
+    effectiveExpandLevel > 0 ? Number((finalBulletGapExtraPx * 0.4).toFixed(2)) : 0;
+  const finalItemGapExtraPx =
+    effectiveExpandLevel > 0 ? Number(Math.max(0, finalItemGapPx - density.itemGapPx).toFixed(2)) : 0;
+  const finalSidebarMainPxExtraPx =
+    effectiveExpandLevel > 0 ? Number((4 * fullProgress).toFixed(2)) : 0;
+  const finalDeedyLeftColPct =
+    effectiveExpandLevel > 0 ? Number((30 + 1.5 * fullProgress).toFixed(2)) : 30;
+  const finalSplitAlign = effectiveExpandLevel > 0 ? 'stretch' : 'start';
+  const finalSnugLineHeight = effectiveExpandLevel > 0 ? String(effectiveLineHeight) : '1.375';
 
   const headingFontId =
     layout.headingFont && layout.headingFont !== 'auto'
@@ -1026,6 +1151,7 @@ export function buildTemplateCssVars(
     '--rs-fs-name': `${finalNamePx}px`,
     '--rs-fs-headline': `${finalHeadlinePx}px`,
     '--rs-lh': String(effectiveLineHeight),
+    '--rs-snug-lh': finalSnugLineHeight,
     '--rs-gap-sec': `${finalSectionGapPx}px`,
     '--rs-section-gap': `${finalSectionGapPx}px`,
     '--rs-gap-item': `${finalItemGapPx}px`,
@@ -1035,7 +1161,14 @@ export function buildTemplateCssVars(
     '--rs-sidebar-section-gap': `${finalSidebarSectionGapPx}px`,
     '--rs-sidebar-gap': `${finalSidebarSectionGapPx}px`,
     '--rs-header-pb-extra': `${finalHeaderPbExtraPx}px`,
-    '--rs-sidebar-w': `${manifest.sidebarWidthMm ?? 0}mm`,
+    '--rs-elastic-rail-pt-extra': `${finalRailPtExtraPx}px`,
+    '--rs-elastic-bullet-mt-extra': `${finalBulletMtExtraPx}px`,
+    '--rs-elastic-bullet-gap-extra': `${finalBulletGapExtraPx}px`,
+    '--rs-elastic-item-gap-extra': `${finalItemGapExtraPx}px`,
+    '--rs-elastic-sidebar-main-px-extra': `${finalSidebarMainPxExtraPx}px`,
+    '--rs-deedy-left-col': `${finalDeedyLeftColPct}%`,
+    '--rs-split-align': finalSplitAlign,
+    '--rs-sidebar-w': `${finalSidebarWidthMm}mm`,
     '--rs-sidebar-bg': sidebarBackdrop.backgroundColor,
     '--rs-sidebar-border': sidebarBackdrop.borderColor,
     '--rs-sidebar-border-w': `${sidebarBackdrop.borderWidthPx}px`,

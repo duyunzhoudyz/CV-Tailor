@@ -1118,22 +1118,36 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
             <div className="flex items-center justify-between gap-3 border-t border-separator-border/60 pt-2">
               <div className="min-w-0">
                 <div className="text-caption-1-medium text-text-primary">
-                  {isEnUi ? 'Auto-Fill 1 Page' : '自适应黄金满版（单页自动平衡留白）'}
+                  {isEnUi ? 'Adaptive One-Page Fill' : '自适应黄金满版（单页自动平衡留白）'}
                 </div>
-                <p className="text-caption-2-regular text-text-tertiary">
-                  {compactLevel > 0
+                <p
+                  id="auto-balance-one-page-desc"
+                  className="text-caption-2-regular text-text-tertiary"
+                >
+                  {!autoBalanceOnePage
                     ? isEnUi
-                      ? 'Paused while 1-page compression is active; reset compression to resume.'
-                      : '当前已启用一键压页，重置压缩后将自动恢复单页平衡留白'
-                    : isEnUi
-                      ? 'Smoothly balances single-page whitespace to 90%–96% without overflowing.'
-                      : '单页底部空余过多时平滑舒展版面节奏至 90%–96%，严守 1 页不溢出'}
+                      ? 'Auto-fill is off; keeping the template’s default spacing.'
+                      : '已关闭自动满版，将保持模板默认原始间距'
+                    : compactLevel > 0
+                      ? isEnUi
+                        ? 'Paused while 1-page compression is active; reset compression to resume.'
+                        : '当前已启用压页压缩，自动满版已暂停；重置压缩后将自动恢复'
+                      : isEnUi
+                        ? 'Balances spacing within single-page and readability limits to minimize bottom whitespace.'
+                        : '在单页与可读性上限内智能微调留白，让版面更饱满均衡'}
                 </p>
               </div>
               <Switch
                 size="sm"
+                aria-describedby="auto-balance-one-page-desc"
                 aria-label={
-                  isEnUi ? 'Auto-Fill 1 Page' : '自适应黄金满版（单页自动平衡留白）'
+                  autoBalanceOnePage && compactLevel > 0
+                    ? isEnUi
+                      ? 'Adaptive One-Page Fill (Paused while compacting)'
+                      : '自适应黄金满版（压缩态已暂停）'
+                    : isEnUi
+                      ? 'Adaptive One-Page Fill'
+                      : '自适应黄金满版（单页自动平衡留白）'
                 }
                 isSelected={autoBalanceOnePage}
                 onChange={(checked) => onChangeLayout({ autoBalanceOnePage: checked })}

@@ -4,11 +4,17 @@ import { A4_HEIGHT_MM, DEFAULT_PX_PER_MM, applyDomPaginationPass, sanitizePrinta
 export interface PrintChannelOptions {
   sheetSelector?: string;
   sheetElement?: HTMLElement;
+  /** 可选动态查找回调：在等待字体与 beforeClone 之后重新解析最新画布引用并复核身份 */
+  resolveSheetElement?: () => HTMLElement | null;
   expectedTemplateId?: string;
   expectedDocId?: string;
   documentTitle?: string;
   fontTimeoutMs?: number;
   stylesheetTimeoutMs?: number;
+  /** 在主窗口字体就绪后、深拷贝画布前调用（执行同步弹性收敛与分页；返回 false 中止克隆） */
+  beforeClone?: () => void | boolean | Promise<void | boolean>;
+  /** 在隔离 iframe 样式与字体（或超时回退）就绪后调用，按 210mm 实测打印布局复核收敛 */
+  rebalanceClonedSheet?: (adoptedSheet: HTMLElement) => void;
 }
 
 export interface PrintChannelResult {
@@ -187,28 +193,54 @@ export async function printResumeInIsolatedIframe(
   const {
     sheetSelector = DEFAULT_SHEET_SELECTOR,
     sheetElement,
+    resolveSheetElement,
     expectedTemplateId,
     expectedDocId,
     documentTitle,
     fontTimeoutMs = DEFAULT_FONT_TIMEOUT_MS,
     stylesheetTimeoutMs = DEFAULT_STYLESHEET_TIMEOUT_MS,
+    beforeClone,
+    rebalanceClonedSheet,
   } = options;
 
   if (typeof window === 'undefined' || typeof document === 'undefined' || !document.body) {
     return { usedIframe: false, fontTimedOut: false };
   }
-  const sheetEl =
+
+  const resolveCurrentSheet = (): HTMLElement | null =>
+    resolveSheetElement?.() ||
     sheetElement ||
     document.querySelector<HTMLElement>(sheetSelector) ||
     document.getElementById('resume-a4-sheet');
 
-  const clonedSheet = sheetEl?.cloneNode(true) as HTMLElement | undefined;
-  if (!clonedSheet ||
-      (expectedTemplateId !== undefined && clonedSheet.dataset.templateId !== expectedTemplateId) ||
-      (expectedDocId !== undefined && clonedSheet.dataset.docId !== expectedDocId)) {
+  const matchesExpectedIdentity = (el: HTMLElement | null): el is HTMLElement =>
+    Boolean(
+      el &&
+        (expectedTemplateId === undefined || el.dataset.templateId === expectedTemplateId) &&
+        (expectedDocId === undefined || el.dataset.docId === expectedDocId)
+    );
+
+  // 先在等待字体之前校验源画布存在且身份匹配，并拍下冻结兜底快照（防止等待字体期间切换文档/模板误印新内容）
+  const initialSheetEl = resolveCurrentSheet();
+  if (!matchesExpectedIdentity(initialSheetEl)) {
     return { usedIframe: false, fontTimedOut: false };
   }
+  const frozenFallbackClone = initialSheetEl.cloneNode(true) as HTMLElement;
+
+  // 先等主窗口字体就绪，再执行同步弹性收敛/双栏配平/分页，最后复核身份并深拷贝
   let fontTimedOut = await waitForDocumentFonts(document, fontTimeoutMs);
+
+  if (beforeClone) {
+    const allowClone = await beforeClone();
+    if (allowClone === false) {
+      return { usedIframe: false, fontTimedOut };
+    }
+  }
+
+  const verifiedSheetEl = resolveCurrentSheet();
+  const clonedSheet = matchesExpectedIdentity(verifiedSheetEl)
+    ? (verifiedSheetEl.cloneNode(true) as HTMLElement)
+    : frozenFallbackClone;
 
   const iframe = document.createElement('iframe');
   iframe.setAttribute('aria-hidden', 'true');
@@ -262,7 +294,11 @@ export async function printResumeInIsolatedIframe(
   const frameFontTimedOut = await waitForDocumentFonts(iframeDoc, fontTimeoutMs);
   fontTimedOut ||= fontStylesMissing || frameFontTimedOut;
   if (fontTimedOut) removeRemoteFontOverrides(iframeDoc, adoptedSheet);
-  applyDomPaginationPass(adoptedSheet, A4_HEIGHT_MM * DEFAULT_PX_PER_MM);
+  if (rebalanceClonedSheet) {
+    rebalanceClonedSheet(adoptedSheet);
+  } else {
+    applyDomPaginationPass(adoptedSheet, A4_HEIGHT_MM * DEFAULT_PX_PER_MM);
+  }
 
   let cleaned = false;
   let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
