@@ -54,7 +54,7 @@ function buildFullOverlayPayload(doc: ResumeDocument) {
       techStack: exp.techStack,
       bullets: exp.bullets.map(({ id }) => ({
         id,
-        text: reference.experience?.[exp.id]?.bullets?.[id]?.replace('10k-word typing', 'long-document typing'),
+        text: reference.experience?.[exp.id]?.bullets?.[id]?.replace('10k-word typing', '10k-character typing'),
       })),
     })),
     projects: doc.projects.map((proj) => ({
@@ -695,6 +695,68 @@ function translateFixtureBlocks(blocks: ReturnType<typeof buildFullOverlayPayloa
 }
 
 describe('Wave 2B sharded English translation', () => {
+  it.each([[6, [6]], [7, [7]], [8, [4, 4]], [15, [5, 5, 5]]] satisfies Array<[number, number[]]>)(
+    'keeps %i short blocks in balanced requests without a tail under four', async (count, expectedSizes) => {
+      const doc = translationFixture(count - 1);
+      const requestSizes: number[] = [];
+      const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (_, options) => {
+        const { blocks } = translationRequest(options);
+        requestSizes.push(Number(Boolean(blocks.basics)) + blocks.experience.length);
+        return jsonReply(translateFixtureBlocks(blocks));
+      });
+      const result = await translateResumeIncrementalWithByok({ config: TEST_BYOK_CONFIG, doc, fetchImpl });
+      expect(requestSizes).toEqual(expectedSizes);
+      expect(result.pendingBlockIds).toEqual([]);
+    },
+  );
+
+  it('commits equivalent certification levels and honors without accepting a changed level', async () => {
+    const doc = translationFixture(0);
+    doc.certifications = ['大学英语四级', '大学英语六级（CET-6）', '计算机二级', '专业技能三级', '技能竞赛一等奖', '省赛二等奖', '校赛三等奖'];
+    const certifications = ['CET-4', 'College English Test Band 6 (CET-6)', 'NCRE Level 2', 'Vocational Skills Level 3', '1st Prize, Skills Competition',
+      '2nd Prize, Provincial Competition', '3rd Prize, University Competition'];
+    const translate = (items: string[]) => translateResumeIncrementalWithByok({
+      config: TEST_BYOK_CONFIG, doc, fetchImpl: createJsonFetchMock({ basics: { fullName: 'Zhiyuan Lin' }, certifications: items }),
+    });
+    const valid = await translate(certifications);
+    expect(valid.pendingBlockIds).toEqual([]);
+    expect(valid.overlay.certifications).toEqual(certifications);
+    const invalid = await translate(['CET-6', ...certifications.slice(1)]);
+    expect(invalid.pendingBlockIds).toEqual(['certifications']);
+    expect(invalid.overlay.blockMeta?.certifications).toBeUndefined();
+  });
+
+  it('restores versioned technology without excusing a missing or falsified bullet', async () => {
+    const doc = translationFixture(1);
+    const [exp] = doc.experience;
+    exp.id = 'exp-1';
+    exp.techStack = ['React 19', '数据管线'];
+    exp.bullets[0].text = '将万字文档的键入延迟由 280ms 降至 42ms。';
+    const text = 'Cut typing latency for 10,000-character documents from 280 ms to 42 ms.';
+    const translate = (bullets: Array<{ id: string; text: string }>) => translateResumeIncrementalWithByok({
+      config: TEST_BYOK_CONFIG, doc, fetchImpl: createJsonFetchMock({
+        basics: { fullName: 'Zhiyuan Lin' },
+        experience: [{ id: exp.id, company: 'Nebula', role: 'Backend Engineer', techStack: ['React', 'Data Pipelines'], bullets }],
+      }),
+    });
+    const valid = await translate([{ id: exp.bullets[0].id, text }]);
+    expect(valid.pendingBlockIds).toEqual([]);
+    expect(valid.overlay.experience?.[exp.id]).toMatchObject({
+      techStack: ['React 19', 'Data Pipelines'], bullets: { [exp.bullets[0].id]: text },
+    });
+    expect(valid.warnings).toEqual([expect.stringContaining('exp:exp-1.techStack')]);
+
+    const invalidBullets = [[], ...[`${text} Raised throughput by 99%.`, text.replace('42 ms', '24 ms'),
+      text.replace('10,000-character', '20,000-character'), text.replace('10,000-character', '10,000-word')]
+      .map((text) => [{ id: exp.bullets[0].id, text }])];
+    for (const bullets of invalidBullets) {
+      const invalid = await translate(bullets);
+      expect(invalid.pendingBlockIds).toEqual(['exp:exp-1']);
+      expect(invalid.overlay.blockMeta?.['exp:exp-1']).toBeUndefined();
+      expect(invalid.warnings).toEqual([]);
+    }
+  });
+
   it('commits a 16-block resume in 4–6 block shards and keeps successful halves when a retry is still truncated', async () => {
     const doc = translationFixture(15);
     const requested: string[][] = [];

@@ -28,6 +28,7 @@ export interface IncrementalTranslationResult {
   pendingBlockIds: string[];
   skippedLockedBlockIds: string[];
   reusedBlockIds: string[];
+  warnings: string[];
   didInvokeModel: boolean;
   interruptedBy?: ByokClientError['code'];
 }
@@ -192,8 +193,17 @@ function matchedUnit(text: string): string | undefined {
     text.match(/^(?:[KMGT]?B(?:\/s)?|[KMGT]bps)\b/)?.[0];
 }
 
+const ZH_DIGITS = '零一二三四五六七八九';
+const toArabicDigit = (digit: string) => String(ZH_DIGITS.indexOf(digit));
+
 function numericFacts(text: string): string[] {
-  const normalized = text.normalize('NFKC').replace(/−/g, '-');
+  const normalized = text.normalize('NFKC').replace(/−/g, '-')
+    .replace(/(?<![〇零一二两三四五六七八九十百千万亿])([一二三四五六七八九])(?=[级級]|等奖)/g, toArabicDigit)
+    .replace(/^([一二三四五六七八九])$/g, toArabicDigit)
+    .replace(/(英语\s*)([四六])(?=\s*(?:\(|$))/g, (_, label: string, digit: string) => label + toArabicDigit(digit))
+    .replace(/\bCET\s*[-‐‑–—]?\s*([46])\b/gi, 'CET-$1')
+    // The full test name and its CET acronym can print the same level twice.
+    .replace(/((?:英语\s*|English Test\s+(?:Band|Level)\s+)([46])\s*[级級]?)\s*(?:\(\s*CET-\2\s*\)|CET-\2\b)/gi, '$1');
   const facts: string[] = [];
   for (const match of normalized.matchAll(/[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?/g)) {
     const before = normalized.slice(0, match.index);
@@ -217,7 +227,12 @@ function numericFacts(text: string): string[] {
 }
 
 function preservesNumericFacts(source: string, translation: string): boolean {
-  return numericFacts(source).join('|') === numericFacts(translation).join('|');
+  const translated = numericFacts(translation).join('|');
+  if (numericFacts(source).join('|') === translated) return true;
+  // 万字 is also used as a qualitative length descriptor; preserve its magnitude when quantified.
+  const explicitLength = source.replace(/(?<![\d.〇零一二两三四五六七八九十百千万亿]\s*)万(?=字)/g, '10000');
+  return explicitLength !== source && /\b(?:10,?000|10\s*k)[\s\-‐‑–]+characters?\b/i.test(translation) &&
+    numericFacts(explicitLength).join('|') === translated;
 }
 
 function effectiveGlossary(doc: ResumeDocument, entries: Record<string, string> | undefined): Record<string, string> {
@@ -291,11 +306,17 @@ function validateBullets(source: Bullet[], value: unknown, verifyFacts: boolean)
   return Object.fromEntries(bullets);
 }
 
-function validateBlock(block: TranslationBlock, value: unknown, verifyFacts: boolean): TranslatedFields | undefined {
+function validateBlock(
+  block: TranslationBlock,
+  value: unknown,
+  verifyFacts: boolean,
+  restoredTechStacks?: Set<string>,
+): TranslatedFields | undefined {
   if (block.section === 'certifications') return validateList(block.fields, value, verifyFacts);
   const candidate = record(value);
   if (!candidate || ('id' in block && block.id === '__proto__')) return undefined;
   const translated: Record<string, string | string[] | Record<string, string>> = {};
+  let restoredTechStack = false;
   for (const [field, source] of Object.entries(block.fields)) {
     if (READ_ONLY_FIELDS.has(field) || source === null) continue;
     const item = own(candidate, field);
@@ -307,9 +328,20 @@ function validateBlock(block: TranslationBlock, value: unknown, verifyFacts: boo
     const checked = typeof source === 'string' ? validateText(source, item, verifyFacts)
       : field === 'bullets' ? validateBullets(source as Bullet[], item, verifyFacts)
         : validateList(source as string[], item, verifyFacts);
-    if (checked === undefined) return undefined;
-    translated[field] = checked;
+    if (checked !== undefined) {
+      translated[field] = checked;
+    } else if (verifyFacts && field === 'techStack') {
+      const tokens = source as string[];
+      const repaired = Array.isArray(item) && item.length === tokens.length
+        ? tokens.map((token, index) => validateText(token, item[index], true) ?? token)
+        : tokens;
+      translated[field] = validateList(tokens, repaired, false) ?? tokens;
+      restoredTechStack = true;
+    } else {
+      return undefined;
+    }
   }
+  if (restoredTechStack) restoredTechStacks?.add(block.blockId);
   return translated;
 }
 
@@ -363,15 +395,17 @@ export function hasEnglishTranslationCoverage(doc: ResumeDocument): boolean {
 const TRANSLATION_PROMPT = `Translate the supplied resume blocks into concise, idiomatic English. Return only one JSON object in the input structure, with the same IDs and the same list order. Return every supplied bullet and list item. Omit read-only dateRange, employmentType, and projectType from the output.
 Use standard Pinyin for Chinese names (given name followed by family name), and preserve any existing English or romanized name.
 Start each bullet with a strong action verb grounded in the source. For ended roles and projects use the simple past. For ongoing roles and projects use the present for continuing responsibilities and the past for completed achievements. Do not guess dates or status from missing context. Never open a bullet with "Responsible for", "Handled", or an adverb such as "Independently". Omit first-person pronouns (I, my, we, our) and literal idioms such as "eat bitterness". Use natural English without adding accomplishments.
-Keep all employers, role levels, names, technical acronyms, exact quantities and units faithful to the source. Preserve metrics and qualifiers even when they appear in lists. A glossary may guide matching technical or domain terms only. Never let it rename employers or people, change titles or seniority, invent metrics, or alter dates or employment context.`;
+Keep all employers, role levels, names, technical acronyms, exact quantities and units faithful to the source. Use digits for exact quantities and certification levels; do not infer score denominators. Preserve metric units and qualifiers even when they appear in lists. When a Chinese document length is given in characters, do not express it as a word count. Keep technology names and version numbers verbatim. A glossary may guide matching technical or domain terms only. Never let it rename employers or people, change titles or seniority, invent metrics, or alter dates or employment context.`;
 
 function planTranslationShards(blocks: TranslationBlock[]): TranslationBlock[][] {
-  const count = blocks.length > 5 ? Math.max(2, Math.ceil(blocks.length / 6)) : 1;
+  // Seven blocks cannot be split into 4–6-block groups; prefer one request to a 3-block tail.
+  const count = blocks.length === 7 ? 1 : Math.ceil(blocks.length / 6);
   const shards: TranslationBlock[][] = [];
-  const baseSize = Math.max(blocks.length > 5 ? 4 : 1, Math.floor(blocks.length / count));
+  const baseSize = Math.floor(blocks.length / count);
+  const extra = blocks.length % count;
   let offset = 0;
-  for (let index = 0; index < count && offset < blocks.length; index++) {
-    const size = baseSize + Number(blocks.length % count > index && blocks.length >= count * baseSize);
+  for (let index = 0; index < count; index++) {
+    const size = baseSize + Number(index < extra);
     const group = blocks.slice(offset, offset + size);
     offset += size;
     let shard: TranslationBlock[] = [];
@@ -457,6 +491,7 @@ export async function translateResumeIncrementalWithByok(params: {
   }
 
   const committed = new Set<string>();
+  const restoredTechStacks = new Set<string>();
   const deferredLocked: BlockUpdate[] = [];
   let didInvokeModel = false;
   let interruptedBy: IncrementalTranslationResult['interruptedBy'];
@@ -466,6 +501,8 @@ export async function translateResumeIncrementalWithByok(params: {
     pendingBlockIds: [...targetBlockIds].filter((id) => !committed.has(id) && !skippedLocked.has(id)),
     skippedLockedBlockIds: [...skippedLocked],
     reusedBlockIds,
+    warnings: [...restoredTechStacks].filter((id) => committed.has(id))
+      .map((id) => `${id}.techStack: Preserved original items after translation failed validation.`),
     didInvokeModel,
     interruptedBy,
   });
@@ -560,7 +597,7 @@ export async function translateResumeIncrementalWithByok(params: {
       const section = own(response, block.section);
       const candidate = 'id' in block && Array.isArray(section)
         ? section.find((item) => record(item)?.id === block.id) : section;
-      const value = validateBlock(block, candidate, true);
+      const value = validateBlock(block, candidate, true, restoredTechStacks);
       if (!value) continue;
       const update = { block, value, meta: { sourceHash, editedByUser: false, updatedAt: new Date().toISOString() } };
       if (locked.has(block.blockId)) deferredLocked.push(update);

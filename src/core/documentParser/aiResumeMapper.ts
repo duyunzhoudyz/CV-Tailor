@@ -375,11 +375,7 @@ ${buildUntrustedDataGuard([wrappedRaw.tagName])}`;
     headline: mergedBasics.headline,
     summary: mergedBasics.summary,
     yearsOfExperience: mergedBasics.yearsOfExperience,
-    experienceDates: experience.map((e) => ({
-      startDate: e.startDate,
-      endDate: e.endDate,
-      role: e.role,
-    })),
+    experienceDates: experience,
     educationEndYear: latestEduYearMatch ? Number(latestEduYearMatch[1]) : null,
   });
   const stageProfile = getCareerStageProfile(inferred.careerStage);
@@ -394,7 +390,7 @@ ${buildUntrustedDataGuard([wrappedRaw.tagName])}`;
     targetProfile: {
       ...DEFAULT_TARGET_PROFILE,
       careerStage: inferred.careerStage,
-      roleLevel: inferImportedRoleLevel(inferred.careerStage, mergedBasics.headline, experience[0]?.role, mergedBasics.yearsOfExperience),
+      roleLevel: inferImportedRoleLevel(inferred.careerStage, mergedBasics.headline, experience[0]?.role, inferred.roleLevel),
       roleCategory: inferred.roleCategory,
       roleSubcategory: inferred.roleSubcategory,
       strategyFocus: stageProfile.defaultFocuses,

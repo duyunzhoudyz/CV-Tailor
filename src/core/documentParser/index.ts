@@ -210,9 +210,7 @@ export async function parseResumeFile(params: {
     sourceFormat,
     parserEngine: 'rule',
     rawText,
-    mappedCoverageRate: pdfPages
-      ? Math.floor(ruleResult.mappedCoverageRate * pdfPages.readable / Math.max(1, pdfPages.total))
-      : ruleResult.mappedCoverageRate,
+    mappedCoverageRate: ruleResult.mappedCoverageRate,
     warnings: ruleResult.warnings,
     targetJd: params.targetJd,
     targetRole: params.targetRole,
