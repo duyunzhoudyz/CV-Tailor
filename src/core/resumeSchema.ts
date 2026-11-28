@@ -184,7 +184,7 @@ export const VerifiedFactSchema = z.object({
   id: z.string().min(1),
   question: z.string(),
   answer: z.string(),
-  targetRef: z.string().optional(),
+  targetRef: z.preprocess((v) => (v === null ? undefined : v), z.string().optional()),
   createdAt: z.string(),
 });
 

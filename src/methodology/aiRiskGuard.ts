@@ -1,22 +1,68 @@
 /**
- * Post-LLM deterministic Risk Guard (inspired by Resume-Matcher preservation & openResume guardrails).
- * Detects hallucinated numeric claims not grounded in original text or user verifiedFacts,
- * and hard-blocks identity, link, company/role, date, or experience-order tampering.
+ * Post-LLM deterministic Risk Guard (Wave 2A bidirectional contract).
+ * - Eliminates false positives: normalized "从 0 到 1" when grounded, entry-scoped techStack
+ *   numeric terms (RocketMQ 5.0, AWS S3, ECharts 5, Tier-0, L1), P99 + comparator window fix,
+ *   and traceable summary numeric provenance across experience/project bullets & yearsOfExperience.
+ * - Closes false negatives: strict targetRef isolation for verifiedFacts, grouped
+ *   (statQualifier, comparator, unit) verification, multi-number object-metric swap detection
+ *   (METRIC_OBJECT_SWAPPED), and unverified JD hard-skill stuffing block (UNVERIFIED_SKILL_ADDED).
+ * - Classifies arithmetic derivations from exact non-percent baseline pairs as DERIVED_RATIO
+ *   (defaultChecked = false, requiring explicit user confirmation without "fabricated" stigma).
  */
 
-import { ResumeDocument, normalizeDateToken } from '../core/resumeSchema';
+import {
+  ResumeDocument,
+  RoleCategory,
+  VerifiedFact,
+  normalizeDateToken,
+} from '../core/resumeSchema';
+import { ROLE_CATEGORY_PROFILES, getRoleCategoryProfile } from './careerProfiles';
+import { extractJdKeywords } from './resumeAuditEngine';
+
+export type AiRiskWarningCode =
+  | 'UNVERIFIED_NUMBER'
+  | 'OWNERSHIP_ESCALATION'
+  | 'UNFILLED_PLACEHOLDER'
+  | 'METRIC_OBJECT_SWAPPED'
+  | 'UNVERIFIED_SKILL_ADDED'
+  | 'DERIVED_RATIO';
 
 export interface AiRiskWarning {
-  code: 'UNVERIFIED_NUMBER' | 'OWNERSHIP_ESCALATION' | 'UNFILLED_PLACEHOLDER';
+  code: AiRiskWarningCode;
   claim: string;
   message: string;
   severity: 'high' | 'medium';
 }
 
+export interface FactTargetScope {
+  section: 'basics' | 'experience' | 'projects';
+  itemId?: string;
+  bulletId?: string;
+}
+
+export interface NumericProvenanceTrace {
+  claim: string;
+  source: string;
+}
+
 export interface BulletRiskAuditInput {
   originalText: string;
   rewrittenText: string;
-  verifiedFacts?: string | string[];
+  verifiedFacts?: string | string[] | VerifiedFact[];
+  /** Entry-local techStack only (NEVER merge global resume skills!). */
+  techStack?: string[];
+  /** Strict target scope for resolving structured VerifiedFact[] items. */
+  targetScope?: FactTargetScope;
+  /** Optional document reference for verifying bare-ID uniqueness in legacy targetRef values. */
+  doc?: ResumeDocument;
+  /** Additional traceable numeric sources (used for polishedSummary grounding only; never for ownership). */
+  extraNumericSources?: Array<{ label: string; text: string }>;
+  /** Target JD text and/or extracted JD keywords for UNVERIFIED_SKILL_ADDED detection. */
+  targetJd?: string;
+  jdKeywords?: string[];
+  roleCategory?: RoleCategory;
+  /** Additional grounded skill corpus (e.g. full resume proven stack when auditing summary only). */
+  extraGroundedSkillText?: string;
 }
 
 export interface BulletRiskAuditResult {
@@ -27,6 +73,7 @@ export interface BulletRiskAuditResult {
   warnings: AiRiskWarning[];
   originalNumbers: string[];
   rewrittenNumbers: string[];
+  provenanceTraces?: NumericProvenanceTrace[];
 }
 
 export type FullProposalViolationCode =
@@ -60,7 +107,7 @@ export interface FullProposalWarning extends AiRiskWarning {
 export interface FullProposalAuditInput {
   beforeDoc: ResumeDocument;
   afterDoc: ResumeDocument;
-  verifiedFacts?: string | string[];
+  verifiedFacts?: string | string[] | VerifiedFact[];
 }
 
 export interface FullProposalAuditResult {
@@ -70,16 +117,26 @@ export interface FullProposalAuditResult {
   warnings: FullProposalWarning[];
 }
 
-// Tech versions & protocol identifiers exempted from numeric-claim hallucination flags.
+// Standard runtime/language version patterns exempted in standalone extractNumericClaims.
 const TECH_VERSION_EXEMPTION_REGEX =
-  /\b(?:python|vue|react|angular|next(?:\.js)?|nuxt|node(?:\.js)?|java|jdk|jre|go|golang|rust|c\+\+|typescript|javascript|es|html|css|http|https|oauth|tls|ssl|ipv|mysql|postgresql|postgres|redis|kafka|docker|k8s|kubernetes|gpt|claude|qwen|glm|llama|deepseek|gemini|vite|webpack|tailwind|spring(?:\s+boot)?|cuda|tensorrt|ios|android|wcag|iso|rfc|cet|web|es|ts|php|ruby|swift|kotlin|dotnet|\.net|webpack|rollup|graphql|grpc|protobuf|linux|ubuntu|centos|windows|macos)\s*[/._-]?\s*v?\d+(?:\.\d+)*(?:[a-z])?\b/gi;
+  /\b(?:python|vue|react|angular|next(?:\.js)?|nuxt|node(?:\.js)?|java|jdk|jre|go|golang|rust|c\+\+|typescript|javascript|es|html|css|http|https|oauth|tls|ssl|ipv|mysql|postgresql|postgres|redis|kafka|docker|k8s|kubernetes|gpt|claude|qwen|glm|llama|deepseek|gemini|vite|webpack|tailwind|spring(?:\s+boot)?|cuda|tensorrt|ios|android|wcag|iso|rfc|cet|web|ts|php|ruby|swift|kotlin|dotnet|\.net|rollup|graphql|grpc|protobuf|linux|ubuntu|centos|windows|macos)\s*[/._-]?\s*v?\d+(?:\.\d+)*(?:[a-z])?\b/gi;
 
 const STANDALONE_SEMVER_REGEX = /\bv\d+(?:\.\d+)+\b/gi;
+
 const BRACKETED_PLACEHOLDER_LABEL =
   '(?:待补充(?:量化指标|指标|数据|结果)?|待填(?:写)?|待确认|待完善|[mM][eE][tT][rR][iI][cC]\\b|[pP][lL][aA][cC][eE][hH][oO][lL][dD][eE][rR]\\b|[tT][oO][dD][oO]\\b|[tT][bB][dD]\\b|[tT][bB][aA]\\b|[fF][iI][xX][mM][eE]\\b)';
 const PLACEHOLDER_LABEL =
   /(?:待补充(?:量化指标|指标|数据|结果)?|待填(?:写)?|待确认|待完善|metric\b|placeholder\b|todo\b|tbd\b|tba\b|fixme\b)/i;
-const BRACKETED_LABELED_PLACEHOLDER = `(?:[\\[［【]\\s*${BRACKETED_PLACEHOLDER_LABEL}[^\\]］】]*[\\]］】]|[(（]\\s*${BRACKETED_PLACEHOLDER_LABEL}[^)）]*[)）])`;
+const BRACKETED_LABELED_PLACEHOLDER = `(?:[\\[［【]\\s*${BRACKETED_LABELED_INNER()}[\\]］】]|[(（]\\s*${BRACKETED_PAREN_INNER()}[)）])`;
+
+function BRACKETED_LABELED_INNER(): string {
+  return `${BRACKETED_PLACEHOLDER_LABEL}[^\\]］】]*`;
+}
+
+function BRACKETED_PAREN_INNER(): string {
+  return `${BRACKETED_PLACEHOLDER_LABEL}[^)）]*`;
+}
+
 const BRACKETED_ELLIPSIS_OR_BLANK =
   '(?:[\\[［【]\\s*(?:\\.{3,}|…+|_+|[xX]{1,3}\\s*[%％]?|N\\/A)\\s*[\\]］】]|[(（]\\s*(?:\\.{3,}|…+|_+|[xX]{1,3}\\s*[%％]?|N\\/A)\\s*[)）])';
 const STANDALONE_PLACEHOLDER_TOKEN =
@@ -106,22 +163,283 @@ export function getMetricPlaceholderHint(placeholder: string): string {
   if (!inner || /^(?:\.{3,}|…+|_+|N\/A)$/i.test(inner)) return '';
   return inner;
 }
-const B2B_B2C_EXEMPTION_REGEX = /\b(?:b2b|b2c|c2c|o2o|2b|2c|0[-到至]1)\b/gi;
+
+// Note: "0-1 / 从0到1" is intentionally NOT globally exempted here; it is gated by source grounding!
+const B2B_B2C_EXEMPTION_REGEX = /\b(?:b2b|b2c|c2c|o2o|b2b2c|2b|2c)\b/gi;
+
+// Matches "从0到1", "从 0 到 1", "0-1", "0到1", "0至1", "0 to 1" without colliding with decimals or unit ranges like "0-1ms".
+const ZERO_TO_ONE_VARIANT_REGEX =
+  /(?:从\s*)?(?<![\d.])0\s*(?:[-~～—–]|到|至|\bto\b)\s*1(?![\d.%％]|(?:\s*(?:ms|s|秒|分钟|小时|万|亿|元|美元|倍|x|%|％|pp|pt|gb|mb|tb|kb|qps|tps|rps|fps|人|个|次|天|周|月|年|条|家|台)\b))/gi;
+
 const DATE_EXEMPTION_REGEX =
   /(?<![\d.,¥$€])(?:19\d{2}|20\d{2}|2100)(?:\s*年(?:\d{1,2}月)?(?:\d{1,2}日)?|[./-](?:0?[1-9]|1[0-2])(?:[./-]\d{1,2})?)(?![\d%万亿倍])/g;
 
 // Numeric claim patterns covering percentages, currency, performance metrics, scale, multiples, and counts.
 const NUMERIC_CLAIM_REGEX =
-  /(?:[¥￥$€]\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:万亿|万|亿|千|百|[kKmMwWbB](?![a-zA-Z]))?)|(?:\b(?:P9[059]|SLA|NPS|ROI|AUC|NDCG|F1|Top)\s*(?:<=|>=|≤|≥|<|>|达|约|为|降至|提至|提升至)?\s*\d+(?:\.\d+)?\s*(?:%|％|个?百分点|ms|s(?![a-zA-Z])|pt|pp)?)|(?:前\s*\d+(?:\.\d+)?\s*[%％])|(?:\d+(?:,\d{3})*(?:\.\d+)?\s*\+?\s*(?:(?:%|％|个?百分点|秒|分钟|小时|万亿元|万元|亿元|千元|美元|人民币|元|倍|万亿|万|亿|千|天|周|个月|月|年|次|人团队|人员|人数|人|个|条|家|套|款|项|份|篇|台|节点|实例|业务线|模块|组件|页面|客户|用户|日活|月活)|(?:percent(?:age points?)?|pp|pt|ms|s|qps|tps|rpm|rps|fps|x|gb|tb|mb|stars?|years?|months?|weeks?|days?|users?|customers?|clients?|people|employees?|members?|engineers?|teams?|projects?|services?|modules?|pages?|[kwmbg])(?![a-zA-Z])))/gi;
+  /(?:[¥￥$€]\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:万亿|万|亿|千|百|[kKmMwWbB](?![a-zA-Z]))?)|(?:\b(?:P9[059]|P50|SLA|NPS|ROI|AUC|NDCG|F1|Top)\s*(?:<=|>=|≤|≥|<|>|达|约|为|降至|提至|提升至)?\s*\d+(?:\.\d+)?\s*(?:%|％|个?百分点|ms|s(?![a-zA-Z])|pt|pp)?)|(?:前\s*\d+(?:\.\d+)?\s*[%％])|(?:\d+(?:,\d{3})*(?:\.\d+)?\s*\+?\s*(?:(?:%|％|个?百分点|秒|分钟|小时|万亿元|万元|亿元|千元|美元|人民币|元|倍|万亿|万|亿|千|天|周|个月|月|年|次|人团队|人员|人数|人|个|条|家|套|款|项|份|篇|台|节点|实例|业务线|模块|组件|页面|客户|用户|日活|月活)|(?:percent(?:age points?)?|pp|pt|ms|s|qps|tps|rpm|rps|fps|x|gb|tb|mb|stars?|years?|months?|weeks?|days?|users?|customers?|clients?|people|employees?|members?|engineers?|teams?|projects?|services?|modules?|pages?|[kwmbg])(?![a-zA-Z])))/gi;
+
+// Prefix throughput syntax such as "峰值 QPS 达到 1800" / "TPS 达 5000" so QPS numbers carry throughput family.
+const PREFIX_THROUGHPUT_CLAIM_REGEX =
+  /\b(QPS|TPS|RPM|RPS|FPS)\s*(?:峰值|均值|平均)?\s*(?:<=|>=|≤|≥|<|>|达到?|为|约|突破|超|稳定在|保持在)?\s*(\d+(?:,\d{3})*(?:\.\d+)?)(?!\s*(?:%|％|个?百分点|ms|s\b|秒|倍|万|亿|k|m|w|b))/gi;
 
 const ARROW_COMPARISON_REGEX =
-  /(\d+(?:\.\d+)?)\s*(ms|s|%|％|个?百分点|万|亿|k|K|m|M|w|W|倍|x|X|秒|分钟|小时)?\s*(?:->|→|降至|降到|提至|提升至)\s*(\d+(?:\.\d+)?)\s*(ms|s|%|％|个?百分点|万|亿|k|K|m|M|w|W|倍|x|X|秒|分钟|小时)?/gi;
+  /(\d+(?:\.\d+)?)\s*(ms|s|%|％|个?百分点|万|亿|k|K|m|M|w|W|倍|x|X|秒|分钟|小时|MB|GB|TB|mb|gb|tb|QPS|TPS|qps|tps)?\s*(?:->|→|降至|降到|缩短至|缩短到|压降至|压降到|提至|提升至|提升到)\s*(\d+(?:\.\d+)?)\s*(ms|s|%|％|个?百分点|万|亿|k|K|m|M|w|W|倍|x|X|秒|分钟|小时|MB|GB|TB|mb|gb|tb|QPS|TPS|qps|tps)?/gi;
+
+// Broader baseline pair extractor for DERIVED_RATIO (supports "由 480ms 降至 60ms", "480ms -> 60ms", "from 480ms to 60ms").
+const EXACT_BASELINE_PAIR_REGEX =
+  /(?:(由|从|\bfrom\b)\s*)?(\d+(?:,\d{3})*(?:\.\d+)?)\s*(ms|s|秒|分钟|小时|万亿元|万元|亿元|千元|美元|人民币|元|万亿|万|亿|千|百|k|w|m|b|mb|gb|tb|qps|tps|rpm|rps|fps|人|个|次|天|周|个月|月|年|条|家|台)?\s*(->|→|降至|降到|缩短至|缩短到|压降至|压降到|减少至|减少到|提至|提升至|提升到|提高至|提高到|增至|增长至|\bto\b|至|到)\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(ms|s|秒|分钟|小时|万亿元|万元|亿元|千元|美元|人民币|元|万亿|万|亿|千|百|k|w|m|b|mb|gb|tb|qps|tps|rpm|rps|fps|人|个|次|天|周|个月|月|年|条|家|台|%|％|个?百分点|pp|pt)?/gi;
 
 const OWNERSHIP_PATTERNS = [
   /(?:独立|独自|单独)(?:负责|承担|完成|交付|主导|设计|开发|落地|推进)|全权负责|\b(?:solely|single[- ]?handedly|independently|sole owner)\b/gi,
   /主导|牵头|统筹|带领|领导(?!交办|力)|总负责|负责人|\b(?:led|spearhead(?:ed|s|ing)?|headed|owned|owner|drove|(?:team|technical|project) lead|(?:lead|leading|managed) (?:a |the )?(?:team|project|migration|initiative))\b/gi,
 ];
-const SUPPORT_PREFIX = /(?:协助|帮助|配合|参与)(?:的)?(?:团队|上级|同事)?\s*$|(?:团队|上级|同事)(?:曾|正在|负责)?\s*$|\b(?:assist(?:ed|ing)?|help(?:ed|ing)?|support(?:ed|ing)?|team|manager|who)(?:\s+(?:in|with|to|the|their|our|a|team)){0,3}\s*$/i;
+const SUPPORT_PREFIX =
+  /(?:协助|帮助|配合|参与)(?:的)?(?:团队|上级|同事)?\s*$|(?:团队|上级|同事)(?:曾|正在|负责)?\s*$|\b(?:assist(?:ed|ing)?|help(?:ed|ing)?|support(?:ed|ing)?|team|manager|who)(?:\s+(?:in|with|to|the|their|our|a|team)){0,3}\s*$/i;
+
+function escapeRegexLiteral(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// Words that must NEVER be treated as a tech-stack identifier before a number.
+const NON_TECH_NUMBER_WORDS = new Set([
+  'p99', 'p95', 'p90', 'p50', 'sla', 'nps', 'roi', 'roas', 'auc', 'ndcg', 'f1', 'top',
+  'qps', 'tps', 'rpm', 'rps', 'fps', 'lcp', 'inp', 'cls', 'fcp', 'ttft', 'tpot',
+  'arr', 'mrr', 'ndr', 'nrr', 'gmv', 'dau', 'mau', 'arpu', 'ltv', 'cac', 'cpa', 'ctr', 'cvr',
+  'under', 'below', 'over', 'above', 'about', 'around', 'nearly', 'approx', 'approximately',
+  'least', 'most', 'than', 'up', 'to', 'from', 'by', 'in', 'on', 'at', 'of', 'for', 'with',
+  'and', 'or', 'the', 'a', 'an', 'is', 'was', 'are', 'were', 'serving', 'hitting', 'reached',
+  'reaching', 'throughput', 'latency', 'users', 'customers', 'clients', 'people', 'members',
+  'teams', 'days', 'weeks', 'months', 'years', 'hours', 'minutes', 'seconds', 'items', 'pages',
+  'modules', 'services', 'projects', 'orders', 'requests', 'queries', 'nodes', 'instances',
+]);
+
+const TRAILING_METRIC_UNIT_GUARD =
+  /^\s*(?:%|％|个?百分点|pp\b|pt\b|ms\b|s\b|秒|分钟|小时|万|亿|千|元|美元|人民币|倍|x\b|qps\b|tps\b|rps\b|fps\b|mb\b|gb\b|tb\b|人|个|条|家|次|天|周|月|年|users?\b|customers?\b|clients?\b|days?\b|months?\b|years?\b)/i;
+
+/**
+ * Builds regex patterns for numeric-bearing technical terms grounded ONLY in the current
+ * entry's original text, entry-local techStack, or entry-scoped verifiedFacts.
+ * (e.g. RocketMQ 5.0, AWS S3, ECharts 5, Tier-0, L1).
+ */
+function buildScopedTechExemptionPatterns(
+  originalText: string,
+  techStack?: string[],
+  scopedFactsText?: string
+): RegExp[] {
+  const rawPhrases = new Set<string>();
+
+  const registerTerm = (raw: string) => {
+    const cleaned = raw.normalize('NFKC').trim().replace(/\s+/g, ' ');
+    if (!cleaned || !/\d/.test(cleaned)) return;
+    if (/^(?:p9[059]|p50|f1)$/i.test(cleaned)) return;
+    rawPhrases.add(cleaned);
+
+    // Also allow standalone alphanumeric code tokens inside a multi-word techStack item (e.g. "S3" in "AWS S3"),
+    // but NEVER bare numbers like "5.0" in "RocketMQ 5.0".
+    for (const part of cleaned.split(/\s+/)) {
+      if (
+        /^[A-Za-z]{1,10}[-_]?\d+(?:\.\d+)*[A-Za-z0-9]*$/.test(part) &&
+        !/^(?:p9[059]|p50|f1|top\d+)$/i.test(part) &&
+        !/^\d/.test(part)
+      ) {
+        rawPhrases.add(part);
+      }
+    }
+  };
+
+  for (const item of techStack ?? []) {
+    if (item && item.trim()) {
+      registerTerm(item);
+    }
+  }
+
+  const localSource = `${originalText || ''}\n${scopedFactsText || ''}`.normalize('NFKC');
+  if (localSource.trim()) {
+    // 1. Compact or hyphenated tech/tier identifiers in original text: Tier-0, L1, L2, S3, EC2, UTF-8, WebGL2, 3D
+    const compactMatches = localSource.matchAll(
+      /(?<![A-Za-z0-9])(?:[A-Za-z]{1,12}[-_]\d+(?:\.\d+)*|[A-Za-z]{1,8}\d+(?:[A-Za-z0-9.]*)?|[23]D)(?![A-Za-z0-9.%％])/g
+    );
+    for (const m of compactMatches) {
+      const token = m[0];
+      const endPos = (m.index ?? 0) + token.length;
+      const prefixAlpha = token.match(/^[A-Za-z]+/)?.[0]?.toLowerCase() ?? '';
+      if (prefixAlpha && NON_TECH_NUMBER_WORDS.has(prefixAlpha)) continue;
+      if (TRAILING_METRIC_UNIT_GUARD.test(localSource.slice(endPos, endPos + 12))) continue;
+      registerTerm(token);
+    }
+
+    // 2. Spaced tech product + version in original text: RocketMQ 5.0, ECharts 5, Dubbo 3.2, AWS S3
+    const spacedMatches = localSource.matchAll(
+      /(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9+#._-]{1,24})\s+(v?\d+(?:\.\d+)*|[A-Za-z]{1,4}\d+)(?![A-Za-z0-9.%％])/g
+    );
+    for (const m of spacedMatches) {
+      const head = m[1].toLowerCase();
+      const full = m[0];
+      const endPos = (m.index ?? 0) + full.length;
+      if (NON_TECH_NUMBER_WORDS.has(head)) continue;
+      if (TRAILING_METRIC_UNIT_GUARD.test(localSource.slice(endPos, endPos + 12))) continue;
+      registerTerm(full);
+    }
+  }
+
+  return Array.from(rawPhrases)
+    .sort((a, b) => b.length - a.length)
+    .map((phrase) => {
+      const escaped = escapeRegexLiteral(phrase).replace(/\\\s+/g, '\\s*');
+      return new RegExp(`(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9.])`, 'gi');
+    });
+}
+
+/**
+ * Strictly resolves `VerifiedFact[]` by `targetRef`:
+ * - Facts WITHOUT `targetRef` are NEVER used as numeric or ownership whitelists.
+ * - Matches `section:itemId:bulletId`, `section:bulletId`, or `section:itemId` accurately.
+ * - Bare IDs (no `:`) are accepted ONLY when uniquely locatable across the document (no loose `.endsWith`).
+ */
+export function resolveScopedVerifiedFacts(
+  facts: VerifiedFact[] | undefined,
+  scope: FactTargetScope,
+  doc?: ResumeDocument
+): string[] {
+  if (!facts || facts.length === 0) return [];
+
+  let bareIdFrequency: Map<string, number> | null = null;
+  if (doc) {
+    bareIdFrequency = new Map<string, number>();
+    const bump = (id: string | undefined) => {
+      if (!id) return;
+      bareIdFrequency!.set(id, (bareIdFrequency!.get(id) ?? 0) + 1);
+    };
+    for (const exp of doc.experience) {
+      bump(exp.id);
+      for (const b of exp.bullets) bump(b.id);
+    }
+    for (const proj of doc.projects) {
+      bump(proj.id);
+      for (const b of proj.bullets) bump(b.id);
+    }
+  }
+
+  const RESERVED_SECTIONS = new Set([
+    'target',
+    'basics',
+    'experience',
+    'projects',
+    'skills',
+    'education',
+    'layout',
+  ]);
+
+  const matchedAnswers: string[] = [];
+  for (const fact of facts) {
+    const rawRef = (fact.targetRef || '').trim();
+    const answer = (fact.answer || '').trim();
+    if (!rawRef || !answer) continue;
+
+    const parts = rawRef
+      .split(':')
+      .map((p) => p.trim())
+      .filter(Boolean);
+    if (parts.length === 0) continue;
+
+    let isMatch = false;
+
+    if (parts.length >= 3) {
+      const [sec, itemId, bulletId] = parts;
+      if (scope.section !== 'basics' && scope.bulletId) {
+        isMatch =
+          sec === scope.section &&
+          bulletId === scope.bulletId &&
+          (!scope.itemId || itemId === scope.itemId);
+      } else if (scope.section === 'projects' && !scope.bulletId && bulletId === 'summary') {
+        isMatch = sec === 'projects' && Boolean(scope.itemId) && itemId === scope.itemId;
+      }
+    } else if (parts.length === 2) {
+      const [sec, targetId] = parts;
+      if (scope.section === 'basics') {
+        isMatch = sec === 'basics' && targetId === 'summary';
+      } else if (sec === scope.section) {
+        if (scope.bulletId) {
+          // Matches either `section:bulletId` or `section:itemId` of the owning entry
+          const matchesBullet = targetId === scope.bulletId;
+          const matchesParentItem =
+            Boolean(scope.itemId) &&
+            targetId === scope.itemId &&
+            (!doc ||
+              (scope.section === 'experience'
+                ? doc.experience.some((e) => e.id === targetId)
+                : doc.projects.some((p) => p.id === targetId)));
+          isMatch = matchesBullet || matchesParentItem;
+        } else if (scope.itemId) {
+          isMatch = targetId === scope.itemId;
+        }
+      }
+    } else if (parts.length === 1) {
+      const single = parts[0];
+      if (single === 'basics') {
+        isMatch = scope.section === 'basics';
+      } else if (!RESERVED_SECTIONS.has(single)) {
+        // Legacy bare ID: allowed ONLY when uniquely identifiable (exact match, never endsWith)
+        const isUniqueInDoc = bareIdFrequency ? bareIdFrequency.get(single) === 1 : true;
+        if (isUniqueInDoc) {
+          if (scope.bulletId) {
+            isMatch = single === scope.bulletId;
+          } else if (scope.itemId) {
+            isMatch = single === scope.itemId;
+          }
+        }
+      }
+    }
+
+    if (isMatch) {
+      matchedAnswers.push(answer);
+    }
+  }
+
+  return matchedAnswers;
+}
+
+/**
+ * Builds traceable numeric sources for `polishedSummary`:
+ * `[beforeDoc.basics.summary, beforeDoc.basics.yearsOfExperience, ...experience/project bullets]`
+ */
+export function buildSummaryExtraNumericSources(
+  beforeDoc: ResumeDocument
+): Array<{ label: string; text: string }> {
+  const sources: Array<{ label: string; text: string }> = [];
+  const yoe = (beforeDoc.basics.yearsOfExperience || '').trim();
+  if (yoe) {
+    const normalizedYoe = /^\d+(?:\.\d+)?\+?$/.test(yoe) ? `${yoe}年 ${yoe} years` : yoe;
+    sources.push({ label: 'basics.yearsOfExperience', text: normalizedYoe });
+  }
+  for (const exp of beforeDoc.experience) {
+    for (const b of exp.bullets) {
+      if (b.text.trim()) {
+        sources.push({
+          label: `experience:${exp.id}:${b.id}`,
+          text: b.text,
+        });
+      }
+    }
+  }
+  for (const proj of beforeDoc.projects) {
+    if (proj.summary && proj.summary.trim()) {
+      sources.push({
+        label: `projects:${proj.id}:summary`,
+        text: proj.summary,
+      });
+    }
+    for (const b of proj.bullets) {
+      if (b.text.trim()) {
+        sources.push({
+          label: `projects:${proj.id}:${b.id}`,
+          text: b.text,
+        });
+      }
+    }
+  }
+  return sources;
+}
 
 interface OwnershipMatchSpan {
   word: string;
@@ -158,7 +476,9 @@ interface ParsedOwnershipClause {
 function splitOwnershipClauses(text: string): string[] {
   return text
     .normalize('NFKC')
-    .split(/[，,；;。.!?！？\n]+|\s*(?:并且|同时|以及|且)\s*|(?<=[\u4e00-\u9fff])并(?!发|行|购|列|存|且)(?=[\u4e00-\u9fff])|\s+(?:and|while|whereas|but)\s+/gi)
+    .split(
+      /[，,；;。.!?！？\n]+|\s*(?:并且|同时|以及|且)\s*|(?<=[\u4e00-\u9fff])并(?!发|行|购|列|存|且)(?=[\u4e00-\u9fff])|\s+(?:and|while|whereas|but)\s+/gi
+    )
     .map((clause) => clause.trim())
     .filter(Boolean);
 }
@@ -166,7 +486,10 @@ function splitOwnershipClauses(text: string): string[] {
 function extractObjectTokensFromText(rawObject: string): Set<string> {
   const cleaned = rawObject
     .replace(/^(?:主要|日常)?(?:参与|协助|配合|帮助|负责|支持|完成|处理|推进|开展|进行)(?:了|过)?/, '')
-    .replace(/^(?:assisted\s+(?:in|with)?|helped\s+(?:in|with)?|participated\s+in|supported|contributed\s+to|worked\s+on|responsible\s+for)\s+/i, '')
+    .replace(
+      /^(?:assisted\s+(?:in|with)?|helped\s+(?:in|with)?|participated\s+in|supported|contributed\s+to|worked\s+on|responsible\s+for)\s+/i,
+      ''
+    )
     .replace(/(?:了|着|过|的|地|得|与|和|及|在|对|将|把|工作|任务|相关|进行|开展)/g, ' ')
     .trim();
 
@@ -226,8 +549,13 @@ type NumericComparator = 'exact' | 'gt' | 'gte' | 'lt' | 'lte' | 'approx';
 interface ContextualNumericClaim {
   raw: string;
   sigs: string[];
+  family: NumberClaimFamily | 'phrase';
+  numericValue: number | null;
   statQualifier: StatQualifier;
   comparator: NumericComparator;
+  start: number;
+  end: number;
+  arrowGroupId?: number;
 }
 
 const STAT_QUALIFIER_PATTERNS: ReadonlyArray<readonly [Exclude<StatQualifier, ''>, RegExp]> = [
@@ -253,11 +581,29 @@ function findClauseBounds(text: string, index: number): { start: number; end: nu
   return { start, end };
 }
 
-function detectStatQualifier(masked: string, matchStart: number, matchText: string): StatQualifier {
-  const { start: clauseStart } = findClauseBounds(masked, matchStart);
-  const windowStart = Math.max(clauseStart, matchStart - 24);
-  const prefixWithinMatch = matchText.slice(0, Math.max(0, matchText.search(/\d/)));
-  const scope = `${masked.slice(windowStart, matchStart)}${prefixWithinMatch}`;
+/**
+ * Computes the character offset inside `rawMatchText` where the actual metric number starts
+ * (skipping metric label prefixes such as "P99 < " or "QPS 达到 " whose label names contain digits).
+ */
+function findMetricNumberOffsetInMatch(rawMatchText: string): number {
+  const labelPrefix = rawMatchText.match(
+    /^(?:(?:\b(?:P9[059]|P50|SLA|NPS|ROI|AUC|NDCG|F1|Top|QPS|TPS|RPM|RPS|FPS)\b)\s*(?:峰值|均值|平均)?\s*(?:<=|>=|≤|≥|<|>|达到?|约|为|降至|提至|提升至|突破|超|稳定在|保持在)?\s*|前\s*)/i
+  );
+  if (labelPrefix && labelPrefix[0].length < rawMatchText.length) {
+    return labelPrefix[0].length;
+  }
+  const firstDigit = rawMatchText.search(/\d/);
+  return firstDigit > 0 ? firstDigit : 0;
+}
+
+function detectStatQualifier(
+  masked: string,
+  numStart: number,
+  prevNumEndInClause: number
+): StatQualifier {
+  const { start: clauseStart } = findClauseBounds(masked, numStart);
+  const windowStart = Math.max(clauseStart, prevNumEndInClause);
+  const scope = masked.slice(windowStart, numStart);
 
   let bestQualifier: StatQualifier = '';
   let bestEnd = -1;
@@ -277,43 +623,55 @@ function detectStatQualifier(masked: string, matchStart: number, matchText: stri
 
 function detectNumericComparator(
   masked: string,
-  matchStart: number,
-  matchEnd: number,
-  matchText: string
+  numStart: number,
+  numEnd: number,
+  coreValueText: string,
+  prevNumEndInClause: number
 ): NumericComparator {
-  const { start: clauseStart, end: clauseEnd } = findClauseBounds(masked, matchStart);
-  const firstDigitIdx = matchText.search(/\d/);
-  const prefixWithinMatch = firstDigitIdx > 0 ? matchText.slice(0, firstDigitIdx) : '';
-  const nearLeft = `${masked.slice(Math.max(clauseStart, matchStart - 12), matchStart)}${prefixWithinMatch}`;
-  const nearRight = masked.slice(matchEnd, Math.min(clauseEnd, matchEnd + 8));
+  const { start: clauseStart, end: clauseEnd } = findClauseBounds(masked, numStart);
+  const leftStart = Math.max(clauseStart, prevNumEndInClause, numStart - 32);
+  const nearLeft = masked.slice(leftStart, numStart);
+  const nearRight = masked.slice(numEnd, Math.min(clauseEnd, numEnd + 12));
 
   if (
-    /(?:>=|≥|不少于|不低于|至少|\b(?:at\s+least|no\s+less\s+than))\s*$/i.test(nearLeft) ||
-    /^\s*(?:及以上|或以上)/.test(nearRight)
+    /(?:>=|≥|≧|大于等于|多于等于|不少于|不低于|不小于|至少|最少|\b(?:at\s+least|no\s+less\s+than|no\s+fewer\s+than|greater\s+than\s+or\s+equal\s+to))\s*$/i.test(
+      nearLeft
+    ) ||
+    /^\s*(?:及以上|或以上|\b(?:or\s+more|or\s+above)\b)/i.test(nearRight)
   ) {
     return 'gte';
   }
   if (
-    /(?:<=|≤|不超过|至多|不高于|\b(?:at\s+most|up\s+to|no\s+more\s+than))\s*$/i.test(nearLeft) ||
-    /^\s*(?:及以下|或以下|以内|内(?![核存部容网置联嵌聚]))/.test(nearRight)
+    /(?:<=|≤|≦|小于等于|少于等于|不超过|至多|最多|不高于|不大于|\b(?:at\s+most|up\s+to|no\s+more\s+than|less\s+than\s+or\s+equal\s+to))\s*$/i.test(
+      nearLeft
+    ) ||
+    /^\s*(?:及以下|或以下|以内|之内|内(?![核存部容网置联嵌聚])|\b(?:or\s+less|or\s+below|or\s+under)\b)/i.test(
+      nearRight
+    )
   ) {
     return 'lte';
   }
   if (
-    /(?:(?<![-<>])>(?!=)|超过|超(?!级)|高于|大于|多于|\b(?:over|more\s+than|above|greater\s+than|exceed(?:s|ed|ing)?))\s*$/i.test(nearLeft) ||
-    /\d\s*\+/.test(matchText) ||
+    /(?:(?<![-<>≤≥=])>(?!=)|超过|超(?!级)|高于|大于|多于|逾|\b(?:over|more\s+than|above|greater\s+than|higher\s+than|exceed(?:s|ed|ing)?))\s*$/i.test(
+      nearLeft
+    ) ||
+    /\d\s*\+/.test(coreValueText) ||
     /^\s*(?:\+|以上|余)/.test(nearRight)
   ) {
     return 'gt';
   }
   if (
-    /(?:(?<![<>])<(?!=)|低于|小于|少于|\b(?:under|less\s+than|below|fewer\s+than))\s*$/i.test(nearLeft) ||
+    /(?:(?<![<>≤≥=])<(?!=)|低于|小于|少于|不足|\b(?:under|less\s+than|below|fewer\s+than|lower\s+than))\s*$/i.test(
+      nearLeft
+    ) ||
     /^\s*(?:以下)/.test(nearRight)
   ) {
     return 'lt';
   }
   if (
-    /(?:~|≈|大约|约|近|\b(?:about|approx(?:\.|imately)?|around|nearly))\s*$/i.test(nearLeft) ||
+    /(?:~|≈|大约|约|近|将近|\b(?:about|approx(?:\.|imately)?|around|nearly|roughly))\s*$/i.test(
+      nearLeft
+    ) ||
     /^\s*(?:左右|上下)/.test(nearRight)
   ) {
     return 'approx';
@@ -359,13 +717,29 @@ function getScaleFactor(unit: string): number | null {
   }
 }
 
-function maskExemptSpans(text: string): string {
+interface MaskOptions {
+  exemptZeroToOne: boolean;
+  scopedTechPatterns?: RegExp[];
+  useGlobalTechVersionRegex?: boolean;
+}
+
+function maskExemptSpans(text: string, options: MaskOptions): string {
   // Replace exempted spans with spaces of equal length so surrounding text remains cleanly tokenized.
   let masked = text.normalize('NFKC').replace(METRIC_PLACEHOLDER_REGEX, (m) => ' '.repeat(m.length));
-  masked = masked.replace(TECH_VERSION_EXEMPTION_REGEX, (m) => ' '.repeat(m.length));
+
+  if (options.scopedTechPatterns && options.scopedTechPatterns.length > 0) {
+    for (const pattern of options.scopedTechPatterns) {
+      masked = masked.replace(pattern, (m) => ' '.repeat(m.length));
+    }
+  }
+  if (options.useGlobalTechVersionRegex !== false) {
+    masked = masked.replace(TECH_VERSION_EXEMPTION_REGEX, (m) => ' '.repeat(m.length));
+  }
   masked = masked.replace(STANDALONE_SEMVER_REGEX, (m) => ' '.repeat(m.length));
   masked = masked.replace(B2B_B2C_EXEMPTION_REGEX, (m) => ' '.repeat(m.length));
-
+  if (options.exemptZeroToOne) {
+    masked = masked.replace(ZERO_TO_ONE_VARIANT_REGEX, (m) => ' '.repeat(m.length));
+  }
   masked = masked.replace(DATE_EXEMPTION_REGEX, (m) => ' '.repeat(m.length));
 
   return masked;
@@ -384,13 +758,32 @@ function normalizeClaimKey(raw: string): string {
 function classifyCanonicalClaim(norm: string): {
   family: NumberClaimFamily;
   normalizedValue: string;
+  numericValue: number;
+  unitSubkind?: string;
 } | null {
+  // Prefix throughput e.g. "qps1800" / "qps达到1800"
+  const prefixThroughput = norm.match(
+    /^(qps|tps|rpm|rps|fps)(?:峰值|均值|平均)?(?:<=|>=|≤|≥|<|>|达到?|约|为|突破|超|稳定在|保持在)?(\d+(?:\.\d+)?)$/i
+  );
+  if (prefixThroughput) {
+    const unit = prefixThroughput[1].toLowerCase();
+    const num = Number.parseFloat(prefixThroughput[2]);
+    if (Number.isFinite(num)) {
+      return {
+        family: 'throughput',
+        normalizedValue: `${unit}:${formatCanonicalNumber(num)}`,
+        numericValue: num,
+        unitSubkind: unit,
+      };
+    }
+  }
+
   // Strip metric label prefixes (e.g. "p99<=42ms", "top5%", "前10%") before unit classification
-  let core = norm
-    .replace(/^(?:p9[059]|sla|nps|roi|auc|ndcg|f1|top)(?:<=|>=|≤|≥|<|>|达|约|为|降至|提至|提升至)?/i, '')
+  const core = norm
+    .replace(/^(?:p9[059]|p50|sla|nps|roi|auc|ndcg|f1|top)(?:<=|>=|≤|≥|<|>|达|约|为|降至|提至|提升至)?/i, '')
     .replace(/^前/, '');
 
-  // 1. Currency (prefix symbol or suffix currency unit, optionally combined with scale such as ¥5万 / 5万元)
+  // 1. Currency
   const prefixCurrency = core.match(/^([¥$€])(\d+(?:\.\d+)?)(万亿|万|亿|千|百|k|m|w|b)?$/i);
   if (prefixCurrency) {
     const symbol = prefixCurrency[1];
@@ -399,9 +792,12 @@ function classifyCanonicalClaim(norm: string): {
     if (Number.isFinite(num)) {
       const factor = scaleUnit ? (getScaleFactor(scaleUnit) ?? 1) : 1;
       const code = symbol === '$' ? 'usd' : symbol === '€' ? 'eur' : 'cny';
+      const scaled = num * factor;
       return {
         family: 'currency',
-        normalizedValue: `${code}:${formatCanonicalNumber(num * factor)}`,
+        normalizedValue: `${code}:${formatCanonicalNumber(scaled)}`,
+        numericValue: scaled,
+        unitSubkind: code,
       };
     }
   }
@@ -414,20 +810,30 @@ function classifyCanonicalClaim(norm: string): {
     if (Number.isFinite(num)) {
       const factor = scaleUnit ? (getScaleFactor(scaleUnit) ?? 1) : 1;
       const code = unit === '美元' ? 'usd' : 'cny';
+      const scaled = num * factor;
       return {
         family: 'currency',
-        normalizedValue: `${code}:${formatCanonicalNumber(num * factor)}`,
+        normalizedValue: `${code}:${formatCanonicalNumber(scaled)}`,
+        numericValue: scaled,
+        unitSubkind: code,
       };
     }
   }
 
   // 2. Percent (% / 百分点 / pp / pt)
-  const percentMatch = core.match(/^(\d+(?:\.\d+)?)\+?(%|percent|个?百分点|percentagepoints?|pp|pt)$/i);
+  const percentMatch = core.match(
+    /^(\d+(?:\.\d+)?)\+?(%|percent|个?百分点|percentagepoints?|pp|pt)$/i
+  );
   if (percentMatch) {
     const num = Number.parseFloat(percentMatch[1]);
     if (Number.isFinite(num)) {
-      const unit = /^(?:%|percent)$/.test(percentMatch[2]) ? '%' : 'pp';
-      return { family: 'percent', normalizedValue: `${unit}:${formatCanonicalNumber(num)}` };
+      const unit = /^(?:%|percent)$/i.test(percentMatch[2]) ? '%' : 'pp';
+      return {
+        family: 'percent',
+        normalizedValue: `${unit}:${formatCanonicalNumber(num)}`,
+        numericValue: num,
+        unitSubkind: unit,
+      };
     }
   }
 
@@ -436,7 +842,12 @@ function classifyCanonicalClaim(norm: string): {
   if (multiplierMatch) {
     const num = Number.parseFloat(multiplierMatch[1]);
     if (Number.isFinite(num)) {
-      return { family: 'multiplier', normalizedValue: formatCanonicalNumber(num) };
+      return {
+        family: 'multiplier',
+        normalizedValue: formatCanonicalNumber(num),
+        numericValue: num,
+        unitSubkind: 'x',
+      };
     }
   }
 
@@ -454,7 +865,13 @@ function classifyCanonicalClaim(norm: string): {
             : unit === '分钟'
               ? 60_000
               : 3_600_000;
-      return { family: 'latency', normalizedValue: `${formatCanonicalNumber(num * msFactor)}ms` };
+      const ms = num * msFactor;
+      return {
+        family: 'latency',
+        normalizedValue: `${formatCanonicalNumber(ms)}ms`,
+        numericValue: ms,
+        unitSubkind: 'ms',
+      };
     }
   }
 
@@ -464,31 +881,45 @@ function classifyCanonicalClaim(norm: string): {
     const num = Number.parseFloat(throughputMatch[1]);
     const unit = throughputMatch[2].toLowerCase();
     if (Number.isFinite(num)) {
-      return { family: 'throughput', normalizedValue: `${unit}:${formatCanonicalNumber(num)}` };
+      return {
+        family: 'throughput',
+        normalizedValue: `${unit}:${formatCanonicalNumber(num)}`,
+        numericValue: num,
+        unitSubkind: unit,
+      };
     }
   }
 
-  // 6. Data storage size (mb / gb / tb / g) kept in magnitude family without colliding with plain counts
+  // 6. Data storage size (mb / gb / tb / g)
   const storageMatch = core.match(/^(\d+(?:\.\d+)?)\+?(mb|gb|tb|g)$/i);
   if (storageMatch) {
     const num = Number.parseFloat(storageMatch[1]);
     const unit = storageMatch[2].toLowerCase();
     if (Number.isFinite(num)) {
       const mbFactor = unit === 'mb' ? 1 : unit === 'tb' ? 1_048_576 : 1_024;
+      const mb = num * mbFactor;
       return {
         family: 'magnitude',
-        normalizedValue: `data:${formatCanonicalNumber(num * mbFactor)}mb`,
+        normalizedValue: `data:${formatCanonicalNumber(mb)}mb`,
+        numericValue: mb,
+        unitSubkind: 'data-mb',
       };
     }
   }
 
   // 7. Magnitude (万 / 亿 / 万亿 / 千 / k / w / m / b)
-  const magnitudeMatch = core.match(/^(\d+(?:\.\d+)?)\+?(万亿|万|亿|千|k|w|m|b)$/i);
+  const magnitudeMatch = core.match(/^(\d+(?:\.\d+)?)\+?(万亿|万|亿|千|百|k|w|m|b)$/i);
   if (magnitudeMatch) {
     const num = Number.parseFloat(magnitudeMatch[1]);
     const factor = getScaleFactor(magnitudeMatch[2]);
     if (Number.isFinite(num) && factor !== null) {
-      return { family: 'magnitude', normalizedValue: formatCanonicalNumber(num * factor) };
+      const scaled = num * factor;
+      return {
+        family: 'magnitude',
+        normalizedValue: formatCanonicalNumber(scaled),
+        numericValue: scaled,
+        unitSubkind: 'scale',
+      };
     }
   }
 
@@ -500,11 +931,31 @@ function classifyCanonicalClaim(norm: string): {
     const num = Number.parseFloat(countMatch[1]);
     if (Number.isFinite(num)) {
       const rawUnit = countMatch[2].toLowerCase().replace(/s$/, '');
-      const unit = ({ 人团队: '人', 人员: '人', 人数: '人', 个月: '月',
-        year: '年', month: '月', week: '周', day: '天', user: '用户', customer: '客户', client: '客户',
-        people: '人', module: '模块', page: '页面',
-      } as Record<string, string>)[rawUnit] ?? rawUnit;
-      return { family: 'count', normalizedValue: `${unit}:${formatCanonicalNumber(num)}` };
+      const unit =
+        (
+          {
+            人团队: '人',
+            人员: '人',
+            人数: '人',
+            个月: '月',
+            year: '年',
+            month: '月',
+            week: '周',
+            day: '天',
+            user: '用户',
+            customer: '客户',
+            client: '客户',
+            people: '人',
+            module: '模块',
+            page: '页面',
+          } as Record<string, string>
+        )[rawUnit] ?? rawUnit;
+      return {
+        family: 'count',
+        normalizedValue: `${unit}:${formatCanonicalNumber(num)}`,
+        numericValue: num,
+        unitSubkind: unit,
+      };
     }
   }
 
@@ -512,93 +963,262 @@ function classifyCanonicalClaim(norm: string): {
   if (/^\d+(?:\.\d+)?$/.test(core)) {
     const num = Number.parseFloat(core);
     if (Number.isFinite(num)) {
-      return { family: 'plain', normalizedValue: formatCanonicalNumber(num) };
+      return {
+        family: 'plain',
+        normalizedValue: formatCanonicalNumber(num),
+        numericValue: num,
+      };
     }
   }
 
   return null;
 }
 
-function extractCanonicalNumberSignature(claim: string): string[] {
+function extractCanonicalNumberSignature(claim: string): {
+  sigs: string[];
+  family: NumberClaimFamily;
+  numericValue: number | null;
+} {
   const norm = normalizeClaimKey(claim);
-  const keys = new Set<string>([norm]);
-
-  // Strictly family-scoped keys: unit-bearing claims never emit bare num:${n} or plain:${n} keys.
   const classified = classifyCanonicalClaim(norm);
   if (classified) {
-    keys.add(`${classified.family}:${classified.normalizedValue}`);
+    // Strictly family-scoped key so "QPS 达到 1800" (throughput:qps:1800) never matches bare "增长 1800" (plain:1800),
+    // and "P99 < 120ms" cleanly shares "latency:120ms" with "P99 低于 120ms".
+    return {
+      sigs: [`${classified.family}:${classified.normalizedValue}`],
+      family: classified.family,
+      numericValue: classified.numericValue,
+    };
   }
-
-  return Array.from(keys);
+  return {
+    sigs: [norm],
+    family: 'plain',
+    numericValue: null,
+  };
 }
 
-function extractContextualNumericClaims(text: string): ContextualNumericClaim[] {
-  if (!text || !text.trim()) return [];
-  const masked = maskExemptSpans(text);
-  const results: ContextualNumericClaim[] = [];
-  const seen = new Set<string>();
+interface RawCandidateSpan {
+  raw: string;
+  sigClaimText?: string;
+  numStart: number;
+  numEnd: number;
+  coreValueText: string;
+  arrowGroupId?: number;
+  forcedSig?: string;
+  forcedFamily?: 'phrase';
+}
 
-  const pushClaim = (raw: string, matchStart: number, matchEnd: number, rawMatchText: string) => {
-    const cleaned = raw.trim().replace(/\s+/g, ' ');
-    if (!cleaned) return;
-    const normKey = normalizeClaimKey(cleaned);
-    const statQualifier = detectStatQualifier(masked, matchStart, rawMatchText);
-    const comparator = detectNumericComparator(masked, matchStart, matchEnd, rawMatchText);
-    const contextKey = `${normKey}|${statQualifier}|${comparator}`;
-    if (!seen.has(contextKey)) {
-      seen.add(contextKey);
-      results.push({
-        raw: cleaned,
-        sigs: extractCanonicalNumberSignature(cleaned),
-        statQualifier,
-        comparator,
+function extractContextualNumericClaims(
+  text: string,
+  maskOptions: MaskOptions = { exemptZeroToOne: true }
+): ContextualNumericClaim[] {
+  if (!text || !text.trim()) return [];
+  const masked = maskExemptSpans(text, maskOptions);
+  const candidates: RawCandidateSpan[] = [];
+
+  // 0. If "从 0 到 1" is NOT exempted in source, capture ungrounded "从 0 到 1" / "0-1" as a single atomic phrase claim
+  let workingMasked = masked;
+  if (!maskOptions.exemptZeroToOne) {
+    for (const m of workingMasked.matchAll(ZERO_TO_ONE_VARIANT_REGEX)) {
+      const start = m.index ?? 0;
+      const end = start + m[0].length;
+      candidates.push({
+        raw: m[0].trim().replace(/\s+/g, ' '),
+        numStart: start,
+        numEnd: end,
+        coreValueText: m[0],
+        forcedSig: 'phrase:0to1',
+        forcedFamily: 'phrase',
       });
     }
-  };
-
-  for (const match of masked.matchAll(NUMERIC_CLAIM_REGEX)) {
-    const start = match.index ?? 0;
-    const end = start + match[0].length;
-    pushClaim(match[0], start, end, match[0]);
+    workingMasked = workingMasked.replace(ZERO_TO_ONE_VARIANT_REGEX, (m) => ' '.repeat(m.length));
   }
 
-  for (const match of masked.matchAll(ARROW_COMPARISON_REGEX)) {
+  // 1. Arrow comparison pairs first (propagating unit & sharing arrowGroupId so statQualifier closes cleanly)
+  let arrowGroupCounter = 1;
+  for (const match of workingMasked.matchAll(ARROW_COMPARISON_REGEX)) {
     const start = match.index ?? 0;
     const full = match[0];
     const leftNum = match[1];
     const leftUnit = match[2] || '';
     const rightNum = match[3];
     const rightUnit = match[4] || '';
-    // Propagate unit across comparison endpoints when only one side states it (e.g. "280 降至 42ms").
     const inferredLeftUnit = leftUnit || rightUnit;
     const inferredRightUnit = rightUnit || leftUnit;
     const leftToken = leftNum ? `${leftNum}${inferredLeftUnit}` : '';
     const rightToken = rightNum ? `${rightNum}${inferredRightUnit}` : '';
+    const groupId = arrowGroupCounter++;
 
     if (leftToken) {
       const leftRaw = `${leftNum}${leftUnit}`;
       const leftStart = start;
       const leftEnd = leftStart + leftRaw.length;
-      pushClaim(leftToken, leftStart, leftEnd, leftRaw);
+      candidates.push({
+        raw: leftToken,
+        numStart: leftStart,
+        numEnd: leftEnd,
+        coreValueText: leftRaw,
+        arrowGroupId: groupId,
+      });
     }
     if (rightToken) {
       const rightRaw = `${rightNum}${rightUnit}`;
       const rightOffset = full.lastIndexOf(rightRaw);
       const rightStart = rightOffset >= 0 ? start + rightOffset : start;
       const rightEnd = rightStart + rightRaw.length;
-      pushClaim(rightToken, rightStart, rightEnd, rightRaw);
+      candidates.push({
+        raw: rightToken,
+        numStart: rightStart,
+        numEnd: rightEnd,
+        coreValueText: rightRaw,
+        arrowGroupId: groupId,
+      });
     }
   }
 
-  // Bare throughput and English counts still need provenance, but labels such as P99 are not claims.
-  const withoutClaims = masked
-    .replace(NUMERIC_CLAIM_REGEX, (m) => ' '.repeat(m.length))
+  // 2. Standard unit/metric claims
+  for (const match of workingMasked.matchAll(NUMERIC_CLAIM_REGEX)) {
+    const start = match.index ?? 0;
+    const end = start + match[0].length;
+    const offset = findMetricNumberOffsetInMatch(match[0]);
+    const numStart = start + offset;
+    const coreValueText = match[0].slice(offset);
+    candidates.push({
+      raw: match[0],
+      numStart,
+      numEnd: end,
+      coreValueText,
+    });
+  }
+
+  // 3. Prefix throughput claims e.g. "峰值 QPS 达到 1800"
+  for (const match of workingMasked.matchAll(PREFIX_THROUGHPUT_CLAIM_REGEX)) {
+    const start = match.index ?? 0;
+    const end = start + match[0].length;
+    const unit = match[1];
+    const numStr = match[2];
+    const numOffset = match[0].lastIndexOf(numStr);
+    const numStart = numOffset >= 0 ? start + numOffset : start;
+    candidates.push({
+      raw: numStr,
+      sigClaimText: `${unit}${numStr}`,
+      numStart,
+      numEnd: end,
+      coreValueText: numStr,
+    });
+  }
+
+  // 4. Remaining bare numbers (excluding metric names P99/P95/P90/P50/F1)
+  const withoutClaims = workingMasked
     .replace(ARROW_COMPARISON_REGEX, (m) => ' '.repeat(m.length))
-    .replace(/\b(?:P9[059]|F1)\b/gi, (match) => ' '.repeat(match.length));
+    .replace(NUMERIC_CLAIM_REGEX, (m) => ' '.repeat(m.length))
+    .replace(PREFIX_THROUGHPUT_CLAIM_REGEX, (m) => ' '.repeat(m.length))
+    .replace(/\b(?:P9[059]|P50|F1)\b/gi, (m) => ' '.repeat(m.length));
+
   for (const match of withoutClaims.matchAll(/\d+(?:,\d{3})*(?:\.\d+)?/g)) {
     const start = match.index ?? 0;
     const end = start + match[0].length;
-    pushClaim(match[0], start, end, match[0]);
+    candidates.push({
+      raw: match[0],
+      numStart: start,
+      numEnd: end,
+      coreValueText: match[0],
+    });
+  }
+
+  // Sort by position and deduplicate overlapping spans (preferring richer typed claims over bare/duplicate spans)
+  candidates.sort((a, b) => a.numStart - b.numStart || b.numEnd - a.numEnd);
+
+  const nonOverlapping: RawCandidateSpan[] = [];
+  for (const cand of candidates) {
+    const overlapsExisting = nonOverlapping.some(
+      (prev) => cand.numStart < prev.numEnd && cand.numEnd > prev.numStart
+    );
+    if (!overlapsExisting) {
+      nonOverlapping.push(cand);
+    }
+  }
+
+  const results: ContextualNumericClaim[] = [];
+  const seen = new Set<string>();
+  const arrowLeftQualifier = new Map<number, StatQualifier>();
+  let lastClauseStart = -1;
+  let prevNumEndInClause = 0;
+
+  for (const cand of nonOverlapping) {
+    const cleaned = cand.raw.trim().replace(/\s+/g, ' ');
+    if (!cleaned) continue;
+
+    if (cand.forcedSig && cand.forcedFamily === 'phrase') {
+      const key = `${cand.forcedSig}|exact`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        results.push({
+          raw: cleaned,
+          sigs: [cand.forcedSig],
+          family: 'phrase',
+          numericValue: null,
+          statQualifier: '',
+          comparator: 'exact',
+          start: cand.numStart,
+          end: cand.numEnd,
+        });
+      }
+      continue;
+    }
+
+    const { start: clauseStart } = findClauseBounds(workingMasked, cand.numStart);
+    if (clauseStart !== lastClauseStart) {
+      lastClauseStart = clauseStart;
+      prevNumEndInClause = clauseStart;
+    }
+
+    let statQualifier = detectStatQualifier(workingMasked, cand.numStart, prevNumEndInClause);
+    if (cand.arrowGroupId !== undefined) {
+      if (!arrowLeftQualifier.has(cand.arrowGroupId)) {
+        arrowLeftQualifier.set(cand.arrowGroupId, statQualifier);
+      } else if (!statQualifier) {
+        statQualifier = arrowLeftQualifier.get(cand.arrowGroupId) ?? '';
+      }
+    }
+
+    const comparator =
+      cand.arrowGroupId !== undefined
+        ? detectNumericComparator(
+            workingMasked,
+            cand.numStart,
+            cand.numEnd,
+            cand.coreValueText,
+            cand.numStart
+          )
+        : detectNumericComparator(
+            workingMasked,
+            cand.numStart,
+            cand.numEnd,
+            cand.coreValueText,
+            prevNumEndInClause
+          );
+
+    prevNumEndInClause = cand.numEnd;
+
+    const { sigs, family, numericValue } = extractCanonicalNumberSignature(
+      cand.sigClaimText ?? cleaned
+    );
+    const contextKey = `${sigs[0]}|${statQualifier}|${comparator}`;
+    if (!seen.has(contextKey)) {
+      seen.add(contextKey);
+      results.push({
+        raw: cleaned,
+        sigs,
+        family,
+        numericValue,
+        statQualifier,
+        comparator,
+        start: cand.numStart,
+        end: cand.numEnd,
+        arrowGroupId: cand.arrowGroupId,
+      });
+    }
   }
 
   return results;
@@ -609,7 +1229,7 @@ function extractContextualNumericClaims(text: string): ContextualNumericClaim[] 
  * while exempting calendar years (1900-2100), placeholders, and tech stack version numbers.
  */
 export function extractNumericClaims(text: string): string[] {
-  const contextual = extractContextualNumericClaims(text);
+  const contextual = extractContextualNumericClaims(text, { exemptZeroToOne: true });
   const results: string[] = [];
   const seen = new Set<string>();
   for (const item of contextual) {
@@ -622,48 +1242,610 @@ export function extractNumericClaims(text: string): string[] {
   return results;
 }
 
-function normalizeVerifiedFactsText(verifiedFacts?: string | string[]): string {
-  if (!verifiedFacts) return '';
-  return Array.isArray(verifiedFacts) ? verifiedFacts.join('\n') : verifiedFacts;
+interface ExactBaselinePair {
+  rawFrom: string;
+  rawTo: string;
+  beforeVal: number;
+  afterVal: number;
 }
 
-function buildGroundedContextMap(text: string): Map<string, Set<string>> {
-  const grounded = new Map<string, Set<string>>();
-  const claims = extractContextualNumericClaims(text);
+/**
+ * Extracts exact non-percentage same-family baseline pairs (e.g. "480ms -> 60ms", "由 480ms 降至 60ms")
+ * from original text to classify ungrounded arithmetic derivations as `DERIVED_RATIO`.
+ */
+function extractExactNonPercentBaselinePairs(
+  originalText: string,
+  maskOptions: MaskOptions
+): ExactBaselinePair[] {
+  if (!originalText || !originalText.trim()) return [];
+  const masked = maskExemptSpans(originalText, maskOptions);
+  const pairs: ExactBaselinePair[] = [];
+
+  for (const m of masked.matchAll(EXACT_BASELINE_PAIR_REGEX)) {
+    const fullStart = m.index ?? 0;
+    const leadWord = m[1] || '';
+    const leftNumStr = m[2];
+    const leftUnitRaw = m[3] || '';
+    const connector = m[4] || '';
+    const rightNumStr = m[5];
+    const rightUnitRaw = m[6] || '';
+
+    // Bare "至/到/to" without "由/从/from" can be a static range ("30到50ms") rather than a before->after baseline
+    if (/^(?:至|到|to)$/i.test(connector) && !leadWord) continue;
+
+    // Exclude percentage / percentage-point baselines (e.g. 12% -> 18%)
+    if (/^(?:%|％|个?百分点|pp|pt|percent)$/i.test(leftUnitRaw) || /^(?:%|％|个?百分点|pp|pt|percent)$/i.test(rightUnitRaw)) {
+      continue;
+    }
+
+    const effLeftUnit = leftUnitRaw || rightUnitRaw;
+    const effRightUnit = rightUnitRaw || leftUnitRaw;
+    if (!effLeftUnit && !effRightUnit) {
+      // Both unitless bare numbers if exact
+      const a = Number.parseFloat(leftNumStr.replace(/,/g, ''));
+      const b = Number.parseFloat(rightNumStr.replace(/,/g, ''));
+      if (Number.isFinite(a) && Number.isFinite(b) && a > 0 && b >= 0 && a !== b) {
+        const leftComp = detectNumericComparator(masked, fullStart, fullStart + leftNumStr.length, leftNumStr, fullStart - 16);
+        if (leftComp === 'exact') {
+          pairs.push({ rawFrom: leftNumStr, rawTo: rightNumStr, beforeVal: a, afterVal: b });
+        }
+      }
+      continue;
+    }
+
+    const leftClass = classifyCanonicalClaim(normalizeClaimKey(`${leftNumStr}${effLeftUnit}`));
+    const rightClass = classifyCanonicalClaim(normalizeClaimKey(`${rightNumStr}${effRightUnit}`));
+    if (
+      !leftClass ||
+      !rightClass ||
+      leftClass.family === 'percent' ||
+      rightClass.family === 'percent' ||
+      leftClass.family !== rightClass.family ||
+      leftClass.unitSubkind !== rightClass.unitSubkind
+    ) {
+      continue;
+    }
+
+    // Must be exact baseline endpoints (no "约/大概/</>/≤/≥" approximate modifiers)
+    const { start: clauseStart } = findClauseBounds(masked, fullStart);
+    const leftPrefix = masked.slice(Math.max(clauseStart, fullStart - 16), fullStart + leadWord.length);
+    if (/(?:~|≈|大约|约|近|<=|>=|≤|≥|<|>|\b(?:about|approx|around|under|over|below|above))\s*$/i.test(leftPrefix)) {
+      continue;
+    }
+
+    const a = leftClass.numericValue;
+    const b = rightClass.numericValue;
+    if (Number.isFinite(a) && Number.isFinite(b) && a > 0 && b >= 0 && a !== b) {
+      pairs.push({
+        rawFrom: `${leftNumStr}${effLeftUnit}`,
+        rawTo: `${rightNumStr}${effRightUnit}`,
+        beforeVal: a,
+        afterVal: b,
+      });
+    }
+  }
+
+  return pairs;
+}
+
+function matchesRoundedArithmeticValue(claimedRaw: string, claimedNum: number, exactTarget: number): boolean {
+  if (!Number.isFinite(claimedNum) || !Number.isFinite(exactTarget) || exactTarget <= 0) return false;
+  const numToken = claimedRaw.match(/\d+(?:\.(\d+))?/);
+  const decimals = numToken?.[1]?.length ?? 0;
+  const tolerance = decimals === 0 ? 0.5 + 1e-6 : 0.5 * Math.pow(10, -decimals) + 1e-6;
+  return Math.abs(claimedNum - exactTarget) <= tolerance;
+}
+
+function findMatchingDerivedRatioBaseline(
+  claim: ContextualNumericClaim,
+  pairs: ExactBaselinePair[]
+): { pair: ExactBaselinePair; kind: 'percent' | 'multiplier' } | null {
+  if (pairs.length === 0 || claim.numericValue === null) return null;
+
+  if (claim.family === 'percent' && claim.sigs.some((s) => s.startsWith('percent:%:'))) {
+    for (const pair of pairs) {
+      const exactPct = (Math.abs(pair.beforeVal - pair.afterVal) / pair.beforeVal) * 100;
+      if (matchesRoundedArithmeticValue(claim.raw, claim.numericValue, exactPct)) {
+        return { pair, kind: 'percent' };
+      }
+    }
+  }
+
+  if (claim.family === 'multiplier') {
+    for (const pair of pairs) {
+      const candidates: number[] = [];
+      if (pair.afterVal > pair.beforeVal && pair.beforeVal > 0) {
+        candidates.push(pair.afterVal / pair.beforeVal);
+        candidates.push((pair.afterVal - pair.beforeVal) / pair.beforeVal);
+      } else if (pair.beforeVal > pair.afterVal && pair.afterVal > 0) {
+        candidates.push(pair.beforeVal / pair.afterVal);
+        candidates.push((pair.beforeVal - pair.afterVal) / pair.afterVal);
+      }
+      if (candidates.some((target) => matchesRoundedArithmeticValue(claim.raw, claim.numericValue!, target))) {
+        return { pair, kind: 'multiplier' };
+      }
+    }
+  }
+
+  return null;
+}
+
+interface GroundedEntry {
+  contexts: Set<string>;
+  sources: Set<string>;
+}
+
+function addClaimsToGroundedMap(
+  target: Map<string, GroundedEntry>,
+  text: string,
+  sourceLabel: string,
+  maskOptions: MaskOptions
+): void {
+  const claims = extractContextualNumericClaims(text, maskOptions);
   for (const claim of claims) {
     const ctxKey = `${claim.statQualifier}|${claim.comparator}`;
     for (const sig of claim.sigs) {
-      let set = grounded.get(sig);
-      if (!set) {
-        set = new Set<string>();
-        grounded.set(sig, set);
+      let entry = target.get(sig);
+      if (!entry) {
+        entry = { contexts: new Set<string>(), sources: new Set<string>() };
+        target.set(sig, entry);
       }
-      set.add(ctxKey);
+      entry.contexts.add(ctxKey);
+      entry.sources.add(sourceLabel);
     }
   }
-  return grounded;
+}
+
+const METRIC_STOPWORDS_ZH_REGEX =
+  /(?:提升至|提升到|提高至|提高到|降低至|降低到|下降至|下降到|缩短至|缩短到|压降至|压降到|减少至|减少到|增长至|增加至|稳定在|保持在|控制在|达到|实现|达成|完成|推动|助力|带来|提升|提高|降低|下降|缩短|压降|减少|增长|增加|优化|突破|超过|低于|小于|高于|大于|不少于|不超过|以内|以上|以下|左右|大约|峰值|均值|平均|由|从|至|到|约|达|为|了|的|将|使|把|让)/g;
+
+const METRIC_STOPWORDS_EN = new Set([
+  ...CLAUSE_EN_STOPWORDS,
+  'reduced', 'reducing', 'cut', 'cutting', 'lowered', 'decreased', 'decreasing',
+  'improved', 'improving', 'increased', 'increasing', 'boosted', 'lifted', 'raised',
+  'achieved', 'achieving', 'delivered', 'delivering', 'reached', 'reaching', 'kept',
+  'keeping', 'maintained', 'maintaining', 'under', 'below', 'above', 'more', 'less',
+  'than', 'up', 'approx', 'approximately', 'around', 'nearly', 'about',
+]);
+
+interface MetricObjectBinding {
+  sig: string;
+  raw: string;
+  arrowGroupId?: number;
+  objectTokens: Set<string>;
+}
+
+function extractMetricObjectBindings(
+  text: string,
+  claims: ContextualNumericClaim[],
+  maskOptions: MaskOptions
+): MetricObjectBinding[] {
+  if (claims.length === 0) return [];
+  const normalized = maskExemptSpans(text, maskOptions);
+
+  return claims
+    .filter((c) => c.family !== 'phrase')
+    .map((claim, idx) => {
+      const { start: clauseStart, end: clauseEnd } = findClauseBounds(normalized, claim.start);
+      // Sub-segment between adjacent non-arrow claims within the same punctuation clause (e.g. "A 10% 与 B 20%")
+      let segStart = clauseStart;
+      let segEnd = clauseEnd;
+
+      const prev = idx > 0 ? claims[idx - 1] : undefined;
+      if (
+        prev &&
+        prev.end >= clauseStart &&
+        (claim.arrowGroupId === undefined || prev.arrowGroupId !== claim.arrowGroupId)
+      ) {
+        const between = normalized.slice(prev.end, claim.start);
+        const conjMatch = between.match(
+          /(?:并且|同时|以及|且|(?<![合吞兼一相])并(?!发|行|购|列|存)|与|和|及|\band\b|\bwhile\b)/i
+        );
+        if (conjMatch && conjMatch.index !== undefined) {
+          segStart = prev.end + conjMatch.index + conjMatch[0].length;
+        } else {
+          segStart = prev.end;
+        }
+      }
+
+      const next = idx < claims.length - 1 ? claims[idx + 1] : undefined;
+      if (
+        next &&
+        next.start <= clauseEnd &&
+        (claim.arrowGroupId === undefined || next.arrowGroupId !== claim.arrowGroupId)
+      ) {
+        const between = normalized.slice(claim.end, next.start);
+        const conjMatch = between.match(
+          /(?:并且|同时|以及|且|(?<![合吞兼一相])并(?!发|行|购|列|存)|与|和|及|\band\b|\bwhile\b)/i
+        );
+        if (conjMatch && conjMatch.index !== undefined) {
+          segEnd = claim.end + conjMatch.index;
+        } else {
+          segEnd = next.start;
+        }
+      }
+
+      const rawSlice = `${normalized.slice(segStart, claim.start)} ${normalized.slice(claim.end, segEnd)}`
+        .replace(/\d+(?:,\d{3})*(?:\.\d+)?\s*(?:%|％|ms|s|倍|x|万|亿|千|元|人|个|条|家|次)?/gi, ' ')
+        .replace(METRIC_STOPWORDS_ZH_REGEX, ' ');
+
+      const tokens = new Set<string>();
+      const cjkRuns = rawSlice.match(/[\u4e00-\u9fff]{2,}/g) ?? [];
+      for (const run of cjkRuns) {
+        if (run.length === 2) {
+          tokens.add(run);
+        } else {
+          for (let i = 0; i < run.length - 1; i += 1) {
+            tokens.add(run.slice(i, i + 2));
+          }
+        }
+      }
+      const enWords = rawSlice.toLowerCase().match(/[a-z][a-z0-9+#.-]{1,}/g) ?? [];
+      for (const w of enWords) {
+        if (!METRIC_STOPWORDS_EN.has(w)) {
+          tokens.add(w);
+        }
+      }
+
+      return {
+        sig: claim.sigs[0],
+        raw: claim.raw,
+        arrowGroupId: claim.arrowGroupId,
+        objectTokens: tokens,
+      };
+    });
+}
+
+function detectMetricObjectSwaps(
+  originalText: string,
+  rewrittenText: string,
+  origClaims: ContextualNumericClaim[],
+  rewrittenClaims: ContextualNumericClaim[],
+  maskOptions: MaskOptions
+): AiRiskWarning[] {
+  // Only check when original sentence has >= 2 distinct numeric signatures
+  const distinctOrigSigs = new Set(origClaims.filter((c) => c.family !== 'phrase').map((c) => c.sigs[0]));
+  if (distinctOrigSigs.size < 2) return [];
+
+  const origBindings = extractMetricObjectBindings(originalText, origClaims, maskOptions);
+  const rwBindings = extractMetricObjectBindings(rewrittenText, rewrittenClaims, maskOptions);
+  if (origBindings.length < 2 || rwBindings.length === 0) return [];
+
+  // Merge object tokens per canonical signature in original sentence
+  const origTokensBySig = new Map<string, { tokens: Set<string>; arrowGroups: Set<number> }>();
+  for (const b of origBindings) {
+    let entry = origTokensBySig.get(b.sig);
+    if (!entry) {
+      entry = { tokens: new Set<string>(), arrowGroups: new Set<number>() };
+      origTokensBySig.set(b.sig, entry);
+    }
+    for (const t of b.objectTokens) entry.tokens.add(t);
+    if (b.arrowGroupId !== undefined) entry.arrowGroups.add(b.arrowGroupId);
+  }
+
+  // Merge object tokens per canonical signature in rewritten sentence as well for reciprocal verification
+  const rwTokensBySig = new Map<string, Set<string>>();
+  for (const b of rwBindings) {
+    let set = rwTokensBySig.get(b.sig);
+    if (!set) {
+      set = new Set<string>();
+      rwTokensBySig.set(b.sig, set);
+    }
+    for (const t of b.objectTokens) set.add(t);
+  }
+
+  const warnings: AiRiskWarning[] = [];
+  const flaggedSigs = new Set<string>();
+
+  for (const rw of rwBindings) {
+    const ownOrig = origTokensBySig.get(rw.sig);
+    if (!ownOrig || rw.objectTokens.size === 0 || flaggedSigs.has(rw.sig)) continue;
+
+    for (const [otherSig, otherOrig] of origTokensBySig.entries()) {
+      if (otherSig === rw.sig) continue;
+      // Endpoints of the exact same arrow comparison ("280ms -> 42ms") share the same metric object
+      const sharesArrowPair =
+        ownOrig.arrowGroups.size > 0 &&
+        [...ownOrig.arrowGroups].some((g) => otherOrig.arrowGroups.has(g));
+      if (sharesArrowPair) continue;
+
+      // Compute symmetric-difference unique object tokens for own vs other
+      const uniqueOwn = new Set([...ownOrig.tokens].filter((t) => !otherOrig.tokens.has(t)));
+      const uniqueOther = new Set([...otherOrig.tokens].filter((t) => !ownOrig.tokens.has(t)));
+      if (uniqueOwn.size === 0 || uniqueOther.size === 0) continue;
+
+      const overlapOwn = countTokenOverlap(rw.objectTokens, uniqueOwn);
+      const overlapOther = countTokenOverlap(rw.objectTokens, uniqueOther);
+
+      if (overlapOther > 0 && overlapOther > overlapOwn) {
+        const otherRwTokens = rwTokensBySig.get(otherSig);
+        const reciprocalMovedOrDropped = otherRwTokens
+          ? countTokenOverlap(otherRwTokens, uniqueOwn) >
+              countTokenOverlap(otherRwTokens, uniqueOther) ||
+            countTokenOverlap(otherRwTokens, uniqueOther) === 0
+          : overlapOther >= 1 && overlapOwn === 0;
+
+        if (reciprocalMovedOrDropped) {
+          flaggedSigs.add(rw.sig);
+          warnings.push({
+            code: 'METRIC_OBJECT_SWAPPED',
+            claim: rw.raw,
+            severity: 'high',
+            message: `改写疑似将数值「${rw.raw}」与其他指标的业务对象互换漂移，请核对原文各指标对应的具体业务对象。`,
+          });
+          break;
+        }
+      }
+    }
+  }
+
+  return warnings;
+}
+
+// Generic abstract domain words / metric labels that are NOT proprietary external tools or hard skills
+const GENERIC_NON_TOOL_KEYWORDS = new Set([
+  'web', 'ui', 'ux', 'api', 'sdk', 'ai', 'b2b', 'b2c', 'saas', 'mvp', 'gtm', 'prd',
+  'sop', 'kpi', 'okr', 'roi', 'roas', 'ctr', 'cvr', 'cpa', 'cac', 'ltv', 'arr', 'mrr',
+  'ndr', 'nrr', 'gmv', 'dau', 'mau', 'arpu', 'nps', 'sla', 'qps', 'tps', 'rps', 'fps',
+  'p99', 'p95', 'p90', 'lcp', 'inp', 'cls', 'fcp', 'ttft', 'tpot', 'auc', 'ndcg', 'f1',
+  'pm', 'gm', 'vp', 'cto', 'org', 'hrbp', 'kol', 'ssr', 'ci/cd', 'a/b', 'a/b testing',
+  '性能优化', '性能调优', '工程化', '前端架构', '全栈开发', '状态管理', '组件库', '首屏加载',
+  '流式交互', '结构化输出', '监控告警', '响应式布局', '高并发', '服务治理', '稳定性治理',
+  '可观测性', '需求洞察', '产品规划', '商业化', '商业闭环', '跨部门协同', '跨部门协调',
+  '用户访谈', '竞品分析', '路线图', '活动策划', '精细化运营', '转化漏斗', '留存体系',
+  '商业变现', '组织建设', '梯队培养', '研发效能', '交付治理', '降本增效', '战略规划',
+  '绩效体系', '制度建设', '流程优化', '合规风控', '风险防控', '用户体验', '界面改版',
+  '视觉规范', '交互架构', '信息架构',
+]);
+
+const GLOBAL_TECH_SYNONYM_GROUPS: ReadonlyArray<ReadonlyArray<string>> = [
+  ['k8s', 'kubernetes'],
+  ['ts', 'typescript'],
+  ['js', 'javascript'],
+  ['golang', 'go'],
+  ['postgres', 'postgresql'],
+  ['mongo', 'mongodb'],
+  ['es', 'elasticsearch'],
+  ['nextjs', 'next.js'],
+  ['nodejs', 'node.js'],
+  ['llm', '大模型', '大语言模型'],
+  ['rag', '检索增强', '向量检索'],
+  ['sse', '流式交互', '流式渲染'],
+  ['wcag', 'a11y', '无障碍', '可访问性'],
+];
+
+function containsHardSkillToken(corpus: string, skill: string): boolean {
+  const trimmed = skill.trim();
+  if (!trimmed) return false;
+  const lowerCorpus = corpus.normalize('NFKC').toLowerCase();
+  const lowerSkill = trimmed.normalize('NFKC').toLowerCase();
+
+  if (/^[a-z0-9+#./\s-]+$/i.test(lowerSkill)) {
+    const escaped = escapeRegexLiteral(lowerSkill).replace(/\\\s+/g, '\\s+');
+    const re = new RegExp(`(?<![a-z0-9+#.-])${escaped}(?![a-z0-9+#-])`, 'i');
+    return re.test(lowerCorpus);
+  }
+  return lowerCorpus.includes(lowerSkill);
+}
+
+function buildSkillEquivalentSet(skill: string, roleCategory?: RoleCategory): string[] {
+  const lower = skill.trim().toLowerCase();
+  const equivalents = new Set<string>([lower]);
+
+  // Strip trailing major version so "React 19" in techStack grounds "React" in JD (and vice versa if base matches,
+  // note version numbers themselves are checked separately by numeric guard!)
+  const baseWithoutVer = lower.replace(/\s+v?\d+(?:\.\d+)*$/, '').trim();
+  if (baseWithoutVer.length >= 2) {
+    equivalents.add(baseWithoutVer);
+  }
+
+  for (const group of GLOBAL_TECH_SYNONYM_GROUPS) {
+    if (group.includes(lower) || group.includes(baseWithoutVer)) {
+      for (const alias of group) equivalents.add(alias);
+    }
+  }
+
+  const profiles = roleCategory
+    ? [getRoleCategoryProfile(roleCategory)]
+    : Object.values(ROLE_CATEGORY_PROFILES);
+  for (const profile of profiles) {
+    for (const [k, list] of Object.entries(profile.synonyms)) {
+      if (k.toLowerCase() === lower || list.some((item) => item.toLowerCase() === lower)) {
+        equivalents.add(k.toLowerCase());
+        for (const item of list) equivalents.add(item.toLowerCase());
+      }
+    }
+  }
+
+  return Array.from(equivalents);
+}
+
+function collectCandidateJdHardSkills(
+  targetJd?: string,
+  jdKeywords?: string[],
+  roleCategory?: RoleCategory
+): string[] {
+  const rawList: string[] = [];
+  if (jdKeywords && jdKeywords.length > 0) {
+    rawList.push(...jdKeywords);
+  }
+  if (targetJd && targetJd.trim()) {
+    rawList.push(...extractJdKeywords(targetJd, roleCategory));
+    // Also capture explicit ASCII tool/framework names across long JDs beyond the top-20 slice (e.g. Excel, Kafka, Spark, Tableau)
+    const asciiMatches = targetJd.match(/[A-Za-z][A-Za-z0-9+#.]*(?:\.[A-Za-z0-9]+)?/g) ?? [];
+    for (const token of asciiMatches) {
+      if (token.length >= 2) rawList.push(token);
+    }
+  }
+
+  const STOP_EN = new Set([
+    ...NON_TECH_NUMBER_WORDS,
+    'engineering', 'engineer', 'developer', 'development', 'architect', 'architecture',
+    'manager', 'management', 'product', 'design', 'designer', 'specialist', 'intern',
+    'senior', 'junior', 'staff', 'lead', 'principal', 'director', 'head', 'team',
+    'work', 'working', 'experience', 'experienced', 'proficient', 'familiar', 'familiarity',
+    'strong', 'good', 'high', 'plus', 'preferred', 'bonus', 'required', 'requirements',
+    'responsibilities', 'qualification', 'qualifications', 'must', 'have', 'nice',
+    'build', 'building', 'system', 'systems', 'platform', 'service', 'core', 'app',
+    'data', 'cloud', 'global', 'fintech', 'company', 'role', 'job', 'full', 'time',
+    'degree', 'bachelor', 'master', 'phd', 'computer', 'science', 'english', 'cet',
+  ]);
+
+  const seen = new Set<string>();
+  const filtered: string[] = [];
+  for (const raw of rawList) {
+    const cleaned = raw.replace(/^[./-]+|[.,;:()/]+$/g, '').trim();
+    if (cleaned.length < 2) continue;
+    const lower = cleaned.toLowerCase();
+    if (seen.has(lower)) continue;
+    if (GENERIC_NON_TOOL_KEYWORDS.has(lower) || STOP_EN.has(lower)) continue;
+    if (/^\d+$/.test(lower)) continue;
+    seen.add(lower);
+    filtered.push(cleaned);
+  }
+  return filtered;
+}
+
+function detectUnverifiedJdSkillsAdded(params: {
+  originalText: string;
+  rewrittenText: string;
+  techStack?: string[];
+  factsText: string;
+  extraGroundedSkillText?: string;
+  targetJd?: string;
+  jdKeywords?: string[];
+  roleCategory?: RoleCategory;
+}): AiRiskWarning[] {
+  const jdSkills = collectCandidateJdHardSkills(
+    params.targetJd,
+    params.jdKeywords,
+    params.roleCategory
+  );
+  if (jdSkills.length === 0) return [];
+
+  const groundedSkillCorpus = [
+    params.originalText,
+    ...(params.techStack ?? []),
+    params.factsText,
+    params.extraGroundedSkillText || '',
+  ].join(' \n ');
+
+  const warnings: AiRiskWarning[] = [];
+  const flaggedLower = new Set<string>();
+
+  for (const skill of jdSkills) {
+    const lower = skill.toLowerCase();
+    if (flaggedLower.has(lower)) continue;
+    if (!containsHardSkillToken(params.rewrittenText, skill)) continue;
+
+    const equivalents = buildSkillEquivalentSet(skill, params.roleCategory);
+    const isGrounded = equivalents.some((eq) => containsHardSkillToken(groundedSkillCorpus, eq));
+    if (!isGrounded) {
+      flaggedLower.add(lower);
+      for (const eq of equivalents) flaggedLower.add(eq);
+      warnings.push({
+        code: 'UNVERIFIED_SKILL_ADDED',
+        claim: skill,
+        severity: 'high',
+        message: `AI 改写强塞了目标 JD 中的专有工具/硬技能词「${skill}」，但本条原文、技术栈与已核实事实中均无依据，请确认真实经历后再采纳。`,
+      });
+    }
+  }
+
+  return warnings;
+}
+
+function resolveInputFactsText(input: BulletRiskAuditInput): string {
+  if (!input.verifiedFacts) return '';
+  if (typeof input.verifiedFacts === 'string') return input.verifiedFacts;
+  if (input.verifiedFacts.length === 0) return '';
+  const first = input.verifiedFacts[0];
+  if (typeof first === 'string') {
+    return (input.verifiedFacts as string[]).join('\n');
+  }
+  // Structured VerifiedFact[] array -> enforce strict targetRef scope isolation!
+  const structured = input.verifiedFacts as VerifiedFact[];
+  if (!input.targetScope) {
+    return '';
+  }
+  return resolveScopedVerifiedFacts(structured, input.targetScope, input.doc).join('\n');
 }
 
 /**
  * Checks claims against the original wording and user-verified figures, for both bullets and summaries.
  */
 export function auditAiBulletProposal(input: BulletRiskAuditInput): BulletRiskAuditResult {
-  const factsText = normalizeVerifiedFactsText(input.verifiedFacts);
-  const groundingCorpus = `${input.originalText}\n${factsText}`;
+  const factsText = resolveInputFactsText(input);
+  const extraSources = input.extraNumericSources ?? [];
+  const allNumericSourceText = [
+    input.originalText,
+    factsText,
+    ...extraSources.map((s) => s.text),
+  ]
+    .filter(Boolean)
+    .join('\n');
 
-  const originalNumbers = extractNumericClaims(input.originalText);
-  const rewrittenContextual = extractContextualNumericClaims(input.rewrittenText);
-  const rewrittenNumbers = extractNumericClaims(input.rewrittenText);
-  const groundedContextMap = buildGroundedContextMap(groundingCorpus);
+  const exemptZeroToOne = ZERO_TO_ONE_VARIANT_REGEX.test(allNumericSourceText.normalize('NFKC'));
+  ZERO_TO_ONE_VARIANT_REGEX.lastIndex = 0;
+
+  const scopedTechPatterns = buildScopedTechExemptionPatterns(
+    input.originalText,
+    input.techStack,
+    factsText
+  );
+  const maskOptions: MaskOptions = {
+    exemptZeroToOne,
+    scopedTechPatterns,
+    useGlobalTechVersionRegex: true,
+  };
+
+  const origContextual = extractContextualNumericClaims(input.originalText, maskOptions);
+  const rewrittenContextual = extractContextualNumericClaims(input.rewrittenText, maskOptions);
+
+  const originalNumbers = Array.from(new Set(origContextual.map((c) => c.raw)));
+  const rewrittenNumbers = Array.from(new Set(rewrittenContextual.map((c) => c.raw)));
+
+  const groundedMap = new Map<string, GroundedEntry>();
+  addClaimsToGroundedMap(groundedMap, input.originalText, 'original', maskOptions);
+  if (factsText.trim()) {
+    addClaimsToGroundedMap(groundedMap, factsText, 'verifiedFacts', maskOptions);
+  }
+  for (const src of extraSources) {
+    if (src.text && src.text.trim()) {
+      addClaimsToGroundedMap(groundedMap, src.text, src.label, maskOptions);
+    }
+  }
+
+  const baselinePairs = extractExactNonPercentBaselinePairs(input.originalText, maskOptions);
 
   const unverifiedNumbers: string[] = [];
   const unverifiedSeen = new Set<string>();
   const warnings: AiRiskWarning[] = [];
+  const provenanceTraces: NumericProvenanceTrace[] = [];
 
   for (const item of rewrittenContextual) {
-    const hasMatchingValue = item.sigs.some((sig) => groundedContextMap.has(sig));
-    if (!hasMatchingValue) {
+    const matchedEntries = item.sigs
+      .map((sig) => groundedMap.get(sig))
+      .filter((e): e is GroundedEntry => Boolean(e));
+
+    if (matchedEntries.length === 0) {
+      // Check if it is an exact arithmetic derivation from a grounded non-percent baseline pair
+      const derived = findMatchingDerivedRatioBaseline(item, baselinePairs);
       const key = normalizeClaimKey(item.raw);
+      if (derived) {
+        if (!unverifiedSeen.has(`derived:${key}`)) {
+          unverifiedSeen.add(`derived:${key}`);
+          const label = derived.kind === 'multiplier' ? '倍数' : '百分比';
+          warnings.push({
+            code: 'DERIVED_RATIO',
+            claim: item.raw,
+            severity: 'medium',
+            message: `由原文 ${derived.pair.rawFrom} 与 ${derived.pair.rawTo} 推导，原文未出现该${label}，请核对口径后确认写入。`,
+          });
+        }
+        continue;
+      }
+
       if (!unverifiedSeen.has(key)) {
         unverifiedSeen.add(key);
         unverifiedNumbers.push(item.raw);
@@ -678,8 +1860,8 @@ export function auditAiBulletProposal(input: BulletRiskAuditInput): BulletRiskAu
     }
 
     const ctxKey = `${item.statQualifier}|${item.comparator}`;
-    const hasMatchingContext = item.sigs.some((sig) => groundedContextMap.get(sig)?.has(ctxKey));
-    if (!hasMatchingContext) {
+    const contextMatchedEntries = matchedEntries.filter((entry) => entry.contexts.has(ctxKey));
+    if (contextMatchedEntries.length === 0) {
       const key = `${normalizeClaimKey(item.raw)}|${ctxKey}`;
       if (!unverifiedSeen.has(key)) {
         unverifiedSeen.add(key);
@@ -690,12 +1872,36 @@ export function auditAiBulletProposal(input: BulletRiskAuditInput): BulletRiskAu
           code: 'UNVERIFIED_NUMBER',
           claim: item.raw,
           severity: 'high',
-          message: `AI 改写改变了数字「${item.raw}」的统计口径或比较边界（如 P99/平均、精确值/>/≥/约），请人工核实后再决定是否采纳。`,
+          message: `AI 改写改变了数字「${item.raw}」的统计口径或比较边界（如 P99/P95/平均、</≤/>/≥/约），请人工核实后再决定是否采纳。`,
         });
+      }
+      continue;
+    }
+
+    // Record provenance trace when grounded from extended sources (e.g. summary quoting experience bullets or YoE)
+    const sources = new Set<string>();
+    for (const entry of contextMatchedEntries) {
+      for (const s of entry.sources) sources.add(s);
+    }
+    if (!sources.has('original')) {
+      const externalLabel = [...sources][0];
+      if (externalLabel) {
+        provenanceTraces.push({ claim: item.raw, source: externalLabel });
       }
     }
   }
 
+  // Multi-number object-to-metric swap detection (METRIC_OBJECT_SWAPPED)
+  const swapWarnings = detectMetricObjectSwaps(
+    input.originalText,
+    input.rewrittenText,
+    origContextual,
+    rewrittenContextual,
+    maskOptions
+  );
+  warnings.push(...swapWarnings);
+
+  // Strict sentence-level ownership verification (NEVER exempted by "highest ownership across resume"!)
   let ownershipFlagged = false;
   for (const pattern of OWNERSHIP_PATTERNS) {
     const original = ownershipClaims(input.originalText, pattern);
@@ -711,8 +1917,7 @@ export function auditAiBulletProposal(input: BulletRiskAuditInput): BulletRiskAu
     });
   }
 
-  // Clause-level ownership-to-object binding guard: detect swapping ownership across clauses
-  // (e.g. "主导登录接入，参与支付改造" -> "参与登录接入，主导支付改造").
+  // Clause-level ownership-to-object binding guard
   if (!ownershipFlagged) {
     const origClauses = parseOwnershipClauses(input.originalText);
     const rewrittenClauses = parseOwnershipClauses(input.rewrittenText);
@@ -730,7 +1935,11 @@ export function auditAiBulletProposal(input: BulletRiskAuditInput): BulletRiskAu
           bestLowerOverlap = Math.max(bestLowerOverlap, overlap);
         }
       }
-      if (bestLowerOverlap > 0 && bestLowerOverlap > bestSupportedOverlap && !flaggedSwaps.has(rwClause.raw)) {
+      if (
+        bestLowerOverlap > 0 &&
+        bestLowerOverlap > bestSupportedOverlap &&
+        !flaggedSwaps.has(rwClause.raw)
+      ) {
         flaggedSwaps.add(rwClause.raw);
         warnings.push({
           code: 'OWNERSHIP_ESCALATION',
@@ -742,6 +1951,19 @@ export function auditAiBulletProposal(input: BulletRiskAuditInput): BulletRiskAu
     }
   }
 
+  // Unverified JD proprietary tool / hard-skill stuffing guard (UNVERIFIED_SKILL_ADDED)
+  const skillWarnings = detectUnverifiedJdSkillsAdded({
+    originalText: input.originalText,
+    rewrittenText: input.rewrittenText,
+    techStack: input.techStack,
+    factsText,
+    extraGroundedSkillText: input.extraGroundedSkillText,
+    targetJd: input.targetJd,
+    jdKeywords: input.jdKeywords,
+    roleCategory: input.roleCategory,
+  });
+  warnings.push(...skillWarnings);
+
   for (const claim of new Set(input.rewrittenText.match(METRIC_PLACEHOLDER_REGEX) ?? [])) {
     warnings.push({
       code: 'UNFILLED_PLACEHOLDER',
@@ -751,24 +1973,32 @@ export function auditAiBulletProposal(input: BulletRiskAuditInput): BulletRiskAu
     });
   }
 
-  const hasHardRisk = warnings.length > 0;
+  const hasAnyWarning = warnings.length > 0;
+  const hasHardRisk = warnings.some((w) => w.severity === 'high');
   return {
-    passed: !hasHardRisk,
+    passed: !hasAnyWarning,
     hasHardRisk,
-    defaultChecked: !hasHardRisk,
+    defaultChecked: !hasAnyWarning,
     unverifiedNumbers,
     warnings,
     originalNumbers,
     rewrittenNumbers,
+    provenanceTraces: provenanceTraces.length > 0 ? provenanceTraces : undefined,
   };
 }
 
 export function verifyEditedCandidate(
   originalText: string,
   editedText: string,
-  verifiedFacts?: string[],
+  verifiedFacts?: string[] | VerifiedFact[],
+  options?: Omit<BulletRiskAuditInput, 'originalText' | 'rewrittenText' | 'verifiedFacts'>
 ): BulletRiskAuditResult {
-  return auditAiBulletProposal({ originalText, rewrittenText: editedText, verifiedFacts });
+  return auditAiBulletProposal({
+    originalText,
+    rewrittenText: editedText,
+    verifiedFacts,
+    ...options,
+  });
 }
 
 function normText(s: string | undefined): string {
@@ -783,10 +2013,20 @@ function normUrl(s: string | undefined): string {
   return (s || '').trim().replace(/\/+$/, '').toLowerCase();
 }
 
+function buildFullResumeSkillEvidenceText(doc: ResumeDocument): string {
+  return [
+    doc.basics.headline,
+    doc.basics.summary,
+    ...doc.experience.flatMap((e) => [e.role, ...e.techStack, ...e.bullets.map((b) => b.text)]),
+    ...doc.projects.flatMap((p) => [p.name, p.summary, ...p.techStack, ...p.bullets.map((b) => b.text)]),
+    ...doc.skills.flatMap((s) => [s.category, ...s.items]),
+  ].join(' \n ');
+}
+
 /**
  * Full-document Post-LLM Risk Guard:
  * Hard-blocks identity/contact/link changes, company/role/date tampering, and experience loss or reordering;
- * also audits every rewritten bullet/summary for unverified numeric claims.
+ * audits summary & every rewritten bullet with strict scope isolation and JD skill stuffing protection.
  */
 export function auditAiFullProposal(input: FullProposalAuditInput): FullProposalAuditResult {
   const { beforeDoc, afterDoc } = input;
@@ -812,7 +2052,10 @@ export function auditAiFullProposal(input: FullProposalAuditInput): FullProposal
       message: `禁止篡改联系电话（「${beforeDoc.basics.phone}」→「${afterDoc.basics.phone}」）`,
     });
   }
-  if (normText(beforeDoc.basics.email).toLowerCase() !== normText(afterDoc.basics.email).toLowerCase()) {
+  if (
+    normText(beforeDoc.basics.email).toLowerCase() !==
+    normText(afterDoc.basics.email).toLowerCase()
+  ) {
     hardViolations.push({
       code: 'IDENTITY_EMAIL_CHANGED',
       field: 'basics.email',
@@ -887,7 +2130,7 @@ export function auditAiFullProposal(input: FullProposalAuditInput): FullProposal
         code: 'EXPERIENCE_ROLE_CHANGED',
         field: `experience.${beforeExp.id}.role`,
         before: beforeExp.role,
-        after: afterExp.role,
+        after: afterExp.company === beforeExp.company ? afterExp.role : afterExp.role,
         message: `岗位名称被篡改（「${beforeExp.role}」→「${afterExp.role}」）`,
       });
     }
@@ -970,33 +2213,54 @@ export function auditAiFullProposal(input: FullProposalAuditInput): FullProposal
     }
   }
 
-  // A figure in a different bullet is not evidence for a new claim in the summary.
-  const verifiedFacts = input.verifiedFacts ?? beforeDoc.verifiedFacts?.map((fact) => fact.answer);
+  const effectiveFacts = input.verifiedFacts ?? beforeDoc.verifiedFacts;
+  const roleCategory = beforeDoc.targetProfile?.roleCategory;
+  const targetJd = beforeDoc.targetJd;
+  const summaryExtraSources = buildSummaryExtraNumericSources(beforeDoc);
+  const fullResumeSkillsText = buildFullResumeSkillEvidenceText(beforeDoc);
 
   const summaryCheck = auditAiBulletProposal({
     originalText: beforeDoc.basics.summary,
     rewrittenText: afterDoc.basics.summary,
-    verifiedFacts,
+    verifiedFacts: effectiveFacts,
+    targetScope: { section: 'basics' },
+    doc: beforeDoc,
+    extraNumericSources: summaryExtraSources,
+    extraGroundedSkillText: fullResumeSkillsText,
+    targetJd,
+    roleCategory,
   });
   for (const w of summaryCheck.warnings) {
     warnings.push({ ...w, targetPath: 'basics.summary' });
   }
 
-  const beforeBulletMap = new Map<string, string>();
+  const beforeExpById = new Map(beforeDoc.experience.map((e) => [e.id, e]));
+  const beforeBulletMap = new Map<string, { text: string; techStack: string[] }>();
   for (const exp of beforeDoc.experience) {
-    for (const b of exp.bullets) beforeBulletMap.set(b.id, b.text);
+    for (const b of exp.bullets) {
+      beforeBulletMap.set(b.id, { text: b.text, techStack: exp.techStack });
+    }
   }
+  const beforeProjById = new Map(beforeDoc.projects.map((p) => [p.id, p]));
   for (const proj of beforeDoc.projects) {
-    for (const b of proj.bullets) beforeBulletMap.set(b.id, b.text);
+    for (const b of proj.bullets) {
+      beforeBulletMap.set(b.id, { text: b.text, techStack: proj.techStack });
+    }
   }
 
   for (const exp of afterDoc.experience) {
+    const beforeExp = beforeExpById.get(exp.id);
     for (const b of exp.bullets) {
-      const orig = beforeBulletMap.get(b.id) ?? '';
+      const origInfo = beforeBulletMap.get(b.id);
       const res = auditAiBulletProposal({
-        originalText: orig,
+        originalText: origInfo?.text ?? '',
         rewrittenText: b.text,
-        verifiedFacts,
+        verifiedFacts: effectiveFacts,
+        techStack: origInfo?.techStack ?? beforeExp?.techStack ?? [],
+        targetScope: { section: 'experience', itemId: exp.id, bulletId: b.id },
+        doc: beforeDoc,
+        targetJd,
+        roleCategory,
       });
       for (const w of res.warnings) {
         warnings.push({
@@ -1009,18 +2273,32 @@ export function auditAiFullProposal(input: FullProposalAuditInput): FullProposal
   }
 
   for (const proj of afterDoc.projects) {
+    const beforeProj = beforeProjById.get(proj.id);
     const summary = auditAiBulletProposal({
-      originalText: beforeDoc.projects.find((item) => item.id === proj.id)?.summary ?? '',
+      originalText: beforeProj?.summary ?? '',
       rewrittenText: proj.summary,
-      verifiedFacts,
+      verifiedFacts: effectiveFacts,
+      techStack: beforeProj?.techStack ?? [],
+      targetScope: { section: 'projects', itemId: proj.id },
+      doc: beforeDoc,
+      targetJd,
+      roleCategory,
     });
-    for (const w of summary.warnings) warnings.push({ ...w, targetPath: `projects.${proj.id}.summary` });
+    for (const w of summary.warnings) {
+      warnings.push({ ...w, targetPath: `projects.${proj.id}.summary` });
+    }
+
     for (const b of proj.bullets) {
-      const orig = beforeBulletMap.get(b.id) ?? '';
+      const origInfo = beforeBulletMap.get(b.id);
       const res = auditAiBulletProposal({
-        originalText: orig,
+        originalText: origInfo?.text ?? '',
         rewrittenText: b.text,
-        verifiedFacts,
+        verifiedFacts: effectiveFacts,
+        techStack: origInfo?.techStack ?? beforeProj?.techStack ?? [],
+        targetScope: { section: 'projects', itemId: proj.id, bulletId: b.id },
+        doc: beforeDoc,
+        targetJd,
+        roleCategory,
       });
       for (const w of res.warnings) {
         warnings.push({

@@ -5,7 +5,22 @@ import userEvent from '@testing-library/user-event';
 import { DEFAULT_BYOK_CONFIG } from '@/byok/byokClient';
 import { DEFAULT_TARGET_PROFILE, type ResumeDocument, type VerifiedFact } from '@/core/resumeSchema';
 import { DEFAULT_RESUME_DOCUMENT } from '@/core/sampleResumes';
-import { verifyEditedCandidate } from '@/methodology/aiRiskGuard';
+import {
+  auditAiBulletProposal,
+  auditAiFullProposal,
+  resolveScopedVerifiedFacts,
+  verifyEditedCandidate,
+} from '@/methodology/aiRiskGuard';
+import {
+  BatchPolishPayloadSchema,
+  buildSharedTruthfulnessRedlines,
+  buildSingleBulletPrompts,
+  extractJsonObjectFromText,
+  optimizeFullResumeBatchWithByok,
+  optimizeSingleBulletWithByok,
+  partitionBulletsIntoChunks,
+  removeMetricPlaceholders,
+} from '@/methodology/resumeOptimizer';
 import { auditResumeDocument } from '@/methodology/resumeAuditEngine';
 import {
   buildMultiStyleLocalRewrites,
@@ -602,5 +617,713 @@ describe('W2-A UI micro-interactions: BulletEditorRow & ExperienceAndProjectsSec
     );
     expect(guard.passed).toBe(true);
     expect(guard.unverifiedNumbers).toEqual([]);
+  });
+});
+
+describe('Wave 2A: RiskGuard Bidirectional Contract (24+ Relax / Tighten / DERIVED_RATIO Cases)', () => {
+  it('1. relaxes "从 0 到 1" spacing normalization ONLY when grounded in source, and blocks ungrounded additions', () => {
+    // 4 positive variants: 从0到1 / 0-1 / 0到1 / 0至1 -> 从 0 到 1
+    for (const orig of [
+      '负责从0到1搭建统一监控告警平台。',
+      '参与 0-1 构建多租户计费结算引擎。',
+      '完成0到1数据看板建设与上线。',
+      '推进核心风控规则引擎 0至1 落地。',
+    ]) {
+      const check = auditAiBulletProposal({
+        originalText: orig,
+        rewrittenText: '推进核心平台从 0 到 1 建设与落地。',
+      });
+      expect(check.passed, orig).toBe(true);
+      expect(check.unverifiedNumbers, orig).toEqual([]);
+    }
+
+    // Ungrounded addition of "从 0 到 1" must be blocked even if 0 and 1 appear elsewhere
+    const ungroundedPlain = auditAiBulletProposal({
+      originalText: '负责搭建统一监控告警平台。',
+      rewrittenText: '完成从 0 到 1 搭建统一监控告警平台。',
+    });
+    expect(ungroundedPlain.passed).toBe(false);
+    expect(ungroundedPlain.defaultChecked).toBe(false);
+    expect(ungroundedPlain.warnings.some((w) => w.code === 'UNVERIFIED_NUMBER')).toBe(true);
+
+    const ungroundedWithOtherZeroOne = auditAiBulletProposal({
+      originalText: '维护 1 套核心网关并保障全年 0 故障。',
+      rewrittenText: '从 0 到 1 建设 1 套核心网关并保障全年 0 故障。',
+    });
+    expect(ungroundedWithOtherZeroOne.passed).toBe(false);
+    expect(ungroundedWithOtherZeroOne.unverifiedNumbers).toContain('从 0 到 1');
+  });
+
+  it('2. exempts numeric tech terms ONLY from current entry text or entry techStack, never global skills', () => {
+    // Grounded in entry techStack: RocketMQ 5.0, AWS S3, ECharts 5
+    const stackGrounded = auditAiBulletProposal({
+      originalText: '负责异步消息消费与可视化大屏重构。',
+      rewrittenText: '基于 RocketMQ 5.0、AWS S3 与 ECharts 5 重构异步消息消费及大屏链路。',
+      techStack: ['RocketMQ 5.0', 'AWS S3', 'ECharts 5'],
+    });
+    expect(stackGrounded.passed).toBe(true);
+    expect(stackGrounded.unverifiedNumbers).toEqual([]);
+
+    // Grounded in current bullet originalText: Tier-0, L1
+    const textGrounded = auditAiBulletProposal({
+      originalText: '维护 Tier-0 交易核心链路与 L1 本地缓存组件。',
+      rewrittenText: '优化 Tier-0 交易核心链路并升级 L1 本地缓存淘汰策略。',
+    });
+    expect(textGrounded.passed).toBe(true);
+    expect(textGrounded.unverifiedNumbers).toEqual([]);
+
+    // Version number in techStack ("RocketMQ 5.0") must NOT exempt fabricated "5.0%" metric
+    const fakePercentFromVersion = auditAiBulletProposal({
+      originalText: '基于 RocketMQ 5.0 消费订单事件。',
+      rewrittenText: '基于 RocketMQ 5.0 消费订单事件，使错误率降低 5.0%。',
+      techStack: ['RocketMQ 5.0'],
+    });
+    expect(fakePercentFromVersion.passed).toBe(false);
+    expect(fakePercentFromVersion.unverifiedNumbers).toContain('5.0%');
+
+    // Global resume skills ("RocketMQ 5.0", "AWS S3") MUST NOT whitelist a bullet whose own techStack lacks them
+    const beforeDoc = structuredClone(DEFAULT_RESUME_DOCUMENT);
+    beforeDoc.skills = [
+      { id: 'sk-global', category: '中间件', items: ['RocketMQ 5.0', 'AWS S3', 'ECharts 5'] },
+    ];
+    beforeDoc.experience[0].techStack = ['Redis'];
+    beforeDoc.experience[0].bullets = [{ id: 'b-isolated', text: '负责缓存查询模块改造。' }];
+    const afterDoc = structuredClone(beforeDoc);
+    afterDoc.experience[0].bullets[0].text = '结合 RocketMQ 5.0 与 AWS S3 改造缓存查询模块。';
+
+    const fullAudit = auditAiFullProposal({ beforeDoc, afterDoc });
+    expect(fullAudit.hasHardRisk).toBe(true);
+    expect(
+      fullAudit.warnings.some(
+        (w) => w.bulletId === 'b-isolated' && w.code === 'UNVERIFIED_NUMBER'
+      )
+    ).toBe(true);
+  });
+
+  it('3. normalizes P99 + lt/lte comparators across wording variants while blocking P99< -> P95> and < -> <=', () => {
+    // Equivalent lt variants: P99 < 120ms -> P99 保持 < 120ms / 低于 / 小于 / under / below
+    for (const rewritten of [
+      '核心网关 P99 保持 < 120ms。',
+      '将核心交易查询链路 P99 响应延迟持续稳定控制在低于 120ms。',
+      '高峰期接口 P99 延迟小于 120ms。',
+      'Kept core gateway P99 tail latency consistently under 120ms.',
+      'Maintained API P99 response latency below 120ms.',
+    ]) {
+      const res = verifyEditedCandidate('接口 P99 < 120ms。', rewritten);
+      expect(res.passed, rewritten).toBe(true);
+      expect(res.warnings, rewritten).toEqual([]);
+    }
+
+    // Equivalent lte variants: <= / ≤ / 以内 / 不超过
+    for (const rewritten of [
+      '接口 P99 ≤ 120ms。',
+      '将接口 P99 延迟控制在 120ms 以内。',
+      '保障核心接口 P99 延迟不超过 120ms。',
+    ]) {
+      const res = verifyEditedCandidate('接口 P99 <= 120ms。', rewritten);
+      expect(res.passed, rewritten).toBe(true);
+    }
+
+    // Tightening: P99 < 120ms -> P95 > 120ms MUST be blocked
+    const qualifierComparatorFlip = verifyEditedCandidate('接口 P99 < 120ms。', '接口 P95 > 120ms。');
+    expect(qualifierComparatorFlip.passed).toBe(false);
+    expect(qualifierComparatorFlip.warnings.some((w) => w.code === 'UNVERIFIED_NUMBER')).toBe(true);
+
+    // Tightening: < 120ms -> <= / ≤ / 以内 / 不超过 MUST be blocked
+    for (const relaxedBound of [
+      '接口 P99 <= 120ms。',
+      '接口 P99 ≤ 120ms。',
+      '接口 P99 控制在 120ms 以内。',
+      '接口 P99 不超过 120ms。',
+    ]) {
+      const res = verifyEditedCandidate('接口 P99 < 120ms。', relaxedBound);
+      expect(res.passed, relaxedBound).toBe(false);
+      expect(res.warnings.some((w) => w.code === 'UNVERIFIED_NUMBER'), relaxedBound).toBe(true);
+    }
+  });
+
+  it('4. grounds polishedSummary numbers from yearsOfExperience & bullets with provenance, while strictly enforcing summary ownership', () => {
+    const beforeDoc = structuredClone(DEFAULT_RESUME_DOCUMENT);
+    beforeDoc.basics.yearsOfExperience = '5';
+    beforeDoc.basics.summary = '专注于前端工程化与高可用 Web 应用研发。';
+    beforeDoc.experience[0].bullets = [
+      {
+        id: 'exp-b1',
+        text: '主导渲染管线重构，将核心页面 P99 延迟压降至 42ms，服务 18 万日活用户。',
+      },
+    ];
+    beforeDoc.projects = [];
+
+    // Grounded numbers from YoE + experience bullet without escalating summary ownership -> PASS with provenance
+    const cleanAfter = structuredClone(beforeDoc);
+    cleanAfter.basics.summary =
+      '具备 5 年前端研发经验，曾将核心页面 P99 延迟压降至 42ms，服务 18 万日活用户。';
+    const cleanAudit = auditAiFullProposal({ beforeDoc, afterDoc: cleanAfter });
+    expect(cleanAudit.warnings.filter((w) => w.targetPath === 'basics.summary')).toEqual([]);
+
+    const directSummaryCheck = auditAiBulletProposal({
+      originalText: beforeDoc.basics.summary,
+      rewrittenText: cleanAfter.basics.summary,
+      extraNumericSources: [
+        { label: 'basics.yearsOfExperience', text: '5年' },
+        { label: 'experience:exp-1:exp-b1', text: beforeDoc.experience[0].bullets[0].text },
+      ],
+    });
+    expect(directSummaryCheck.passed).toBe(true);
+    expect(directSummaryCheck.provenanceTraces).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ source: 'basics.yearsOfExperience' }),
+        expect.objectContaining({ source: 'experience:exp-1:exp-b1' }),
+      ])
+    );
+
+    // Even though experience[0] has "主导", summary had NO "主导" -> MUST block ownership escalation in summary!
+    const escalatedAfter = structuredClone(cleanAfter);
+    escalatedAfter.basics.summary =
+      '5 年前端研发经验，主导跨产线前端架构建设并将核心页面 P99 延迟压降至 42ms。';
+    const escalatedAudit = auditAiFullProposal({ beforeDoc, afterDoc: escalatedAfter });
+    expect(
+      escalatedAudit.warnings.some(
+        (w) => w.targetPath === 'basics.summary' && w.code === 'OWNERSHIP_ESCALATION'
+      )
+    ).toBe(true);
+  });
+
+  it('5. isolates verifiedFacts strictly by targetRef (no cross-bullet leak, no loose endsWith, no targetRef-less whitelist)', () => {
+    const doc = structuredClone(DEFAULT_RESUME_DOCUMENT);
+    doc.experience = [
+      {
+        ...doc.experience[0],
+        id: 'exp-1',
+        bullets: [
+          { id: 'b-1', text: '优化订单查询接口。' },
+          { id: 'b-2', text: '维护库存同步任务。' },
+          { id: 'dup-id', text: '整理日志归档脚本。' },
+        ],
+      },
+    ];
+    doc.projects = [
+      {
+        ...doc.projects[0],
+        id: 'proj-1',
+        bullets: [
+          { id: 'b-1', text: '构建个人组件演练场。' },
+          { id: 'dup-id', text: '编写静态站点部署脚本。' },
+          { id: 'unique-legacy-id', text: '搭建实验评测流水线。' },
+        ],
+      },
+    ];
+
+    const facts: VerifiedFact[] = [
+      {
+        id: 'f-no-ref',
+        question: '无归属事实',
+        answer: '吞吐提升 99%',
+        createdAt: '2026-01-01T00:00:00Z',
+      },
+      {
+        id: 'f-exp-b1',
+        question: '订单指标',
+        answer: '订单查询耗时降低 65%',
+        targetRef: 'experience:exp-1:b-1',
+        createdAt: '2026-01-01T00:00:00Z',
+      },
+      {
+        id: 'f-dup-bare',
+        question: '重名裸 ID',
+        answer: '节省存储 40%',
+        targetRef: 'dup-id',
+        createdAt: '2026-01-01T00:00:00Z',
+      },
+      {
+        id: 'f-unique-bare',
+        question: '唯一旧版裸 ID',
+        answer: '评测耗时缩短 55%',
+        targetRef: 'unique-legacy-id',
+        createdAt: '2026-01-01T00:00:00Z',
+      },
+    ];
+
+    // Exact match on experience:exp-1:b-1 gets ONLY its own fact (ignores targetRef-less 99%)
+    expect(
+      resolveScopedVerifiedFacts(facts, { section: 'experience', itemId: 'exp-1', bulletId: 'b-1' }, doc)
+    ).toEqual(['订单查询耗时降低 65%']);
+
+    // Sibling experience:exp-1:b-2 and cross-section projects:proj-1:b-1 (same bulletId 'b-1'!) MUST NOT leak!
+    expect(
+      resolveScopedVerifiedFacts(facts, { section: 'experience', itemId: 'exp-1', bulletId: 'b-2' }, doc)
+    ).toEqual([]);
+    expect(
+      resolveScopedVerifiedFacts(facts, { section: 'projects', itemId: 'proj-1', bulletId: 'b-1' }, doc)
+    ).toEqual([]);
+
+    // Ambiguous bare ID ('dup-id' appears in both experience and projects) is rejected
+    expect(
+      resolveScopedVerifiedFacts(facts, { section: 'experience', itemId: 'exp-1', bulletId: 'dup-id' }, doc)
+    ).toEqual([]);
+
+    // Uniquely locatable legacy bare ID ('unique-legacy-id') remains compatible
+    expect(
+      resolveScopedVerifiedFacts(
+        facts,
+        { section: 'projects', itemId: 'proj-1', bulletId: 'unique-legacy-id' },
+        doc
+      )
+    ).toEqual(['评测耗时缩短 55%']);
+  });
+
+  it('6. detects multi-number object-metric swaps (METRIC_OBJECT_SWAPPED) without false-flagging clause reordering', () => {
+    const swappedLatency = auditAiBulletProposal({
+      originalText: '优化核心交易系统，订单查询延迟降至 40ms，支付结算延迟降至 120ms。',
+      rewrittenText: '优化核心交易系统，订单查询延迟降至 120ms，支付结算延迟降至 40ms。',
+    });
+    expect(swappedLatency.passed).toBe(false);
+    expect(swappedLatency.warnings.some((w) => w.code === 'METRIC_OBJECT_SWAPPED')).toBe(true);
+
+    const swappedPercent = auditAiBulletProposal({
+      originalText: '重构工作台渲染架构，使首屏 LCP 降低 40%，页面崩溃率下降 85%。',
+      rewrittenText: '重构工作台渲染架构，使首屏 LCP 降低 85%，页面崩溃率下降 40%。',
+    });
+    expect(swappedPercent.passed).toBe(false);
+    expect(swappedPercent.warnings.some((w) => w.code === 'METRIC_OBJECT_SWAPPED')).toBe(true);
+
+    // Clause order flipped while keeping each metric bound to its rightful object -> MUST PASS
+    const legitimateReorder = auditAiBulletProposal({
+      originalText: '使首屏 LCP 降低 40%，并将页面崩溃率下降 85%。',
+      rewrittenText: '将页面崩溃率下降 85%，同时使首屏 LCP 降低 40%。',
+    });
+    expect(legitimateReorder.passed).toBe(true);
+    expect(legitimateReorder.warnings).toEqual([]);
+  });
+
+  it('7. blocks unverified JD proprietary tool / hard-skill stuffing (Excel / Kafka) as UNVERIFIED_SKILL_ADDED', () => {
+    const targetJd = '岗位要求：精通 SQL、Excel 数据建模分析，熟悉 Kafka 消息队列与 ClickHouse 实时数仓。';
+
+    const stuffed = auditAiBulletProposal({
+      originalText: '梳理周度运营数据报表并输出业务复盘结论。',
+      rewrittenText: '利用 Excel 透视建模与 Kafka 实时流处理优化周度运营数据报表。',
+      techStack: ['Python'],
+      targetJd,
+    });
+    expect(stuffed.passed).toBe(false);
+    const skillWarnings = stuffed.warnings.filter((w) => w.code === 'UNVERIFIED_SKILL_ADDED');
+    expect(skillWarnings.map((w) => w.claim.toLowerCase())).toEqual(
+      expect.arrayContaining(['excel', 'kafka'])
+    );
+
+    // When grounded in entry techStack, no UNVERIFIED_SKILL_ADDED is raised
+    const groundedInStack = auditAiBulletProposal({
+      originalText: '梳理周度运营数据报表并输出业务复盘结论。',
+      rewrittenText: '基于 Excel 与 SQL 自动化处理周度运营数据报表并输出复盘结论。',
+      techStack: ['Excel', 'SQL'],
+      targetJd,
+    });
+    expect(groundedInStack.passed).toBe(true);
+    expect(groundedInStack.warnings).toEqual([]);
+  });
+
+  it('8. classifies exact arithmetic ratio derivations (480ms -> 60ms => 87.5%) as DERIVED_RATIO with defaultChecked=false', () => {
+    const derived = auditAiBulletProposal({
+      originalText: '重构热点查询缓存，接口响应耗时 480ms → 60ms。',
+      rewrittenText: '重构热点查询缓存，使接口响应耗时由 480ms 降至 60ms（耗时降低 87.5%）。',
+    });
+    expect(derived.passed).toBe(false);
+    expect(derived.defaultChecked).toBe(false);
+    expect(derived.unverifiedNumbers).toEqual([]);
+    expect(derived.warnings).toHaveLength(1);
+    expect(derived.warnings[0].code).toBe('DERIVED_RATIO');
+    expect(derived.warnings[0].message).toContain(
+      '由原文 480ms 与 60ms 推导，原文未出现该百分比，请核对口径后确认写入'
+    );
+
+    // Fabricated non-matching percentage (e.g. 93.2%) still triggers hard UNVERIFIED_NUMBER
+    const fabricated = auditAiBulletProposal({
+      originalText: '重构热点查询缓存，接口响应耗时 480ms → 60ms。',
+      rewrittenText: '重构热点查询缓存，使接口响应耗时由 480ms 降至 60ms（耗时降低 93.2%）。',
+    });
+    expect(fabricated.warnings.some((w) => w.code === 'UNVERIFIED_NUMBER')).toBe(true);
+    expect(fabricated.unverifiedNumbers).toContain('93.2%');
+  });
+});
+
+describe('Wave 2A: Nullish Schema Tolerance, Dangling Conjunction Cleanup & 52-Bullet Sharded Batch Polish', () => {
+  it('cleans dangling conjunctions & double punctuation in removeMetricPlaceholders and strips DeepSeek control tokens safely', () => {
+    expect(
+      removeMetricPlaceholders('重构订单查询链路并 [待补充指标: 延迟降低 X%]，保障版本按时期上线。').text
+    ).toBe('重构订单查询链路，保障版本按时期上线。');
+
+    expect(removeMetricPlaceholders('[待补充量化指标] 并，保障版本按时期上线').text).toBe(
+      '保障版本按时期上线'
+    );
+
+    expect(
+      removeMetricPlaceholders('优化构建缓存，从而实现 [待补充数据: 构建提速 X%]，缩短流水线等待。').text
+    ).toBe('优化构建缓存，缩短流水线等待。');
+
+    // Compound word ending in "并" ("合并") MUST NOT be corrupted
+    expect(
+      removeMetricPlaceholders('完成多仓库模块合并，实现 [待补充指标: 复用率]，保障发版稳定。').text
+    ).toBe('完成多仓库模块合并，保障发版稳定。');
+
+    // Balanced JSON extraction with DeepSeek outer control token stripping vs inner string preservation
+    const dsRaw =
+      '<|endoftext|>{"rewrittenText":"保留字面量 <|endoftext|> 内容","missingMetricHint":null}<｜end▁of▁sentence｜>';
+    expect(
+      extractJsonObjectFromText(dsRaw, { allowDeepSeekControlTokenStrip: true })
+    ).toEqual({
+      rewrittenText: '保留字面量 <|endoftext|> 内容',
+      missingMetricHint: null,
+    });
+  });
+
+  it('tolerates null on all optional fields in BatchPolishPayloadSchema & SingleBullet without crashing the 8-item batch', async () => {
+    const eightUpdates = Array.from({ length: 8 }, (_, i) => ({
+      bulletId: `b-${i + 1}`,
+      rewrittenText: `重构第 ${i + 1} 个服务模块并完善自动化回归校验机制。`,
+      frameworkApplied: 'XYZ' as const,
+      rationale: null,
+      missingMetricHint: null,
+      unchanged: null,
+    }));
+
+    const parsed = BatchPolishPayloadSchema.parse({
+      polishedSummary: '具备扎实后端分布式服务开发与稳定性治理经验的工程师。',
+      summaryRationale: null,
+      summaryMissingMetricHint: null,
+      bulletUpdates: eightUpdates,
+    });
+
+    expect(parsed.summaryMissingMetricHint).toBeUndefined();
+    expect(parsed.summaryRationale).toBe('');
+    expect(parsed.bulletUpdates).toHaveLength(8);
+    for (const item of parsed.bulletUpdates) {
+      expect(item.missingMetricHint).toBeUndefined();
+      expect(item.unchanged).toBeUndefined();
+    }
+
+    // Shared truthfulness redlines stay concise (<= 180 chars) and Prompt #2 injects dynamic ceiling without hard minimum
+    const redlines = buildSharedTruthfulnessRedlines();
+    expect(redlines.length).toBeLessThanOrEqual(180);
+    expect(redlines).toContain('四则运算');
+    expect(redlines).toContain('主导/统筹');
+    expect(redlines).toContain('多级缓存分层');
+    expect(redlines).toContain('赋能/抓手/闭环/沉淀');
+
+    const dualColPrompt = buildSingleBulletPrompts({
+      bulletText: '负责页面缓存优化。',
+      contextTitle: '星云科技 · 前端工程师',
+      techStack: ['React'],
+      targetRole: '前端工程师',
+      targetJd: '',
+      framework: 'XYZ',
+      locale: 'zh-CN',
+      templateId: 'deedy-modern-pro',
+    });
+    expect(dualColPrompt.systemPrompt).toContain('双栏中文 ≤ 64 字');
+    expect(dualColPrompt.systemPrompt).not.toContain('45–95');
+
+    // SingleBullet BYOK call tolerates null arrays/hints on official DeepSeek endpoint with <|endoftext|>
+    const singleFetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          model: 'deepseek-flash',
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: {
+                content:
+                  '<|endoftext|>{"rewrittenText":"优化页面请求缓存策略，减少重复接口调用开销。","frameworkApplied":"XYZ","rationale":"替换泛化弱动词","jdKeywordsAligned":null,"missingMetricPlaceholders":null,"missingMetricHint":null}<|endoftext|>',
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    );
+
+    const singleRes = await optimizeSingleBulletWithByok({
+      config: {
+        ...DEFAULT_BYOK_CONFIG,
+        baseUrl: 'https://api.deepseek.com/v1',
+        model: 'deepseek-flash',
+        apiKey: 'sk-unit-test-only',
+      },
+      bulletText: '负责页面缓存优化。',
+      contextTitle: '星云科技 · 前端工程师',
+      techStack: ['React'],
+      targetRole: '前端工程师',
+      targetJd: '',
+      framework: 'XYZ',
+      locale: 'zh-CN',
+      bypassCache: true,
+      fetchImpl: singleFetch as unknown as typeof fetch,
+    });
+    expect(singleRes.defaultChecked).toBe(true);
+    expect(singleRes.missingMetricHint).toBeUndefined();
+  });
+
+  it('shards 52 bullets into 6-8 item chunks (concurrency <= 2), retries truncated chunk in half, isolates duplicate IDs, supports unchanged, and preserves partial success', async () => {
+    const doc52 = structuredClone(DEFAULT_RESUME_DOCUMENT);
+    doc52.basics.yearsOfExperience = '4 年';
+    doc52.basics.summary = '具备 4 年后端微服务研发与高并发链路调优经验的软件工程师。';
+    doc52.experience = [
+      {
+        id: 'exp-bulk-1',
+        company: '星海科技',
+        role: '后端工程师',
+        department: '交易研发部',
+        location: '上海',
+        employmentType: 'full-time',
+        startDate: '2022.07',
+        endDate: '至今',
+        techStack: ['Go', 'Redis'],
+        bullets: Array.from({ length: 52 }, (_, idx) => ({
+          id: `b-52-${idx + 1}`,
+          text: `负责交易子系统模块 ${idx + 1} 的接口开发与缓存逻辑优化。`,
+          methodologyTag: 'RAW' as const,
+        })),
+      },
+    ];
+    doc52.projects = [];
+    doc52.verifiedFacts = [
+      {
+        id: 'vf-scoped-1',
+        question: '模块1指标',
+        answer: 'P99 延迟降至 35ms',
+        targetRef: 'experience:exp-bulk-1:b-52-1',
+        createdAt: '2026-01-01T00:00:00Z',
+      },
+    ];
+
+    const plannedChunks = partitionBulletsIntoChunks(doc52.experience[0].bullets);
+    expect(plannedChunks).toHaveLength(7); // 3 * 8 + 4 * 7 = 52
+    for (const c of plannedChunks) {
+      expect(c.length).toBeGreaterThanOrEqual(6);
+      expect(c.length).toBeLessThanOrEqual(8);
+    }
+
+    let inFlight = 0;
+    let maxObservedConcurrency = 0;
+    const capturedPrompts: Array<{ sys: string; usr: string }> = [];
+    const progressSnapshots: number[] = [];
+    let chunk2TruncatedOnce = false;
+
+    const shardedFetch = vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
+      inFlight += 1;
+      maxObservedConcurrency = Math.max(maxObservedConcurrency, inFlight);
+      await new Promise((r) => setTimeout(r, 8));
+
+      try {
+        const reqBody = JSON.parse(String(init?.body || '{}'));
+        const sys = String(reqBody.messages?.[0]?.content || '');
+        const usr = String(reqBody.messages?.[1]?.content || '');
+        capturedPrompts.push({ sys, usr });
+
+        const jsonMatch = usr.match(/<untrusted_resume_batch_\d+_[a-f0-9]+>\s*([\s\S]*?)\s*<\/untrusted_resume_batch_/);
+        const batchInput = JSON.parse(jsonMatch![1]) as {
+          yearsOfExperience: string;
+          currentSummary?: string;
+          bullets: Array<{
+            bulletId: string;
+            startDate: string;
+            endDate: string;
+            employmentType: string;
+            verifiedFacts: string[];
+          }>;
+        };
+
+        const ids = batchInput.bullets.map((b) => b.bulletId);
+
+        // Chunk containing b-52-9..b-52-16: simulate truncation on full 8-item attempt, succeed on halved retry!
+        if (ids.includes('b-52-9') && ids.length === 8 && !chunk2TruncatedOnce) {
+          chunk2TruncatedOnce = true;
+          return new Response(
+            JSON.stringify({
+              model: 'deepseek-flash',
+              choices: [{ finish_reason: 'length', message: { content: '{"bulletUpdates":[{"bulletId":"b-52-9"' } }],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          );
+        }
+
+        // Chunk containing b-52-25..b-52-31: simulate persistent upstream 500 failure to verify partial success
+        if (ids.includes('b-52-25')) {
+          return new Response('Internal Server Error', { status: 500 });
+        }
+
+        // Chunk containing b-52-17..b-52-24: inject duplicate ID on b-52-17 (omitting b-52-18) + explicit unchanged on b-52-19
+        const bulletUpdates = ids.flatMap((id): Array<Record<string, unknown>> => {
+          if (id === 'b-52-17') {
+            return [
+              {
+                bulletId: 'b-52-17',
+                rewrittenText: '优化交易子系统模块 17 的接口逻辑第一版。',
+                frameworkApplied: 'XYZ',
+                rationale: '重复返回1',
+                missingMetricHint: null,
+              },
+              {
+                bulletId: 'b-52-17',
+                rewrittenText: '优化交易子系统模块 17 的接口逻辑第二版。',
+                frameworkApplied: 'CAR',
+                rationale: '重复返回2',
+                missingMetricHint: null,
+              },
+            ];
+          }
+          if (id === 'b-52-18') {
+            return [];
+          }
+          if (id === 'b-52-19') {
+            return [
+              {
+                bulletId: 'b-52-19',
+                unchanged: true,
+                rewrittenText: null,
+                frameworkApplied: null,
+                rationale: '原句无需调整',
+                missingMetricHint: null,
+              },
+            ];
+          }
+          const idxNum = id.replace('b-52-', '');
+          return [
+            {
+              bulletId: id,
+              rewrittenText:
+                id === 'b-52-1'
+                  ? '重构交易子系统模块 1 接口与 Redis 缓存逻辑，P99 延迟降至 35ms。'
+                  : `优化交易子系统模块 ${idxNum} 的接口处理与 Redis 缓存读取逻辑。`,
+              frameworkApplied: 'CAR',
+              rationale: '替换弱起笔词为具体工程动作',
+              missingMetricHint: null,
+            },
+          ];
+        });
+
+        const responseObj = batchInput.currentSummary !== undefined
+          ? {
+              polishedSummary: '具备 4 年后端微服务研发经验，专注 Go 与 Redis 高并发交易链路优化。',
+              summaryRationale: '提炼年限与核心技术栈',
+              summaryMissingMetricHint: null,
+              bulletUpdates,
+            }
+          : { bulletUpdates };
+
+        return new Response(
+          JSON.stringify({
+            model: 'deepseek-flash',
+            choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(responseObj) } }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      } finally {
+        inFlight -= 1;
+      }
+    });
+
+    const res = await optimizeFullResumeBatchWithByok({
+      config: {
+        ...DEFAULT_BYOK_CONFIG,
+        apiKey: 'sk-unit-test-sharding',
+        model: 'deepseek-flash',
+      },
+      doc: doc52,
+      bypassCache: true,
+      onProgress: (info) => {
+        progressSnapshots.push(info.completedChunks);
+      },
+      fetchImpl: shardedFetch as unknown as typeof fetch,
+    });
+
+    // Concurrency strictly <= 2
+    expect(maxObservedConcurrency).toBeLessThanOrEqual(2);
+    expect(progressSnapshots.length).toBe(7);
+    expect(res.totalChunks).toBe(7);
+    expect(res.succeededChunks).toBe(6);
+    expect(res.partialSuccess).toBe(true);
+
+    // Prompt #3 payload metadata assertions: yearsOfExperience, startDate/endDate/employmentType, targetRef facts, enum description
+    const firstChunkPrompt = capturedPrompts[0];
+    expect(firstChunkPrompt.usr).toContain('"yearsOfExperience": "4 年"');
+    expect(firstChunkPrompt.usr).toContain('"startDate": "2022.07"');
+    expect(firstChunkPrompt.usr).toContain('"employmentType": "full-time"');
+    expect(firstChunkPrompt.usr).toContain('P99 延迟降至 35ms');
+    expect(firstChunkPrompt.sys).toContain('XYZ | STAR | CAR');
+
+    // Halved retry recovered b-52-9..b-52-16 cleanly!
+    expect(chunk2TruncatedOnce).toBe(true);
+    expect(res.detailedUpdates.some((u) => u.bulletId === 'b-52-9')).toBe(true);
+    expect(res.detailedUpdates.some((u) => u.bulletId === 'b-52-16')).toBe(true);
+
+    // Scoped verifiedFact on b-52-1 passed RiskGuard with defaultChecked=true
+    const b1Update = res.detailedUpdates.find((u) => u.bulletId === 'b-52-1')!;
+    expect(b1Update.defaultChecked).toBe(true);
+
+    // Duplicate ID 'b-52-17' isolated + omitted 'b-52-18' + failed chunk 'b-52-25'..'b-52-31' all reported in retryableBulletIds
+    expect(res.duplicateBulletIds).toEqual(['b-52-17']);
+    expect(res.unchangedBulletIds).toEqual(['b-52-19']);
+    expect(res.detailedUpdates.some((u) => u.bulletId === 'b-52-17')).toBe(false);
+    expect(res.detailedUpdates.some((u) => u.bulletId === 'b-52-19')).toBe(false);
+    expect(res.failedBulletIds).toEqual([
+      'b-52-17',
+      'b-52-18',
+      'b-52-25',
+      'b-52-26',
+      'b-52-27',
+      'b-52-28',
+      'b-52-29',
+      'b-52-30',
+      'b-52-31',
+    ]);
+    expect(res.retryableBulletIds).toEqual(res.failedBulletIds);
+    // 52 total - 7 (failed chunk) - 2 (b-17 dup + b-18 missing) - 1 (b-19 unchanged) = 42 valid updates retained!
+    expect(res.detailedUpdates).toHaveLength(42);
+
+    // Document mutation mid-run immediately halts subsequent chunk dispatch
+    let mutatedUpdatedAt = doc52.updatedAt;
+    let callCounter = 0;
+    const haltFetch = vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
+      callCounter += 1;
+      mutatedUpdatedAt = '2026-12-31T23:59:59.000Z'; // simulate user editing document mid-flight
+      const reqBody = JSON.parse(String(init?.body || '{}'));
+      const usr = String(reqBody.messages?.[1]?.content || '');
+      const jsonMatch = usr.match(/<untrusted_resume_batch_\d+_[a-f0-9]+>\s*([\s\S]*?)\s*<\/untrusted_resume_batch_/);
+      const batchInput = JSON.parse(jsonMatch![1]) as { bullets: Array<{ bulletId: string }> };
+      return new Response(
+        JSON.stringify({
+          model: 'deepseek-flash',
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: {
+                content: JSON.stringify({
+                  polishedSummary: '具备 4 年后端微服务研发经验，专注高并发交易链路优化。',
+                  summaryRationale: 'ok',
+                  bulletUpdates: batchInput.bullets.map((b) => ({
+                    bulletId: b.bulletId,
+                    rewrittenText: '优化交易子系统接口逻辑与缓存读取效率。',
+                    frameworkApplied: 'XYZ',
+                    rationale: 'ok',
+                  })),
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    });
+
+    const haltedRes = await optimizeFullResumeBatchWithByok({
+      config: { ...DEFAULT_BYOK_CONFIG, apiKey: 'sk-unit-test-halt' },
+      doc: doc52,
+      bypassCache: true,
+      getLatestDoc: () => ({ id: doc52.id, updatedAt: mutatedUpdatedAt }),
+      fetchImpl: haltFetch as unknown as typeof fetch,
+    });
+    // Only the initial concurrent wave (<= 2 calls) fired; remaining 5 chunks were never dispatched!
+    expect(callCounter).toBeLessThanOrEqual(2);
+    expect(haltedRes.succeededChunks).toBeLessThanOrEqual(2);
   });
 });

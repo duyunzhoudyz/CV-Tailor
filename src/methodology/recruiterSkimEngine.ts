@@ -54,6 +54,40 @@ export interface EvaluateRecruiterSkimOptions {
   locale?: 'zh-CN' | 'en-US';
 }
 
+export interface TemplateColumnLengthPolicy {
+  isMultiColumn: boolean;
+  /** Prompt #2/#3 统一生成天花板（只设上限不设硬下限防凑字） */
+  bulletMaxZhChars: number;
+  bulletMaxEnWords: number;
+  summaryMaxZhChars: number;
+  summaryMaxEnWords: number;
+  /** 6 秒扫读视觉墙（>2.5 行）告警阈值 */
+  wallThresholdZhChars: number;
+  wallThresholdEnWords: number;
+}
+
+/**
+ * Shared column-width & character ceiling resolver backed by `getTemplateManifest`.
+ * Dual-column: ZH ≤ 64 chars / EN ≤ 32 words; Single-column: ZH ≤ 84 chars / EN ≤ 35 words;
+ * Summary: ZH ≤ 120 chars / EN ≤ 65 words.
+ */
+export function getTemplateColumnLengthPolicy(templateId?: string): TemplateColumnLengthPolicy {
+  const manifest = getTemplateManifest(templateId || 'ats-standard');
+  const isMultiColumn =
+    manifest.shell === 'sidebar' ||
+    manifest.shell === 'split' ||
+    manifest.layoutVariant === 'deedy-modern';
+  return {
+    isMultiColumn,
+    bulletMaxZhChars: isMultiColumn ? 64 : 84,
+    bulletMaxEnWords: isMultiColumn ? 32 : 35,
+    summaryMaxZhChars: 120,
+    summaryMaxEnWords: 65,
+    wallThresholdZhChars: isMultiColumn ? 68 : 98,
+    wallThresholdEnWords: 38,
+  };
+}
+
 const WEAK_LEAD_PREFIXES = [
   '负责',
   '参与',
@@ -328,11 +362,8 @@ export function evaluateRecruiterSkimReadability(
   const profile = doc.targetProfile || DEFAULT_TARGET_PROFILE;
   const roleProfile = getRoleCategoryProfile(profile.roleCategory);
   const resolvedTemplateId = options?.activeTemplateId || doc.layout.templateId;
-  const manifest = getTemplateManifest(resolvedTemplateId);
-  const isMultiColumn =
-    manifest.shell === 'sidebar' ||
-    manifest.shell === 'split' ||
-    manifest.layoutVariant === 'deedy-modern';
+  const columnPolicy = getTemplateColumnLengthPolicy(resolvedTemplateId);
+  const { isMultiColumn } = columnPolicy;
 
   const orderedBullets = collectOrderedBullets(doc);
   const topFoldBullets = orderedBullets.slice(0, 3);
@@ -698,8 +729,8 @@ export function evaluateRecruiterSkimReadability(
   // ---------------------------------------------------------------------------
   // 5. Visual walls (>2.5 lines) & international anti-bias avatar check
   // ---------------------------------------------------------------------------
-  const zhWallThreshold = isMultiColumn ? 68 : 98;
-  const enWallWordThreshold = 38;
+  const zhWallThreshold = columnPolicy.wallThresholdZhChars;
+  const enWallWordThreshold = columnPolicy.wallThresholdEnWords;
   const wallBullets: OrderedBulletItem[] = [];
 
   for (const item of orderedBullets) {
