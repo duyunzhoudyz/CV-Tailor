@@ -39,7 +39,12 @@ import {
   extractJobMetadataFromJd,
   parseTieredJdRequirements,
 } from './methodology/jdGapAnalyzer';
-import { METRIC_PLACEHOLDER_REGEX, verifyEditedCandidate } from './methodology/aiRiskGuard';
+import {
+  METRIC_PLACEHOLDER_REGEX,
+  buildSummaryExtraNumericSources,
+  verifyEditedCandidate,
+  type BulletRiskAuditResult,
+} from './methodology/aiRiskGuard';
 import {
   getCareerStageProfile,
   getRoleCategoryProfile,
@@ -471,12 +476,36 @@ function buildBatchSourceSnapshot(doc: ResumeDocument): BatchSourceSnapshot {
   };
 }
 
+function isPureDerivedRatioAudit(audit: BulletRiskAuditResult): boolean {
+  return (
+    !audit.hasHardRisk &&
+    audit.unverifiedNumbers.length === 0 &&
+    audit.warnings.length > 0 &&
+    audit.warnings.every((w) => w.code === 'DERIVED_RATIO')
+  );
+}
+
 function buildLiveBulletLookup(
   doc: ResumeDocument
-): Map<string, { text: string; section: 'experience' | 'project'; parentId: string; parentFingerprint: string }> {
+): Map<
+  string,
+  {
+    text: string;
+    section: 'experience' | 'project';
+    parentId: string;
+    parentFingerprint: string;
+    techStack: string[];
+  }
+> {
   const map = new Map<
     string,
-    { text: string; section: 'experience' | 'project'; parentId: string; parentFingerprint: string }
+    {
+      text: string;
+      section: 'experience' | 'project';
+      parentId: string;
+      parentFingerprint: string;
+      techStack: string[];
+    }
   >();
   for (const exp of doc.experience) {
     const parentFingerprint = JSON.stringify([
@@ -491,6 +520,7 @@ function buildLiveBulletLookup(
         section: 'experience',
         parentId: exp.id,
         parentFingerprint,
+        techStack: exp.techStack,
       });
     }
   }
@@ -507,6 +537,7 @@ function buildLiveBulletLookup(
         section: 'project',
         parentId: proj.id,
         parentFingerprint,
+        techStack: proj.techStack,
       });
     }
   }
@@ -2837,6 +2868,16 @@ const AppInner: React.FC = () => {
     const controller = new AbortController();
     batchAbortControllerRef.current = controller;
     const startDocId = startDoc.id;
+    const startUpdatedAt = startDoc.updatedAt;
+    const startContentFingerprint = getResumeContentFingerprint(startDoc);
+    const hasBatchSourceMutated = () => {
+      const live = latestResumeDocRef.current;
+      return (
+        live.id !== startDocId ||
+        live.updatedAt !== startUpdatedAt ||
+        getResumeContentFingerprint(live) !== startContentFingerprint
+      );
+    };
 
     setIsBatchRunning(true);
     setBatchStreamStatus(t('studio.batch.connecting'));
@@ -2849,8 +2890,10 @@ const AppInner: React.FC = () => {
         verifiedFacts: startDoc.verifiedFacts,
         signal: controller.signal,
         getLatestDoc: () => latestResumeDocRef.current,
+        isDocumentChanged: hasBatchSourceMutated,
+        shouldHaltDispatch: hasBatchSourceMutated,
         onStreamProgress: (info) => {
-          if (!controller.signal.aborted && latestResumeDocRef.current.id === startDocId) {
+          if (!controller.signal.aborted && !hasBatchSourceMutated()) {
             if (uiLocaleRef.current === 'en-US') {
               setBatchStreamStatus(
                 info.streamedChars > 0
@@ -2863,7 +2906,7 @@ const AppInner: React.FC = () => {
           }
         },
         onProgress: (info) => {
-          if (!controller.signal.aborted && latestResumeDocRef.current.id === startDocId) {
+          if (!controller.signal.aborted && !hasBatchSourceMutated()) {
             if (info.totalChunks <= 1) {
               setBatchStreamStatus(tRef.current('studio.batch.verifyingRiskGuard'));
             } else if (info.failedBulletIds.length > 0) {
@@ -2889,23 +2932,28 @@ const AppInner: React.FC = () => {
           }
         },
       });
-      if (!controller.signal.aborted && latestResumeDocRef.current.id === startDocId) {
-        setPendingBatchReview({
-          proposal: batchRes,
-          docId: startDocId,
-          verifiedFactAnswers: currentFacts,
-          sourceSnapshot: startSnapshot,
-        });
-        const retryableCount =
-          batchRes.retryableBulletIds?.length ?? batchRes.failedBulletIds?.length ?? 0;
-        if (batchRes.partialSuccess || retryableCount > 0) {
-          notifyWarningToast(
-            tRef.current('studio.toast.batchPartialSuccess', {
-              succeeded: batchRes.succeededChunks ?? 0,
-              total: batchRes.totalChunks ?? 1,
-              failed: retryableCount,
-            })
-          );
+      const liveAfter = latestResumeDocRef.current;
+      if (!controller.signal.aborted && liveAfter.id === startDocId) {
+        const arrivalStaleKeys = computeStaleBatchKeys(liveAfter, batchRes, startSnapshot);
+        const totalReviewableItems = 1 + batchRes.detailedUpdates.length;
+        if (arrivalStaleKeys.length < totalReviewableItems) {
+          setPendingBatchReview({
+            proposal: batchRes,
+            docId: startDocId,
+            verifiedFactAnswers: currentFacts,
+            sourceSnapshot: startSnapshot,
+          });
+          const retryableCount =
+            batchRes.retryableBulletIds?.length ?? batchRes.failedBulletIds?.length ?? 0;
+          if (batchRes.partialSuccess || retryableCount > 0) {
+            notifyWarningToast(
+              tRef.current('studio.toast.batchPartialSuccess', {
+                succeeded: batchRes.succeededChunks ?? 0,
+                total: batchRes.totalChunks ?? 1,
+                failed: retryableCount,
+              })
+            );
+          }
         }
       }
     } catch (err) {
@@ -2960,6 +3008,8 @@ const AppInner: React.FC = () => {
     const liveBulletLookup = buildLiveBulletLookup(current);
 
     const staleSkippedKeys = new Set<string>(selection.staleSkippedKeys ?? []);
+    const confirmedDerivedSet = new Set<string>(selection.confirmedDerivedKeys ?? []);
+    const summaryExtraSources = buildSummaryExtraNumericSources(current);
     let blockedRiskCount = 0;
     let appliedCount = 0;
 
@@ -2976,9 +3026,14 @@ const AppInner: React.FC = () => {
         const check = verifyEditedCandidate(
           current.basics.summary,
           candidateSummary,
-          effectiveFacts
+          effectiveFacts,
+          { extraNumericSources: summaryExtraSources }
         );
-        if (check.passed && findRemainingPlaceholders(candidateSummary).length === 0) {
+        const summaryAllowed =
+          findRemainingPlaceholders(candidateSummary).length === 0 &&
+          (check.passed ||
+            (confirmedDerivedSet.has('__summary__') && isPureDerivedRatioAudit(check)));
+        if (summaryAllowed) {
           nextSummary = candidateSummary;
           appliedCount += 1;
         } else {
@@ -3009,8 +3064,13 @@ const AppInner: React.FC = () => {
         blockedRiskCount += 1;
         continue;
       }
-      const check = verifyEditedCandidate(liveEntry.text, candidateText, effectiveFacts);
-      if (!check.passed) {
+      const check = verifyEditedCandidate(liveEntry.text, candidateText, effectiveFacts, {
+        techStack: liveEntry.techStack,
+      });
+      const bulletAllowed =
+        check.passed ||
+        (confirmedDerivedSet.has(bulletId) && isPureDerivedRatioAudit(check));
+      if (!bulletAllowed) {
         blockedRiskCount += 1;
         continue;
       }

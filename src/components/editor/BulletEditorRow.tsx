@@ -21,15 +21,23 @@ import {
   RiSparkling2Line,
   RiStopCircleLine,
 } from '@remixicon/react';
-import type { BulletItem, ResumeLocale, TargetProfile, VerifiedFact } from '@/core/resumeSchema';
+import type {
+  BulletItem,
+  ResumeDocument,
+  ResumeLocale,
+  TargetProfile,
+  VerifiedFact,
+} from '@/core/resumeSchema';
 import { useOptionalI18n, type UiLocale } from '@/core/i18n';
 import type { ByokConfig } from '@/byok/byokClient';
 import { ByokClientError } from '@/byok/byokClient';
 import { METRIC_REGEX, type BulletDiagnosticItem } from '@/methodology/resumeAuditEngine';
 import {
   METRIC_PLACEHOLDER_REGEX,
+  resolveScopedVerifiedFacts,
   verifyEditedCandidate,
   type BulletRiskAuditResult,
+  type FactTargetScope,
 } from '@/methodology/aiRiskGuard';
 import {
   computeReadableDiff,
@@ -65,6 +73,7 @@ import { cx } from '@/utils/cx';
 
 export interface BulletEditorRowProps {
   docId?: string;
+  doc?: ResumeDocument;
   bullet: BulletItem;
   diagnostic?: BulletDiagnosticItem;
   contextTitle: string;
@@ -80,6 +89,7 @@ export interface BulletEditorRowProps {
   hasUsableByok?: boolean;
   verifiedFacts?: VerifiedFact[];
   factTargetRef?: string;
+  targetScope?: FactTargetScope;
   isHighlighted?: boolean;
   onUpdateText: (nextText: string, tag?: BulletItem['methodologyTag']) => void;
   onAdoptRewrite?: (
@@ -209,9 +219,59 @@ function formatCharDeltaBadge(delta: number, isEn: boolean): string {
   return isEn ? `${sign}${delta} chars` : `${sign}${delta} 字`;
 }
 
+function resolveBulletTargetScope(params: {
+  bulletId: string;
+  targetScope?: FactTargetScope;
+  factTargetRef?: string;
+  diagnosticSection?: BulletDiagnosticItem['section'];
+}): FactTargetScope {
+  if (params.targetScope) {
+    return params.targetScope;
+  }
+  const rawRef = (params.factTargetRef || '').trim();
+  if (rawRef) {
+    const parts = rawRef
+      .split(':')
+      .map((p) => p.trim())
+      .filter(Boolean);
+    const normalizeSec = (token: string): FactTargetScope['section'] =>
+      token === 'projects' || token === 'project'
+        ? 'projects'
+        : token === 'basics'
+          ? 'basics'
+          : 'experience';
+
+    if (parts.length >= 3) {
+      return {
+        section: normalizeSec(parts[0]),
+        itemId: parts[1],
+        bulletId: parts[2] || params.bulletId,
+      };
+    }
+    if (parts.length === 2) {
+      return {
+        section: normalizeSec(parts[0]),
+        itemId: parts[1] !== params.bulletId ? parts[1] : undefined,
+        bulletId: params.bulletId,
+      };
+    }
+    if (parts.length === 1 && parts[0] !== 'basics') {
+      return {
+        section: params.diagnosticSection === 'projects' ? 'projects' : 'experience',
+        bulletId: parts[0] || params.bulletId,
+      };
+    }
+  }
+  return {
+    section: params.diagnosticSection === 'projects' ? 'projects' : 'experience',
+    bulletId: params.bulletId,
+  };
+}
+
 export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
   ({
     docId,
+    doc,
     bullet,
     diagnostic,
     contextTitle,
@@ -227,6 +287,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
     hasUsableByok,
     verifiedFacts,
     factTargetRef,
+    targetScope,
     isHighlighted,
     onUpdateText,
     onAdoptRewrite,
@@ -272,16 +333,31 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
     >(null);
     const [quantFieldResetKey, setQuantFieldResetKey] = useState(0);
 
+    const resolvedTargetScope = useMemo(
+      () =>
+        resolveBulletTargetScope({
+          bulletId: bullet.id,
+          targetScope,
+          factTargetRef,
+          diagnosticSection: diagnostic?.section,
+        }),
+      [bullet.id, targetScope, factTargetRef, diagnostic?.section]
+    );
+
     const abortControllerRef = useRef<AbortController | null>(null);
     const flashTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     const latestBulletTextRef = useRef(bullet.text);
     latestBulletTextRef.current = bullet.text;
     const latestBulletIdRef = useRef(bullet.id);
     latestBulletIdRef.current = bullet.id;
-    const latestDocIdRef = useRef(docId);
-    latestDocIdRef.current = docId;
+    const latestDocIdRef = useRef(docId ?? doc?.id);
+    latestDocIdRef.current = docId ?? doc?.id;
+    const latestDocRef = useRef(doc);
+    latestDocRef.current = doc;
     const latestFactTargetRef = useRef(factTargetRef);
     latestFactTargetRef.current = factTargetRef;
+    const latestTargetScopeRef = useRef(resolvedTargetScope);
+    latestTargetScopeRef.current = resolvedTargetScope;
 
     // Abort any in-flight request & clear state when switching bullet/document identity or unmounting
     useEffect(() => {
@@ -550,6 +626,8 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
           diagnosticIssues: issues,
           missingJdKeywords,
           verifiedFacts,
+          targetScope: latestTargetScopeRef.current,
+          doc: latestDocRef.current,
           signal: controller.signal,
           bypassCache,
         });
@@ -629,9 +707,11 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
 
     const currentNormalizedBullet = normalizeSnapshotText(bullet.text);
 
+    const effectiveDocId = docId ?? doc?.id;
+
     const isLocalProposalStale = Boolean(
       localProposal &&
-        (localProposal.docId !== docId ||
+        (localProposal.docId !== effectiveDocId ||
           localProposal.bulletId !== bullet.id ||
           localProposal.factTargetRef !== factTargetRef ||
           localProposal.sourceTextSnapshot !== currentNormalizedBullet)
@@ -651,16 +731,24 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
     const isProposalStale = Boolean(
       trackedProposal &&
         (trackedProposal.staleOnArrival ||
-          trackedProposal.snapshot.docId !== docId ||
+          trackedProposal.snapshot.docId !== effectiveDocId ||
           trackedProposal.snapshot.bulletId !== bullet.id ||
           trackedProposal.snapshot.factTargetRef !== factTargetRef ||
           trackedProposal.snapshot.sourceTextSnapshot !== currentNormalizedBullet)
     );
 
-    const verifiedFactAnswers = useMemo(
-      () => (verifiedFacts || []).map((f) => (f.answer || '').trim()).filter(Boolean),
-      [verifiedFacts]
-    );
+    const verifiedFactAnswers = useMemo(() => {
+      if (!verifiedFacts || verifiedFacts.length === 0) return [];
+      const scoped = resolveScopedVerifiedFacts(verifiedFacts, resolvedTargetScope, doc);
+      if (targetScope || factTargetRef) {
+        return scoped;
+      }
+      const targetRefLess = verifiedFacts
+        .filter((f) => !(f.targetRef && f.targetRef.trim()))
+        .map((f) => (f.answer || '').trim())
+        .filter(Boolean);
+      return Array.from(new Set([...scoped, ...targetRefLess]));
+    }, [verifiedFacts, targetScope, factTargetRef, resolvedTargetScope, doc]);
 
     const proposalBaselineText =
       proposal?.originalText || trackedProposal?.snapshot.sourceTextSnapshot || bullet.text;

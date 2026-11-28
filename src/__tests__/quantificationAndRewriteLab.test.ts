@@ -1326,4 +1326,252 @@ describe('Wave 2A: Nullish Schema Tolerance, Dangling Conjunction Cleanup & 52-B
     expect(callCounter).toBeLessThanOrEqual(2);
     expect(haltedRes.succeededChunks).toBeLessThanOrEqual(2);
   });
+
+  it('[Fix-A P1-2/P1-3/P1-6/P2-1/P2-2] guards single-chunk missing IDs & cache, targetScope fallback, DERIVED_RATIO object homogeneity, balanced 6-8 chunks, and single-chunk truncation halving retry', async () => {
+    sessionStorage.clear();
+
+    // 1. [P1-6] DERIVED_RATIO requires homologous business object / metric dimension
+    const origLatency = '延迟由 480ms 降至 60ms。';
+    const derivedSameWord = auditAiBulletProposal({
+      originalText: origLatency,
+      rewrittenText: '延迟降低 87.5%。',
+    });
+    expect(derivedSameWord.warnings.map((w) => w.code)).toEqual(['DERIVED_RATIO']);
+    expect(derivedSameWord.unverifiedNumbers).toEqual([]);
+    expect(derivedSameWord.hasHardRisk).toBe(false);
+    expect(derivedSameWord.defaultChecked).toBe(false);
+
+    const derivedSameDomain = auditAiBulletProposal({
+      originalText: origLatency,
+      rewrittenText: '响应耗时降幅 87.5%。',
+    });
+    expect(derivedSameDomain.warnings.map((w) => w.code)).toEqual(['DERIVED_RATIO']);
+    expect(derivedSameDomain.unverifiedNumbers).toEqual([]);
+    expect(derivedSameDomain.hasHardRisk).toBe(false);
+
+    // Non-homologous object ("转化率提升 87.5%" / "错误率降低 87.5%") MUST remain hard UNVERIFIED_NUMBER!
+    for (const mismatched of [
+      '转化率提升 87.5%。',
+      '延迟由 480ms 降至 60ms，转化率提升 87.5%。',
+      '延迟由 480ms 降至 60ms（转化率提升 87.5%）。',
+      '错误率降低 87.5%。',
+    ]) {
+      const check = auditAiBulletProposal({
+        originalText: origLatency,
+        rewrittenText: mismatched,
+      });
+      expect(check.warnings.some((w) => w.code === 'DERIVED_RATIO'), mismatched).toBe(false);
+      expect(check.warnings.some((w) => w.code === 'UNVERIFIED_NUMBER'), mismatched).toBe(true);
+      expect(check.hasHardRisk, mismatched).toBe(true);
+      expect(check.unverifiedNumbers, mismatched).toContain('87.5%');
+    }
+
+    // 2. [P1-3] Omitting targetScope drops ALL facts carrying targetRef (never flattens other bullets' facts globally)
+    let capturedSingleUserPrompt = '';
+    const singleScopeFetch = vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body || '{}'));
+      capturedSingleUserPrompt = String(body.messages?.[1]?.content || '');
+      return new Response(
+        JSON.stringify({
+          model: 'deepseek-flash',
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: {
+                content: JSON.stringify({
+                  rewrittenText: '优化订单查询接口，使支付成功率提升 99%。',
+                  frameworkApplied: 'XYZ',
+                  rationale: '测试越界事实过滤',
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    });
+
+    const singleNoScope = await optimizeSingleBulletWithByok({
+      config: { ...DEFAULT_BYOK_CONFIG, apiKey: 'sk-fixa-scope', model: 'deepseek-flash' },
+      bulletText: '负责订单查询接口日常优化。',
+      contextTitle: '星海科技 · 后端工程师',
+      techStack: ['Go'],
+      targetRole: '后端工程师',
+      targetJd: '',
+      framework: 'XYZ',
+      locale: 'zh-CN',
+      verifiedFacts: [
+        {
+          id: 'vf-other-bullet',
+          question: '其他要点指标',
+          answer: '支付成功率提升 99%',
+          targetRef: 'experience:exp-other:b-99',
+          createdAt: '2026-01-01T00:00:00Z',
+        },
+      ],
+      bypassCache: true,
+      fetchImpl: singleScopeFetch as unknown as typeof fetch,
+    });
+    expect(capturedSingleUserPrompt).not.toContain('支付成功率提升 99%');
+    expect(singleNoScope.unverifiedNumbers).toContain('99%');
+    expect(singleNoScope.riskWarningCodes).toContain('UNVERIFIED_NUMBER');
+    expect(singleNoScope.defaultChecked).toBe(false);
+
+    // 3. [P2-1] partitionBulletsIntoChunks keeps primary chunks in 6-8 and handles 9-11 / 17 cleanly
+    const lengthsFor = (n: number) =>
+      partitionBulletsIntoChunks(Array.from({ length: n }, (_, i) => i)).map((c) => c.length);
+    expect(lengthsFor(8)).toEqual([8]);
+    expect(lengthsFor(9)).toEqual([6, 3]);
+    expect(lengthsFor(10)).toEqual([6, 4]);
+    expect(lengthsFor(11)).toEqual([6, 5]);
+    expect(lengthsFor(12)).toEqual([6, 6]);
+    expect(lengthsFor(16)).toEqual([8, 8]);
+    expect(lengthsFor(17)).toEqual([6, 6, 5]);
+    expect(lengthsFor(18)).toEqual([6, 6, 6]);
+
+    // 4. [P1-2] Single-chunk (<=8) missing bullet IDs are recorded in failedBulletIds, set partialSuccess=true, and NEVER write cache
+    const smallDoc = structuredClone(DEFAULT_RESUME_DOCUMENT);
+    smallDoc.id = 'fixa-single-chunk-missing';
+    smallDoc.basics.summary = '具备 4 年后端服务研发与缓存优化经验的工程师。';
+    smallDoc.experience = [
+      {
+        ...smallDoc.experience[0],
+        id: 'exp-sc-1',
+        bullets: [
+          { id: 'sc-b1', text: '负责订单查询接口缓存优化。' },
+          { id: 'sc-b2', text: '参与库存扣减链路改造，延迟由 480ms 降至 60ms。' },
+          { id: 'sc-b3', text: '维护异步对账任务执行脚本。' },
+        ],
+      },
+    ];
+    smallDoc.projects = [];
+
+    const missingOneFetch = vi.fn().mockImplementation(async () =>
+      new Response(
+        JSON.stringify({
+          model: 'deepseek-flash',
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: {
+                content: JSON.stringify({
+                  polishedSummary: '具备 4 年后端服务研发经验，专注订单查询与库存链路优化。',
+                  summaryRationale: '精炼表达',
+                  bulletUpdates: [
+                    {
+                      bulletId: 'sc-b1',
+                      rewrittenText: '优化订单查询接口缓存读取逻辑。',
+                      frameworkApplied: 'XYZ',
+                      rationale: '强化动词',
+                    },
+                    {
+                      bulletId: 'sc-b2',
+                      rewrittenText: '参与库存扣减链路改造，使延迟由 480ms 降至 60ms（延迟降低 87.5%）。',
+                      frameworkApplied: 'CAR',
+                      rationale: '突出降幅',
+                    },
+                    // sc-b3 intentionally omitted by model!
+                  ],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    );
+
+    const incompleteFirst = await optimizeFullResumeBatchWithByok({
+      config: { ...DEFAULT_BYOK_CONFIG, apiKey: 'sk-fixa-sc-miss', model: 'deepseek-flash' },
+      doc: smallDoc,
+      bypassCache: false,
+      fetchImpl: missingOneFetch as unknown as typeof fetch,
+    });
+    expect(incompleteFirst.failedBulletIds).toEqual(['sc-b3']);
+    expect(incompleteFirst.retryableBulletIds).toEqual(['sc-b3']);
+    expect(incompleteFirst.partialSuccess).toBe(true);
+    expect(incompleteFirst.detailedUpdates.find((u) => u.bulletId === 'sc-b2')?.riskWarningCodes).toEqual([
+      'DERIVED_RATIO',
+    ]);
+
+    // Second call with bypassCache=false MUST NOT hit deterministic cache because sc-b3 was missing!
+    const incompleteSecond = await optimizeFullResumeBatchWithByok({
+      config: { ...DEFAULT_BYOK_CONFIG, apiKey: 'sk-fixa-sc-miss', model: 'deepseek-flash' },
+      doc: smallDoc,
+      bypassCache: false,
+      fetchImpl: missingOneFetch as unknown as typeof fetch,
+    });
+    expect(missingOneFetch).toHaveBeenCalledTimes(2);
+    expect(incompleteSecond.fromDeterministicCache).toBe(false);
+
+    // 5. [P2-2] Single-chunk (>1 bullet) OUTPUT_TRUNCATED triggers 1x halving retry and recovers all bullets
+    let singleTruncatedOnce = false;
+    const singleTruncFetch = vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
+      const reqBody = JSON.parse(String(init?.body || '{}'));
+      const usr = String(reqBody.messages?.[1]?.content || '');
+      if (!singleTruncatedOnce) {
+        singleTruncatedOnce = true;
+        return new Response(
+          JSON.stringify({
+            model: 'deepseek-flash',
+            choices: [
+              {
+                finish_reason: 'length',
+                message: { content: '{"polishedSummary":"截断输出未闭合...' },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      const match = usr.match(/<untrusted_resume_batch_\d+_[a-f0-9]+>\s*([\s\S]*?)\s*<\/untrusted_resume_batch_/);
+      const parsedInput = JSON.parse(match![1]) as {
+        currentSummary?: string;
+        bullets: Array<{ bulletId: string }>;
+      };
+      const updates = parsedInput.bullets.map((b) => ({
+        bulletId: b.bulletId,
+        rewrittenText: `完善模块（${b.bulletId}）处理流程并健全回归测试。`,
+        frameworkApplied: 'XYZ',
+        rationale: '对半重试恢复',
+      }));
+      return new Response(
+        JSON.stringify({
+          model: 'deepseek-flash',
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: {
+                content: JSON.stringify(
+                  parsedInput.currentSummary !== undefined
+                    ? {
+                        polishedSummary: '具备 4 年后端服务研发经验，专注高可用服务优化。',
+                        summaryRationale: '对半恢复总结',
+                        bulletUpdates: updates,
+                      }
+                    : { bulletUpdates: updates }
+                ),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    });
+
+    const recoveredSingle = await optimizeFullResumeBatchWithByok({
+      config: { ...DEFAULT_BYOK_CONFIG, apiKey: 'sk-fixa-sc-trunc', model: 'deepseek-flash' },
+      doc: smallDoc,
+      bypassCache: true,
+      fetchImpl: singleTruncFetch as unknown as typeof fetch,
+    });
+    expect(singleTruncFetch).toHaveBeenCalledTimes(3); // 1 truncated full call + 2 halved sub-calls
+    expect(recoveredSingle.detailedUpdates.map((u) => u.bulletId)).toEqual([
+      'sc-b1',
+      'sc-b2',
+      'sc-b3',
+    ]);
+    expect(recoveredSingle.failedBulletIds).toEqual([]);
+    expect(recoveredSingle.partialSuccess).toBe(false);
+  });
 });

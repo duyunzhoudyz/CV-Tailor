@@ -1242,16 +1242,169 @@ export function extractNumericClaims(text: string): string[] {
   return results;
 }
 
+type MetricSemanticDomain =
+  | 'latency_time'
+  | 'throughput_concurrency'
+  | 'storage_resource'
+  | 'cost'
+  | 'revenue'
+  | 'conversion_growth'
+  | 'quality_stability'
+  | 'org_scale';
+
+const METRIC_DOMAIN_PATTERNS: ReadonlyArray<readonly [MetricSemanticDomain, RegExp]> = [
+  [
+    'latency_time',
+    /(?:延迟|时延|耗时|响应时间|响应速度|响应耗时|响应延迟|接口响应|加载时间|首屏|构建时间|打包时间|编译时间|等待时间|处理时间|查询时间|执行时间|同步时间|渲染时间|启动时间|交付周期|研发周期|排期|工期|对账时间|结算时间|出单时间|提速|时长|速度|\b(?:lcp|fcp|inp|ttfb|ttft|tpot|rt|latency|duration|response\s*time|load\s*time|build\s*time|execution\s*time|turnaround|speedup|faster)\b)/gi,
+  ],
+  [
+    'throughput_concurrency',
+    /(?:吞吐量?|并发量?|峰值流量|请求量|调用量|承载量|\b(?:qps|tps|rpm|rps|fps|throughput|concurrency|requests\s*per\s*second)\b)/gi,
+  ],
+  [
+    'storage_resource',
+    /(?:内存|显存|包体积|产物体积|镜像体积|体积|存储|磁盘|带宽|算力|资源占用|\b(?:cpu|gpu|bundle(?:\s*size)?|memory|ram|vram|storage|disk|bandwidth|footprint|binary\s*size)\b)/gi,
+  ],
+  [
+    'cost',
+    /(?:成本|费用|开销|支出|账单|预算|损耗|资损|花费|\b(?:cost|expense|spend|spending|billing|budget)\b)/gi,
+  ],
+  [
+    'revenue',
+    /(?:营收|收入|销售额|交易额|成交额|流水|利润|毛利|客单价|商业变现|\b(?:gmv|arr|mrr|arpu|ltv|roi|roas|revenue|sales|profit|income)\b)/gi,
+  ],
+  [
+    'conversion_growth',
+    /(?:转化率|转化|留存率|留存|点击率|打开率|完播率|付费率|复购率|续费率|激活率|响应率|拉新|日活|月活|用户数|客户数|活跃度?|曝光量?|\b(?:ctr|cvr|dau|mau|ndr|nrr|cac|cpa|conversion|retention|click[- ]?through|engagement|churn|signup|adoption)\b)/gi,
+  ],
+  [
+    'quality_stability',
+    /(?:错误率|报错率|失败率|异常率|崩溃率|闪退率|故障率|超时率|丢包率|误报率|漏报率|拦截率|命中率|缓存命中|准确率|召回率|覆盖率|可用性|稳定性|良品率|通过率|缺陷率?|漏洞|告警量?|工单量?|投诉率?|客诉|\b(?:sla|auc|ndcg|f1|crash(?:\s*rate)?|error\s*rate|failure\s*rate|bug|defect|accuracy|precision|recall|coverage|availability|uptime|cache\s*hit)\b)/gi,
+  ],
+  [
+    'org_scale',
+    /(?:人效|团队规模|人数|人员|成员|门店数|客户家数|\b(?:headcount|team\s*size|productivity)\b)/gi,
+  ],
+];
+
+const GENERIC_METRIC_NOUN_STRIP_REGEX =
+  /(?:响应耗时|响应时间|响应速度|响应延迟|接口响应|延迟|时延|耗时|时间|时长|速度|周期|吞吐量?|并发量?|流量|请求量|调用量|比例|比率|百分比|幅度|降幅|跌幅|增幅|涨幅|倍率|倍数|指标|数据|结果|表现|性能|效率|水平|接口|系统|服务|模块|链路|平台|页面|应用|\b(?:api|service|system|module|pipeline|platform|page|app|metric|rate|ratio|percentage|latency|duration|time|response|performance|efficiency)\b)/gi;
+
+const DECREASE_DIRECTION_REGEX =
+  /(?:降低|下降|缩短|压降|减少|缩减|削减|节省|节约|压缩|降幅|跌幅|收敛|\b(?:reduc(?:e|ed|ing|tion)|cut(?:ting)?|lower(?:ed|ing)?|decreas(?:e|ed|ing)|drop(?:ped)?|sav(?:e|ed|ing)|shrink|less)\b)/i;
+
+const INCREASE_DIRECTION_REGEX =
+  /(?:提升|提高|增长|增加|上涨|扩充|扩大|增幅|涨幅|翻倍|\b(?:increas(?:e|ed|ing)|grew|growth|lift(?:ed)?|boost(?:ed)?|rais(?:e|ed)|higher|more)\b)/i;
+
+const SPEEDUP_DIRECTION_REGEX =
+  /(?:提速|加快|加速|效率提升|性能提升|\b(?:faster|speedup|accelerat(?:e|ed|ing))\b)/i;
+
+const SUBCLAUSE_CONJ_SPLIT_REGEX =
+  /(?:并且|同时|以及|且|(?<![合吞兼一相])并(?!发|行|购|列|存)|与|和|及|\band\b|\bwhile\b)/gi;
+
+function extractMetricDomainsFromSlice(
+  slice: string,
+  unitFamily?: NumberClaimFamily,
+  unitSubkind?: string
+): Set<MetricSemanticDomain> {
+  const domains = new Set<MetricSemanticDomain>();
+  if (unitFamily === 'latency') {
+    domains.add('latency_time');
+  } else if (unitFamily === 'throughput') {
+    domains.add('throughput_concurrency');
+  } else if (unitSubkind === 'data-mb') {
+    domains.add('storage_resource');
+  }
+
+  for (const [domain, regex] of METRIC_DOMAIN_PATTERNS) {
+    regex.lastIndex = 0;
+    if (regex.test(slice)) {
+      domains.add(domain);
+    }
+  }
+  return domains;
+}
+
+function tokenizeClauseMetricNouns(slice: string, stripGenericMetricNouns = false): Set<string> {
+  let cleaned = slice
+    .replace(/\d+(?:,\d{3})*(?:\.\d+)?\s*(?:%|％|个?百分点|pp|pt|ms|s|秒|分钟|小时|倍|x|万亿元|万元|亿元|千元|元|美元|人民币|万亿|万|亿|千|百|mb|gb|tb|qps|tps|rpm|rps|fps|人|个|条|家|次|天|周|个月|月|年)?/gi, ' ')
+    .replace(METRIC_STOPWORDS_ZH_REGEX, ' ')
+    .replace(/(?:降幅|跌幅|增幅|涨幅|幅度|比例|比率|提速)/g, ' ');
+  if (stripGenericMetricNouns) {
+    cleaned = cleaned.replace(GENERIC_METRIC_NOUN_STRIP_REGEX, ' ');
+  }
+
+  const tokens = new Set<string>();
+  const cjkRuns = cleaned.match(/[\u4e00-\u9fff]{2,}/g) ?? [];
+  for (const run of cjkRuns) {
+    if (run.length === 2) {
+      tokens.add(run);
+    } else {
+      for (let i = 0; i < run.length - 1; i += 1) {
+        tokens.add(run.slice(i, i + 2));
+      }
+    }
+  }
+  const enWords = cleaned.toLowerCase().match(/[a-z][a-z0-9+#.-]{1,}/g) ?? [];
+  for (const w of enWords) {
+    if (!METRIC_STOPWORDS_EN.has(w)) {
+      tokens.add(w);
+    }
+  }
+  return tokens;
+}
+
+function narrowSpanSubClause(masked: string, spanStart: number, spanEnd: number): {
+  clauseSlice: string;
+  subClauseSlice: string;
+  clauseStart: number;
+  clauseEnd: number;
+} {
+  const { start: clauseStart, end: clauseEnd } = findClauseBounds(masked, spanStart);
+  let segStart = clauseStart;
+  let segEnd = clauseEnd;
+
+  const leftText = masked.slice(clauseStart, spanStart);
+  SUBCLAUSE_CONJ_SPLIT_REGEX.lastIndex = 0;
+  let lastLeftConjEnd = -1;
+  let m: RegExpExecArray | null;
+  while ((m = SUBCLAUSE_CONJ_SPLIT_REGEX.exec(leftText)) !== null) {
+    lastLeftConjEnd = clauseStart + m.index + m[0].length;
+  }
+  if (lastLeftConjEnd > segStart) {
+    segStart = lastLeftConjEnd;
+  }
+
+  const rightText = masked.slice(spanEnd, clauseEnd);
+  SUBCLAUSE_CONJ_SPLIT_REGEX.lastIndex = 0;
+  const firstRightConj = SUBCLAUSE_CONJ_SPLIT_REGEX.exec(rightText);
+  if (firstRightConj && firstRightConj.index !== undefined) {
+    segEnd = spanEnd + firstRightConj.index;
+  }
+
+  return {
+    clauseSlice: masked.slice(clauseStart, clauseEnd),
+    subClauseSlice: masked.slice(segStart, segEnd),
+    clauseStart,
+    clauseEnd,
+  };
+}
+
 interface ExactBaselinePair {
   rawFrom: string;
   rawTo: string;
   beforeVal: number;
   afterVal: number;
+  unitFamily: NumberClaimFamily;
+  domains: Set<MetricSemanticDomain>;
+  objectTokens: Set<string>;
+  specificSubjectTokens: Set<string>;
 }
 
 /**
  * Extracts exact non-percentage same-family baseline pairs (e.g. "480ms -> 60ms", "由 480ms 降至 60ms")
- * from original text to classify ungrounded arithmetic derivations as `DERIVED_RATIO`.
+ * from original text along with business-object & semantic-domain bindings so `DERIVED_RATIO` only
+ * matches homologous target clauses (blocking cross-object hijacks such as "转化率提升 87.5%").
  */
 function extractExactNonPercentBaselinePairs(
   originalText: string,
@@ -1263,6 +1416,7 @@ function extractExactNonPercentBaselinePairs(
 
   for (const m of masked.matchAll(EXACT_BASELINE_PAIR_REGEX)) {
     const fullStart = m.index ?? 0;
+    const fullEnd = fullStart + m[0].length;
     const leadWord = m[1] || '';
     const leftNumStr = m[2];
     const leftUnitRaw = m[3] || '';
@@ -1287,7 +1441,17 @@ function extractExactNonPercentBaselinePairs(
       if (Number.isFinite(a) && Number.isFinite(b) && a > 0 && b >= 0 && a !== b) {
         const leftComp = detectNumericComparator(masked, fullStart, fullStart + leftNumStr.length, leftNumStr, fullStart - 16);
         if (leftComp === 'exact') {
-          pairs.push({ rawFrom: leftNumStr, rawTo: rightNumStr, beforeVal: a, afterVal: b });
+          const { subClauseSlice } = narrowSpanSubClause(masked, fullStart, fullEnd);
+          pairs.push({
+            rawFrom: leftNumStr,
+            rawTo: rightNumStr,
+            beforeVal: a,
+            afterVal: b,
+            unitFamily: 'plain',
+            domains: extractMetricDomainsFromSlice(subClauseSlice, 'plain'),
+            objectTokens: tokenizeClauseMetricNouns(subClauseSlice, false),
+            specificSubjectTokens: tokenizeClauseMetricNouns(subClauseSlice, true),
+          });
         }
       }
       continue;
@@ -1316,11 +1480,16 @@ function extractExactNonPercentBaselinePairs(
     const a = leftClass.numericValue;
     const b = rightClass.numericValue;
     if (Number.isFinite(a) && Number.isFinite(b) && a > 0 && b >= 0 && a !== b) {
+      const { subClauseSlice } = narrowSpanSubClause(masked, fullStart, fullEnd);
       pairs.push({
         rawFrom: `${leftNumStr}${effLeftUnit}`,
         rawTo: `${rightNumStr}${effRightUnit}`,
         beforeVal: a,
         afterVal: b,
+        unitFamily: leftClass.family,
+        domains: extractMetricDomainsFromSlice(subClauseSlice, leftClass.family, leftClass.unitSubkind),
+        objectTokens: tokenizeClauseMetricNouns(subClauseSlice, false),
+        specificSubjectTokens: tokenizeClauseMetricNouns(subClauseSlice, true),
       });
     }
   }
@@ -1336,16 +1505,139 @@ function matchesRoundedArithmeticValue(claimedRaw: string, claimedNum: number, e
   return Math.abs(claimedNum - exactTarget) <= tolerance;
 }
 
+function isDerivedClaimHomologousToBaseline(
+  claim: ContextualNumericClaim,
+  kind: 'percent' | 'multiplier',
+  pair: ExactBaselinePair,
+  rewrittenMasked: string
+): boolean {
+  const { clauseSlice, subClauseSlice, clauseStart } = narrowSpanSubClause(
+    rewrittenMasked,
+    claim.start,
+    claim.end
+  );
+
+  // If the claim sits inside parentheses e.g. "由 480ms 降至 60ms（耗时降低 87.5%）" or "（转化率提升 87.5%）",
+  // isolate the parenthetical text first so any foreign object inside parens cannot borrow the outer clause's tokens.
+  const offsetInClause = claim.start - clauseStart;
+  const leftInClause = clauseSlice.slice(0, offsetInClause);
+  const rightInClause = clauseSlice.slice(claim.end - clauseStart);
+  const openParenIdx = Math.max(leftInClause.lastIndexOf('（'), leftInClause.lastIndexOf('('));
+  const closeParenAfterLeft = Math.max(leftInClause.lastIndexOf('）'), leftInClause.lastIndexOf(')'));
+  const isInsideParens = openParenIdx >= 0 && openParenIdx > closeParenAfterLeft;
+  const closeParenRel = rightInClause.search(/[）)]/);
+  const localText = isInsideParens
+    ? clauseSlice.slice(
+        openParenIdx + 1,
+        closeParenRel >= 0 ? claim.end - clauseStart + closeParenRel : clauseSlice.length
+      )
+    : subClauseSlice;
+
+  // 1. Direction consistency check
+  const pairDecreased = pair.afterVal < pair.beforeVal;
+  const hasDecreaseWord = DECREASE_DIRECTION_REGEX.test(localText);
+  const hasIncreaseWord = INCREASE_DIRECTION_REGEX.test(localText);
+  const hasSpeedupWord = SPEEDUP_DIRECTION_REGEX.test(localText);
+
+  if (kind === 'percent') {
+    if (pairDecreased && hasIncreaseWord && !hasDecreaseWord && !hasSpeedupWord) {
+      return false;
+    }
+    if (!pairDecreased && hasDecreaseWord && !hasIncreaseWord) {
+      return false;
+    }
+  } else if (!pairDecreased && hasDecreaseWord && !hasIncreaseWord) {
+    return false;
+  }
+
+  // 2. Semantic domain conflict check (e.g. latency baseline vs "转化率" / "错误率" / "成本" must be rejected)
+  const localDomains = extractMetricDomainsFromSlice(localText);
+  const localObjectTokens = tokenizeClauseMetricNouns(localText, false);
+  const localSpecificTokens = tokenizeClauseMetricNouns(localText, true);
+
+  if (localDomains.size > 0) {
+    if (pair.domains.size === 0) {
+      return false;
+    }
+    for (const dom of localDomains) {
+      if (!pair.domains.has(dom)) {
+        return false;
+      }
+    }
+  }
+
+  // If both baseline and rewritten local segment name specific business subjects (e.g. "订单查询" vs "支付结算"),
+  // require subject overlap to prevent cross-entity hijacking within the same metric domain.
+  if (
+    pair.specificSubjectTokens.size > 0 &&
+    localSpecificTokens.size > 0 &&
+    countTokenOverlap(pair.specificSubjectTokens, localSpecificTokens) === 0
+  ) {
+    return false;
+  }
+
+  // 3. Positive homogeneity evidence:
+  // (a) Direct parenthetical attachment right after the grounded baseline pair in the same clause with zero foreign nouns
+  if (isInsideParens && localObjectTokens.size === 0 && localDomains.size === 0) {
+    const outerBeforeParen = clauseSlice.slice(0, openParenIdx);
+    const outerDomains = extractMetricDomainsFromSlice(outerBeforeParen);
+    const outerTokens = tokenizeClauseMetricNouns(outerBeforeParen, false);
+    const outerHasNoConflict =
+      outerDomains.size === 0 || [...outerDomains].every((d) => pair.domains.has(d));
+    if (
+      outerHasNoConflict &&
+      ((outerDomains.size > 0 && pair.domains.size > 0) ||
+        countTokenOverlap(outerTokens, pair.objectTokens) > 0)
+    ) {
+      return true;
+    }
+  }
+
+  // (b) Shared semantic metric domain (e.g. "延迟 480ms->60ms" -> "延迟降低 87.5%" or "响应耗时降幅 87.5%")
+  if (pair.domains.size > 0 && localDomains.size > 0) {
+    return true;
+  }
+
+  // (c) Direct business-object token overlap when no conflicting domain exists
+  if (countTokenOverlap(localObjectTokens, pair.objectTokens) > 0) {
+    return true;
+  }
+
+  // (d) Elliptical follow-up clause ("将响应耗时压缩，降幅达 87.5%") with zero local nouns inheriting immediately preceding clause
+  if (!isInsideParens && localObjectTokens.size === 0 && localDomains.size === 0 && clauseStart > 0) {
+    const prevClauseBounds = findClauseBounds(rewrittenMasked, Math.max(0, clauseStart - 2));
+    const prevSlice = rewrittenMasked.slice(prevClauseBounds.start, prevClauseBounds.end);
+    const prevDomains = extractMetricDomainsFromSlice(prevSlice);
+    const prevTokens = tokenizeClauseMetricNouns(prevSlice, false);
+    const prevConflict =
+      prevDomains.size > 0 &&
+      (pair.domains.size === 0 || [...prevDomains].some((d) => !pair.domains.has(d)));
+    if (
+      !prevConflict &&
+      ((prevDomains.size > 0 && pair.domains.size > 0) ||
+        countTokenOverlap(prevTokens, pair.objectTokens) > 0)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 function findMatchingDerivedRatioBaseline(
   claim: ContextualNumericClaim,
-  pairs: ExactBaselinePair[]
+  pairs: ExactBaselinePair[],
+  rewrittenMasked: string
 ): { pair: ExactBaselinePair; kind: 'percent' | 'multiplier' } | null {
   if (pairs.length === 0 || claim.numericValue === null) return null;
 
   if (claim.family === 'percent' && claim.sigs.some((s) => s.startsWith('percent:%:'))) {
     for (const pair of pairs) {
       const exactPct = (Math.abs(pair.beforeVal - pair.afterVal) / pair.beforeVal) * 100;
-      if (matchesRoundedArithmeticValue(claim.raw, claim.numericValue, exactPct)) {
+      if (
+        matchesRoundedArithmeticValue(claim.raw, claim.numericValue, exactPct) &&
+        isDerivedClaimHomologousToBaseline(claim, 'percent', pair, rewrittenMasked)
+      ) {
         return { pair, kind: 'percent' };
       }
     }
@@ -1361,7 +1653,10 @@ function findMatchingDerivedRatioBaseline(
         candidates.push(pair.beforeVal / pair.afterVal);
         candidates.push((pair.beforeVal - pair.afterVal) / pair.afterVal);
       }
-      if (candidates.some((target) => matchesRoundedArithmeticValue(claim.raw, claim.numericValue!, target))) {
+      if (
+        candidates.some((target) => matchesRoundedArithmeticValue(claim.raw, claim.numericValue!, target)) &&
+        isDerivedClaimHomologousToBaseline(claim, 'multiplier', pair, rewrittenMasked)
+      ) {
         return { pair, kind: 'multiplier' };
       }
     }
@@ -1817,6 +2112,7 @@ export function auditAiBulletProposal(input: BulletRiskAuditInput): BulletRiskAu
   }
 
   const baselinePairs = extractExactNonPercentBaselinePairs(input.originalText, maskOptions);
+  const rewrittenMaskedForDerived = maskExemptSpans(input.rewrittenText, maskOptions);
 
   const unverifiedNumbers: string[] = [];
   const unverifiedSeen = new Set<string>();
@@ -1829,8 +2125,12 @@ export function auditAiBulletProposal(input: BulletRiskAuditInput): BulletRiskAu
       .filter((e): e is GroundedEntry => Boolean(e));
 
     if (matchedEntries.length === 0) {
-      // Check if it is an exact arithmetic derivation from a grounded non-percent baseline pair
-      const derived = findMatchingDerivedRatioBaseline(item, baselinePairs);
+      // Check if it is an exact arithmetic derivation from a grounded, homologous non-percent baseline pair
+      const derived = findMatchingDerivedRatioBaseline(
+        item,
+        baselinePairs,
+        rewrittenMaskedForDerived
+      );
       const key = normalizeClaimKey(item.raw);
       if (derived) {
         if (!unverifiedSeen.has(`derived:${key}`)) {

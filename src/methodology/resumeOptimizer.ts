@@ -38,6 +38,8 @@ import {
   getRoleCategoryProfile,
 } from './careerProfiles';
 import {
+  type AiRiskWarning,
+  type AiRiskWarningCode,
   FactTargetScope,
   METRIC_PLACEHOLDER_REGEX,
   buildSummaryExtraNumericSources,
@@ -171,6 +173,8 @@ export interface SingleBulletRewriteResult extends BulletRewritePayload {
   latencyMs: number;
   diffTokens: DiffToken[];
   riskWarnings?: string[];
+  riskWarningCodes?: AiRiskWarningCode[];
+  riskDetails?: AiRiskWarning[];
   unverifiedNumbers?: string[];
   defaultChecked?: boolean;
   missingMetricHint?: string;
@@ -185,6 +189,8 @@ export interface BatchBulletDiffItem {
   rationale: string;
   diffTokens: DiffToken[];
   riskWarnings?: string[];
+  riskWarningCodes?: AiRiskWarningCode[];
+  riskDetails?: AiRiskWarning[];
   unverifiedNumbers?: string[];
   defaultChecked?: boolean;
   missingMetricHint?: string;
@@ -201,6 +207,8 @@ export interface BatchPolishResult extends BatchPolishPayload {
   summaryDiffTokens: DiffToken[];
   detailedUpdates: BatchBulletDiffItem[];
   summaryRiskWarnings?: string[];
+  summaryRiskWarningCodes?: AiRiskWarningCode[];
+  summaryRiskDetails?: AiRiskWarning[];
   summaryUnverifiedNumbers?: string[];
   summaryDefaultChecked?: boolean;
   summaryProvenanceTraces?: string[];
@@ -422,12 +430,13 @@ function normalizeScopedFactEntriesForSingleBullet(
       }))
       .filter((f) => f.answer.length > 0);
   }
-  // Legacy callers passing pre-filtered VerifiedFact[] directly for a single bullet in unit tests
+  // When targetScope is omitted, strictly drop any fact bound to a targetRef so other bullets' facts never leak globally.
   return facts
+    .filter((f) => !(f.targetRef && f.targetRef.trim()))
     .map((f) => ({
       question: sanitizeUntrustedText(f.question || '', 200).trim(),
       answer: sanitizeUntrustedText(f.answer || '', 400).trim(),
-      targetRef: f.targetRef ? sanitizeUntrustedText(f.targetRef, 120).trim() : undefined,
+      targetRef: undefined,
     }))
     .filter((f) => f.answer.length > 0);
 }
@@ -612,7 +621,7 @@ export async function optimizeSingleBulletWithByok(params: {
   const factAnswers = params.targetScope
     ? resolveScopedVerifiedFacts(params.verifiedFacts, params.targetScope, params.doc)
     : (params.verifiedFacts ?? [])
-        .filter((f) => !f.targetRef || Boolean(f.answer?.trim()))
+        .filter((f) => !(f.targetRef && f.targetRef.trim()))
         .map((f) => (f.answer || '').trim())
         .filter(Boolean);
 
@@ -642,6 +651,8 @@ export async function optimizeSingleBulletWithByok(params: {
       latencyMs: meta.latencyMs,
       diffTokens: computeReadableDiff(normalizedOrig, normalizedRewritten),
       riskWarnings: riskAudit.warnings.map((w) => w.message),
+      riskWarningCodes: riskAudit.warnings.map((w) => w.code),
+      riskDetails: riskAudit.warnings,
       unverifiedNumbers: riskAudit.unverifiedNumbers,
       defaultChecked: riskAudit.defaultChecked && Boolean(normalizedRewritten),
     };
@@ -731,17 +742,31 @@ interface BatchTargetBulletEntry {
 }
 
 /**
- * Splits large bullet lists (`> 8` items) into balanced chunks of **6–8 items** each.
- * For <= 8 items, returns a single chunk.
+ * Splits bullet lists (`> 8` items) into chunks prioritizing **6–8 items** per primary chunk:
+ * - For `<= 8` items, returns a single chunk.
+ * - When `items.length >= chunkCount * 6` (`12–16` and all `>= 18`), distributes evenly so every chunk has `6–8` items.
+ * - When `items.length < chunkCount * 6` (`9–11` -> `6+3`, `6+4`, `6+5`; `17` -> `6+6+5`), keeps all leading primary
+ *   chunks at `6` items and places the remaining items in the final tail chunk.
  */
 export function partitionBulletsIntoChunks<T>(items: readonly T[]): T[][] {
   if (items.length <= 8) {
     return [items.slice()];
   }
   const chunkCount = Math.ceil(items.length / 8);
+  const chunks: T[][] = [];
+
+  if (items.length < chunkCount * 6) {
+    let cursor = 0;
+    for (let i = 0; i < chunkCount - 1; i++) {
+      chunks.push(items.slice(cursor, cursor + 6));
+      cursor += 6;
+    }
+    chunks.push(items.slice(cursor));
+    return chunks;
+  }
+
   const baseSize = Math.floor(items.length / chunkCount);
   const remainder = items.length % chunkCount;
-  const chunks: T[][] = [];
   let cursor = 0;
   for (let i = 0; i < chunkCount; i++) {
     const size = baseSize + (i < remainder ? 1 : 0);
@@ -775,6 +800,12 @@ function shouldHalveRetryOnChunkError(err: unknown, signal?: AbortSignal): boole
   return err instanceof Error;
 }
 
+function isOutputTruncatedError(err: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return false;
+  if (err instanceof DOMException && err.name === 'AbortError') return false;
+  return err instanceof ByokClientError && err.code === 'OUTPUT_TRUNCATED';
+}
+
 export async function optimizeFullResumeBatchWithByok(params: {
   config: ByokConfig;
   doc: ResumeDocument;
@@ -785,6 +816,7 @@ export async function optimizeFullResumeBatchWithByok(params: {
   onProgress?: (info: BatchChunkProgressInfo) => void;
   getLatestDoc?: () => Pick<ResumeDocument, 'id' | 'updatedAt'>;
   isDocumentChanged?: () => boolean;
+  shouldHaltDispatch?: () => boolean;
   signal?: AbortSignal;
   bypassCache?: boolean;
   fetchImpl?: typeof fetch;
@@ -925,6 +957,8 @@ export async function optimizeFullResumeBatchWithByok(params: {
           missingMetricHint: cleaned.hints[0] ?? u.missingMetricHint,
           diffTokens: computeReadableDiff(normalizedOrig, normalizedNext),
           riskWarnings: riskAudit.warnings.map((w) => w.message),
+          riskWarningCodes: riskAudit.warnings.map((w) => w.code),
+          riskDetails: riskAudit.warnings,
           unverifiedNumbers: riskAudit.unverifiedNumbers,
           defaultChecked: riskAudit.defaultChecked && Boolean(normalizedNext),
         };
@@ -970,6 +1004,8 @@ export async function optimizeFullResumeBatchWithByok(params: {
       summaryDiffTokens: computeReadableDiff(params.doc.basics.summary, polishedSummary),
       detailedUpdates,
       summaryRiskWarnings: summaryRisk.warnings.map((w) => w.message),
+      summaryRiskWarningCodes: summaryRisk.warnings.map((w) => w.code),
+      summaryRiskDetails: summaryRisk.warnings,
       summaryUnverifiedNumbers: summaryRisk.unverifiedNumbers,
       summaryDefaultChecked: summaryRisk.defaultChecked && Boolean(polishedSummary),
       summaryProvenanceTraces: summaryRisk.provenanceTraces?.map(
@@ -981,7 +1017,7 @@ export async function optimizeFullResumeBatchWithByok(params: {
       retryableBulletIds: failedIds,
       totalChunks,
       succeededChunks,
-      partialSuccess: failedIds.length > 0,
+      partialSuccess: failedIds.length > 0 && succeededChunks > 0,
     };
   };
 
@@ -1008,6 +1044,7 @@ export async function optimizeFullResumeBatchWithByok(params: {
 
   const shouldHaltDispatch = (): boolean => {
     if (params.signal?.aborted) return true;
+    if (params.shouldHaltDispatch?.()) return true;
     if (params.isDocumentChanged?.()) return true;
     if (params.getLatestDoc) {
       const latest = params.getLatestDoc();
@@ -1067,7 +1104,8 @@ export async function optimizeFullResumeBatchWithByok(params: {
     if (batchPayloadJson.length > 24000) {
       batchPayloadJson = buildPayloadJson(500, 180);
     }
-    const batchLabel = isSingleChunkMode ? 'resume_batch' : `resume_batch_${chunkTagIndex}`;
+    const batchLabel =
+      isSingleChunkMode && chunkTagIndex === 0 ? 'resume_batch' : `resume_batch_${chunkTagIndex}`;
     const wrappedBatch = wrapUntrustedData(batchLabel, batchPayloadJson);
     const batchFencedTags = [wrappedBatch.tagName];
 
@@ -1313,18 +1351,16 @@ ${buildUntrustedDataGuard(batchFencedTags)}`;
         validUpdates: checked.validUpdates,
         unchangedIds: checked.unchangedIds,
         duplicateIds: checked.duplicateIds,
-        missingOrFailedIds: isSingleChunkMode ? [] : checked.missingIds,
+        missingOrFailedIds: checked.missingIds,
         seedUsed: res.seedUsed,
         latencyMs: res.latencyMs,
       };
     } catch (firstErr) {
-      // Split-retry ONLY when a multi-chunk group (>1 bullet) encounters output truncation / incomplete JSON
-      if (
-        !shouldHalveRetryOnChunkError(firstErr, params.signal) ||
-        shouldHaltDispatch() ||
-        chunkBullets.length < 2 ||
-        isSingleChunkMode
-      ) {
+      // Allow 1x halving retry when >1 bullet hits truncation (including single-chunk OUTPUT_TRUNCATED)
+      const canHalveRetry = isSingleChunkMode
+        ? isOutputTruncatedError(firstErr, params.signal)
+        : shouldHalveRetryOnChunkError(firstErr, params.signal);
+      if (!canHalveRetry || shouldHaltDispatch() || chunkBullets.length < 2) {
         return {
           succeeded: false,
           validUpdates: [],
@@ -1520,7 +1556,7 @@ ${buildUntrustedDataGuard(batchFencedTags)}`;
       orderedValidUpdates.push(updatesById.get(id)!);
     } else if (unchangedSet.has(id)) {
       orderedUnchangedIds.push(id);
-    } else if (!isSingleChunkMode || duplicateSet.has(id)) {
+    } else {
       orderedFailedIds.push(id);
     }
     if (duplicateSet.has(id)) {
@@ -1544,8 +1580,13 @@ ${buildUntrustedDataGuard(batchFencedTags)}`;
     bulletUpdates: orderedValidUpdates,
   };
 
-  // Cache ONLY when every chunk succeeded cleanly with zero failed/missing items
-  if (orderedFailedIds.length === 0 && succeededChunks === totalChunks && !shouldHaltDispatch()) {
+  // Cache ONLY when every chunk succeeded cleanly with zero failed, missing, or duplicate items
+  if (
+    orderedFailedIds.length === 0 &&
+    orderedDuplicateIds.length === 0 &&
+    succeededChunks === totalChunks &&
+    !shouldHaltDispatch()
+  ) {
     writeDeterministicCache(reproducibilityHash, {
       payload: normalizedPayload,
       seedUsed: primarySeed,
@@ -1781,6 +1822,8 @@ export function buildLocalBatchPolishProposal(
         originalText: normalizedOrig,
         diffTokens: sug.diffTokens,
         riskWarnings: riskAudit.warnings.map((w) => w.message),
+        riskWarningCodes: riskAudit.warnings.map((w) => w.code),
+        riskDetails: riskAudit.warnings,
         unverifiedNumbers: riskAudit.unverifiedNumbers,
         defaultChecked: riskAudit.defaultChecked,
       });
@@ -1819,6 +1862,8 @@ export function buildLocalBatchPolishProposal(
     summaryDiffTokens: computeReadableDiff(doc.basics.summary, polishedSummary),
     summaryMissingMetricHint: summaryWithoutPlaceholders.hints[0],
     summaryRiskWarnings: summaryRisk.warnings.map((warning) => warning.message),
+    summaryRiskWarningCodes: summaryRisk.warnings.map((warning) => warning.code),
+    summaryRiskDetails: summaryRisk.warnings,
     summaryUnverifiedNumbers: summaryRisk.unverifiedNumbers,
     summaryDefaultChecked: summaryRisk.defaultChecked && Boolean(polishedSummary),
     detailedUpdates,

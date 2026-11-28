@@ -2081,4 +2081,176 @@ describe('Wave 1D: BulletEditorRow guards, BatchReviewModal receipts, and App st
     expect(saveSpy).toHaveBeenCalledTimes(2);
     unmount();
   }, 20000);
+
+  it('[Fix-A P1-3/P1-6/P2-5] forwards targetScope from BulletEditorRow, allows explicit confirmation for pure DERIVED_RATIO in BatchReviewModal while locking hard risks, and wires live mutation callbacks in App', async () => {
+    const user = userEvent.setup();
+    const doc = structuredClone(DEFAULT_RESUME_DOCUMENT);
+    doc.id = 'fixa-modal-app-doc';
+    doc.basics.summary = '5 年后端研发经验，专注高并发订单与库存服务优化。';
+    doc.experience = [
+      {
+        ...doc.experience[0],
+        id: 'exp-fixa-1',
+        company: '云杉科技',
+        role: '高级后端工程师',
+        techStack: ['Go', 'Redis'],
+        bullets: [
+          { id: 'b-derived-1', text: '优化订单查询缓存，延迟由 480ms 降至 60ms。' },
+          { id: 'b-hard-2', text: '优化库存扣减接口，延迟由 480ms 降至 60ms。' },
+        ],
+      },
+    ];
+    doc.projects = [];
+    storageRepository.ensureDefaultMasterIndex(doc);
+    storageRepository.saveActiveResume(doc);
+    saveByokConfig(usableByok);
+
+    // 1. Verify BulletEditorRow forwards exact targetScope { section, itemId, bulletId } in production path
+    const singleSpy = vi.spyOn(resumeOptimizer, 'optimizeSingleBulletWithByok').mockResolvedValueOnce({
+      originalText: doc.experience[0].bullets[0].text,
+      rewrittenText: '优化订单查询缓存策略，将延迟由 480ms 压降至 60ms。',
+      frameworkApplied: 'XYZ',
+      rationale: '提炼动词',
+      jdKeywordsAligned: [],
+      missingMetricPlaceholders: [],
+      reproducibilityHash: 'hash-fixa-single',
+      fromDeterministicCache: false,
+      seedUsed: 1,
+      latencyMs: 50,
+      diffTokens: computeReadableDiff(
+        doc.experience[0].bullets[0].text,
+        '优化订单查询缓存策略，将延迟由 480ms 压降至 60ms。',
+      ),
+      riskWarnings: [],
+      unverifiedNumbers: [],
+      defaultChecked: true,
+    });
+
+    const derivedRewrite = '优化订单查询缓存，使延迟由 480ms 降至 60ms（延迟降低 87.5%）。';
+    const hardHijackRewrite = '优化库存扣减接口，使转化率提升 87.5%。';
+
+    const batchSpy = vi.spyOn(resumeOptimizer, 'optimizeFullResumeBatchWithByok').mockImplementationOnce(
+      async (params) => {
+        // [P2-5] Verify App passes live document change callbacks
+        expect(typeof params.getLatestDoc).toBe('function');
+        expect(typeof params.isDocumentChanged).toBe('function');
+        expect(typeof params.shouldHaltDispatch).toBe('function');
+        expect(params.shouldHaltDispatch?.()).toBe(false);
+
+        return {
+          polishedSummary: '5 年后端研发经验，专注高并发订单与库存服务稳定性建设。',
+          summaryRationale: '精炼总结',
+          originalSummary: doc.basics.summary,
+          summaryDiffTokens: computeReadableDiff(
+            doc.basics.summary,
+            '5 年后端研发经验，专注高并发订单与库存服务稳定性建设。',
+          ),
+          summaryDefaultChecked: true,
+          summaryRiskWarnings: [],
+          summaryRiskWarningCodes: [],
+          summaryUnverifiedNumbers: [],
+          bulletUpdates: [
+            {
+              bulletId: 'b-derived-1',
+              rewrittenText: derivedRewrite,
+              frameworkApplied: 'XYZ',
+              rationale: '补充同源算术降幅',
+            },
+            {
+              bulletId: 'b-hard-2',
+              rewrittenText: hardHijackRewrite,
+              frameworkApplied: 'XYZ',
+              rationale: '异源对象伪造转化率',
+            },
+          ],
+          detailedUpdates: [
+            {
+              bulletId: 'b-derived-1',
+              contextTitle: '云杉科技 · 高级后端工程师（同源推导）',
+              originalText: doc.experience[0].bullets[0].text,
+              rewrittenText: derivedRewrite,
+              frameworkApplied: 'XYZ',
+              rationale: '补充同源算术降幅',
+              diffTokens: computeReadableDiff(doc.experience[0].bullets[0].text, derivedRewrite),
+              defaultChecked: false,
+              unverifiedNumbers: [],
+              riskWarnings: ['由原文 480ms 与 60ms 推导，原文未出现该百分比，请核对口径后确认写入。'],
+              riskWarningCodes: ['DERIVED_RATIO'],
+            },
+            {
+              bulletId: 'b-hard-2',
+              contextTitle: '云杉科技 · 高级后端工程师（异源硬风险）',
+              originalText: doc.experience[0].bullets[1].text,
+              rewrittenText: hardHijackRewrite,
+              frameworkApplied: 'XYZ',
+              rationale: '异源对象伪造转化率',
+              diffTokens: computeReadableDiff(doc.experience[0].bullets[1].text, hardHijackRewrite),
+              defaultChecked: false,
+              unverifiedNumbers: ['87.5%'],
+              riskWarnings: ['AI 改写新增了原文与已核实事实中未出现的数字声明「87.5%」，请核对真实性后再决定是否采纳。'],
+              riskWarningCodes: ['UNVERIFIED_NUMBER'],
+            },
+          ],
+          reproducibilityHash: 'hash-fixa-batch',
+          fromDeterministicCache: false,
+          seedUsed: 11,
+          latencyMs: 40,
+        };
+      },
+    );
+
+    render(<App />);
+
+    // Trigger AI Polish on first bullet in ExperienceAndProjectsSection
+    const aiPolishBtns = await screen.findAllByRole('button', { name: 'AI 精修' });
+    await user.click(aiPolishBtns[0]);
+    await waitFor(() => {
+      expect(singleSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(singleSpy.mock.calls[0][0].targetScope).toEqual({
+      section: 'experience',
+      itemId: 'exp-fixa-1',
+      bulletId: 'b-derived-1',
+    });
+
+    // Trigger batch polish trial -> opens BatchReviewModal
+    await user.click(screen.getByRole('radio', { name: /方法论体检/ }));
+    await user.click(await screen.findByRole('button', { name: '试修 3 条' }));
+
+    const dialog = await screen.findByRole('dialog');
+    const checkboxes = within(dialog).getAllByRole('checkbox');
+    // checkboxes[0] = summary (clean, checked), checkboxes[1] = pure DERIVED_RATIO (unchecked & disabled before confirm), checkboxes[2] = hard risk (unchecked & disabled)
+    expect(checkboxes).toHaveLength(3);
+    expect(checkboxes[0]).toBeChecked();
+    expect(checkboxes[1]).not.toBeChecked();
+    expect(checkboxes[1]).toBeDisabled();
+    expect(checkboxes[2]).not.toBeChecked();
+    expect(checkboxes[2]).toBeDisabled();
+
+    // Only the pure DERIVED_RATIO card renders the explicit "确认口径并勾选" button; hard-risk card does NOT
+    const confirmDerivedBtns = within(dialog).getAllByRole('button', { name: '确认口径并勾选' });
+    expect(confirmDerivedBtns).toHaveLength(1);
+    expect(within(dialog).getByText('推导比例 · 待确认')).toBeInTheDocument();
+
+    await user.click(confirmDerivedBtns[0]);
+    expect(within(dialog).getByText('已确认推导口径')).toBeInTheDocument();
+    expect(checkboxes[1]).toBeEnabled();
+    expect(checkboxes[1]).toBeChecked();
+    // Hard-risk item remains disabled
+    expect(checkboxes[2]).toBeDisabled();
+    expect(checkboxes[2]).not.toBeChecked();
+
+    await user.click(within(dialog).getByRole('button', { name: /采纳已选 \(2\)/ }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    act(() => {
+      window.dispatchEvent(new Event('pagehide'));
+    });
+    const persisted = storageRepository.loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc;
+    expect(persisted.experience[0].bullets[0].text).toBe(derivedRewrite);
+    expect(persisted.experience[0].bullets[1].text).toBe(doc.experience[0].bullets[1].text);
+    expect(batchSpy).toHaveBeenCalledTimes(1);
+  }, 20000);
 });

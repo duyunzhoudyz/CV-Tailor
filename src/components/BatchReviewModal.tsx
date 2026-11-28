@@ -19,6 +19,8 @@ import { useOptionalI18n, type UiLocale } from '@/core/i18n';
 import {
   METRIC_PLACEHOLDER_REGEX,
   verifyEditedCandidate,
+  type AiRiskWarning,
+  type AiRiskWarningCode,
   type BulletRiskAuditResult,
 } from '@/methodology/aiRiskGuard';
 import {
@@ -33,6 +35,7 @@ export interface BatchReviewSelection {
   selectedBulletIds: string[];
   editedSummary?: string;
   editedBullets?: Record<string, string>;
+  confirmedDerivedKeys?: string[];
   riskUncheckedCount?: number;
   staleSkippedKeys?: string[];
 }
@@ -91,6 +94,101 @@ function verifyBatchCandidate(
   };
 }
 
+function isPureDerivedRatioAudit(audit: BulletRiskAuditResult): boolean {
+  return (
+    !audit.hasHardRisk &&
+    audit.unverifiedNumbers.length === 0 &&
+    audit.warnings.length > 0 &&
+    audit.warnings.every((w) => w.code === 'DERIVED_RATIO')
+  );
+}
+
+function evaluateCardRiskState(params: {
+  isStale: boolean;
+  effectiveText: string;
+  initialText: string;
+  initialDefaultChecked?: boolean;
+  initialUnverifiedNumbers?: string[];
+  initialWarnings?: string[];
+  initialWarningCodes?: AiRiskWarningCode[];
+  initialRiskDetails?: AiRiskWarning[];
+  auditOverride?: BulletRiskAuditResult;
+}): {
+  hasHardRisk: boolean;
+  isConfirmableDerived: boolean;
+  initialHasAnyRisk: boolean;
+  unverifiedNumbers: string[];
+  warnings: string[];
+} {
+  const placeholders = findBatchPlaceholders(params.effectiveText);
+  const initialPlaceholders = findBatchPlaceholders(params.initialText);
+  const initialCodes =
+    params.initialRiskDetails?.map((d) => d.code) ?? params.initialWarningCodes;
+  const initialHasAnyRisk =
+    params.initialDefaultChecked === false ||
+    initialPlaceholders.length > 0 ||
+    Boolean(params.initialUnverifiedNumbers && params.initialUnverifiedNumbers.length > 0) ||
+    Boolean(params.initialWarnings && params.initialWarnings.length > 0) ||
+    Boolean(initialCodes && initialCodes.length > 0);
+
+  if (params.isStale) {
+    return {
+      hasHardRisk: false,
+      isConfirmableDerived: false,
+      initialHasAnyRisk,
+      unverifiedNumbers: [],
+      warnings: [],
+    };
+  }
+
+  const placeholderMessages = placeholders.map(
+    (ph) => `正文仍有未填写的占位「${ph}」，请删除或替换为已核实的数据。`,
+  );
+
+  if (params.auditOverride) {
+    const unverifiedNumbers = params.auditOverride.unverifiedNumbers;
+    const warnings = Array.from(
+      new Set([
+        ...params.auditOverride.warnings.map((w) => w.message),
+        ...placeholderMessages,
+      ]),
+    );
+    const pureDerived =
+      placeholders.length === 0 && isPureDerivedRatioAudit(params.auditOverride);
+    const hasHardRisk =
+      placeholders.length > 0 || (!params.auditOverride.passed && !pureDerived);
+    return {
+      hasHardRisk,
+      isConfirmableDerived: pureDerived,
+      initialHasAnyRisk,
+      unverifiedNumbers,
+      warnings,
+    };
+  }
+
+  const unverifiedNumbers = params.initialUnverifiedNumbers ?? [];
+  const warnings = Array.from(
+    new Set([...(params.initialWarnings ?? []), ...placeholderMessages]),
+  );
+  const pureDerived =
+    initialPlaceholders.length === 0 &&
+    placeholders.length === 0 &&
+    unverifiedNumbers.length === 0 &&
+    Array.isArray(initialCodes) &&
+    initialCodes.length > 0 &&
+    initialCodes.every((code) => code === 'DERIVED_RATIO') &&
+    (params.initialWarnings === undefined ||
+      params.initialWarnings.length === initialCodes.length);
+
+  return {
+    hasHardRisk: initialHasAnyRisk && !pureDerived,
+    isConfirmableDerived: pureDerived,
+    initialHasAnyRisk,
+    unverifiedNumbers,
+    warnings,
+  };
+}
+
 type CardViewMode = 'diff' | 'preview';
 
 interface ReviewCopy {
@@ -101,9 +199,14 @@ interface ReviewCopy {
   riskCleanSub: string;
   riskAlertTitle: (count: number) => string;
   riskAlertSub: string;
+  derivedAlertTitle: (count: number) => string;
+  derivedAlertSub: string;
   summaryTitle: string;
   summaryChip: string;
   riskChip: string;
+  derivedPendingChip: string;
+  derivedConfirmedChip: string;
+  confirmDerivedCta: string;
   staleChip: string;
   staleBanner: (count: number) => string;
   staleCardHint: string;
@@ -114,10 +217,12 @@ interface ReviewCopy {
   cancelEdit: string;
   resetEdit: string;
   confirmFixAndSelect: string;
+  confirmDerivedEditAndSelect: string;
   confirmFixOnly: string;
   originalRefLabel: string;
   inlineEditorLabel: string;
   livePassedBadge: string;
+  liveDerivedBadge: string;
   liveBlockedBadge: (count: number) => string;
   unverifiedNumsPrefix: (nums: string[]) => string;
   rationalePrefix: string;
@@ -136,9 +241,16 @@ const REVIEW_COPY: Record<UiLocale, ReviewCopy> = {
     riskAlertTitle: (count) =>
       `Risk Guard 已拦截 ${count} 处疑似新增未核实数字或职责夸大，标红项已锁定勾选`,
     riskAlertSub: '请点击卡片内「就地修正数字/措辞」改回真实数据并实时复验，通过后才可勾选采纳。',
+    derivedAlertTitle: (count) =>
+      `检测到 ${count} 处由原文基线算术推导的比例，默认未自动勾选`,
+    derivedAlertSub:
+      '请人工核对推导口径无误后点击「确认口径并勾选」，或就地微调措辞后再采纳写入。',
     summaryTitle: '个人优势',
     summaryChip: '摘要',
     riskChip: 'Risk Guard · 拦截待核实',
+    derivedPendingChip: '推导比例 · 待确认',
+    derivedConfirmedChip: '已确认推导口径',
+    confirmDerivedCta: '确认口径并勾选',
     staleChip: '原文已变更 · 已跳过',
     staleBanner: (count) => `检测到 ${count} 项原文或关联经历已变更，已自动锁定跳过以避免覆盖最新编辑`,
     staleCardHint: '该项原文或关联经历已在生成后被修改，应用时将自动跳过，不会覆盖您的最新编辑。',
@@ -149,10 +261,12 @@ const REVIEW_COPY: Record<UiLocale, ReviewCopy> = {
     cancelEdit: '取消',
     resetEdit: '恢复原改写',
     confirmFixAndSelect: '保存修正并勾选采纳',
+    confirmDerivedEditAndSelect: '确认口径并勾选采纳',
     confirmFixOnly: '仅保存文本',
     originalRefLabel: '原句参考：',
     inlineEditorLabel: '就地修正改写文本（实时复验）',
     livePassedBadge: 'Risk Guard 实时复验通过 · 已绿灯放行',
+    liveDerivedBadge: '仅含原文基线算术推导比例 · 可确认口径并勾选采纳',
     liveBlockedBadge: (count) => `仍有 ${count} 项风险待修正`,
     unverifiedNumsPrefix: (nums) =>
       `Risk Guard：检测到原文及已核实事实中未出现的新数字：${nums.join('、')}，请就地修正并通过实时复验后再采纳`,
@@ -172,9 +286,16 @@ const REVIEW_COPY: Record<UiLocale, ReviewCopy> = {
       `Risk Guard flagged ${count} item(s) with unverified numbers or ownership escalation (selection locked until fixed)`,
     riskAlertSub:
       'Use "Fix figures / wording" on any flagged card to adjust in place and pass real-time verification before selecting.',
+    derivedAlertTitle: (count) =>
+      `${count} item(s) contain ratios derived from your original baseline (not auto-selected)`,
+    derivedAlertSub:
+      'Verify the derived ratio wording and click "Confirm ratio & select", or edit in place before applying.',
     summaryTitle: 'Executive Summary',
     summaryChip: 'Summary',
     riskChip: 'Risk Guard · Flagged',
+    derivedPendingChip: 'Derived ratio · Confirm',
+    derivedConfirmedChip: 'Ratio confirmed',
+    confirmDerivedCta: 'Confirm ratio & select',
     staleChip: 'Source changed · Skipped',
     staleBanner: (count) => `${count} item(s) changed in the editor after generation and are locked to skip.`,
     staleCardHint: 'Original content changed after this draft was generated; this item will be skipped to preserve your newer edits.',
@@ -185,10 +306,12 @@ const REVIEW_COPY: Record<UiLocale, ReviewCopy> = {
     cancelEdit: 'Cancel',
     resetEdit: 'Restore draft',
     confirmFixAndSelect: 'Save fix & select',
+    confirmDerivedEditAndSelect: 'Confirm ratio & select',
     confirmFixOnly: 'Save text',
     originalRefLabel: 'Original: ',
     inlineEditorLabel: 'Edit rewrite in place (live verification)',
     livePassedBadge: 'Risk Guard live check passed · cleared to adopt',
+    liveDerivedBadge: 'Contains only baseline-derived ratio · confirm to select',
     liveBlockedBadge: (count) => `${count} issue(s) remaining`,
     unverifiedNumsPrefix: (nums) =>
       `Risk Guard detected new figure(s) not present in original text or verified facts: ${nums.join(', ')}. Fix in place and pass verification before adopting.`,
@@ -255,6 +378,7 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
   const [editedSummary, setEditedSummary] = useState<string | undefined>(undefined);
   const [editedBullets, setEditedBullets] = useState<Record<string, string>>({});
   const [verifiedAudits, setVerifiedAudits] = useState<Record<string, BulletRiskAuditResult>>({});
+  const [confirmedDerivedKeys, setConfirmedDerivedKeys] = useState<Set<string>>(new Set());
 
   const listScrollFade = useScrollFade();
 
@@ -266,7 +390,8 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
         proposal.summaryDefaultChecked === false ||
         summaryPlaceholders.length > 0 ||
         Boolean(proposal.summaryUnverifiedNumbers && proposal.summaryUnverifiedNumbers.length > 0) ||
-        Boolean(proposal.summaryRiskWarnings && proposal.summaryRiskWarnings.length > 0);
+        Boolean(proposal.summaryRiskWarnings && proposal.summaryRiskWarnings.length > 0) ||
+        Boolean(proposal.summaryRiskWarningCodes && proposal.summaryRiskWarningCodes.length > 0);
       setApplySummary(
         !staleSet.has('__summary__') && !initialSummaryRisk && proposal.summaryDefaultChecked !== false,
       );
@@ -280,7 +405,8 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
                 u.defaultChecked === false ||
                 placeholders.length > 0 ||
                 Boolean(u.unverifiedNumbers && u.unverifiedNumbers.length > 0) ||
-                Boolean(u.riskWarnings && u.riskWarnings.length > 0);
+                Boolean(u.riskWarnings && u.riskWarnings.length > 0) ||
+                Boolean(u.riskWarningCodes && u.riskWarningCodes.length > 0);
               return !hasInitialRisk && u.defaultChecked !== false;
             })
             .map((u) => u.bulletId),
@@ -292,6 +418,7 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
       setEditedSummary(undefined);
       setEditedBullets({});
       setVerifiedAudits({});
+      setConfirmedDerivedKeys(new Set());
       listScrollFade.reset();
     }
   }, [proposal, listScrollFade.reset]);
@@ -301,29 +428,28 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
   const staleKeySet = new Set(staleKeys ?? []);
   const summaryIsStale = staleKeySet.has('__summary__');
   const summaryAuditOverride = verifiedAudits['__summary__'];
-  const summaryPlaceholders = findBatchPlaceholders(editedSummary ?? proposal.polishedSummary);
-  const summaryInitialRisk =
-    proposal.summaryDefaultChecked === false ||
-    findBatchPlaceholders(proposal.polishedSummary).length > 0 ||
-    Boolean(proposal.summaryUnverifiedNumbers && proposal.summaryUnverifiedNumbers.length > 0) ||
-    Boolean(proposal.summaryRiskWarnings && proposal.summaryRiskWarnings.length > 0);
-  const summaryHasRisk =
-    !summaryIsStale &&
-    (summaryAuditOverride
-      ? !summaryAuditOverride.passed || summaryPlaceholders.length > 0
-      : summaryInitialRisk);
-  const summaryUnverifiedNums = summaryAuditOverride
-    ? summaryAuditOverride.unverifiedNumbers
-    : proposal.summaryUnverifiedNumbers ?? [];
-  const summaryWarnings = Array.from(
-    new Set([
-      ...(summaryAuditOverride
-        ? summaryAuditOverride.warnings.map((w) => w.message)
-        : proposal.summaryRiskWarnings ?? []),
-      ...summaryPlaceholders.map((ph) => `正文仍有未填写的占位「${ph}」，请删除或替换为已核实的数据。`),
-    ]),
-  );
   const effectiveSummaryText = editedSummary ?? proposal.polishedSummary;
+  const summaryRiskState = evaluateCardRiskState({
+    isStale: summaryIsStale,
+    effectiveText: effectiveSummaryText,
+    initialText: proposal.polishedSummary,
+    initialDefaultChecked: proposal.summaryDefaultChecked,
+    initialUnverifiedNumbers: proposal.summaryUnverifiedNumbers,
+    initialWarnings: proposal.summaryRiskWarnings,
+    initialWarningCodes: proposal.summaryRiskWarningCodes,
+    initialRiskDetails: proposal.summaryRiskDetails,
+    auditOverride: summaryAuditOverride,
+  });
+  const summaryHasHardRisk = summaryRiskState.hasHardRisk;
+  const summaryIsConfirmableDerived = summaryRiskState.isConfirmableDerived;
+  const summaryDerivedConfirmed =
+    summaryIsConfirmableDerived && confirmedDerivedKeys.has('__summary__');
+  const summarySelectionLocked =
+    summaryIsStale ||
+    summaryHasHardRisk ||
+    (summaryIsConfirmableDerived && !summaryDerivedConfirmed);
+  const summaryUnverifiedNums = summaryRiskState.unverifiedNumbers;
+  const summaryWarnings = summaryRiskState.warnings;
   const summaryDiffTokens =
     editedSummary !== undefined
       ? computeReadableDiff(proposal.originalSummary, editedSummary)
@@ -334,26 +460,23 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
     const isStale = staleKeySet.has(item.bulletId);
     const auditOverride = verifiedAudits[item.bulletId];
     const effectiveText = editedBullets[item.bulletId] ?? item.rewrittenText;
-    const itemPlaceholders = findBatchPlaceholders(effectiveText);
-    const initialHasRisk =
-      item.defaultChecked === false ||
-      findBatchPlaceholders(item.rewrittenText).length > 0 ||
-      Boolean(item.unverifiedNumbers && item.unverifiedNumbers.length > 0) ||
-      Boolean(item.riskWarnings && item.riskWarnings.length > 0);
-    const hasRisk =
-      !isStale &&
-      (auditOverride ? !auditOverride.passed || itemPlaceholders.length > 0 : initialHasRisk);
-    const unverifiedNumbers = auditOverride
-      ? auditOverride.unverifiedNumbers
-      : item.unverifiedNumbers ?? [];
-    const riskWarnings = Array.from(
-      new Set([
-        ...(auditOverride
-          ? auditOverride.warnings.map((w) => w.message)
-          : item.riskWarnings ?? []),
-        ...itemPlaceholders.map((ph) => `正文仍有未填写的占位「${ph}」，请删除或替换为已核实的数据。`),
-      ]),
-    );
+    const riskState = evaluateCardRiskState({
+      isStale,
+      effectiveText,
+      initialText: item.rewrittenText,
+      initialDefaultChecked: item.defaultChecked,
+      initialUnverifiedNumbers: item.unverifiedNumbers,
+      initialWarnings: item.riskWarnings,
+      initialWarningCodes: item.riskWarningCodes,
+      initialRiskDetails: item.riskDetails,
+      auditOverride,
+    });
+    const isDerivedConfirmed =
+      riskState.isConfirmableDerived && confirmedDerivedKeys.has(item.bulletId);
+    const isSelectionLocked =
+      isStale ||
+      riskState.hasHardRisk ||
+      (riskState.isConfirmableDerived && !isDerivedConfirmed);
     const diffTokens =
       editedBullets[item.bulletId] !== undefined
         ? computeReadableDiff(item.originalText, effectiveText)
@@ -362,10 +485,13 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
       item,
       isStale,
       auditOverride,
-      initialHasRisk,
-      hasRisk,
-      unverifiedNumbers,
-      riskWarnings,
+      initialHasRisk: riskState.initialHasAnyRisk,
+      hasHardRisk: riskState.hasHardRisk,
+      isConfirmableDerived: riskState.isConfirmableDerived,
+      isDerivedConfirmed,
+      isSelectionLocked,
+      unverifiedNumbers: riskState.unverifiedNumbers,
+      riskWarnings: riskState.warnings,
       effectiveText,
       diffTokens,
     };
@@ -375,8 +501,11 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
     ...(summaryIsStale ? ['__summary__'] : []),
     ...bulletStates.filter((entry) => entry.isStale).map((entry) => entry.item.bulletId),
   ];
-  const flaggedBulletCount = bulletStates.filter((entry) => entry.hasRisk).length;
-  const totalRiskCount = flaggedBulletCount + (summaryHasRisk ? 1 : 0);
+  const hardRiskBulletCount = bulletStates.filter((entry) => entry.hasHardRisk).length;
+  const totalHardRiskCount = hardRiskBulletCount + (summaryHasHardRisk ? 1 : 0);
+  const unconfirmedDerivedCount =
+    (summaryIsConfirmableDerived && !summaryDerivedConfirmed ? 1 : 0) +
+    bulletStates.filter((entry) => entry.isConfirmableDerived && !entry.isDerivedConfirmed).length;
 
   const toggleBullet = (id: string, checked: boolean) => {
     setSelectedIds((prev) => {
@@ -385,6 +514,19 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
       else next.delete(id);
       return next;
     });
+  };
+
+  const confirmDerivedItem = (key: string) => {
+    setConfirmedDerivedKeys((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+    if (key === '__summary__') {
+      setApplySummary(true);
+    } else {
+      toggleBullet(key, true);
+    }
   };
 
   const setCardMode = (key: string, mode: CardViewMode) => {
@@ -409,19 +551,30 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
     const trimmed = draftText.trim();
     if (!trimmed) return;
     const check = verifyBatchCandidate(originalText, trimmed, verifiedFacts);
+    const pureDerived =
+      findBatchPlaceholders(trimmed).length === 0 && isPureDerivedRatioAudit(check);
     setVerifiedAudits((prev) => ({ ...prev, [key]: check }));
+    setConfirmedDerivedKeys((prev) => {
+      const next = new Set(prev);
+      if (pureDerived && autoSelectIfClean) {
+        next.add(key);
+      } else {
+        next.delete(key);
+      }
+      return next;
+    });
     if (key === '__summary__') {
       setEditedSummary(trimmed);
-      if (!check.passed) {
+      if (!check.passed && !pureDerived) {
         setApplySummary(false);
-      } else if (autoSelectIfClean) {
+      } else if (autoSelectIfClean && (check.passed || pureDerived)) {
         setApplySummary(true);
       }
     } else {
       setEditedBullets((prev) => ({ ...prev, [key]: trimmed }));
-      if (!check.passed) {
+      if (!check.passed && !pureDerived) {
         toggleBullet(key, false);
-      } else if (autoSelectIfClean) {
+      } else if (autoSelectIfClean && (check.passed || pureDerived)) {
         toggleBullet(key, true);
       }
     }
@@ -435,9 +588,14 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
       delete next[key];
       return next;
     });
+    setConfirmedDerivedKeys((prev) => {
+      const next = new Set(prev);
+      next.delete(key);
+      return next;
+    });
     if (key === '__summary__') {
       setEditedSummary(undefined);
-      if (summaryInitialRisk) {
+      if (summaryRiskState.initialHasAnyRisk) {
         setApplySummary(false);
       }
     } else {
@@ -494,8 +652,14 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
   );
 
   const renderInlineEditor = (key: string, originalText: string, hasCustomEdit: boolean) => {
-    const liveAudit = verifyBatchCandidate(originalText, draftText.trim(), verifiedFacts);
-    const canConfirmClean = draftText.trim().length > 0 && liveAudit.passed;
+    const trimmedDraft = draftText.trim();
+    const liveAudit = verifyBatchCandidate(originalText, trimmedDraft, verifiedFacts);
+    const livePureDerived =
+      trimmedDraft.length > 0 &&
+      findBatchPlaceholders(trimmedDraft).length === 0 &&
+      isPureDerivedRatioAudit(liveAudit);
+    const canConfirmClean = trimmedDraft.length > 0 && liveAudit.passed;
+    const canConfirmDerived = livePureDerived;
 
     return (
       <div className="space-y-2.5 rounded-xl border border-accent-500/40 bg-background-primary-default p-3">
@@ -514,13 +678,28 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
         />
 
         <div className="space-y-1.5">
-          {draftText.trim().length > 0 && liveAudit.passed ? (
+          {canConfirmClean ? (
             <div
               role="status"
               className="flex items-center gap-1.5 rounded-lg border border-status-lime-text/30 bg-status-lime-background/50 px-2.5 py-1.5 text-caption-1-medium text-status-lime-text"
             >
               <RiCheckboxCircleLine className="size-4 shrink-0" aria-hidden />
               <span>{copy.livePassedBadge}</span>
+            </div>
+          ) : canConfirmDerived ? (
+            <div
+              role="status"
+              className="space-y-1 rounded-lg border border-status-orange-text/25 bg-status-orange-background/40 px-2.5 py-1.5 text-caption-1-regular text-status-orange-text"
+            >
+              <div className="flex items-center gap-1.5 text-caption-1-semibold">
+                <RiAlertLine className="size-3.5 shrink-0" aria-hidden />
+                <span>{copy.liveDerivedBadge}</span>
+              </div>
+              {liveAudit.warnings.map((w, idx) => (
+                <p key={idx} className="text-caption-2-regular text-status-orange-text">
+                  · {w.message}
+                </p>
+              ))}
             </div>
           ) : (
             <div
@@ -550,24 +729,35 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
             {copy.cancelEdit}
           </Button>
           <Button
-            variant={canConfirmClean ? 'primary' : 'secondary'}
+            variant={canConfirmClean || canConfirmDerived ? 'primary' : 'secondary'}
             size="xs"
-            disabled={!draftText.trim()}
-            leadingIcon={canConfirmClean ? RiCheckLine : undefined}
+            disabled={!trimmedDraft}
+            leadingIcon={canConfirmClean || canConfirmDerived ? RiCheckLine : undefined}
             onClick={() => commitInlineEdit(key, originalText, true)}
           >
-            {canConfirmClean ? copy.confirmFixAndSelect : copy.confirmFixOnly}
+            {canConfirmClean
+              ? copy.confirmFixAndSelect
+              : canConfirmDerived
+                ? copy.confirmDerivedEditAndSelect
+                : copy.confirmFixOnly}
           </Button>
         </div>
       </div>
     );
   };
 
-  const effectiveApplySummary = !summaryIsStale && !summaryHasRisk && applySummary;
+  const effectiveApplySummary = !summarySelectionLocked && applySummary;
   const effectiveSelectedBulletIds = bulletStates
-    .filter((entry) => !entry.isStale && !entry.hasRisk && selectedIds.has(entry.item.bulletId))
+    .filter((entry) => !entry.isSelectionLocked && selectedIds.has(entry.item.bulletId))
     .map((entry) => entry.item.bulletId);
   const selectedCount = (effectiveApplySummary ? 1 : 0) + effectiveSelectedBulletIds.length;
+
+  const unresolvedRiskCount =
+    totalHardRiskCount +
+    (summaryIsConfirmableDerived && !effectiveApplySummary ? 1 : 0) +
+    bulletStates.filter(
+      (entry) => entry.isConfirmableDerived && !selectedIds.has(entry.item.bulletId),
+    ).length;
 
   const handleSubmitSelection = () => {
     const cleanEditedBullets: Record<string, string> = {};
@@ -576,12 +766,29 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
         cleanEditedBullets[id] = editedBullets[id];
       }
     }
+    const confirmedDerivedToSubmit: string[] = [
+      ...(effectiveApplySummary && summaryIsConfirmableDerived && summaryDerivedConfirmed
+        ? ['__summary__']
+        : []),
+      ...bulletStates
+        .filter(
+          (entry) =>
+            !entry.isSelectionLocked &&
+            entry.isConfirmableDerived &&
+            entry.isDerivedConfirmed &&
+            selectedIds.has(entry.item.bulletId),
+        )
+        .map((entry) => entry.item.bulletId),
+    ];
     const payload: BatchReviewSelection = {
       applySummary: effectiveApplySummary,
       selectedBulletIds: effectiveSelectedBulletIds,
       ...(effectiveApplySummary && editedSummary !== undefined ? { editedSummary } : {}),
       ...(Object.keys(cleanEditedBullets).length > 0 ? { editedBullets: cleanEditedBullets } : {}),
-      ...(totalRiskCount > 0 ? { riskUncheckedCount: totalRiskCount } : {}),
+      ...(confirmedDerivedToSubmit.length > 0
+        ? { confirmedDerivedKeys: confirmedDerivedToSubmit }
+        : {}),
+      ...(unresolvedRiskCount > 0 ? { riskUncheckedCount: unresolvedRiskCount } : {}),
       ...(activeStaleKeys.length > 0 ? { staleSkippedKeys: activeStaleKeys } : {}),
     };
     onApplySelected(payload);
@@ -604,7 +811,33 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
 
       <ModalBody className="space-y-4">
         {/* Risk Guard Trust / Interception Header Banner */}
-        {totalRiskCount === 0 ? (
+        {totalHardRiskCount > 0 ? (
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 rounded-2xl border border-status-rose-text/30 bg-status-rose-background/40 p-3 text-caption-1-regular text-status-rose-text"
+          >
+            <RiShieldFlashLine className="mt-0.5 size-4 shrink-0" aria-hidden />
+            <div className="space-y-0.5">
+              <p className="text-body-2-medium text-status-rose-text">
+                {copy.riskAlertTitle(totalHardRiskCount)}
+              </p>
+              <p className="text-caption-1-regular text-text-secondary">{copy.riskAlertSub}</p>
+            </div>
+          </div>
+        ) : unconfirmedDerivedCount > 0 ? (
+          <div
+            role="status"
+            className="flex items-start gap-2.5 rounded-2xl border border-status-orange-text/30 bg-status-orange-background/40 p-3 text-caption-1-regular text-status-orange-text"
+          >
+            <RiAlertLine className="mt-0.5 size-4 shrink-0" aria-hidden />
+            <div className="space-y-0.5">
+              <p className="text-body-2-medium text-status-orange-text">
+                {copy.derivedAlertTitle(unconfirmedDerivedCount)}
+              </p>
+              <p className="text-caption-1-regular text-text-secondary">{copy.derivedAlertSub}</p>
+            </div>
+          </div>
+        ) : (
           <div
             role="status"
             className="flex items-start gap-2.5 rounded-2xl border border-status-lime-text/30 bg-status-lime-background/50 p-3 text-status-lime-text"
@@ -613,19 +846,6 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
             <div className="space-y-0.5">
               <p className="text-body-2-semibold text-status-lime-text">{copy.riskCleanBanner}</p>
               <p className="text-caption-1-regular text-text-secondary">{copy.riskCleanSub}</p>
-            </div>
-          </div>
-        ) : (
-          <div
-            role="alert"
-            className="flex items-start gap-2.5 rounded-2xl border border-status-rose-text/30 bg-status-rose-background/40 p-3 text-caption-1-regular text-status-rose-text"
-          >
-            <RiShieldFlashLine className="mt-0.5 size-4 shrink-0" aria-hidden />
-            <div className="space-y-0.5">
-              <p className="text-body-2-medium text-status-rose-text">
-                {copy.riskAlertTitle(totalRiskCount)}
-              </p>
-              <p className="text-caption-1-regular text-text-secondary">{copy.riskAlertSub}</p>
             </div>
           </div>
         )}
@@ -650,9 +870,9 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
             <div
               className={cx(
                 'space-y-2.5 rounded-2xl border bg-background-secondary-default p-3.5',
-                summaryIsStale
+                summaryIsStale || (summaryIsConfirmableDerived && !summaryDerivedConfirmed)
                   ? 'border-status-orange-text/40'
-                  : summaryHasRisk
+                  : summaryHasHardRisk
                     ? 'border-status-rose-text/40'
                     : 'border-border-button-default',
               )}
@@ -660,9 +880,9 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <Checkbox
                   isSelected={effectiveApplySummary}
-                  isDisabled={summaryIsStale || summaryHasRisk}
+                  isDisabled={summarySelectionLocked}
                   onChange={(next) => {
-                    if (summaryIsStale || summaryHasRisk) return;
+                    if (summarySelectionLocked) return;
                     setApplySummary(next);
                   }}
                 >
@@ -673,10 +893,20 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
                     <Chip color="orange" variant="caption">
                       {copy.staleChip}
                     </Chip>
-                  ) : summaryHasRisk ? (
+                  ) : summaryHasHardRisk ? (
                     <Chip color="rose" variant="caption">
                       {copy.riskChip}
                     </Chip>
+                  ) : summaryIsConfirmableDerived ? (
+                    summaryDerivedConfirmed ? (
+                      <Chip color="lime" variant="caption">
+                        {copy.derivedConfirmedChip}
+                      </Chip>
+                    ) : (
+                      <Chip color="orange" variant="caption">
+                        {copy.derivedPendingChip}
+                      </Chip>
+                    )
                   ) : summaryAuditOverride?.passed ? (
                     <Chip color="lime" variant="caption">
                       {copy.verifiedEditedChip}
@@ -694,7 +924,7 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
                   <RiAlertLine className="mt-0.5 size-4 shrink-0" aria-hidden />
                   <span>{copy.staleCardHint}</span>
                 </div>
-              ) : summaryHasRisk ? (
+              ) : summaryHasHardRisk ? (
                 <div className="flex flex-wrap items-start justify-between gap-2 rounded-xl border border-status-orange-text/25 bg-status-orange-background/40 px-2.5 py-2 text-caption-1-regular text-status-orange-text">
                   <div className="flex min-w-0 flex-1 items-start gap-1.5">
                     <RiAlertLine className="mt-0.5 size-4 shrink-0" aria-hidden />
@@ -714,6 +944,35 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
                     >
                       {copy.fixInlineCta}
                     </Button>
+                  ) : null}
+                </div>
+              ) : summaryIsConfirmableDerived ? (
+                <div className="flex flex-wrap items-start justify-between gap-2 rounded-xl border border-status-orange-text/25 bg-status-orange-background/40 px-2.5 py-2 text-caption-1-regular text-status-orange-text">
+                  <div className="flex min-w-0 flex-1 items-start gap-1.5">
+                    <RiAlertLine className="mt-0.5 size-4 shrink-0" aria-hidden />
+                    <span>{summaryWarnings.join('；')}</span>
+                  </div>
+                  {editingKey !== '__summary__' ? (
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                      {!summaryDerivedConfirmed ? (
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          leadingIcon={RiCheckLine}
+                          onClick={() => confirmDerivedItem('__summary__')}
+                        >
+                          {copy.confirmDerivedCta}
+                        </Button>
+                      ) : null}
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        leadingIcon={RiEdit2Line}
+                        onClick={() => startEditing('__summary__', effectiveSummaryText)}
+                      >
+                        {copy.fixInlineCta}
+                      </Button>
+                    </div>
                   ) : null}
                 </div>
               ) : editedSummary !== undefined && editingKey !== '__summary__' ? (
@@ -764,7 +1023,10 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
                   item,
                   isStale,
                   auditOverride,
-                  hasRisk,
+                  hasHardRisk,
+                  isConfirmableDerived,
+                  isDerivedConfirmed,
+                  isSelectionLocked,
                   unverifiedNumbers,
                   riskWarnings,
                   effectiveText,
@@ -782,19 +1044,19 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
                       key={item.bulletId}
                       className={cx(
                         'space-y-2.5 rounded-2xl border bg-background-secondary-default p-3.5',
-                        isStale
+                        isStale || (isConfirmableDerived && !isDerivedConfirmed)
                           ? 'border-status-orange-text/40'
-                          : hasRisk
+                          : hasHardRisk
                             ? 'border-status-rose-text/40'
                             : 'border-border-button-default',
                       )}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <Checkbox
-                          isSelected={!isStale && !hasRisk && checked}
-                          isDisabled={isStale || hasRisk}
+                          isSelected={!isSelectionLocked && checked}
+                          isDisabled={isSelectionLocked}
                           onChange={(next) => {
-                            if (isStale || hasRisk) return;
+                            if (isSelectionLocked) return;
                             toggleBullet(item.bulletId, next);
                           }}
                         >
@@ -807,10 +1069,20 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
                             <Chip color="orange" variant="caption">
                               {copy.staleChip}
                             </Chip>
-                          ) : hasRisk ? (
+                          ) : hasHardRisk ? (
                             <Chip color="rose" variant="caption">
                               {copy.riskChip}
                             </Chip>
+                          ) : isConfirmableDerived ? (
+                            isDerivedConfirmed ? (
+                              <Chip color="lime" variant="caption">
+                                {copy.derivedConfirmedChip}
+                              </Chip>
+                            ) : (
+                              <Chip color="orange" variant="caption">
+                                {copy.derivedPendingChip}
+                              </Chip>
+                            )
                           ) : auditOverride?.passed ? (
                             <Chip color="lime" variant="caption">
                               {copy.verifiedEditedChip}
@@ -828,7 +1100,7 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
                           <RiAlertLine className="mt-0.5 size-4 shrink-0" aria-hidden />
                           <span>{copy.staleCardHint}</span>
                         </div>
-                      ) : hasRisk ? (
+                      ) : hasHardRisk ? (
                         <div className="flex flex-wrap items-start justify-between gap-2 rounded-xl border border-status-rose-text/25 bg-status-rose-background/40 px-2.5 py-2 text-caption-1-regular text-status-rose-text">
                           <div className="flex min-w-0 flex-1 items-start gap-1.5">
                             <RiAlertLine className="mt-0.5 size-4 shrink-0" aria-hidden />
@@ -853,6 +1125,35 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
                             >
                               {copy.fixInlineCta}
                             </Button>
+                          ) : null}
+                        </div>
+                      ) : isConfirmableDerived ? (
+                        <div className="flex flex-wrap items-start justify-between gap-2 rounded-xl border border-status-orange-text/25 bg-status-orange-background/40 px-2.5 py-2 text-caption-1-regular text-status-orange-text">
+                          <div className="flex min-w-0 flex-1 items-start gap-1.5">
+                            <RiAlertLine className="mt-0.5 size-4 shrink-0" aria-hidden />
+                            <p>{riskWarnings.join('；')}</p>
+                          </div>
+                          {!isEditingThis ? (
+                            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                              {!isDerivedConfirmed ? (
+                                <Button
+                                  variant="secondary"
+                                  size="xs"
+                                  leadingIcon={RiCheckLine}
+                                  onClick={() => confirmDerivedItem(item.bulletId)}
+                                >
+                                  {copy.confirmDerivedCta}
+                                </Button>
+                              ) : null}
+                              <Button
+                                variant="ghost"
+                                size="xs"
+                                leadingIcon={RiEdit2Line}
+                                onClick={() => startEditing(item.bulletId, effectiveText)}
+                              >
+                                {copy.fixInlineCta}
+                              </Button>
+                            </div>
                           ) : null}
                         </div>
                       ) : hasCustomEdit && !isEditingThis ? (
