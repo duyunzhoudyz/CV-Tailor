@@ -3,6 +3,7 @@ import { DEFAULT_RESUME_DOCUMENT } from '../core/sampleResumes';
 import {
   ACTIVE_RESUME_KEY,
   ACTIVE_RESUME_LAST_GOOD_KEY,
+  CORRUPT_BACKUPS_INDEX_KEY,
   CORRUPT_BACKUP_PREFIX,
   DOC_INDEX_KEY,
   DOC_ITEM_PREFIX,
@@ -14,9 +15,11 @@ import {
   clearCorruptBackups,
   commitActiveResumeRecovery,
   computeEnvelopeChecksum,
+  createStorageEnvelope,
   deleteAvatarBlob,
   deleteResumeDocumentById,
   ensureDefaultMasterIndex,
+  inspectResumeDocumentIndex,
   isStorageEnvelope,
   listCorruptBackups,
   listResumeDocuments,
@@ -27,6 +30,7 @@ import {
   readCorruptBackupRaw,
   saveActiveResume,
   saveAvatarBlob,
+  saveManagedResumeIfAbsent,
   saveResumeDocumentById,
   saveSnapshotsSafe,
 } from '../core/storageRepository';
@@ -197,7 +201,9 @@ describe('P0-2 Storage Repository (防丢存储底座)', () => {
       role: 'master',
       targetJobTitle: '前端架构师',
     });
-    expect(localStorage.getItem(ACTIVE_RESUME_KEY)).toBeTruthy();
+    expect(localStorage.getItem(ACTIVE_RESUME_KEY)).toBeNull();
+    expect(localStorage.getItem(ACTIVE_RESUME_LAST_GOOD_KEY)).toBeNull();
+    expect(loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc.id).toBe(masterDoc.id);
     expect(localStorage.getItem(`${DOC_ITEM_PREFIX}master-001`)).toBeTruthy();
 
     // 幂等调用不重复创建
@@ -472,7 +478,7 @@ describe('P0-2 Storage Repository (防丢存储底座)', () => {
     expect(listCorruptBackups()).toHaveLength(1);
 
     const repeatedOtherCommit = commitActiveResumeRecovery(secondRead);
-    expect(repeatedOtherCommit.corruptBackup?.key).toBe(firstCommit.corruptBackup?.key);
+    expect(repeatedOtherCommit).toEqual({ ok: true, committed: false, reason: 'stale_snapshot' });
     expect(listCorruptBackups()).toHaveLength(1);
 
     // 主键已完成自愈，后续正常读取无损坏告警
@@ -548,5 +554,276 @@ describe('P0-2 Storage Repository (防丢存储底座)', () => {
     });
     expect(saveActiveResume(clearedRoleDoc)).toEqual({ ok: true });
     expect(listResumeDocuments().find((m) => m.id === 'tailored-a')?.targetJobTitle).toBeUndefined();
+  });
+
+  it('两槽都缺失时从已登记母版恢复；明确重置后不把原稿加载回活动槽', () => {
+    const doc = makeDoc({ id: 'registered-doc', title: '已登记母版' });
+    ensureDefaultMasterIndex(doc);
+    const initial = loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false });
+    expect(initial.doc.id).toBe(doc.id);
+    expect(commitActiveResumeRecovery(initial)).toMatchObject({ ok: true, committed: true });
+    const raw = localStorage.getItem(ACTIVE_RESUME_KEY)!;
+    expect(localStorage.getItem(ACTIVE_RESUME_LAST_GOOD_KEY)).toBe(raw);
+
+    archiveCorruptPayload(ACTIVE_RESUME_KEY, raw, 'ERROR_BOUNDARY_RESET');
+    localStorage.removeItem(ACTIVE_RESUME_KEY);
+    localStorage.removeItem(ACTIVE_RESUME_LAST_GOOD_KEY);
+    expect(loadActiveResume(DEFAULT_RESUME_DOCUMENT).doc.id).toBe(DEFAULT_RESUME_DOCUMENT.id);
+    expect(localStorage.getItem(ACTIVE_RESUME_KEY)).toBeNull();
+    expect(loadResumeDocumentById(doc.id)?.title).toBe(doc.title);
+  });
+
+  it.each(['missing-primary', 'legacy-primary', 'corrupt-primary', 'last-good-only'] as const)(
+    '拒绝 %s 的过期恢复计划，不覆盖任何槽位', (race) => {
+      const old = makeDoc({ id: 'race-doc', title: '旧稿' });
+      const next = makeDoc({ id: old.id, title: '新版', updatedAt: '2026-11-28T12:00:00.000Z' });
+      expect(saveActiveResume(old)).toEqual({ ok: true });
+      if (race === 'missing-primary') localStorage.removeItem(ACTIVE_RESUME_KEY);
+      else if (race === 'legacy-primary') localStorage.setItem(ACTIVE_RESUME_KEY, JSON.stringify(old));
+      else localStorage.setItem(ACTIVE_RESUME_KEY, '{旧主槽损坏');
+      const oldPrimary = localStorage.getItem(ACTIVE_RESUME_KEY);
+      const recovery = loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false });
+      expect(recovery.doc.title).toBe(old.title);
+
+      expect(saveActiveResume(next)).toEqual({ ok: true });
+      const newPrimary = localStorage.getItem(ACTIVE_RESUME_KEY)!;
+      const newLastGood = localStorage.getItem(ACTIVE_RESUME_LAST_GOOD_KEY);
+      // Isolate a backup-only write: put the primary back to its read-time value.
+      if (race === 'last-good-only') localStorage.setItem(ACTIVE_RESUME_KEY, oldPrimary!);
+      expect(commitActiveResumeRecovery(recovery)).toEqual({ ok: true, committed: false, reason: 'stale_snapshot' });
+      expect(localStorage.getItem(ACTIVE_RESUME_KEY)).toBe(race === 'last-good-only' ? oldPrimary : newPrimary);
+      expect(localStorage.getItem(ACTIVE_RESUME_LAST_GOOD_KEY)).toBe(newLastGood);
+    }
+  );
+
+  it('默认立即恢复也会在归档之后重新核对活动槽和备槽', () => {
+    const doc = makeDoc({ id: 'immediate-race', title: '旧稿' });
+    const newer = JSON.stringify(createStorageEnvelope({ ...doc, title: '新稿' }));
+    expect(saveActiveResume(doc)).toEqual({ ok: true });
+    localStorage.setItem(ACTIVE_RESUME_KEY, '{主槽坏稿');
+    const set = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      set.call(this, key, value);
+      if (key === CORRUPT_BACKUPS_INDEX_KEY) {
+        set.call(this, ACTIVE_RESUME_KEY, newer);
+        set.call(this, ACTIVE_RESUME_LAST_GOOD_KEY, newer);
+      }
+    });
+    loadActiveResume(DEFAULT_RESUME_DOCUMENT);
+    expect(localStorage.getItem(ACTIVE_RESUME_KEY)).toBe(newer);
+    expect(localStorage.getItem(ACTIVE_RESUME_LAST_GOOD_KEY)).toBe(newer);
+  });
+
+  it('切换到另一份简历时不覆盖文档库未同步成功的活动原稿', () => {
+    const a = makeDoc({ id: 'unsynced-a', title: '旧正文' });
+    const b = makeDoc({ id: 'switch-to-b', title: '目标正文' });
+    expect(saveResumeDocumentById(a.id, a, undefined, { lastGood: 'required' })).toEqual({ ok: true });
+    expect(saveResumeDocumentById(b.id, b)).toEqual({ ok: true });
+    const set = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      if (key === DOC_ITEM_PREFIX + a.id) throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      set.call(this, key, value);
+    });
+    expect(saveActiveResume({ ...a, title: '尚未入库的新版' })).toMatchObject({ ok: true, warning: 'INDEX_SYNC_FAILED' });
+    const slots = [ACTIVE_RESUME_KEY, ACTIVE_RESUME_LAST_GOOD_KEY];
+    const before = slots.map((key) => localStorage.getItem(key));
+    expect(saveActiveResume(b, { lastGood: 'required' })).toMatchObject({ ok: false, error: 'WRITE_FAILED' });
+    expect(slots.map((key) => localStorage.getItem(key))).toEqual(before);
+  });
+
+  it('缺主槽只修复主槽；旧格式升级不覆盖既有备槽和文档正文', () => {
+    const old = makeDoc({ id: 'slot-doc', title: '旧稿' });
+    const next = makeDoc({ id: old.id, title: '新版' });
+    expect(saveResumeDocumentById(next.id, next)).toEqual({ ok: true });
+    const lastGood = JSON.stringify(old);
+    localStorage.setItem(ACTIVE_RESUME_LAST_GOOD_KEY, lastGood);
+    expect(loadActiveResume(DEFAULT_RESUME_DOCUMENT).recoveredFromLastGood).toBe(true);
+    expect(loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc.title).toBe('旧稿');
+    expect(localStorage.getItem(ACTIVE_RESUME_LAST_GOOD_KEY)).toBe(lastGood);
+
+    const newLastGood = JSON.stringify(createStorageEnvelope(next));
+    localStorage.setItem(ACTIVE_RESUME_LAST_GOOD_KEY, newLastGood);
+    localStorage.setItem(ACTIVE_RESUME_KEY, JSON.stringify(old));
+    expect(loadActiveResume(DEFAULT_RESUME_DOCUMENT).upgradedFromLegacy).toBe(true);
+    expect(localStorage.getItem(ACTIVE_RESUME_LAST_GOOD_KEY)).toBe(newLastGood);
+    expect(loadResumeDocumentById(next.id)?.title).toBe('新版');
+  });
+
+  it.each([ACTIVE_RESUME_KEY, ACTIVE_RESUME_LAST_GOOD_KEY])('不会将 %s 的读取异常当成槽位缺项', (key) => {
+    const doc = makeDoc({ id: 'io-doc', title: '保留原稿' });
+    const primary = JSON.stringify(doc);
+    const lastGood = JSON.stringify(createStorageEnvelope(doc));
+    localStorage.setItem(ACTIVE_RESUME_KEY, primary);
+    localStorage.setItem(ACTIVE_RESUME_LAST_GOOD_KEY, lastGood);
+    const getItem = Storage.prototype.getItem;
+    const fail = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, slot) {
+      if (slot === key) throw new DOMException('Read blocked', 'SecurityError');
+      return getItem.call(this, slot);
+    });
+    const loaded = loadActiveResume(DEFAULT_RESUME_DOCUMENT);
+    fail.mockRestore();
+    expect(commitActiveResumeRecovery(loaded).committed).toBe(false);
+    expect(localStorage.getItem(ACTIVE_RESUME_KEY)).toBe(primary);
+    expect(localStorage.getItem(ACTIVE_RESUME_LAST_GOOD_KEY)).toBe(lastGood);
+  });
+
+  it.each(['same-id', 'different-id'])('启动登记以实时活动稿为准，不倒写已有槽位（%s）', (caseId) => {
+    const old = makeDoc({ id: 'startup-old', title: '过期稿', updatedAt: '2026-11-27T12:00:00.000Z' });
+    const next = makeDoc({ id: caseId === 'same-id' ? old.id : 'startup-new', title: '新版', updatedAt: '2026-11-28T12:00:00.000Z' });
+    expect(saveActiveResume(next)).toEqual({ ok: true });
+    const slots = [ACTIVE_RESUME_KEY, ACTIVE_RESUME_LAST_GOOD_KEY];
+    const before = slots.map((key) => localStorage.getItem(key));
+    expect(ensureDefaultMasterIndex(old).map(({ id, title }) => ({ id, title }))).toEqual([{ id: next.id, title: next.title }]);
+    expect(slots.map((key) => localStorage.getItem(key))).toEqual(before);
+    expect(loadResumeDocumentById(next.id)?.title).toBe(next.title);
+  });
+
+  it.each(['json', 'checksum', 'envelope', 'empty', 'missing'] as const)(
+    '从文档槽恢复 %s 索引，保留旧正文、元数据与坏索引原件', (damage) => {
+      expect(inspectResumeDocumentIndex()).toMatchObject({ status: 'missing' });
+      const a = makeDoc({ id: 'recover-master', title: '母版正文' });
+      const b = makeDoc({ id: 'recover-child', title: '定向正文' });
+      const c = makeDoc({ id: 'recover-new', title: '新稿' });
+      expect(saveResumeDocumentById(a.id, a, { title: '母版索引名', updatedAt: '2026-11-24T10:00:00.000Z' })).toEqual({ ok: true });
+      expect(saveResumeDocumentById(b.id, b, {
+        role: 'tailored', parentId: a.id, title: '定向索引名', updatedAt: '2026-11-25T10:00:00.000Z',
+      })).toEqual({ ok: true });
+      const metas = listResumeDocuments();
+      const keys = [a.id, b.id].map((id) => `${DOC_ITEM_PREFIX}${id}`);
+      const bodies = keys.map((key) => localStorage.getItem(key));
+      const index = JSON.parse(localStorage.getItem(DOC_INDEX_KEY)!);
+      const damaged = damage === 'json' ? '{截断' : damage === 'checksum' ? JSON.stringify({ ...index, checksum: 'bad' })
+        : damage === 'envelope' ? JSON.stringify({ ...index, schemaVersion: 99 }) : '[]';
+      if (damage === 'missing') localStorage.removeItem(DOC_INDEX_KEY);
+      else localStorage.setItem(DOC_INDEX_KEY, damaged);
+      expect(inspectResumeDocumentIndex().status).toBe(damage === 'empty' ? 'valid' : damage === 'missing' ? 'missing' : 'corrupt');
+      expect(listResumeDocuments()).toEqual(expect.arrayContaining(metas));
+      expect(saveResumeDocumentById(c.id, c)).toMatchObject({ ok: true, warning: 'INDEX_CORRUPT_RECOVERED' });
+
+      if (damage !== 'missing') {
+        const backup = listCorruptBackups().find((entry) => entry.sourceKey === DOC_INDEX_KEY);
+        expect(readCorruptBackupRaw(backup!.key)).toBe(damaged);
+      }
+      expect(inspectResumeDocumentIndex().status).toBe('valid');
+      const rebuilt = listResumeDocuments();
+      expect(rebuilt).toHaveLength(3);
+      expect(rebuilt).toEqual(expect.arrayContaining([...metas, expect.objectContaining({ id: c.id })]));
+      expect(keys.map((key) => localStorage.getItem(key))).toEqual(bodies);
+      expect(loadResumeDocumentById(c.id)?.title).toBe('新稿');
+    }
+  );
+
+  it('重建跳过不匹配的 ID、非法 Schema 和错误校验和；旧槽正文可结合可信冷备恢复元数据', () => {
+    const legacy = makeDoc({ id: 'legacy-item', title: '旧正文' });
+    const badSchema = { ...legacy, id: 'invalid-schema', basics: { fullName: 17 } };
+    localStorage.setItem(DOC_ITEM_PREFIX + legacy.id, JSON.stringify(createStorageEnvelope(legacy)));
+    localStorage.setItem(DOC_ITEM_PREFIX + 'wrong-id', JSON.stringify(createStorageEnvelope(legacy)));
+    localStorage.setItem(DOC_ITEM_PREFIX + badSchema.id, JSON.stringify(createStorageEnvelope(badSchema)));
+    localStorage.setItem(DOC_ITEM_PREFIX + 'bad-checksum', JSON.stringify({
+      ...createStorageEnvelope({ ...legacy, id: 'bad-checksum' }), checksum: 'bad',
+    }));
+    const hint = {
+      id: legacy.id, title: '索引标题', role: 'master', createdAt: legacy.updatedAt, updatedAt: '2026-11-25T10:00:00.000Z',
+    };
+    archiveCorruptPayload(DOC_INDEX_KEY, JSON.stringify(createStorageEnvelope([hint])), 'PRIOR_INDEX');
+    localStorage.setItem(DOC_INDEX_KEY, '{坏索引');
+
+    const next = makeDoc({ id: 'new-managed', title: '新建' });
+    expect(saveManagedResumeIfAbsent(next)).toMatchObject({ ok: true, created: true, warning: 'INDEX_CORRUPT_RECOVERED' });
+    expect(listResumeDocuments()).toEqual([hint, expect.objectContaining({ id: next.id })]);
+    expect(loadResumeDocumentById(legacy.id)?.title).toBe(legacy.title);
+  });
+
+  it.each(['backup', 'rebuild', 'scan', 'read'] as const)('阻断无法安全恢复的索引写入（%s）', (failure) => {
+    const doc = makeDoc({ id: 'blocked-doc', title: '不能覆盖' });
+    expect(saveResumeDocumentById(doc.id, doc)).toEqual({ ok: true });
+    const key = DOC_ITEM_PREFIX + doc.id;
+    const body = localStorage.getItem(key);
+    const broken = '{坏索引';
+    localStorage.setItem(DOC_INDEX_KEY, broken);
+    const set = Storage.prototype.setItem;
+    const get = Storage.prototype.getItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, slot, value) {
+      if ((failure === 'backup' && slot.startsWith(CORRUPT_BACKUP_PREFIX)) || (failure === 'rebuild' && slot === DOC_INDEX_KEY)) {
+        throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      }
+      set.call(this, slot, value);
+    });
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, slot) {
+      if ((failure === 'read' && slot === DOC_INDEX_KEY) || (failure === 'scan' && slot === key)) {
+        throw new DOMException('Read blocked', 'SecurityError');
+      }
+      return get.call(this, slot);
+    });
+    const error = failure === 'read' ? 'STORAGE_UNAVAILABLE' : 'INDEX_CORRUPT_BLOCKED';
+    expect(inspectResumeDocumentIndex().status).toBe(failure === 'read' ? 'io_error' : 'corrupt');
+    expect(saveResumeDocumentById(doc.id, { ...doc, title: '覆盖' })).toMatchObject({ ok: false, error });
+    expect(saveManagedResumeIfAbsent(doc)).toMatchObject({ ok: false, error });
+    expect(deleteResumeDocumentById(doc.id, { detailed: true })).toMatchObject({ ok: false, error });
+    expect(ensureDefaultMasterIndex(doc, { detailed: true })).toMatchObject({ ok: false, error });
+    vi.restoreAllMocks();
+    expect(localStorage.getItem(DOC_INDEX_KEY)).toBe(broken);
+    expect(localStorage.getItem(key)).toBe(body);
+    if (failure === 'rebuild') expect(listCorruptBackups().some(({ key: backupKey }) => readCorruptBackupRaw(backupKey) === broken)).toBe(true);
+  });
+
+  it('自动同步和删除在坏索引上合并，删母版后再次重建仍保留晋升', () => {
+    const master = makeDoc({ id: 'repair-a', title: '母版' });
+    const child = makeDoc({ id: 'repair-b', title: '定向' });
+    expect(saveResumeDocumentById(master.id, master)).toEqual({ ok: true });
+    expect(saveResumeDocumentById(child.id, child, { parentId: master.id })).toEqual({ ok: true });
+    localStorage.setItem(DOC_INDEX_KEY, '{坏索引 1');
+    expect(saveActiveResume({ ...child, title: '定向新版' })).toMatchObject({ ok: true, warning: 'INDEX_CORRUPT_RECOVERED' });
+    expect(loadResumeDocumentById(child.id)?.title).toBe('定向新版');
+
+    localStorage.setItem(DOC_INDEX_KEY, '{坏索引 2');
+    expect(deleteResumeDocumentById(master.id, { detailed: true })).toMatchObject({ ok: true, warning: 'INDEX_CORRUPT_RECOVERED' });
+    localStorage.setItem(DOC_INDEX_KEY, '{坏索引 3');
+    expect(ensureDefaultMasterIndex(child, { detailed: true })).toMatchObject({ ok: true, warning: 'INDEX_CORRUPT_RECOVERED' });
+    expect(listResumeDocuments()).toEqual([expect.objectContaining({ id: child.id, role: 'master', title: '定向新版' })]);
+    expect(listResumeDocuments()[0].parentId).toBeUndefined();
+    expect(loadResumeDocumentById(master.id)).toBeNull();
+  });
+
+  it.each(['index', 'body', 'both'] as const)('活动槽写入后显式上报文档库配额失败（%s）', (phase) => {
+    const doc = makeDoc({ id: 'quota-managed', title: '旧正文' });
+    expect(saveResumeDocumentById(doc.id, doc)).toEqual({ ok: true });
+    const beforeIndex = localStorage.getItem(DOC_INDEX_KEY);
+    const set = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      const failing = phase === 'body' ? DOC_ITEM_PREFIX + doc.id : DOC_INDEX_KEY;
+      if (key === failing || (phase === 'both' && key === ACTIVE_RESUME_LAST_GOOD_KEY)) {
+        throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      }
+      set.call(this, key, value);
+    });
+    const next = { ...doc, title: '新版正文' };
+    const saved = saveActiveResume(next);
+    expect(saved).toMatchObject({ ok: true, warning: 'INDEX_SYNC_FAILED', message: expect.stringContaining('quota exceeded') });
+    if (phase === 'both') expect(saved).toMatchObject({ warnings: ['LAST_GOOD_SKIPPED', 'INDEX_SYNC_FAILED'] });
+    expect(loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc.title).toBe(next.title);
+    expect(localStorage.getItem(DOC_INDEX_KEY)).toBe(beforeIndex);
+    expect(loadResumeDocumentById(doc.id)?.title).toBe(phase === 'body' ? doc.title : next.title);
+  });
+
+  it('显式保存遇索引配额失败，保留旧正文和原活动槽；成功激活时透出备槽告警', () => {
+    const doc = makeDoc({ id: 'save-managed-quota', title: '已保存正文' });
+    expect(saveResumeDocumentById(doc.id, doc, undefined, { lastGood: 'required' })).toEqual({ ok: true });
+    const slots = [DOC_INDEX_KEY, DOC_ITEM_PREFIX + doc.id, ACTIVE_RESUME_KEY, ACTIVE_RESUME_LAST_GOOD_KEY];
+    const before = slots.map((key) => localStorage.getItem(key));
+    const set = Storage.prototype.setItem;
+    let failing = DOC_INDEX_KEY;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      if (key === failing) throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      set.call(this, key, value);
+    });
+    const next = { ...doc, title: '新版正文' };
+    expect(saveResumeDocumentById(doc.id, next, undefined, { lastGood: 'required' })).toMatchObject({ ok: false, error: 'QUOTA_EXCEEDED' });
+    expect(slots.map((key) => localStorage.getItem(key))).toEqual(before);
+    failing = ACTIVE_RESUME_LAST_GOOD_KEY;
+    expect(saveResumeDocumentById(doc.id, next, undefined, {})).toMatchObject({ ok: true, warning: 'LAST_GOOD_SKIPPED' });
+    expect(loadResumeDocumentById(doc.id)?.title).toBe(next.title);
+    expect(loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc.title).toBe(next.title);
+    expect(localStorage.getItem(ACTIVE_RESUME_LAST_GOOD_KEY)).toBe(before[3]);
   });
 });
