@@ -275,7 +275,7 @@ function isStaticMirrorDeployment(): boolean {
   return /\.(?:github\.io|gitlab\.io|surge\.sh)$/i.test(window.location.hostname);
 }
 
-export const DEFAULT_PRO_SHOP_URL = 'https://www.16688.com.cn/shop/SUB4AI';
+export const DEFAULT_PRO_SHOP_URL = 'https://www.16688.store/shop/SUB4AI';
 const DEFAULT_OFFICIAL_ACTIVATION_URL = 'https://cv-tailor.win/#/studio';
 const LICENSE_BACKUP_FILENAME = 'CV-Tailor-Pro-凭证备份.json';
 const CONTEXT_MINI_WIDTH_PX = 794;

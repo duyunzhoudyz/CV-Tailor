@@ -1347,7 +1347,7 @@ describe('EditionPricingModal purchase and recovery', () => {
   const lifetime = generateSignedShopKey('lifetime', 'WXYZ6789', secret);
   const recoveryCode = 'RCV-' + '3A'.repeat(16);
   const newRecovery = 'RCV-' + '4B'.repeat(16);
-  const storeHome = 'https://www.16688.com.cn/shop/SUB4AI';
+  const storeHome = 'https://www.16688.store/shop/SUB4AI';
 
   beforeEach(() => {
     localStorage.clear();
