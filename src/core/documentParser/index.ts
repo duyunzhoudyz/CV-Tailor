@@ -1,4 +1,5 @@
 import { isByokConfigUsable, probeVisionCapability, type ByokConfig } from '../../byok/byokClient';
+import { stripUntrustedFenceTags } from '../../byok/promptSecurity';
 import { importFromJsonPayload } from '../importExport';
 import { ResumeDocument } from '../resumeSchema';
 import { auditResumeDocument, ResumeAuditReport } from '../../methodology/resumeAuditEngine';
@@ -53,7 +54,7 @@ function finalizeParsedPreview(params: {
     }
   }
 
-  const enrichedDoc: ResumeDocument =
+  let enrichedDoc: ResumeDocument =
     effectiveJd !== params.document.targetJd || effectiveRole !== params.document.targetRole
       ? {
           ...params.document,
@@ -61,6 +62,16 @@ function finalizeParsedPreview(params: {
           targetRole: effectiveRole,
         }
       : params.document;
+  if (enrichedDoc.importMeta && params.sourceFormat !== 'json') {
+    enrichedDoc = {
+      ...enrichedDoc,
+      importMeta: {
+        ...enrichedDoc.importMeta,
+        warnings: params.warnings,
+        mappedCoverageRate: params.mappedCoverageRate,
+      },
+    };
+  }
 
   return {
     document: enrichedDoc,
@@ -73,7 +84,7 @@ function finalizeParsedPreview(params: {
     sourceFileName: params.sourceFileName,
     sourceFormat: params.sourceFormat,
     parserEngine: params.parserEngine,
-    rawText: params.rawText,
+    rawText: params.sourceFormat === 'json' ? params.rawText : stripUntrustedFenceTags(params.rawText),
     mappedCoverageRate: params.mappedCoverageRate,
     warnings: params.warnings,
   };
@@ -115,35 +126,24 @@ export async function parseResumeFile(params: {
   let warnings: string[] = [];
   let sourceFormat: 'pdf' | 'docx' | 'text' = 'text';
   let pageImages: Awaited<ReturnType<typeof extractPdfResume>>['pageImages'];
-  let isScanned = false;
-  let visionSupported = false;
+  let pdfPages: { total: number; readable: number } | undefined;
+  let needsVision = false;
+  const byokConfig = params.useAiRefinement && params.byokConfig && isByokConfigUsable(params.byokConfig)
+    ? params.byokConfig
+    : undefined;
+  const visionGuidance = '请使用支持视觉读取的模型（如 deepseek-flash）补读，或直接粘贴简历原文。';
 
   if (sniff.kind === 'pdf') {
     sourceFormat = 'pdf';
-    // Extract the text layer first so text-based PDFs incur zero vision-probe network latency.
     const pdfRes = await extractPdfResume(params.file, {
-      renderImagesForVision: false,
+      renderImagesForVision: byokConfig ? async () => (await probeVisionCapability(byokConfig)).supported : false,
     });
     rawText = pdfRes.rawText;
     links = pdfRes.links;
     warnings = [...pdfRes.warnings];
     pageImages = pdfRes.pageImages;
-    isScanned = pdfRes.isLikelyScannedOrGarbled;
-
-    if (isScanned && params.useAiRefinement && params.byokConfig && isByokConfigUsable(params.byokConfig)) {
-      // Probe vision capability and render page images only when the PDF is actually scanned or garbled.
-      const probe = await probeVisionCapability(params.byokConfig);
-      visionSupported = probe.supported;
-      if (visionSupported) {
-        const visionPdfRes = await extractPdfResume(params.file, {
-          renderImagesForVision: true,
-        });
-        pageImages = visionPdfRes.pageImages;
-        if (visionPdfRes.warnings.length > 0) {
-          warnings = Array.from(new Set([...warnings, ...visionPdfRes.warnings]));
-        }
-      }
-    }
+    needsVision = pdfRes.isLikelyScannedOrGarbled;
+    pdfPages = { total: pdfRes.pageCount, readable: pdfRes.pages.filter((page) => !page.needsVision).length };
   } else if (sniff.kind === 'docx') {
     sourceFormat = 'docx';
     const docxRes = await extractDocxResume(params.file);
@@ -155,7 +155,8 @@ export async function parseResumeFile(params: {
     rawText = (await params.file.text()).replace(/^\uFEFF/, '').trim();
   }
 
-  if (!rawText && (!pageImages || pageImages.length === 0)) {
+  if (!stripUntrustedFenceTags(rawText).trim() && (!pageImages || pageImages.length === 0)) {
+    if (needsVision) throw new Error(['PDF 未提取到有效文字。', ...warnings, visionGuidance].join(' '));
     throw new Error('未能从文件中提取到有效文字，请确认文件未加密或尝试直接粘贴简历原文。');
   }
 
@@ -167,39 +168,38 @@ export async function parseResumeFile(params: {
     extractorWarnings: warnings,
   });
 
-  if (params.useAiRefinement && params.byokConfig && isByokConfigUsable(params.byokConfig)) {
-    const visionImages = isScanned && visionSupported ? pageImages : undefined;
-    // Skip text-only AI call when a scanned PDF has nearly empty/garbled text and no vision model is active
-    if (isScanned && (!visionImages || visionImages.length === 0)) {
+  const hasVisionImages = Boolean(pageImages?.length);
+  if (needsVision && !hasVisionImages) ruleResult.warnings.push(visionGuidance);
+  if (byokConfig && (hasVisionImages || !pdfPages || pdfPages.readable > 0)) {
+    try {
+      const aiDoc = await refineResumeWithByokParser({
+        config: byokConfig,
+        rawText,
+        fileName: params.file.name,
+        sourceFormat,
+        ruleBaseline: ruleResult,
+        pageImages,
+        pdfPages,
+      });
+      return finalizeParsedPreview({
+        document: aiDoc,
+        sourceFileName: params.file.name,
+        sourceFormat,
+        parserEngine: hasVisionImages ? 'byok-vision' : 'byok-text',
+        rawText,
+        mappedCoverageRate: aiDoc.importMeta?.mappedCoverageRate ?? ruleResult.mappedCoverageRate,
+        warnings: aiDoc.importMeta?.warnings ?? ruleResult.warnings,
+        targetJd: params.targetJd,
+        targetRole: params.targetRole,
+        masterDoc: params.masterDoc,
+      });
+    } catch (err) {
       ruleResult.warnings.push(
-        '当前配置的模型不支持多模态视觉直读，已跳过纯文本 AI 精解析；请切换至 DeepSeek V4.1 Flash / 通义千问 VL / Kimi 等多模态模型或直接粘贴原文。'
+        `BYOK 语义精解析降级为本地规则解析：${err instanceof Error ? err.message : String(err)}`
       );
-    } else {
-      try {
-        const aiDoc = await refineResumeWithByokParser({
-          config: params.byokConfig,
-          rawText,
-          fileName: params.file.name,
-          sourceFormat,
-          ruleBaseline: ruleResult,
-          pageImages: visionImages,
-        });
-        return finalizeParsedPreview({
-          document: aiDoc,
-          sourceFileName: params.file.name,
-          sourceFormat,
-          parserEngine: visionImages ? 'byok-vision' : 'byok-text',
-          rawText,
-          mappedCoverageRate: aiDoc.importMeta?.mappedCoverageRate ?? ruleResult.mappedCoverageRate,
-          warnings: aiDoc.importMeta?.warnings ?? ruleResult.warnings,
-          targetJd: params.targetJd,
-          targetRole: params.targetRole,
-          masterDoc: params.masterDoc,
-        });
-      } catch (err) {
-        ruleResult.warnings.push(
-          `BYOK 语义精解析降级为本地规则解析：${err instanceof Error ? err.message : String(err)}`
-        );
+      if (pageImages?.length) {
+        const imagePages = pageImages.map((image) => image.pageNumber).join('、');
+        ruleResult.warnings.push(`第 ${imagePages} 页未取得可用的视觉解析结果。`);
       }
     }
   }
@@ -210,7 +210,9 @@ export async function parseResumeFile(params: {
     sourceFormat,
     parserEngine: 'rule',
     rawText,
-    mappedCoverageRate: ruleResult.mappedCoverageRate,
+    mappedCoverageRate: pdfPages
+      ? Math.floor(ruleResult.mappedCoverageRate * pdfPages.readable / Math.max(1, pdfPages.total))
+      : ruleResult.mappedCoverageRate,
     warnings: ruleResult.warnings,
     targetJd: params.targetJd,
     targetRole: params.targetRole,
@@ -228,7 +230,7 @@ export async function parseResumeRawText(params: {
   masterDoc?: ResumeDocument | null;
 }): Promise<ParsedResumeImportPreview> {
   const cleaned = params.rawText.trim();
-  if (cleaned.length < 20) {
+  if (stripUntrustedFenceTags(cleaned).trim().length < 20) {
     throw new Error('粘贴的简历正文过短（至少 20 字），请粘贴完整简历文本。');
   }
   const fileName = params.label || 'pasted-resume.txt';

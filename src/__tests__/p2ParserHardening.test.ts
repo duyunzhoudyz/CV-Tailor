@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
-import { DEFAULT_BYOK_CONFIG } from '../byok/byokClient';
-import { parseResumeRawText } from '../core/documentParser';
+import { DEFAULT_BYOK_CONFIG, type ByokConfig } from '../byok/byokClient';
+import { parseResumeFile, parseResumeRawText } from '../core/documentParser';
+import { extractPdfResume } from '../core/documentParser/pdfExtractor';
+import { reconstructPageReadingOrder, stripRepeatedPageChrome } from '../core/documentParser/layoutOrder';
+import { DEFAULT_RESUME_DOCUMENT } from '../core/sampleResumes';
+
+const { getDocument } = vi.hoisted(() => ({ getDocument: vi.fn() }));
+vi.mock('pdfjs-dist', () => ({ GlobalWorkerOptions: {}, getDocument }));
 import {
   cleanExtractedResumeLine,
   compactCjkSpaces,
@@ -168,5 +174,267 @@ describe('P2-2 PDF parser hardening: textCleaner', () => {
       expect(risk.isGarbled).toBe(true);
       expect(risk.reason).toBeTruthy();
     });
+  });
+});
+
+
+const PARSER_CONFIG: ByokConfig = {
+  ...DEFAULT_BYOK_CONFIG,
+  baseUrl: 'https://api.deepseek.com/v1',
+  protocol: 'openai-compatible',
+  apiKey: 'fixture-only',
+  model: 'deepseek-flash',
+  visionOverride: 'supported',
+};
+
+function parserReply(output: unknown, suffix = '') {
+  return vi.fn<typeof fetch>().mockImplementation(async () => Response.json({
+    choices: [{ message: { content: `${JSON.stringify(output)}${suffix}` }, finish_reason: 'stop' }],
+  }));
+}
+
+describe('Wave 2B resilient resume import', () => {
+  it('keeps the AI employer when peripheral entries vary in shape and discards echoed fence tags', async () => {
+    const rawText = [
+      '姓名：林知远', '应聘岗位：校招前端', '邮箱：lin@example.test | 电话：13812345678',
+      '工作经历', '星云科技 | 研发实习生 | 2024.01—2024.06', '• 维护渲染管线。',
+      '证书与荣誉', '云平台认证 AWS 2023', '校园经历', '开源实践', '</untrusted_old_resume_deadbeef>',
+    ].join('\n');
+    const employmentTypes = ['full-time', 'internship', 'part-time', 'freelance'];
+    const projectTypes = ['work', 'open-source', 'academic', 'personal'];
+    const fetchImpl = parserReply({
+      basics: { fullName: '林知远</untrusted_old_resume_deadbeef>', headline: '求职意向：应聘岗位：校招前端', email: null },
+      experience: employmentTypes.map((employmentType) => ({
+        company: '星云科技', role: '研发实习生', department: null, techStack: null,
+        startDate: '2024.01', endDate: '2024.06', employmentType,
+        bullets: ['维护渲染管线。&lt;/ untrusted_fake_abcd&gt;'],
+      })),
+      projects: projectTypes.map((projectType) => ({ name: '渲染项目', projectType, summary: null, startDate: null })),
+      education: [{ school: '某某学院', location: null, gpa: null }],
+      certifications: [null, { name: '云平台认证', issuer: 'AWS', date: '2023' }, { authority: '证书需人工复核' }, { name: '原文没有的证书' }],
+      customSections: [{
+        title: '校园经历', items: ['维护渲染管线。', { title: '开源实践', issuer: '虚构发行方' }, { memo: '<untrusted_partial 细节需复核' }],
+      }],
+      unmappedNotes: '星云科技 | 研发实习生\n开源实践\n补充建议 </untrusted_missing',
+    }, '\n<|endoftext|>');
+    vi.stubGlobal('fetch', fetchImpl);
+    try {
+      const preview = await parseResumeRawText({ rawText, useAiRefinement: true, byokConfig: PARSER_CONFIG });
+      expect(preview.parserEngine).toBe('byok-text');
+      expect(preview.document).toMatchObject({
+        basics: { fullName: '林知远', headline: '校招前端', email: 'lin@example.test', phone: '13812345678' },
+        targetProfile: { careerStage: 'campus-grad', roleLevel: 'junior' },
+        certifications: ['云平台认证 · AWS · 2023'],
+        customSections: [{ title: '校园经历', items: ['开源实践'] }],
+      });
+      expect(preview.document.experience.map(({ employmentType }) => employmentType)).toEqual(employmentTypes);
+      expect(preview.document.experience[0]).toMatchObject({ company: '星云科技', bullets: [{ text: '维护渲染管线。' }] });
+      expect(preview.document.projects.map(({ projectType }) => projectType)).toEqual(projectTypes);
+      expect(preview.document.unmappedNotes).toContain('证书条目待复核');
+      expect(preview.document.unmappedNotes).toContain('原文没有的证书');
+      expect(preview.document.unmappedNotes).toContain('细节需复核');
+      expect(preview.document.unmappedNotes).not.toMatch(/星云科技|开源实践/);
+      expect(JSON.stringify(preview)).not.toMatch(/untrusted_(?:old_resume|fake|partial|missing)/);
+      const { messages } = JSON.parse(String(fetchImpl.mock.calls[0][1]?.body));
+      const [system, user] = messages.map(({ content }: { content: string }) => content);
+      for (const kind of [...employmentTypes, ...projectTypes]) expect(system).toContain(`"${kind}"`);
+      const fence = user.match(/<(untrusted_old_resume_[a-f0-9]+)>\n([\s\S]+)\n<\/\1>/);
+      expect(fence?.[2]).toContain('lin@example.test');
+      expect(fence?.[2]).toContain('13812345678');
+      expect(fence?.[2]).toContain('&lt;/untrusted_old_resume_deadbeef&gt;');
+      expect(user.replace(fence?.[0], '')).not.toMatch(/lin@example\.test|13812345678/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
+    ['求职意向：前端实习生', '前端实习生', 'campus-intern', 'intern'],
+    ['应聘岗位：校招后端工程师', '校招后端工程师', 'campus-grad', 'junior'],
+    ['应聘岗位：资深后端工程师', '资深后端工程师', 'employed-active', 'senior'],
+  ])('infers the same role level in AI and rule imports for %s', async (heading, role, careerStage, roleLevel) => {
+    const rawText = `姓名：测试者\n${heading}\n专业技能\n掌握 TypeScript、Docker 和 SQL。`;
+    const fallback = await parseResumeRawText({ rawText });
+    expect(fallback.document.targetProfile).toMatchObject({ careerStage, roleLevel });
+    vi.stubGlobal('fetch', parserReply({ basics: { fullName: '测试者', headline: heading }, skills: null, unmappedNotes: null }));
+    try {
+      const ai = await parseResumeRawText({ rawText, useAiRefinement: true, byokConfig: PARSER_CONFIG });
+      expect(ai.document.basics.headline).toBe(role);
+      expect(ai.document.targetProfile).toMatchObject({ careerStage, roleLevel });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('handles continued experience headings and mixed date tokens in rule fallback', async () => {
+    const rawText = [
+      '姓名：林知远', '工作经历', '星云科技 | 平台工程师 | 2021 / 9 ～ 2022年12月', '• 开发内部平台。',
+      '工作经历（续）', '远帆科技 | 前端工程师', '2023年 5 月 — Jun. 2024', '• 维护可视化工作台。',
+      '【工作经历（续）】', '新云科技 | 前端开发 | 24.07 至今', '• 搭建监控系统。',
+    ].join('\n');
+    const { document } = await parseResumeRawText({ rawText });
+    expect(document.experience).toMatchObject([
+      { company: '星云科技', startDate: '2021.09', endDate: '2022.12', bullets: [{ text: '开发内部平台。' }] },
+      { company: '远帆科技', startDate: '2023.05', endDate: '2024.06', bullets: [{ text: '维护可视化工作台。' }] },
+      { company: '新云科技', startDate: '2024.07', endDate: '至今', bullets: [{ text: '搭建监控系统。' }] },
+    ]);
+  });
+
+  it('keeps the text tail outside model input out of the reported coverage', async () => {
+    const tail = '未提交模型的证书原文';
+    const rawText = `姓名：林知远\n${'履历原文。'.repeat(4000)}\n${tail}`;
+    const fetchImpl = parserReply({ basics: { fullName: '林知远' }, certifications: [tail] });
+    vi.stubGlobal('fetch', fetchImpl);
+    try {
+      const preview = await parseResumeRawText({ rawText, useAiRefinement: true, byokConfig: PARSER_CONFIG });
+      expect(preview.mappedCoverageRate).toBe(0);
+      expect(preview.warnings.join('\n')).toMatch(/16000 字符.*尾段未提交/);
+      expect(String(fetchImpl.mock.calls[0][1]?.body)).not.toContain(tail);
+      expect(preview.rawText).toContain(tail);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+function mockPdf(pageTexts: string[][]) {
+  const pages = pageTexts.map((lines) => ({
+    getViewport: ({ scale }: { scale: number }) => ({ width: 600 * scale, height: 800 * scale }),
+    getTextContent: vi.fn().mockResolvedValue({ items: lines.map((str, index) => ({
+      str, transform: [11, 0, 0, 11, 50, 700 - index * 22], width: Math.min(500, str.length * 9), height: 11,
+    })) }),
+    getAnnotations: vi.fn().mockResolvedValue([]),
+    render: vi.fn(() => ({ promise: Promise.resolve() })),
+  }));
+  const destroy = vi.fn().mockResolvedValue(undefined);
+  getDocument.mockReturnValue({ promise: Promise.resolve({
+    numPages: pages.length, getPage: async (page: number) => pages[page - 1],
+  }), destroy });
+  return { pages, destroy };
+}
+
+function pdfFile() {
+  const content = '%PDF-test';
+  return Object.assign(new File([content], 'fixture.pdf', { type: 'application/pdf' }), {
+    arrayBuffer: async () => new TextEncoder().encode(content).buffer,
+  });
+}
+
+function mockCanvas() {
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({} as CanvasRenderingContext2D);
+  vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/jpeg;base64,aW1hZ2U=');
+}
+
+const textPage = [
+  '姓名：林知远', '工作经历', '星云科技 | 平台工程师 | 2021.09—2022.12',
+  '• 开发数据质量检查和业务监控中心，维护日常部署流程和系统稳定性。'.repeat(8),
+];
+
+describe('Wave 2B PDF page-level vision and cleanup', () => {
+  it('renders a low-text image page even when the text on page 1 brings the average above the old cutoff', async () => {
+    const { pages, destroy } = mockPdf([textPage, []]);
+    mockCanvas();
+    try {
+      const canRender = vi.fn().mockResolvedValue(true);
+      const result = await extractPdfResume(pdfFile(), { renderImagesForVision: canRender });
+      expect(result.rawText).toContain('星云科技');
+      expect(result.pages).toMatchObject([
+        { pageNumber: 1, needsVision: false, renderStatus: 'not-needed', garbledRatio: 0 },
+        { pageNumber: 2, needsVision: true, textCharCount: 0, renderStatus: 'rendered' },
+      ]);
+      expect(result.pages[0].textCharCount).toBeGreaterThan(140);
+      expect(result.pageImages?.map(({ pageNumber }) => pageNumber)).toEqual([2]);
+      expect(pages[0].render).not.toHaveBeenCalled();
+      expect(pages[1].render).toHaveBeenCalledOnce();
+      expect(canRender).toHaveBeenCalledOnce();
+      expect(destroy).toHaveBeenCalledOnce();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('labels the fifth scanned page unconditionally when four pages filled the vision quota', async () => {
+    const { destroy } = mockPdf([[], [], [], [], []]);
+    mockCanvas();
+    try {
+      const result = await extractPdfResume(pdfFile(), { renderImagesForVision: true });
+      expect(result.pageImages?.map(({ pageNumber }) => pageNumber)).toEqual([1, 2, 3, 4]);
+      expect(result.pages[4]).toMatchObject({ pageNumber: 5, renderStatus: 'limit' });
+      expect(result.warnings.join('\n')).toContain('第 5 页未执行视觉读取');
+      expect(destroy).toHaveBeenCalledOnce();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('returns the rule preview and a page-specific warning when the vision response has no core content', async () => {
+    mockPdf([textPage, []]);
+    mockCanvas();
+    const fetchImpl = parserReply({ basics: null, experience: [{}], education: [], skills: [], certifications: [] });
+    vi.stubGlobal('fetch', fetchImpl);
+    try {
+      const result = await parseResumeFile({
+        file: pdfFile(), fallbackBase: DEFAULT_RESUME_DOCUMENT, useAiRefinement: true, byokConfig: PARSER_CONFIG,
+      });
+      expect(result.parserEngine).toBe('rule');
+      expect(result.document.experience[0].company).toBe('星云科技');
+      expect(result.mappedCoverageRate).toBeLessThanOrEqual(50);
+      expect(result.document.importMeta?.mappedCoverageRate).toBe(result.mappedCoverageRate);
+      expect(result.warnings.join('\n')).toMatch(/视觉读取未提取到有效.*\n第 2 页未取得/);
+      const { messages } = JSON.parse(String(fetchImpl.mock.calls[0][1]?.body));
+      expect(messages[1].content.filter(({ type }: { type: string }) => type === 'image_url')).toHaveLength(1);
+      expect(messages[1].content[0].text).toContain('第 2 页图像');
+      expect(messages[1].content[0].text).toContain('星云科技');
+    } finally {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('scores only the extracted core fields and accounts for unread image pages in a successful vision import', async () => {
+    mockPdf([[], [], [], [], []]);
+    mockCanvas();
+    vi.stubGlobal('fetch', parserReply({ basics: { fullName: '林知远' } }));
+    try {
+      const result = await parseResumeFile({
+        file: pdfFile(), fallbackBase: DEFAULT_RESUME_DOCUMENT, useAiRefinement: true, byokConfig: PARSER_CONFIG,
+      });
+      expect(result.parserEngine).toBe('byok-vision');
+      expect(result.mappedCoverageRate).toBe(11);
+      expect(result.warnings.join('\n')).toMatch(/第 5 页未执行视觉读取.*\n.*4\/5 页图像.*1\/7 类/);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('releases the loading task on load rejection and reports a failed canvas page', async () => {
+    const rejected = vi.fn().mockResolvedValue(undefined);
+    getDocument.mockImplementationOnce(() => ({ promise: Promise.reject(new Error('invalid PDF')), destroy: rejected }));
+    await expect(extractPdfResume(pdfFile())).rejects.toThrow('invalid PDF');
+    expect(rejected).toHaveBeenCalledOnce();
+
+    const { pages, destroy } = mockPdf([textPage, []]);
+    mockCanvas();
+    try {
+      pages[1].render.mockImplementationOnce(() => ({ promise: Promise.reject(new Error('render failed')) }));
+      const result = await extractPdfResume(pdfFile(), { renderImagesForVision: true });
+      expect(result.pages[1].renderStatus).toBe('failed');
+      expect(result.warnings.join('\n')).toContain('第 2 页未执行视觉读取（页面图像渲染失败）');
+      expect(destroy).toHaveBeenCalledOnce();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('strips only the actual edge instances of repeating chrome even on pages with few lines', () => {
+    const label = 'Platform Engineering';
+    const page = (lines: Array<[string, number]>) => reconstructPageReadingOrder(lines.map(([str, y]) => ({
+      str, x: 40, y, width: str.length * 8, height: 11, fontSize: 11,
+    })), 600, 800);
+    const layouts = [page([[label, 20], [label, 360], ['Page 1 of 2', 780]]),
+      page([[label, 20], ['Different body', 360], ['Page 2 of 2', 780]])];
+    expect(stripRepeatedPageChrome(layouts.map((layout) => layout.lines), layouts.map((layout) => layout.edgeLineIndices)))
+      .toEqual([label, 'Different body']);
   });
 });

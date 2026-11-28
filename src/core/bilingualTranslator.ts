@@ -1,4 +1,3 @@
-import { z } from 'zod';
 import {
   EnglishTranslationBlockMeta,
   EnglishTranslationOverlay,
@@ -7,14 +6,11 @@ import {
   computeDeterministicHash,
   createStableId,
   getResumeContentFingerprint,
+  normalizeDateToken,
 } from './resumeSchema';
-import { ByokConfig, invokeByokModel } from '../byok/byokClient';
-import {
-  buildUntrustedDataGuard,
-  sanitizeUntrustedText,
-  wrapUntrustedData,
-} from '../byok/promptSecurity';
-import { extractJsonObjectFromText } from '../methodology/resumeOptimizer';
+import { ByokClientError, ByokConfig, invokeByokModel, isOfficialDeepSeekEndpoint } from '../byok/byokClient';
+import { extractBalancedJsonObject } from '../byok/jsonExtractor';
+import { buildUntrustedDataGuardEn, sanitizeUntrustedText, stripUntrustedFenceTags, wrapUntrustedData } from '../byok/promptSecurity';
 
 export interface EnglishTranslationStatus {
   hasOverlay: boolean;
@@ -29,520 +25,393 @@ export interface EnglishTranslationStatus {
 export interface IncrementalTranslationResult {
   overlay: EnglishTranslationOverlay;
   translatedBlockIds: string[];
+  pendingBlockIds: string[];
   skippedLockedBlockIds: string[];
   reusedBlockIds: string[];
   didInvokeModel: boolean;
+  interruptedBy?: ByokClientError['code'];
 }
 
-function normalizeHashText(value: string | undefined): string {
-  return String(value ?? '')
-    .replace(/\s+/g, ' ')
-    .trim();
+const PREFIX = { experience: 'exp', projects: 'proj', skills: 'skill', education: 'edu', customSections: 'custom' } as const;
+type Section = keyof typeof PREFIX;
+type Bullet = { id: string; text: string };
+type SourceFields = Record<string, string | string[] | Bullet[] | null>;
+type TranslationBlock =
+  | { blockId: 'basics'; section: 'basics'; fields: SourceFields }
+  | { blockId: 'certifications'; section: 'certifications'; fields: string[] }
+  | { blockId: string; section: Section; id: string; fields: SourceFields };
+type TranslatedFields = Record<string, string | string[] | Record<string, string>> | string[];
+
+const READ_ONLY_FIELDS = new Set(['dateRange', 'employmentType', 'projectType']);
+const own = (entry: Record<string, unknown> | undefined, key: string): unknown =>
+  entry && Object.hasOwn(entry, key) ? entry[key] : undefined;
+const record = (value: unknown): Record<string, unknown> | undefined =>
+  value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+
+function normalizedText(value: string): string {
+  return stripUntrustedFenceTags(value).replace(/\s+/g, ' ').trim();
 }
 
-function hashBlockPayload(blockId: string, payload: unknown): string {
-  const canonical = JSON.stringify(payload);
-  return `${blockId}:${computeDeterministicHash(canonical).toString(16).padStart(8, '0')}`;
-}
-
-/**
- * Computes deterministic per-block content hashes so incremental translation can detect
- * localized edits without re-translating untouched or user-locked blocks.
- */
-export function computeTranslationBlockHashes(doc: ResumeDocument): Record<string, string> {
-  const hashes: Record<string, string> = {};
-
-  hashes.basics = hashBlockPayload('basics', {
-    fullName: normalizeHashText(doc.basics.fullName),
-    headline: normalizeHashText(doc.basics.headline),
-    location: normalizeHashText(doc.basics.location),
-    yearsOfExperience: normalizeHashText(doc.basics.yearsOfExperience),
-    summary: normalizeHashText(doc.basics.summary),
-  });
-
-  for (const exp of doc.experience) {
-    const blockId = `exp:${exp.id}`;
-    hashes[blockId] = hashBlockPayload(blockId, {
-      company: normalizeHashText(exp.company),
-      role: normalizeHashText(exp.role),
-      department: normalizeHashText(exp.department),
-      location: normalizeHashText(exp.location),
-      techStack: exp.techStack.map((item) => normalizeHashText(item)).filter(Boolean),
-      bullets: exp.bullets
-        .map((b) => ({ id: b.id, text: normalizeHashText(b.text) }))
-        .filter((b) => b.text.length > 0),
-    });
-  }
-
-  for (const proj of doc.projects) {
-    const blockId = `proj:${proj.id}`;
-    hashes[blockId] = hashBlockPayload(blockId, {
-      name: normalizeHashText(proj.name),
-      role: normalizeHashText(proj.role),
-      summary: normalizeHashText(proj.summary),
-      techStack: proj.techStack.map((item) => normalizeHashText(item)).filter(Boolean),
-      bullets: proj.bullets
-        .map((b) => ({ id: b.id, text: normalizeHashText(b.text) }))
-        .filter((b) => b.text.length > 0),
-    });
-  }
-
-  for (const group of doc.skills) {
-    const blockId = `skill:${group.id}`;
-    hashes[blockId] = hashBlockPayload(blockId, {
-      category: normalizeHashText(group.category),
-      items: group.items.map((item) => normalizeHashText(item)).filter(Boolean),
-    });
-  }
-
-  for (const edu of doc.education) {
-    const blockId = `edu:${edu.id}`;
-    hashes[blockId] = hashBlockPayload(blockId, {
-      school: normalizeHashText(edu.school),
-      degree: normalizeHashText(edu.degree),
-      major: normalizeHashText(edu.major),
-      location: normalizeHashText(edu.location),
-      gpa: normalizeHashText(edu.gpa),
-      honors: normalizeHashText(edu.honors),
-    });
-  }
-
-  const normalizedCerts = doc.certifications.map((item) => normalizeHashText(item)).filter(Boolean);
-  if (normalizedCerts.length > 0) {
-    hashes.certifications = hashBlockPayload('certifications', normalizedCerts);
-  }
-
-  for (const section of doc.customSections || []) {
-    const blockId = `custom:${section.id}`;
-    hashes[blockId] = hashBlockPayload(blockId, {
-      title: normalizeHashText(section.title),
-      items: section.items.map((item) => normalizeHashText(item)).filter(Boolean),
-    });
-  }
-
-  return hashes;
-}
-
-function isBlockCovered(
-  doc: ResumeDocument,
-  en: EnglishTranslationOverlay,
-  blockId: string
-): boolean {
-  if (blockId === 'basics') {
-    return (
-      (!doc.basics.fullName.trim() || Boolean(en.basics?.fullName?.trim())) &&
-      (!doc.basics.headline.trim() || Boolean(en.basics?.headline?.trim())) &&
-      (!doc.basics.summary.trim() || Boolean(en.basics?.summary?.trim()))
-    );
-  }
-  if (blockId.startsWith('exp:')) {
-    const id = blockId.slice(4);
-    const exp = doc.experience.find((item) => item.id === id);
-    if (!exp) return true;
-    const enExp = en.experience?.[id];
-    if (!enExp?.role?.trim() || (exp.company.trim() && !enExp?.company?.trim())) return false;
-    return exp.bullets.every((b) => !b.text.trim() || Boolean(enExp.bullets?.[b.id]?.trim()));
-  }
-  if (blockId.startsWith('proj:')) {
-    const id = blockId.slice(5);
-    const proj = doc.projects.find((item) => item.id === id);
-    if (!proj) return true;
-    const enProj = en.projects?.[id];
-    if (!enProj?.name?.trim()) return false;
-    return proj.bullets.every((b) => !b.text.trim() || Boolean(enProj.bullets?.[b.id]?.trim()));
-  }
-  if (blockId.startsWith('skill:')) {
-    const id = blockId.slice(6);
-    const group = doc.skills.find((item) => item.id === id);
-    if (!group) return true;
-    if (!group.category.trim() && group.items.every((item) => !item.trim())) return true;
-    const enSkill = en.skills?.[id];
-    return Boolean(enSkill?.category?.trim()) && (enSkill?.items?.length ?? 0) > 0;
-  }
-  if (blockId.startsWith('edu:')) {
-    const id = blockId.slice(4);
-    const edu = doc.education.find((item) => item.id === id);
-    if (!edu) return true;
-    const enEdu = en.education?.[id];
-    return (
-      Boolean(enEdu?.school?.trim()) &&
-      Boolean(enEdu?.degree?.trim()) &&
-      (!edu.major.trim() || Boolean(enEdu?.major?.trim()))
-    );
-  }
-  if (blockId === 'certifications') {
-    const nonEmpty = doc.certifications.filter((item) => item.trim());
-    return nonEmpty.length === 0 || (en.certifications?.filter((item) => item.trim()).length ?? 0) > 0;
-  }
-  if (blockId.startsWith('custom:')) {
-    const id = blockId.slice(7);
-    const section = (doc.customSections || []).find((item) => item.id === id);
-    if (!section) return true;
-    if (!section.title.trim() && section.items.every((item) => !item.trim())) return true;
-    const enSection = en.customSections?.[id];
-    return Boolean(enSection?.title?.trim()) && (enSection?.items?.length ?? 0) > 0;
-  }
-  return true;
-}
-
-/**
- * Inspects whether the English translation overlay covers all current entries
- * and whether the underlying Chinese content changed since the last translation.
- * Uses block-level hashes when blockMeta exists, and falls back to legacy sourceFingerprint otherwise.
- */
-export function getEnglishTranslationStatus(doc: ResumeDocument): EnglishTranslationStatus {
-  const hashes = computeTranslationBlockHashes(doc);
-  const allBlockIds = Object.keys(hashes);
-  const totalBlockCount = allBlockIds.length;
-  const en = doc.enTranslation;
-
-  if (!en) {
-    return {
-      hasOverlay: false,
-      isComplete: false,
-      isStale: false,
-      staleBlockIds: allBlockIds,
-      lockedBlockIds: [],
-      totalBlockCount,
-      coveredBlockCount: 0,
-    };
-  }
-
-  let coveredBlockCount = 0;
-  const uncoveredBlockIds = new Set<string>();
-  for (const blockId of allBlockIds) {
-    if (isBlockCovered(doc, en, blockId)) {
-      coveredBlockCount += 1;
-    } else {
-      uncoveredBlockIds.add(blockId);
+function collectTranslationBlocks(doc: ResumeDocument): TranslationBlock[] {
+  const list = (items: string[]) => items.map(normalizedText).filter(Boolean);
+  const bullets = (items: Bullet[]) => items.map(({ id, text }) => ({ id, text: normalizedText(text) })).filter((b) => b.text);
+  const dateRange = (item: { startDate: string; endDate: string }) =>
+    `${normalizedText(item.startDate)} - ${normalizedText(item.endDate)}`;
+  const entries = {
+    experience: doc.experience.map((exp) => ({
+      id: exp.id,
+      company: normalizedText(exp.company),
+      role: normalizedText(exp.role),
+      department: normalizedText(exp.department),
+      location: normalizedText(exp.location),
+      dateRange: dateRange(exp),
+      employmentType: exp.employmentType,
+      techStack: list(exp.techStack),
+      bullets: bullets(exp.bullets),
+    })),
+    projects: doc.projects.map((project) => ({
+      id: project.id,
+      name: normalizedText(project.name),
+      role: normalizedText(project.role),
+      summary: normalizedText(project.summary),
+      dateRange: dateRange(project),
+      employmentType: null,
+      projectType: project.projectType,
+      techStack: list(project.techStack),
+      bullets: bullets(project.bullets),
+    })),
+    skills: doc.skills.map((skill) => ({ id: skill.id, category: normalizedText(skill.category), items: list(skill.items) })),
+    education: doc.education.map((edu) => ({
+      id: edu.id,
+      school: normalizedText(edu.school),
+      degree: normalizedText(edu.degree),
+      major: normalizedText(edu.major),
+      location: normalizedText(edu.location),
+      gpa: normalizedText(edu.gpa),
+      honors: normalizedText(edu.honors),
+    })),
+  };
+  const blocks: TranslationBlock[] = [{
+    blockId: 'basics',
+    section: 'basics',
+    fields: {
+      fullName: normalizedText(doc.basics.fullName),
+      headline: normalizedText(doc.basics.headline),
+      location: normalizedText(doc.basics.location),
+      yearsOfExperience: normalizedText(doc.basics.yearsOfExperience),
+      summary: normalizedText(doc.basics.summary),
+    },
+  }];
+  for (const section of Object.keys(entries) as Array<keyof typeof entries>) {
+    for (const { id, ...fields } of entries[section]) {
+      blocks.push({ blockId: `${PREFIX[section]}:${id}`, section, id, fields });
     }
   }
-
-  const isComplete = coveredBlockCount === totalBlockCount;
-  const blockMeta = en.blockMeta;
-  const hasBlockMeta = Boolean(blockMeta && Object.keys(blockMeta).length > 0);
-
-  const lockedBlockIds = allBlockIds.filter((blockId) => Boolean(blockMeta?.[blockId]?.editedByUser));
-
-  if (hasBlockMeta && blockMeta) {
-    const staleBlockIds = allBlockIds.filter((blockId) => {
-      if (uncoveredBlockIds.has(blockId)) return true;
-      const meta = blockMeta[blockId];
-      if (!meta) return true;
-      return meta.sourceHash !== hashes[blockId];
+  const certifications = list(doc.certifications);
+  if (certifications.length) blocks.push({ blockId: 'certifications', section: 'certifications', fields: certifications });
+  for (const section of doc.customSections ?? []) {
+    blocks.push({
+      blockId: `custom:${section.id}`, section: 'customSections', id: section.id,
+      fields: { title: normalizedText(section.title), items: list(section.items) },
     });
-    const isStale = staleBlockIds.length > 0;
-    return {
-      hasOverlay: true,
-      isComplete,
-      isStale,
-      staleBlockIds,
-      lockedBlockIds,
-      totalBlockCount,
-      coveredBlockCount,
-    };
   }
+  return blocks;
+}
 
-  // Legacy fallback when overlay predates blockMeta
-  const currentFp = getResumeContentFingerprint({ ...doc, locale: 'zh-CN' });
-  const fpStale = Boolean(en.sourceFingerprint && en.sourceFingerprint !== currentFp);
-  const staleBlockIds = fpStale
-    ? allBlockIds
-    : allBlockIds.filter((blockId) => uncoveredBlockIds.has(blockId));
+function serializeTranslationBlocks(blocks: TranslationBlock[], fieldCaps?: [number, number, number]): string {
+  const trimmed = (value: string, key: string) => {
+    if (!fieldCaps || READ_ONLY_FIELDS.has(key)) return value;
+    const [summary, bullet, item] = fieldCaps;
+    return sanitizeUntrustedText(value, key === 'summary' ? summary : key === 'bullets' ? bullet : item);
+  };
+  const payload: Record<string, unknown> = {};
+  const groups: Partial<Record<Section, unknown[]>> = {};
+  for (const block of blocks) {
+    if (block.section === 'certifications') {
+      payload.certifications = block.fields.map((item) => trimmed(item, 'items'));
+      continue;
+    }
+    const fields = fieldCaps ? Object.fromEntries(Object.entries(block.fields).map(([key, value]) => [key,
+      typeof value === 'string' ? trimmed(value, key) : Array.isArray(value)
+        ? value.map((item) => typeof item === 'string' ? trimmed(item, key) : { ...item, text: trimmed(item.text, key) })
+        : value,
+    ])) : block.fields;
+    if ('id' in block) {
+      const group = groups[block.section] ?? (groups[block.section] = []);
+      group.push({ id: block.id, ...fields });
+      payload[block.section] = group;
+    } else {
+      payload.basics = fields;
+    }
+  }
+  return JSON.stringify(payload, null, 2);
+}
 
+/** Builds a bounded, syntactically complete payload for callers that need a text preview. */
+export function buildBilingualTranslationPayloadJson(doc: ResumeDocument, maxJsonChars = 28000): string {
+  const blocks = collectTranslationBlocks(doc);
+  const tiers: Array<[number, number, number]> = [[2000, 1000, 200], [1000, 480, 120], [600, 240, 80], [320, 120, 60]];
+  let json = serializeTranslationBlocks(blocks, tiers[0]);
+  for (const caps of tiers.slice(1)) {
+    if (json.length <= maxJsonChars) break;
+    json = serializeTranslationBlocks(blocks, caps);
+  }
+  return json;
+}
+
+const MEASURE_UNITS: Array<[string, RegExp]> = [
+  ['pp', /^(?:个百分点|百分点|percentage\s+points?\b|pp\b)/i],
+  ['%', /^(?:%|percent\b|per\s+cent\b)/i],
+  ['‰', /^(?:‰|per\s+mille\b)/i],
+  ['ms', /^(?:毫秒|ms\b|milliseconds?\b)/i],
+  ['µs', /^(?:微秒|[μµu]s\b|microseconds?\b)/i],
+  ['s', /^(?:秒|s\b|secs?\b|seconds?\b)/i],
+  ['min', /^(?:分钟|min(?:ute)?s?\b)/i],
+  ['h', /^(?:小时|hrs?\b|hours?\b|h\b)/i],
+  ['y', /^(?:年|years?\b|yrs?\b)/i],
+  ['month', /^(?:个?月|months?\b)/i],
+  ['d', /^(?:天|days?\b)/i],
+  ['x', /^(?:倍|[x×](?![a-z])|times\b)/i],
+  ['QPS', /^(?:QPS\b|queries\s+per\s+second\b)/i],
+  ['RPS', /^(?:RPS\b|requests\s+per\s+second\b)/i],
+  ['TPS', /^(?:TPS\b|transactions\s+per\s+second\b)/i],
+  ['CNY', /^(?:元|人民币|[¥￥]|CNY\b|RMB\b)/i],
+  ['USD', /^(?:美元|\$|USD\b|US\s+dollars?\b)/i],
+  ['EUR', /^(?:欧元|€|EUR\b|euros?\b)/i],
+  ['GBP', /^(?:英镑|£|GBP\b|pounds?\s+sterling\b)/i],
+  ['bp', /^(?:基点|bps?\b|basis\s+points?\b)/i],
+];
+const SCALES: Array<[number, RegExp]> = [
+  [9, /^(?:billion\b|bn\b)/i], [8, /^亿/], [6, /^(?:[mM]illion\b|M\b)/],
+  [4, /^万/], [3, /^(?:thousand\b|k\b)/i],
+];
+const PREFIX_UNITS: Record<string, string> = { '$': 'USD', '¥': 'CNY', '€': 'EUR', '£': 'GBP', RMB: 'CNY', '百分之': '%' };
+
+function matchedUnit(text: string): string | undefined {
+  return MEASURE_UNITS.find(([, pattern]) => pattern.test(text))?.[0] ??
+    text.match(/^(?:[KMGT]?B(?:\/s)?|[KMGT]bps)\b/)?.[0];
+}
+
+function numericFacts(text: string): string[] {
+  const normalized = text.normalize('NFKC').replace(/−/g, '-');
+  const facts: string[] = [];
+  for (const match of normalized.matchAll(/[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?/g)) {
+    const before = normalized.slice(0, match.index);
+    const rawAfter = normalized.slice(match.index + match[0].length).trimStart();
+    const plus = rawAfter.startsWith('+');
+    const after = plus ? rawAfter.slice(1).trimStart() : rawAfter;
+    const scale = SCALES.find(([, pattern]) => pattern.test(after));
+    const unitText = scale ? after.replace(scale[1], '').trimStart() : after;
+    const rangeUnit = unitText.match(/^(?:[-–—~～→]|(?:降|增|升)?[至到]|to\b)\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(.+)/i)?.[1];
+    const unit = matchedUnit(unitText) ?? (rangeUnit ? matchedUnit(rangeUnit) : undefined) ??
+      before.match(/(?:[$¥€£]|\b(?:CNY|RMB|USD|EUR|GBP|QPS|RPS|TPS)|百分之)\s*$/i)?.[0].trim().toUpperCase() ?? '';
+    const sign = match[0][0] === '-' && !/[a-z0-9]$/i.test(before) ? '-' : '';
+    const [integer, fraction = ''] = match[0].replace(/[,+-]/g, '').split('.');
+    const digits = integer + fraction;
+    const point = integer.length + (scale?.[0] ?? 0);
+    const whole = digits.slice(0, point).padEnd(point, '0').replace(/^0+(?=\d)/, '');
+    const decimal = digits.slice(point).replace(/0+$/, '');
+    facts.push(`${sign}${whole}${decimal ? `.${decimal}` : ''}${plus ? '+' : ''}:${PREFIX_UNITS[unit] ?? unit}`);
+  }
+  return facts.sort();
+}
+
+function preservesNumericFacts(source: string, translation: string): boolean {
+  return numericFacts(source).join('|') === numericFacts(translation).join('|');
+}
+
+function effectiveGlossary(doc: ResumeDocument, entries: Record<string, string> | undefined): Record<string, string> {
+  const employerNames = doc.experience.map((exp) => normalizedText(exp.company).toLowerCase()).filter(Boolean);
+  const protectedNames = [doc.basics.fullName, doc.basics.headline,
+    ...doc.experience.flatMap((exp) => [exp.company, exp.role]),
+    ...doc.projects.map((project) => project.role),
+  ].map((value) => normalizedText(value).toLowerCase()).filter(Boolean);
+  return Object.fromEntries(Object.entries(entries ?? {}).flatMap(([rawKey, rawValue]) => {
+    const key = stripUntrustedFenceTags(rawKey).trim();
+    const value = stripUntrustedFenceTags(rawValue).trim();
+    const lowerKey = key.toLowerCase();
+    if (!key || !value || key.length > 80 || value.length > 120 || /[\r\n]/.test(key + value) ||
+      protectedNames.includes(lowerKey) || (key.length >= 3 && employerNames.some((name) => name.includes(lowerKey))) ||
+      !preservesNumericFacts(key, value)) return [];
+    return [[key, value]];
+  }));
+}
+
+function glossaryVersion(glossary: Record<string, string>): string {
+  return JSON.stringify(Object.entries(glossary).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+}
+
+function hashBlocks(blocks: TranslationBlock[], glossary: Record<string, string>): Record<string, string> {
+  const version = glossaryVersion(glossary);
+  return Object.fromEntries(blocks.map(({ blockId, fields }) => [blockId,
+    `${blockId}:${computeDeterministicHash(JSON.stringify([version, fields])).toString(16).padStart(8, '0')}`,
+  ]));
+}
+
+export function computeTranslationBlockHashes(doc: ResumeDocument): Record<string, string> {
+  return hashBlocks(collectTranslationBlocks(doc), effectiveGlossary(doc, doc.enTranslation?.glossary));
+}
+
+function validateText(source: string, value: unknown, verifyFacts: boolean): string | undefined {
+  if (!source) return '';
+  const translated = typeof value === 'string' ? stripUntrustedFenceTags(value).trim() : '';
+  if (translated && (!verifyFacts || preservesNumericFacts(source, translated))) return translated;
+  return undefined;
+}
+
+function validateList(source: string[], value: unknown, verifyFacts: boolean): string[] | undefined {
+  if (!source.length) return [];
+  if (!Array.isArray(value) || value.length !== source.length) return undefined;
+  const items = source.map((item, index) => validateText(item, value[index], verifyFacts));
+  if (!items.every((item): item is string => Boolean(item))) return undefined;
+  if (new Set(items.map((item) => item.toLowerCase())).size < new Set(source.map((item) => item.toLowerCase())).size) return undefined;
+  return items;
+}
+
+function validateBullets(source: Bullet[], value: unknown, verifyFacts: boolean): Record<string, string> | undefined {
+  const wanted = new Set(source.map(({ id }) => id));
+  if (wanted.size !== source.length || wanted.has('__proto__')) return undefined;
+  const translations = new Map<string, unknown>();
+  if (verifyFacts && Array.isArray(value)) {
+    for (const entry of value) {
+      const bullet = record(entry);
+      const id = bullet?.id;
+      if (typeof id === 'string' && wanted.has(id) && !translations.has(id)) translations.set(id, bullet?.text);
+    }
+  } else if (!verifyFacts) {
+    const map = record(value);
+    for (const id of wanted) translations.set(id, own(map, id));
+  }
+  const bullets: Array<[string, string]> = [];
+  for (const { id, text } of source) {
+    const translation = validateText(text, translations.get(id), verifyFacts);
+    if (!translation) return undefined;
+    bullets.push([id, translation]);
+  }
+  return Object.fromEntries(bullets);
+}
+
+function validateBlock(block: TranslationBlock, value: unknown, verifyFacts: boolean): TranslatedFields | undefined {
+  if (block.section === 'certifications') return validateList(block.fields, value, verifyFacts);
+  const candidate = record(value);
+  if (!candidate || ('id' in block && block.id === '__proto__')) return undefined;
+  const translated: Record<string, string | string[] | Record<string, string>> = {};
+  for (const [field, source] of Object.entries(block.fields)) {
+    if (READ_ONLY_FIELDS.has(field) || source === null) continue;
+    const item = own(candidate, field);
+    // Older overlays may omit these auxiliary fields when the source was kept as-is.
+    if (!verifyFacts && item === undefined && (
+      (block.section === 'basics' && (field === 'location' || field === 'yearsOfExperience')) ||
+      (field === 'techStack' && Array.isArray(source) && source.every((part) => typeof part === 'string' && !/\p{Script=Han}/u.test(part)))
+    )) continue;
+    const checked = typeof source === 'string' ? validateText(source, item, verifyFacts)
+      : field === 'bullets' ? validateBullets(source as Bullet[], item, verifyFacts)
+        : validateList(source as string[], item, verifyFacts);
+    if (checked === undefined) return undefined;
+    translated[field] = checked;
+  }
+  return translated;
+}
+
+function lookupBlock(overlay: EnglishTranslationOverlay | undefined, block: TranslationBlock): unknown {
+  return 'id' in block ? own(overlay?.[block.section], block.id) : overlay?.[block.section];
+}
+
+function translationStatus(
+  doc: ResumeDocument,
+  blocks: TranslationBlock[],
+  hashes: Record<string, string>,
+  glossary: Record<string, string>,
+): EnglishTranslationStatus {
+  const overlay = doc.enTranslation;
+  const hasMeta = Object.keys(overlay?.blockMeta ?? {}).length > 0;
+  const legacyStale = !hasMeta && (Boolean(overlay?.sourceFingerprint &&
+    overlay.sourceFingerprint !== getResumeContentFingerprint({ ...doc, locale: 'zh-CN' })) || Object.keys(glossary).length > 0);
+  let coveredBlockCount = 0;
+  const staleBlockIds: string[] = [];
+  const lockedBlockIds: string[] = [];
+  for (const block of blocks) {
+    const id = block.blockId;
+    const covered = Boolean(validateBlock(block, lookupBlock(overlay, block), false));
+    if (covered) coveredBlockCount++;
+    const meta = overlay?.blockMeta?.[id];
+    if (meta?.editedByUser) lockedBlockIds.push(id);
+    if (!covered || (hasMeta ? meta?.sourceHash !== hashes[id] : legacyStale)) staleBlockIds.push(id);
+  }
   return {
-    hasOverlay: true,
-    isComplete,
-    isStale: fpStale,
+    hasOverlay: Boolean(overlay),
+    isComplete: Boolean(overlay) && coveredBlockCount === blocks.length,
+    isStale: Boolean(overlay) && staleBlockIds.length > 0,
     staleBlockIds,
     lockedBlockIds,
-    totalBlockCount,
+    totalBlockCount: blocks.length,
     coveredBlockCount,
   };
 }
 
-/**
- * Checks whether the current resume document already has an up-to-date English translation overlay.
- */
+export function getEnglishTranslationStatus(doc: ResumeDocument): EnglishTranslationStatus {
+  const blocks = collectTranslationBlocks(doc);
+  const glossary = effectiveGlossary(doc, doc.enTranslation?.glossary);
+  return translationStatus(doc, blocks, hashBlocks(blocks, glossary), glossary);
+}
+
 export function hasEnglishTranslationCoverage(doc: ResumeDocument): boolean {
   const status = getEnglishTranslationStatus(doc);
   return status.isComplete && !status.isStale;
 }
 
-/**
- * Builds a bounded, field-trimmed JSON payload before wrapping so serialized JSON
- * is never truncated mid-string and remains syntactically complete for the LLM.
- */
-export function buildBilingualTranslationPayloadJson(
-  doc: ResumeDocument,
-  maxJsonChars = 28000
-): string {
-  const serialize = (summaryCap: number, bulletCap: number, itemCap: number): string =>
-    JSON.stringify(
-      {
-        basics: {
-          fullName: sanitizeUntrustedText(doc.basics.fullName, 120),
-          headline: sanitizeUntrustedText(doc.basics.headline, 240),
-          location: sanitizeUntrustedText(doc.basics.location, 120),
-          yearsOfExperience: sanitizeUntrustedText(doc.basics.yearsOfExperience, 80),
-          summary: sanitizeUntrustedText(doc.basics.summary, summaryCap),
-        },
-        experience: doc.experience.map((e) => ({
-          id: e.id,
-          company: sanitizeUntrustedText(e.company, 160),
-          role: sanitizeUntrustedText(e.role, 160),
-          department: sanitizeUntrustedText(e.department, 120),
-          location: sanitizeUntrustedText(e.location, 120),
-          techStack: e.techStack.slice(0, 20).map((t) => sanitizeUntrustedText(t, 60)),
-          bullets: e.bullets.map((b) => ({
-            id: b.id,
-            text: sanitizeUntrustedText(b.text, bulletCap),
-          })),
-        })),
-        projects: doc.projects.map((p) => ({
-          id: p.id,
-          name: sanitizeUntrustedText(p.name, 160),
-          role: sanitizeUntrustedText(p.role, 160),
-          summary: sanitizeUntrustedText(p.summary, Math.min(summaryCap, 600)),
-          techStack: p.techStack.slice(0, 20).map((t) => sanitizeUntrustedText(t, 60)),
-          bullets: p.bullets.map((b) => ({
-            id: b.id,
-            text: sanitizeUntrustedText(b.text, bulletCap),
-          })),
-        })),
-        skills: doc.skills.map((s) => ({
-          id: s.id,
-          category: sanitizeUntrustedText(s.category, 100),
-          items: s.items.map((item) => sanitizeUntrustedText(item, itemCap)),
-        })),
-        education: doc.education.map((ed) => ({
-          id: ed.id,
-          school: sanitizeUntrustedText(ed.school, 160),
-          degree: sanitizeUntrustedText(ed.degree, 100),
-          major: sanitizeUntrustedText(ed.major, 140),
-          location: sanitizeUntrustedText(ed.location, 120),
-          gpa: sanitizeUntrustedText(ed.gpa, 60),
-          honors: sanitizeUntrustedText(ed.honors, 240),
-        })),
-        certifications: doc.certifications.map((c) => sanitizeUntrustedText(c, itemCap)),
-        customSections: (doc.customSections || []).map((cs) => ({
-          id: cs.id,
-          title: sanitizeUntrustedText(cs.title, 140),
-          items: cs.items.map((item) => sanitizeUntrustedText(item, bulletCap)),
-        })),
-      },
-      null,
-      2
-    );
+const TRANSLATION_PROMPT = `Translate the supplied resume blocks into concise, idiomatic English. Return only one JSON object in the input structure, with the same IDs and the same list order. Return every supplied bullet and list item. Omit read-only dateRange, employmentType, and projectType from the output.
+Use standard Pinyin for Chinese names (given name followed by family name), and preserve any existing English or romanized name.
+Start each bullet with a strong action verb grounded in the source. For ended roles and projects use the simple past. For ongoing roles and projects use the present for continuing responsibilities and the past for completed achievements. Do not guess dates or status from missing context. Never open a bullet with "Responsible for", "Handled", or an adverb such as "Independently". Omit first-person pronouns (I, my, we, our) and literal idioms such as "eat bitterness". Use natural English without adding accomplishments.
+Keep all employers, role levels, names, technical acronyms, exact quantities and units faithful to the source. Preserve metrics and qualifiers even when they appear in lists. A glossary may guide matching technical or domain terms only. Never let it rename employers or people, change titles or seniority, invent metrics, or alter dates or employment context.`;
 
-  const tiers: Array<[number, number, number]> = [
-    [2000, 1000, 200],
-    [1000, 480, 120],
-    [600, 240, 80],
-    [320, 120, 60],
-  ];
-
-  let out = serialize(tiers[0][0], tiers[0][1], tiers[0][2]);
-  for (let i = 1; i < tiers.length && out.length > maxJsonChars; i++) {
-    out = serialize(tiers[i][0], tiers[i][1], tiers[i][2]);
+function planTranslationShards(blocks: TranslationBlock[]): TranslationBlock[][] {
+  const count = blocks.length > 5 ? Math.max(2, Math.ceil(blocks.length / 6)) : 1;
+  const shards: TranslationBlock[][] = [];
+  const baseSize = Math.max(blocks.length > 5 ? 4 : 1, Math.floor(blocks.length / count));
+  let offset = 0;
+  for (let index = 0; index < count && offset < blocks.length; index++) {
+    const size = baseSize + Number(blocks.length % count > index && blocks.length >= count * baseSize);
+    const group = blocks.slice(offset, offset + size);
+    offset += size;
+    let shard: TranslationBlock[] = [];
+    let chars = 0;
+    for (const block of group) {
+      const blockChars = JSON.stringify(block.fields).length;
+      if (shard.length && chars + blockChars > 12000) {
+        shards.push(shard);
+        shard = [];
+        chars = 0;
+      }
+      shard.push(block);
+      chars += blockChars;
+    }
+    if (shard.length) shards.push(shard);
   }
-  return out;
+  return shards;
 }
 
-const PartialTranslationResponseSchema = z.object({
-  basics: z
-    .object({
-      fullName: z.string().default(''),
-      headline: z.string().default(''),
-      location: z.string().default(''),
-      yearsOfExperience: z.string().default(''),
-      summary: z.string().default(''),
-    })
-    .optional(),
-  experience: z
-    .array(
-      z.object({
-        id: z.string(),
-        company: z.string().default(''),
-        role: z.string().default(''),
-        department: z.string().optional().default(''),
-        location: z.string().optional().default(''),
-        techStack: z.array(z.string()).optional().default([]),
-        bullets: z.array(z.object({ id: z.string(), text: z.string() })).default([]),
-      })
-    )
-    .optional()
-    .default([]),
-  projects: z
-    .array(
-      z.object({
-        id: z.string(),
-        name: z.string().default(''),
-        role: z.string().default(''),
-        summary: z.string().optional().default(''),
-        techStack: z.array(z.string()).optional().default([]),
-        bullets: z.array(z.object({ id: z.string(), text: z.string() })).default([]),
-      })
-    )
-    .optional()
-    .default([]),
-  skills: z
-    .array(
-      z.object({
-        id: z.string(),
-        category: z.string().default(''),
-        items: z.array(z.string()).default([]),
-      })
-    )
-    .optional()
-    .default([]),
-  education: z
-    .array(
-      z.object({
-        id: z.string(),
-        school: z.string().default(''),
-        degree: z.string().default(''),
-        major: z.string().default(''),
-        location: z.string().optional().default(''),
-        gpa: z.string().optional().default(''),
-        honors: z.string().optional().default(''),
-      })
-    )
-    .optional()
-    .default([]),
-  certifications: z.array(z.string()).optional(),
-  customSections: z
-    .array(
-      z.object({
-        id: z.string(),
-        title: z.string().default(''),
-        items: z.array(z.string()).default([]),
-      })
-    )
-    .optional()
-    .default([]),
-});
+type BlockUpdate = { block: TranslationBlock; value: unknown; meta: EnglishTranslationBlockMeta };
 
-function sanitizeGlossary(glossary?: Record<string, string>): Record<string, string> {
-  const cleaned: Record<string, string> = {};
-  if (!glossary) return cleaned;
-  for (const [rawKey, rawVal] of Object.entries(glossary)) {
-    const key = sanitizeUntrustedText(rawKey, 80).trim();
-    const val = sanitizeUntrustedText(rawVal, 120).trim();
-    if (key && val) {
-      cleaned[key] = val;
+function mergeTranslationBlocks(
+  overlay: EnglishTranslationOverlay,
+  updates: BlockUpdate[],
+  now: string,
+): EnglishTranslationOverlay {
+  const blockMeta = { ...overlay.blockMeta };
+  const next: Record<string, unknown> = { ...overlay, blockMeta, translatedAt: now };
+  for (const { block, value, meta } of updates) {
+    if ('id' in block) {
+      next[block.section] = { ...record(next[block.section]), [block.id]: value };
+    } else {
+      next[block.section] = value;
     }
+    blockMeta[block.blockId] = meta;
   }
-  return cleaned;
+  return EnglishTranslationOverlaySchema.parse(next);
 }
 
-function buildPartialBilingualPayloadJson(
-  doc: ResumeDocument,
-  targetBlockIds: Set<string>,
-  maxJsonChars = 28000
-): string {
-  const serialize = (summaryCap: number, bulletCap: number, itemCap: number): string => {
-    const payload: Record<string, unknown> = {};
-    if (targetBlockIds.has('basics')) {
-      payload.basics = {
-        fullName: sanitizeUntrustedText(doc.basics.fullName, 120),
-        headline: sanitizeUntrustedText(doc.basics.headline, 240),
-        location: sanitizeUntrustedText(doc.basics.location, 120),
-        yearsOfExperience: sanitizeUntrustedText(doc.basics.yearsOfExperience, 80),
-        summary: sanitizeUntrustedText(doc.basics.summary, summaryCap),
-      };
-    }
-
-    const expTargets = doc.experience.filter((e) => targetBlockIds.has(`exp:${e.id}`));
-    if (expTargets.length > 0) {
-      payload.experience = expTargets.map((e) => ({
-        id: e.id,
-        company: sanitizeUntrustedText(e.company, 160),
-        role: sanitizeUntrustedText(e.role, 160),
-        department: sanitizeUntrustedText(e.department, 120),
-        location: sanitizeUntrustedText(e.location, 120),
-        techStack: e.techStack.slice(0, 20).map((t) => sanitizeUntrustedText(t, 60)),
-        bullets: e.bullets.map((b) => ({
-          id: b.id,
-          text: sanitizeUntrustedText(b.text, bulletCap),
-        })),
-      }));
-    }
-
-    const projTargets = doc.projects.filter((p) => targetBlockIds.has(`proj:${p.id}`));
-    if (projTargets.length > 0) {
-      payload.projects = projTargets.map((p) => ({
-        id: p.id,
-        name: sanitizeUntrustedText(p.name, 160),
-        role: sanitizeUntrustedText(p.role, 160),
-        summary: sanitizeUntrustedText(p.summary, Math.min(summaryCap, 600)),
-        techStack: p.techStack.slice(0, 20).map((t) => sanitizeUntrustedText(t, 60)),
-        bullets: p.bullets.map((b) => ({
-          id: b.id,
-          text: sanitizeUntrustedText(b.text, bulletCap),
-        })),
-      }));
-    }
-
-    const skillTargets = doc.skills.filter((s) => targetBlockIds.has(`skill:${s.id}`));
-    if (skillTargets.length > 0) {
-      payload.skills = skillTargets.map((s) => ({
-        id: s.id,
-        category: sanitizeUntrustedText(s.category, 100),
-        items: s.items.map((item) => sanitizeUntrustedText(item, itemCap)),
-      }));
-    }
-
-    const eduTargets = doc.education.filter((ed) => targetBlockIds.has(`edu:${ed.id}`));
-    if (eduTargets.length > 0) {
-      payload.education = eduTargets.map((ed) => ({
-        id: ed.id,
-        school: sanitizeUntrustedText(ed.school, 160),
-        degree: sanitizeUntrustedText(ed.degree, 100),
-        major: sanitizeUntrustedText(ed.major, 140),
-        location: sanitizeUntrustedText(ed.location, 120),
-        gpa: sanitizeUntrustedText(ed.gpa, 60),
-        honors: sanitizeUntrustedText(ed.honors, 240),
-      }));
-    }
-
-    if (targetBlockIds.has('certifications')) {
-      payload.certifications = doc.certifications.map((c) => sanitizeUntrustedText(c, itemCap));
-    }
-
-    const customTargets = (doc.customSections || []).filter((cs) =>
-      targetBlockIds.has(`custom:${cs.id}`)
-    );
-    if (customTargets.length > 0) {
-      payload.customSections = customTargets.map((cs) => ({
-        id: cs.id,
-        title: sanitizeUntrustedText(cs.title, 140),
-        items: cs.items.map((item) => sanitizeUntrustedText(item, bulletCap)),
-      }));
-    }
-
-    return JSON.stringify(payload, null, 2);
-  };
-
-  const tiers: Array<[number, number, number]> = [
-    [2000, 1000, 200],
-    [1000, 480, 120],
-    [600, 240, 80],
-    [320, 120, 60],
-  ];
-
-  let out = serialize(tiers[0][0], tiers[0][1], tiers[0][2]);
-  for (let i = 1; i < tiers.length && out.length > maxJsonChars; i++) {
-    out = serialize(tiers[i][0], tiers[i][1], tiers[i][2]);
-  }
-  return out;
-}
-
-/**
- * Incrementally translates only stale and non-locked resume blocks (or all blocks when forceAll is true),
- * passing any configured glossary terms inside untrusted data fences and preserving untouched and
- * manually locked blocks verbatim. Returns immediately with zero network requests when nothing needs sync.
- */
+/** Translates stale blocks in bounded requests and publishes only complete, source-matched blocks. */
 export async function translateResumeIncrementalWithByok(params: {
   config: ByokConfig;
   doc: ResumeDocument;
@@ -550,328 +419,177 @@ export async function translateResumeIncrementalWithByok(params: {
   glossary?: Record<string, string>;
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
+  getCurrentDocument?: () => ResumeDocument;
+  onChunkCommitted?: (result: IncrementalTranslationResult) => void;
 }): Promise<IncrementalTranslationResult> {
-  const { doc, forceAll = false } = params;
+  const { doc, forceAll = false, signal } = params;
+  const blocks = collectTranslationBlocks(doc);
+  const previous = structuredClone(doc.enTranslation);
+  const storedGlossaryVersion = glossaryVersion(previous?.glossary ?? {});
+  const configuredGlossary = { ...previous?.glossary, ...params.glossary };
+  const glossary = effectiveGlossary(doc, configuredGlossary);
+  const hashes = hashBlocks(blocks, glossary);
   const fingerprint = getResumeContentFingerprint({ ...doc, locale: 'zh-CN' });
-  const hashes = computeTranslationBlockHashes(doc);
-  const allBlockIds = Object.keys(hashes);
-  const status = getEnglishTranslationStatus(doc);
-  const prevOverlay = doc.enTranslation;
-  const prevBlockMeta = prevOverlay?.blockMeta ?? {};
-  const effectiveGlossary = sanitizeGlossary({
-    ...(prevOverlay?.glossary ?? {}),
-    ...(params.glossary ?? {}),
+  const { staleBlockIds, lockedBlockIds } = translationStatus(doc, blocks, hashes, glossary);
+  const locked = new Set(lockedBlockIds);
+  const stale = new Set(staleBlockIds);
+  const targetBlockIds = new Set(blocks.filter(({ blockId }) => forceAll || (stale.has(blockId) && !locked.has(blockId)))
+    .map(({ blockId }) => blockId));
+  const skippedLocked = new Set(forceAll ? [] : lockedBlockIds);
+  const reusedBlockIds = blocks.map(({ blockId }) => blockId).filter((id) => !targetBlockIds.has(id) && !locked.has(id));
+  const now = new Date().toISOString();
+  let overlay = EnglishTranslationOverlaySchema.parse({
+    ...previous,
+    sourceFingerprint: previous?.sourceFingerprint ?? fingerprint,
+    translatedAt: previous?.translatedAt ?? now,
+    glossary: Object.keys(glossary).length ? glossary : undefined,
+    certifications: blocks.some((block) => block.section === 'certifications') ? previous?.certifications : [],
+    blockMeta: Object.fromEntries(blocks.flatMap(({ blockId }) => {
+      const meta = previous?.blockMeta?.[blockId];
+      if (meta) return [[blockId, meta]];
+      return targetBlockIds.has(blockId) ? [] : [[blockId, { sourceHash: hashes[blockId], editedByUser: false, updatedAt: now }]];
+    })),
   });
-
-  const lockedSet = new Set(status.lockedBlockIds);
-  const staleSet = new Set(status.staleBlockIds);
-
-  const targetBlockIds = forceAll
-    ? allBlockIds
-    : allBlockIds.filter((blockId) => staleSet.has(blockId) && !lockedSet.has(blockId));
-  const skippedLockedBlockIds = forceAll
-    ? []
-    : allBlockIds.filter((blockId) => lockedSet.has(blockId));
-  const reusedBlockIds = allBlockIds.filter(
-    (blockId) => !targetBlockIds.includes(blockId) && !skippedLockedBlockIds.includes(blockId)
-  );
-
-  const nowIso = new Date().toISOString();
-
-  // Zero-request fast path: nothing needs model translation
-  if (targetBlockIds.length === 0) {
-    const nextBlockMeta: Record<string, EnglishTranslationBlockMeta> = {};
-    for (const blockId of allBlockIds) {
-      const existing = prevBlockMeta[blockId];
-      if (existing?.editedByUser) {
-        nextBlockMeta[blockId] = { ...existing, editedByUser: true };
-      } else {
-        nextBlockMeta[blockId] = {
-          sourceHash: existing?.sourceHash ?? hashes[blockId],
-          editedByUser: false,
-          updatedAt: existing?.updatedAt ?? prevOverlay?.translatedAt ?? nowIso,
-        };
-      }
-    }
-
-    const stabilizedOverlay = EnglishTranslationOverlaySchema.parse({
-      ...(prevOverlay ?? {}),
-      blockMeta: nextBlockMeta,
-      glossary: Object.keys(effectiveGlossary).length > 0 ? effectiveGlossary : undefined,
-      translatedAt: prevOverlay?.translatedAt ?? nowIso,
-      sourceFingerprint: prevOverlay?.sourceFingerprint ?? fingerprint,
-    });
-
-    return {
-      overlay: stabilizedOverlay,
-      translatedBlockIds: [],
-      skippedLockedBlockIds,
-      reusedBlockIds,
-      didInvokeModel: false,
-    };
+  for (const section of Object.keys(PREFIX) as Section[]) {
+    if (!overlay[section]) continue;
+    const ids = new Set(blocks.flatMap((block) => 'id' in block && block.section === section ? [block.id] : []));
+    overlay[section] = Object.fromEntries(Object.entries(overlay[section]).filter(([id]) => ids.has(id)));
   }
 
-  const targetSet = new Set(targetBlockIds);
-  const partialJson = buildPartialBilingualPayloadJson(doc, targetSet, 28000);
-  const wrappedResume = wrapUntrustedData('resume_blocks', partialJson);
-  const guardTags = [wrappedResume.tagName];
-
-  let glossarySection = '';
-  if (Object.keys(effectiveGlossary).length > 0) {
-    const wrappedGlossary = wrapUntrustedData(
-      'translation_glossary',
-      JSON.stringify(effectiveGlossary, null, 2)
-    );
-    guardTags.push(wrappedGlossary.tagName);
-    glossarySection = `\nPreferred terminology glossary (always use these exact English translations when the corresponding Chinese term appears):\n${wrappedGlossary.wrapped}\n`;
-  }
-
-  const systemPrompt = `You are a native English career editor and senior technical recruiter.
-Translate ONLY the provided Chinese resume blocks inside the untrusted fence into crisp, idiomatic international English suitable for top global tech/business hiring managers.
-
-Strict rules:
-1. Preserve EVERY single \`id\` field verbatim (experience id, bullet id, project id, skill id, education id, customSection id).
-2. Translate Chinese names into standard Pinyin (e.g., "林知远" -> "Zhiyuan Lin").
-3. Preserve all exact numbers, percentages, currencies, latency metrics, and technical acronyms (TypeScript, React, QPS, LCP, P99, ARR, GPA) 100% faithfully — NEVER fabricate or alter metrics. Translate Chinese terms inside techStack into idiomatic English.
-4. Use strong English resume action verbs (Spearheaded, Architected, Engineered, Optimized, Delivered, Reduced, Scaled).
-5. If a terminology glossary is provided, strictly apply its exact English mappings.
-6. Output ONLY a valid JSON object containing the translated fields for the provided sections (no markdown commentary):
-{
-  "basics": { "fullName": "", "headline": "", "location": "", "yearsOfExperience": "", "summary": "" },
-  "experience": [{ "id": "", "company": "", "role": "", "department": "", "location": "", "techStack": [], "bullets": [{ "id": "", "text": "" }] }],
-  "projects": [{ "id": "", "name": "", "role": "", "summary": "", "techStack": [], "bullets": [{ "id": "", "text": "" }] }],
-  "skills": [{ "id": "", "category": "", "items": [] }],
-  "education": [{ "id": "", "school": "", "degree": "", "major": "", "location": "", "gpa": "", "honors": "" }],
-  "certifications": [],
-  "customSections": [{ "id": "", "title": "", "items": [] }]
-}
-
-${buildUntrustedDataGuard(guardTags)}`;
-
-  const userPrompt = `Translate the untrusted Chinese resume blocks inside the fence below into English while strictly preserving all IDs and metrics:${glossarySection}\n${wrappedResume.wrapped}`;
-
-  const blockSeed = targetBlockIds.map((id) => hashes[id]).join('|');
-  const res = await invokeByokModel(
-    params.config,
-    {
-      systemPrompt,
-      userPrompt,
-      deterministicSeedInput: `en-translate-v2:${fingerprint}:${blockSeed}`,
-      maxTokens: 8192,
-      jsonMode: true,
-      timeoutMs: 90000,
-      signal: params.signal,
-    },
-    params.fetchImpl
-  );
-
-  const parsed = PartialTranslationResponseSchema.parse(extractJsonObjectFromText(res.rawText));
-
-  const canOverwrite = (blockId: string): boolean =>
-    targetSet.has(blockId) && (forceAll || !prevBlockMeta[blockId]?.editedByUser);
-  const hasNonEmptyText = (...values: Array<string | undefined>): boolean =>
-    values.some((v) => Boolean(v && v.trim().length > 0));
-  const appliedBlockIds = new Set<string>();
-
-  let nextBasics = prevOverlay?.basics;
-  if (
-    canOverwrite('basics') &&
-    parsed.basics &&
-    hasNonEmptyText(
-      parsed.basics.fullName,
-      parsed.basics.headline,
-      parsed.basics.location,
-      parsed.basics.yearsOfExperience,
-      parsed.basics.summary
-    )
-  ) {
-    nextBasics = {
-      fullName: parsed.basics.fullName.trim(),
-      headline: parsed.basics.headline.trim(),
-      location: parsed.basics.location.trim(),
-      yearsOfExperience: parsed.basics.yearsOfExperience.trim(),
-      summary: parsed.basics.summary.trim(),
-    };
-    appliedBlockIds.add('basics');
-  }
-
-  const validExpIds = new Set(doc.experience.map((e) => e.id));
-  const nextExpMap: NonNullable<EnglishTranslationOverlay['experience']> = {};
-  for (const [id, entry] of Object.entries(prevOverlay?.experience ?? {})) {
-    if (validExpIds.has(id)) nextExpMap[id] = entry;
-  }
-  for (const e of parsed.experience) {
-    const blockId = `exp:${e.id}`;
-    if (!validExpIds.has(e.id) || !canOverwrite(blockId)) continue;
-    const bulletMap: Record<string, string> = {};
-    for (const b of e.bullets) {
-      if (b.id && b.text.trim()) bulletMap[b.id] = b.text.trim();
-    }
-    const cleanedTechStack = (e.techStack || []).map((t) => t.trim()).filter(Boolean);
-    if (
-      !hasNonEmptyText(e.company, e.role, e.department, e.location) &&
-      cleanedTechStack.length === 0 &&
-      Object.keys(bulletMap).length === 0
-    ) {
-      continue;
-    }
-    nextExpMap[e.id] = {
-      company: e.company.trim(),
-      role: e.role.trim(),
-      department: e.department.trim(),
-      location: e.location.trim(),
-      techStack: cleanedTechStack,
-      bullets: bulletMap,
-    };
-    appliedBlockIds.add(blockId);
-  }
-
-  const validProjIds = new Set(doc.projects.map((p) => p.id));
-  const nextProjMap: NonNullable<EnglishTranslationOverlay['projects']> = {};
-  for (const [id, entry] of Object.entries(prevOverlay?.projects ?? {})) {
-    if (validProjIds.has(id)) nextProjMap[id] = entry;
-  }
-  for (const p of parsed.projects) {
-    const blockId = `proj:${p.id}`;
-    if (!validProjIds.has(p.id) || !canOverwrite(blockId)) continue;
-    const bulletMap: Record<string, string> = {};
-    for (const b of p.bullets) {
-      if (b.id && b.text.trim()) bulletMap[b.id] = b.text.trim();
-    }
-    const cleanedTechStack = (p.techStack || []).map((t) => t.trim()).filter(Boolean);
-    if (
-      !hasNonEmptyText(p.name, p.role, p.summary) &&
-      cleanedTechStack.length === 0 &&
-      Object.keys(bulletMap).length === 0
-    ) {
-      continue;
-    }
-    nextProjMap[p.id] = {
-      name: p.name.trim(),
-      role: p.role.trim(),
-      summary: p.summary.trim(),
-      techStack: cleanedTechStack,
-      bullets: bulletMap,
-    };
-    appliedBlockIds.add(blockId);
-  }
-
-  const validSkillIds = new Set(doc.skills.map((s) => s.id));
-  const nextSkillMap: NonNullable<EnglishTranslationOverlay['skills']> = {};
-  for (const [id, entry] of Object.entries(prevOverlay?.skills ?? {})) {
-    if (validSkillIds.has(id)) nextSkillMap[id] = entry;
-  }
-  for (const s of parsed.skills) {
-    const blockId = `skill:${s.id}`;
-    if (!validSkillIds.has(s.id) || !canOverwrite(blockId)) continue;
-    const cleanedItems = s.items.map((i) => i.trim()).filter(Boolean);
-    if (!hasNonEmptyText(s.category) && cleanedItems.length === 0) continue;
-    nextSkillMap[s.id] = {
-      category: s.category.trim(),
-      items: cleanedItems,
-    };
-    appliedBlockIds.add(blockId);
-  }
-
-  const validEduIds = new Set(doc.education.map((ed) => ed.id));
-  const nextEduMap: NonNullable<EnglishTranslationOverlay['education']> = {};
-  for (const [id, entry] of Object.entries(prevOverlay?.education ?? {})) {
-    if (validEduIds.has(id)) nextEduMap[id] = entry;
-  }
-  for (const ed of parsed.education) {
-    const blockId = `edu:${ed.id}`;
-    if (!validEduIds.has(ed.id) || !canOverwrite(blockId)) continue;
-    if (!hasNonEmptyText(ed.school, ed.degree, ed.major, ed.location, ed.gpa, ed.honors)) {
-      continue;
-    }
-    nextEduMap[ed.id] = {
-      school: ed.school.trim(),
-      degree: ed.degree.trim(),
-      major: ed.major.trim(),
-      location: ed.location.trim(),
-      gpa: ed.gpa.trim(),
-      honors: ed.honors.trim(),
-    };
-    appliedBlockIds.add(blockId);
-  }
-
-  const cleanedCerts = parsed.certifications
-    ? parsed.certifications.map((c) => c.trim()).filter(Boolean)
-    : [];
-  let nextCertifications: string[] | undefined = doc.certifications.some((c) => c.trim())
-    ? prevOverlay?.certifications
-    : [];
-  if (canOverwrite('certifications') && cleanedCerts.length > 0) {
-    nextCertifications = cleanedCerts;
-    appliedBlockIds.add('certifications');
-  }
-
-  const validCustomIds = new Set((doc.customSections || []).map((cs) => cs.id));
-  const nextCustomMap: NonNullable<EnglishTranslationOverlay['customSections']> = {};
-  for (const [id, entry] of Object.entries(prevOverlay?.customSections ?? {})) {
-    if (validCustomIds.has(id)) nextCustomMap[id] = entry;
-  }
-  for (const cs of parsed.customSections || []) {
-    const blockId = `custom:${cs.id}`;
-    if (!validCustomIds.has(cs.id) || !canOverwrite(blockId)) continue;
-    const cleanedItems = cs.items.map((i) => i.trim()).filter(Boolean);
-    if (!hasNonEmptyText(cs.title) && cleanedItems.length === 0) continue;
-    nextCustomMap[cs.id] = {
-      title: cs.title.trim(),
-      items: cleanedItems,
-    };
-    appliedBlockIds.add(blockId);
-  }
-
-  // Only blocks actually returned and applied get their sourceHash refreshed; omitted blocks keep prior hash so they stay stale.
-  const nextBlockMeta: Record<string, EnglishTranslationBlockMeta> = {};
-  for (const blockId of allBlockIds) {
-    if (appliedBlockIds.has(blockId)) {
-      nextBlockMeta[blockId] = {
-        sourceHash: hashes[blockId],
-        editedByUser: false,
-        updatedAt: nowIso,
-      };
-    } else if (prevBlockMeta[blockId]?.editedByUser) {
-      nextBlockMeta[blockId] = {
-        ...prevBlockMeta[blockId],
-        editedByUser: true,
-      };
-    } else if (prevBlockMeta[blockId]) {
-      nextBlockMeta[blockId] = {
-        ...prevBlockMeta[blockId],
-        editedByUser: false,
-      };
-    } else if (!targetSet.has(blockId)) {
-      nextBlockMeta[blockId] = {
-        sourceHash: hashes[blockId],
-        editedByUser: false,
-        updatedAt: prevOverlay?.translatedAt ?? nowIso,
-      };
-    }
-  }
-
-  const overlay = EnglishTranslationOverlaySchema.parse({
-    basics: nextBasics,
-    experience: nextExpMap,
-    projects: nextProjMap,
-    skills: nextSkillMap,
-    education: nextEduMap,
-    certifications: nextCertifications,
-    customSections: nextCustomMap,
-    translatedAt: nowIso,
-    sourceFingerprint: fingerprint,
-    blockMeta: nextBlockMeta,
-    glossary: Object.keys(effectiveGlossary).length > 0 ? effectiveGlossary : undefined,
-  });
-
-  return {
+  const committed = new Set<string>();
+  const deferredLocked: BlockUpdate[] = [];
+  let didInvokeModel = false;
+  let interruptedBy: IncrementalTranslationResult['interruptedBy'];
+  const result = (): IncrementalTranslationResult => ({
     overlay,
-    translatedBlockIds: targetBlockIds.filter((id) => appliedBlockIds.has(id)),
-    skippedLockedBlockIds,
+    translatedBlockIds: [...targetBlockIds].filter((id) => committed.has(id)),
+    pendingBlockIds: [...targetBlockIds].filter((id) => !committed.has(id) && !skippedLocked.has(id)),
+    skippedLockedBlockIds: [...skippedLocked],
     reusedBlockIds,
-    didInvokeModel: true,
+    didInvokeModel,
+    interruptedBy,
+  });
+  if (!targetBlockIds.size) return result();
+
+  const publish = (updates: BlockUpdate[]) => {
+    if (!updates.length) return;
+    overlay = mergeTranslationBlocks(overlay, updates, new Date().toISOString());
+    for (const { block } of updates) committed.add(block.blockId);
+    params.onChunkCommitted?.(result());
   };
+  const glossaryFence = Object.keys(glossary).length > 0
+    ? wrapUntrustedData('translation_glossary', JSON.stringify(glossary, null, 2)) : undefined;
+  const currentHashes = () => {
+    const current = params.getCurrentDocument?.() ?? doc;
+    const glossaryEntries = current.enTranslation?.glossary ?? {};
+    const currentGlossary = effectiveGlossary(current,
+      glossaryVersion(glossaryEntries) === storedGlossaryVersion ? configuredGlossary : glossaryEntries);
+    return {
+      current,
+      hashes: current.id === doc.id ? hashBlocks(collectTranslationBlocks(current), currentGlossary) : {},
+    };
+  };
+  const preserveNewLocks = (current: ResumeDocument) => {
+    if (current.id !== doc.id) return;
+    const updates: BlockUpdate[] = [];
+    for (const block of blocks) {
+      const id = block.blockId;
+      const meta = current.enTranslation?.blockMeta?.[id];
+      if (!meta?.editedByUser) continue;
+      const prior = previous?.blockMeta?.[id];
+      const value = lookupBlock(current.enTranslation, block);
+      if (prior?.editedByUser && prior.updatedAt === meta.updatedAt && prior.sourceHash === meta.sourceHash &&
+        JSON.stringify(lookupBlock(previous, block)) === JSON.stringify(value)) continue;
+      skippedLocked.add(id);
+      committed.delete(id);
+      updates.push({ block, value, meta });
+    }
+    if (updates.length) overlay = mergeTranslationBlocks(overlay, updates, overlay.translatedAt ?? now);
+  };
+
+  const translateShard = async (shard: TranslationBlock[], canRetry: boolean): Promise<void> => {
+    signal?.throwIfAborted();
+    const wrapped = wrapUntrustedData('resume_blocks', serializeTranslationBlocks(shard));
+    const systemPrompt = [TRANSLATION_PROMPT, buildUntrustedDataGuardEn(wrapped.nonce, 'resume_blocks'),
+      ...(glossaryFence ? [buildUntrustedDataGuardEn(glossaryFence.nonce, 'translation_glossary')] : []),
+    ].join('\n\n');
+    const userPrompt = `Translate the following blocks.\n${wrapped.wrapped}${glossaryFence ? `\n\n${glossaryFence.wrapped}` : ''}`;
+    let response: Record<string, unknown> | null;
+    try {
+      didInvokeModel = true;
+      const reply = await invokeByokModel(params.config, {
+        systemPrompt,
+        userPrompt,
+        deterministicSeedInput: `en-translate-v3:${fingerprint}:${shard.map(({ blockId }) => hashes[blockId]).join('|')}`,
+        maxTokens: 8192,
+        jsonMode: true,
+        timeoutMs: 90000,
+        signal,
+      }, params.fetchImpl);
+      response = extractBalancedJsonObject(reply.rawText, {
+        allowDeepSeekControlTokenStrip: isOfficialDeepSeekEndpoint(params.config.baseUrl),
+      });
+    } catch (error) {
+      if (error instanceof ByokClientError && error.code === 'OUTPUT_TRUNCATED') {
+        if (canRetry && shard.length > 1) {
+          const middle = Math.ceil(shard.length / 2);
+          await translateShard(shard.slice(0, middle), false);
+          await translateShard(shard.slice(middle), false);
+        } else {
+          interruptedBy ??= error.code;
+        }
+        return;
+      }
+      if (error instanceof ByokClientError && error.code === 'INVALID_JSON') {
+        interruptedBy ??= error.code;
+        return;
+      }
+      throw error;
+    }
+    if (!response) {
+      interruptedBy ??= 'INVALID_JSON';
+      return;
+    }
+
+    const latest = currentHashes();
+    preserveNewLocks(latest.current);
+    const updates: BlockUpdate[] = [];
+    for (const block of shard) {
+      const sourceHash = hashes[block.blockId];
+      if (sourceHash !== latest.hashes[block.blockId] || skippedLocked.has(block.blockId)) continue;
+      const section = own(response, block.section);
+      const candidate = 'id' in block && Array.isArray(section)
+        ? section.find((item) => record(item)?.id === block.id) : section;
+      const value = validateBlock(block, candidate, true);
+      if (!value) continue;
+      const update = { block, value, meta: { sourceHash, editedByUser: false, updatedAt: new Date().toISOString() } };
+      if (locked.has(block.blockId)) deferredLocked.push(update);
+      else updates.push(update);
+    }
+    publish(updates);
+  };
+
+  try {
+    for (const shard of planTranslationShards(blocks.filter(({ blockId }) => targetBlockIds.has(blockId)))) {
+      await translateShard(shard, true);
+    }
+  } catch (error) {
+    if (!committed.size) throw error;
+    if (signal?.aborted) interruptedBy = 'CANCELLED';
+    else if (error instanceof ByokClientError) interruptedBy = error.code;
+    else throw error;
+  }
+  const latest = currentHashes();
+  preserveNewLocks(latest.current);
+  for (const id of committed) {
+    if (overlay.blockMeta?.[id]?.sourceHash !== latest.hashes[id]) committed.delete(id);
+  }
+  if (deferredLocked.length && committed.size + deferredLocked.length === targetBlockIds.size) {
+    const stillValid = deferredLocked.every(({ block, meta }) =>
+      latest.hashes[block.blockId] === meta.sourceHash && !skippedLocked.has(block.blockId));
+    if (stillValid && !signal?.aborted) publish(deferredLocked);
+  }
+  return result();
 }
 
 /**
@@ -952,10 +670,14 @@ export function deriveStandaloneEnglishDocument(doc: ResumeDocument): ResumeDocu
     const cleaned = translated?.trim();
     return cleaned ? cleaned : fallback;
   };
-  const pickList = (translated: string[] | undefined, fallback: string[]): string[] => {
+  const pickList = (translated: string[] | undefined, fallback: string[], blockId: string): string[] => {
     const cleaned = (translated ?? []).map((item) => item.trim()).filter(Boolean);
-    return cleaned.length > 0 ? cleaned : [...fallback];
+    return cleaned.length > 0 && (cleaned.length === fallback.filter((item) => item.trim()).length ||
+      en?.blockMeta?.[blockId]?.editedByUser) ? cleaned : [...fallback];
   };
+  const englishDate = (value: string): string => normalizeDateToken(value) === '至今' ||
+    /^(?:至\s*今|迄今|截至(?:目前|现在|今日)|目前在职|仍在职|至今\s*\((?:仍)?在职\)|up to now|today)$/i.test(value.normalize('NFKC').trim())
+    ? 'Present' : value;
 
   const baseTitle = doc.title.trim() || 'Resume';
   const englishTitle = /(\(EN\)|\(English\)|English)$/i.test(baseTitle)
@@ -969,6 +691,7 @@ export function deriveStandaloneEnglishDocument(doc: ResumeDocument): ResumeDocu
     locale: 'en-US',
     updatedAt: nowIso,
     enTranslation: undefined,
+    unmappedNotes: '',
     basics: {
       ...doc.basics,
       fullName: pick(en?.basics?.fullName, doc.basics.fullName),
@@ -991,9 +714,9 @@ export function deriveStandaloneEnglishDocument(doc: ResumeDocument): ResumeDocu
         role: pick(enExp?.role, exp.role),
         department: pick(enExp?.department, exp.department),
         location: pick(enExp?.location, exp.location),
-        startDate: exp.startDate,
-        endDate: exp.endDate,
-        techStack: pickList(enExp?.techStack, exp.techStack),
+        startDate: englishDate(exp.startDate),
+        endDate: englishDate(exp.endDate),
+        techStack: pickList(enExp?.techStack, exp.techStack, `exp:${exp.id}`),
         bullets: exp.bullets.map((b) => ({
           ...b,
           text: pick(enExp?.bullets?.[b.id], b.text),
@@ -1008,9 +731,9 @@ export function deriveStandaloneEnglishDocument(doc: ResumeDocument): ResumeDocu
         role: pick(enProj?.role, proj.role),
         summary: pick(enProj?.summary, proj.summary),
         link: proj.link,
-        startDate: proj.startDate,
-        endDate: proj.endDate,
-        techStack: pickList(enProj?.techStack, proj.techStack),
+        startDate: englishDate(proj.startDate),
+        endDate: englishDate(proj.endDate),
+        techStack: pickList(enProj?.techStack, proj.techStack, `proj:${proj.id}`),
         bullets: proj.bullets.map((b) => ({
           ...b,
           text: pick(enProj?.bullets?.[b.id], b.text),
@@ -1022,7 +745,7 @@ export function deriveStandaloneEnglishDocument(doc: ResumeDocument): ResumeDocu
       return {
         ...group,
         category: pick(enSkill?.category, group.category),
-        items: pickList(enSkill?.items, group.items),
+        items: pickList(enSkill?.items, group.items, `skill:${group.id}`),
       };
     }),
     education: doc.education.map((edu) => {
@@ -1033,19 +756,19 @@ export function deriveStandaloneEnglishDocument(doc: ResumeDocument): ResumeDocu
         degree: pick(enEdu?.degree, edu.degree),
         major: pick(enEdu?.major, edu.major),
         location: pick(enEdu?.location, edu.location),
-        startDate: edu.startDate,
-        endDate: edu.endDate,
+        startDate: englishDate(edu.startDate),
+        endDate: englishDate(edu.endDate),
         gpa: pick(enEdu?.gpa, edu.gpa),
         honors: pick(enEdu?.honors, edu.honors),
       };
     }),
-    certifications: pickList(en?.certifications, doc.certifications),
+    certifications: pickList(en?.certifications, doc.certifications, 'certifications'),
     customSections: (doc.customSections || []).map((section) => {
       const enSection = en?.customSections?.[section.id];
       return {
         ...section,
         title: pick(enSection?.title, section.title),
-        items: pickList(enSection?.items, section.items),
+        items: pickList(enSection?.items, section.items, `custom:${section.id}`),
       };
     }),
     layout: structuredClone(doc.layout),

@@ -1,4 +1,5 @@
 import { CHINA_REGION_TREE } from '../chinaRegions';
+import { stripUntrustedFenceTags } from '../../byok/promptSecurity';
 import {
   DEFAULT_TARGET_PROFILE,
   EducationItem,
@@ -70,13 +71,104 @@ function splitHeaderColumns(raw: string): string[] {
     .filter(Boolean);
 }
 
-const DATE_RANGE_REGEX =
-  /((?:19|20)\d{2}[-/.年]\d{1,2}月?|(?:19|20)\d{2}年?|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{4})\s*(?:[-–—~至到]+)\s*((?:19|20)\d{2}[-/.年]\d{1,2}月?|(?:19|20)\d{2}年?|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{4}|至今|现在|目前|在职|present|current|now)/i;
+const YEAR = String.raw`(?:19|20)\d{2}`;
+const MONTH = String.raw`(?:1[0-2]|0?[1-9])(?!\d)`;
+const DAY = String.raw`(?:3[01]|[12]\d|0?[1-9])(?!\d)`;
+const DATE_TOKEN = String.raw`(?:${YEAR}\s*年\s*${MONTH}\s*月(?:\s*${DAY}\s*日)?|${YEAR}\s*[-/.]\s*${MONTH}(?:[-/.]${DAY})?|\d{2}[./]${MONTH}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?,?\s+${YEAR}|${YEAR}年?)`;
+const CURRENT_DATE = String.raw`(?:至\s*今|迄今|截至目前|现在|目前|在职|\b(?:present|current|now|ongoing|to\s+date)\b)`;
+const DATE_RANGE_REGEX = new RegExp(
+  String.raw`(?<![\d.])(${DATE_TOKEN})\s*(?:[-–—~～－−]+|至|到|\bto\b|(?=至\s*今|截至目前))\s*(${DATE_TOKEN}|${CURRENT_DATE})(?!\d)`,
+  'i'
+);
+const BULLET_PREFIX = /^(?:[•·\-*●▪■◆▸➢➤]|\d{1,2}[.)、]\s+)/;
+
+function normalizeImportedDate(value: string): string {
+  if (/^(?:至\s*今|迄今|截至目前)$/.test(value)) return '至今';
+  return normalizeDateToken(/^\d/.test(value) ? value.replace(/\s+/g, '') : value);
+}
+
+export function stripHeadlinePrefix(value: string): string {
+  return value.trim().replace(/^(?:(?:求职意向|期望职位|目标岗位|应聘岗位|应聘职位)\s*[:：]\s*)+/, '');
+}
+
+export function inferImportedRoleLevel(
+  stage: ResumeDocument['targetProfile']['careerStage'],
+  headline: string,
+  latestRole: string | undefined,
+  yearsOfExperience: string,
+): ResumeDocument['targetProfile']['roleLevel'] {
+  if (stage === 'campus-intern') return 'intern';
+  if (stage === 'campus-grad') return 'junior';
+  for (const title of [headline, latestRole || '']) {
+    if (/(总监|副总裁|业务负责人|首席执行官|\b(?:director|vp|cto|ceo|chief executive)\b)/i.test(title)) return 'director-exec';
+    if (/(架构师|技术负责人|主管|\b(?:staff|principal|architect|lead)\b)/i.test(title)) return 'staff-lead';
+    if (/(高级|资深|\b(?:senior|sr\.?)\b)/i.test(title)) return 'senior';
+    if (/(中级|\bmid(?:-level)?\b)/i.test(title)) return 'mid';
+    if (/(初级|助理|应届|\b(?:junior|associate|entry-level)\b)/i.test(title)) return 'junior';
+    if (/(实习|\bintern(?:ship)?\b)/i.test(title)) return 'intern';
+  }
+  const years = yearsOfExperience.trim().match(/^(\d{1,2})(?:\s*(?:年|\+?\s*years?\b)|$)/i);
+  if (years) {
+    const count = Number(years[1]);
+    return count >= 5 ? 'senior' : count < 2 ? 'junior' : 'mid';
+  }
+  return 'mid';
+}
+
+type CoreResumeContent = Pick<ResumeDocument, 'experience' | 'projects' | 'skills' | 'education' | 'certifications'> & {
+  basics: Omit<ResumeDocument['basics'], 'hasAvatar'>;
+};
+
+export function collectCoreResumeFields({ basics, experience, projects, skills, education, certifications }: CoreResumeContent) {
+  return {
+    name: [basics.fullName],
+    contact: [basics.email, basics.phone, basics.github, basics.website],
+    experience: [
+      ...experience.flatMap((e) => [e.company, e.role, e.department, e.location, ...e.techStack, ...e.bullets.map((b) => b.text)]),
+      ...projects.flatMap((p) => [p.name, p.role, p.link, p.summary, ...p.techStack, ...p.bullets.map((b) => b.text)]),
+    ],
+    education: education.flatMap((e) => [e.school, e.degree, e.major, e.location, e.gpa, e.honors]),
+    skills: skills.flatMap((s) => [s.category, ...s.items]),
+    certifications,
+    dates: [...experience, ...projects, ...education].flatMap((e) => [e.startDate, e.endDate]),
+  };
+}
+
+const COVERAGE_DATE_REGEX = new RegExp(`${DATE_TOKEN}|${CURRENT_DATE}`, 'gi');
+
+export function resumeCoverageText(value: string): string {
+  return value.normalize('NFKC').replace(COVERAGE_DATE_REGEX, normalizeImportedDate)
+    .toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+}
+
+export function measureMappedTextCoverage(rawText: string, fields: string[], visibleText = rawText): number {
+  const visible = resumeCoverageText(visibleText);
+  const total = visibleText === rawText ? visible.length : resumeCoverageText(rawText).length;
+  if (!total) return 0;
+
+  const covered = new Uint8Array(visible.length);
+  const nextOffsets = new Map<string, number>();
+  const keys = fields.map(resumeCoverageText).filter(Boolean).sort((a, b) => b.length - a.length);
+  for (const key of keys) {
+    let index = visible.indexOf(key, nextOffsets.get(key) ?? 0);
+    while (index >= 0) {
+      const end = index + key.length;
+      if (covered.subarray(index, end).every((value) => value === 0)) {
+        covered.fill(1, index, end);
+        break;
+      }
+      index = visible.indexOf(key, index + 1);
+    }
+    nextOffsets.set(key, index < 0 ? visible.length : index + key.length);
+  }
+  return covered.reduce((sum, value) => sum + value, 0) / total;
+}
 
 function detectSectionHeading(line: string): { kind: SectionKind; title: string } | null {
   const cleaned = line
     .replace(/^[#\s■●◆▸▶【\[\d.、]+/, '')
     .replace(/[\]】：:\s]+$/, '')
+    .replace(/\s*[（(]\s*(?:续|continued)\s*[）)]$/i, '')
     .trim();
   if (!cleaned || cleaned.length > 42) return null;
   for (const rule of SECTION_HEADER_RULES) {
@@ -127,7 +219,7 @@ function parseExperienceBlock(lines: string[]): ExperienceItem[] {
     if (!line) continue;
 
     const dateMatch = line.match(DATE_RANGE_REGEX);
-    const isBulletPrefix = /^[•·\-*●▪■◆▸➢➤\d]+[.)、]?\s+/.test(line);
+    const isBulletPrefix = BULLET_PREFIX.test(line);
 
     // Lookahead: "Company + Role" on current line and pure date range on the immediately following line
     const nextLine = i + 1 < lines.length ? lines[i + 1].trim() : '';
@@ -146,8 +238,8 @@ function parseExperienceBlock(lines: string[]): ExperienceItem[] {
         department: '',
         location,
         employmentType: /(实习|intern)/i.test(`${company} ${role}`) ? 'internship' : 'full-time',
-        startDate: normalizeDateToken(nextDateOnly[1]),
-        endDate: normalizeDateToken(nextDateOnly[2]),
+        startDate: normalizeImportedDate(nextDateOnly[1]),
+        endDate: normalizeImportedDate(nextDateOnly[2]),
         techStack: [],
         bullets: [],
       };
@@ -157,8 +249,8 @@ function parseExperienceBlock(lines: string[]): ExperienceItem[] {
 
     if (dateMatch && !isBulletPrefix) {
       if (current) items.push(current);
-      const startDate = normalizeDateToken(dateMatch[1]);
-      const endDate = normalizeDateToken(dateMatch[2]);
+      const startDate = normalizeImportedDate(dateMatch[1]);
+      const endDate = normalizeImportedDate(dateMatch[2]);
       let remainder = line.replace(dateMatch[0], ' ').trim();
 
       // Handle multi-line layout where the date sits on its own line and company/role sits on the next line.
@@ -243,7 +335,7 @@ function parseProjectBlock(lines: string[]): ProjectItem[] {
     if (!line) continue;
 
     const dateMatch = line.match(DATE_RANGE_REGEX);
-    const isBulletPrefix = /^[•·\-*●▪■◆▸➢➤\d]+[.)、]?\s+/.test(line);
+    const isBulletPrefix = BULLET_PREFIX.test(line);
 
     // Lookahead: project title on current line + date range on next line
     const nextLine = i + 1 < lines.length ? lines[i + 1].trim() : '';
@@ -258,8 +350,8 @@ function parseProjectBlock(lines: string[]): ProjectItem[] {
         role: parts[1] || '核心成员',
         projectType: /(开源|github|open\s*source)/i.test(line) ? 'open-source' : 'work',
         link: '',
-        startDate: normalizeDateToken(nextDateOnly[1]),
-        endDate: normalizeDateToken(nextDateOnly[2]),
+        startDate: normalizeImportedDate(nextDateOnly[1]),
+        endDate: normalizeImportedDate(nextDateOnly[2]),
         summary: '',
         techStack: [],
         bullets: [],
@@ -270,8 +362,8 @@ function parseProjectBlock(lines: string[]): ProjectItem[] {
 
     if (dateMatch && !isBulletPrefix) {
       if (current) items.push(current);
-      const startDate = normalizeDateToken(dateMatch[1]);
-      const endDate = normalizeDateToken(dateMatch[2]);
+      const startDate = normalizeImportedDate(dateMatch[1]);
+      const endDate = normalizeImportedDate(dateMatch[2]);
       let remainder = line.replace(dateMatch[0], ' ').trim();
 
       // Handle multi-line layout where the project date sits on its own line
@@ -390,8 +482,8 @@ function parseEducationBlock(lines: string[]): EducationItem[] {
     const hasSchoolCue = /(大学|学院|University|Institute|College|硕士|本科|博士|学士)/i.test(line);
 
     if (dateMatch || hasSchoolCue) {
-      const startDate = dateMatch ? normalizeDateToken(dateMatch[1]) : '';
-      const endDate = dateMatch ? normalizeDateToken(dateMatch[2]) : '';
+      const startDate = dateMatch ? normalizeImportedDate(dateMatch[1]) : '';
+      const endDate = dateMatch ? normalizeImportedDate(dateMatch[2]) : '';
       const remainder = dateMatch ? line.replace(dateMatch[0], ' ').trim() : line;
       let parts = remainder
         .split(/(?:[\t|｜·,，/]+|\s{2,})/)
@@ -435,7 +527,7 @@ function parseEducationBlock(lines: string[]): EducationItem[] {
 
 /**
  * Deterministic offline mapper from raw extracted text -> ResumeDocument.
- * Guarantees zero silent content loss by storing extra blocks in customSections / unmappedNotes.
+ * Keeps recognized supplemental sections and extra profile lines for review.
  */
 export function mapRawTextToResumeByRules(params: {
   rawText: string;
@@ -445,12 +537,13 @@ export function mapRawTextToResumeByRules(params: {
   extractorWarnings?: string[];
 }): RuleMappingResult {
   const warnings = [...(params.extractorWarnings || [])];
-  const lines = params.rawText
+  const rawText = stripUntrustedFenceTags(params.rawText);
+  const lines = rawText
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
 
-  const anchors = extractContactAnchors(params.rawText, params.extraLinks || []);
+  const anchors = extractContactAnchors(rawText, (params.extraLinks || []).map(stripUntrustedFenceTags));
 
   const buckets: Record<Exclude<SectionKind, 'custom'>, string[]> = {
     header: [],
@@ -486,7 +579,7 @@ export function mapRawTextToResumeByRules(params: {
   const headerCorpus = headerLines.join('\n');
 
   const explicitNameMatch = headerCorpus.match(/(?:姓名|name)\s*[:：\t ]+\s*([^\s|｜\t,，]{2,18})/i);
-  const explicitTargetMatch = headerCorpus.match(/(?:求职意向|期望职位|目标岗位|应聘职位)\s*[:：\t ]+\s*([^\n|｜\t]{2,40})/i);
+  const explicitTargetMatch = headerCorpus.match(/(?:求职意向|期望职位|目标岗位|应聘岗位|应聘职位)\s*[:：\t ]+\s*([^\n|｜\t]{2,40})/i);
 
   let fullNameLine = '';
   let fullName = '';
@@ -504,7 +597,7 @@ export function mapRawTextToResumeByRules(params: {
           stripped.length >= 2 &&
           stripped.length <= 24 &&
           !/^(个人简历|简历|求职简历|resume|curriculum vitae|基本信息|个人信息)$/i.test(stripped) &&
-          !/^(政治面貌|求职意向|期望|现居|年龄|性别|籍贯)[:：]/.test(stripped)
+          !/^(政治面貌|求职意向|应聘岗位|应聘职位|目标岗位|期望职位|现居|年龄|性别|籍贯)[:：]/.test(stripped)
         );
       }) || headerLines[0] || '导入候选人';
 
@@ -519,18 +612,14 @@ export function mapRawTextToResumeByRules(params: {
     fullName = (spaceNameMatch ? spaceNameMatch[1] : nameSegment).slice(0, 24) || '导入候选人';
   }
 
-  const headlineCandidate = explicitTargetMatch
-    ? explicitTargetMatch[1].trim()
-    : headerLines
-        .find(
-          (l) =>
-            l !== fullNameLine &&
-            !/@|1[3-9]\d|http|github/i.test(l) &&
-            !/^(政治面貌|婚育|身高|体重|民族|籍贯|身份证)/.test(l) &&
-            l.length >= 4 &&
-            l.length <= 60
-        )
-        ?.replace(/^(求职意向|期望职位|目标岗位)\s*[:：]\s*/, '') || '';
+  const headlineCandidate = stripHeadlinePrefix(explicitTargetMatch?.[1] ?? headerLines.find(
+    (l) =>
+      l !== fullNameLine &&
+      !/@|1[3-9]\d|http|github/i.test(l) &&
+      !/^(?:姓名|name|政治面貌|婚育|身高|体重|民族|籍贯|身份证)/i.test(l) &&
+      l.length >= 4 &&
+      l.length <= 60
+  ) ?? '');
 
   // Match location strictly within header area first (prevents mistaking university city for current city)
   const explicitLocMatch = headerCorpus.match(
@@ -547,8 +636,8 @@ export function mapRawTextToResumeByRules(params: {
       }
     }
   }
-  const yoeMatch = (headerCorpus || params.rawText).match(
-    /(\d{1,2}\s*年(?:以上)?(?:工作)?经验|202[4-9]\s*届应届[本硕博]?|\d{1,2}\+?\s*years?(?:\s+of)?\s+experience)/i
+  const yoeMatch = (headerCorpus || rawText).match(
+    /(?<!\d)(\d{1,2}\s*年(?:以上)?(?:工作)?经验|20\d{2}\s*届(?:应届[本硕博]?)?|\d{1,2}\+?\s*years?(?:\s+of)?\s+experience)/i
   );
 
   const experience = parseExperienceBlock(buckets.experience);
@@ -566,39 +655,36 @@ export function mapRawTextToResumeByRules(params: {
     }))
     .filter((cb) => cb.items.length > 0);
 
-  // If no standard headings matched at all, keep all remaining lines in unmappedNotes so zero text is lost
-  const mappedCharCount =
-    fullName.length +
-    headlineCandidate.length +
-    summary.length +
-    experience.reduce((s, e) => s + e.company.length + e.role.length + e.bullets.reduce((bs, b) => bs + b.text.length, 0), 0) +
-    projects.reduce((s, p) => s + p.name.length + p.bullets.reduce((bs, b) => bs + b.text.length, 0), 0) +
-    skills.reduce((s, sk) => s + sk.category.length + sk.items.join('').length, 0) +
-    education.reduce((s, ed) => s + ed.school.length + ed.major.length + ed.honors.length, 0) +
-    certifications.join('').length +
-    customSections.reduce((s, cs) => s + cs.items.join('').length, 0);
+  const basics = {
+    fullName,
+    headline: headlineCandidate,
+    ...anchors,
+    location: extractedLocation,
+    yearsOfExperience: yoeMatch?.[1] ?? '',
+    summary,
+  };
+  const core = collectCoreResumeFields({ basics, experience, projects, skills, education, certifications });
+  const structuredText = [
+    ...Object.values(core).flat(), basics.headline, basics.location, basics.yearsOfExperience, basics.summary,
+    ...customSections.flatMap((section) => [section.title, ...section.items]),
+  ];
+  const rawCharCount = rawText.replace(/\s+/g, '').length;
+  const mappedCoverageRate = Math.floor(measureMappedTextCoverage(rawText, structuredText) * 100);
 
-  const rawCharCount = Math.max(1, params.rawText.replace(/\s+/g, '').length);
-  const mappedCoverageRate = Math.min(100, Math.round((mappedCharCount / rawCharCount) * 100));
-
-  let unmappedNotes = '';
-  if (mappedCoverageRate < 85) {
-    const leftoverHeader = headerLines.filter(
-      (l) => l !== fullNameLine && l !== headlineCandidate && !/@|1[3-9]\d|http/i.test(l)
-    );
-    if (leftoverHeader.length > 0) {
-      unmappedNotes = leftoverHeader.join('\n');
-    } else if (mappedCoverageRate < 70) {
-      unmappedNotes = params.rawText.slice(0, 3000);
-    }
-    if (unmappedNotes) {
-      warnings.push(
-        `规则解析结构化覆盖率为 ${mappedCoverageRate}%，未归类段落已完整保留在「未归类原文备忘」中；配置 BYOK Key 后可使用语义精解析进一步提升还原度。`
-      );
-    }
+  const unmappedNotes = headerLines.filter((line) =>
+    line !== fullNameLine && measureMappedTextCoverage(
+      stripHeadlinePrefix(line).replace(/^(?:姓名|name|现居|所在城市|所在地|地点|城市)\s*[:：]\s*/i, ''),
+      structuredText,
+    ) < 1 && !/(?:@|1[3-9]\d|http)/i.test(line)
+  ).join('\n');
+  if (rawCharCount > 0 && mappedCoverageRate < 85) {
+    warnings.push(`规则解析匹配了 ${mappedCoverageRate}% 的可比字符（忽略空白和标点），请对照原文复核未映射内容。`);
+  }
+  if (rawText.length > 20000) {
+    warnings.push('导入备忘的原文预览最多保存 20000 字符，超出的尾段请查阅原文件。');
   }
 
-  const detectedLocale = detectResumeLocale(params.rawText);
+  const detectedLocale = detectResumeLocale(rawText);
   const latestEduYearMatch = education[0]?.endDate?.match(/(20\d{2})/);
   const inferred = inferTargetProfileFromContent({
     headline: headlineCandidate,
@@ -624,6 +710,7 @@ export function mapRawTextToResumeByRules(params: {
     targetProfile: {
       ...DEFAULT_TARGET_PROFILE,
       careerStage: inferred.careerStage,
+      roleLevel: inferImportedRoleLevel(inferred.careerStage, basics.headline, experience[0]?.role, basics.yearsOfExperience),
       roleCategory: inferred.roleCategory,
       roleSubcategory: inferred.roleSubcategory,
       strategyFocus: stageProfile.defaultFocuses,
@@ -633,7 +720,7 @@ export function mapRawTextToResumeByRules(params: {
       sourceFormat: params.sourceFormat,
       importedAt: new Date().toISOString(),
       parserEngine: 'rule',
-      rawText: params.rawText.slice(0, 20000),
+      rawText: rawText.slice(0, 20000),
       rawCharCount,
       mappedCoverageRate,
       warnings,
@@ -641,17 +728,7 @@ export function mapRawTextToResumeByRules(params: {
     customSections,
     unmappedNotes,
     updatedAt: new Date().toISOString(),
-    basics: {
-      fullName,
-      headline: headlineCandidate,
-      email: anchors.email,
-      phone: anchors.phone,
-      location: extractedLocation,
-      website: anchors.website,
-      github: anchors.github,
-      yearsOfExperience: yoeMatch ? yoeMatch[1] : '',
-      summary,
-    },
+    basics,
     experience,
     projects,
     skills,
