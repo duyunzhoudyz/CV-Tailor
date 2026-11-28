@@ -161,6 +161,48 @@ describe('P0-3 Four-Layer Renderer, Pagination Engine & Print Hardening', () => 
     expect(splitOffsets.size).toBe(0);
   });
 
+  it('pushes unsplittable short blocks out of new-page marginTop into the valid content area while preserving oversized and splittable policies', () => {
+    const pageH = 1000;
+    const marginBottom = 50;
+    const marginTop = 50;
+
+    // 1) pageIndex >= 1 且不可拆短块落入第 2 页上边距禁区 [1000, 1050) -> 补齐 49px 推至 1050，后续块承接累计偏移并触发准确页脚判定
+    const blocks: PageBlockRect[] = [
+      { id: 'p0-top', top: 10, bottom: 45 }, // 第 1 页自身页眉/上内边距不受影响
+      { id: 'p2-margin-short', top: 1001, bottom: 1040 }, // 落入第 2 页上边距 -> 补齐 49px 到 [1050, 1089]
+      { id: 'p2-next', top: 1045, bottom: 1120 }, // 叠加 49px 后为 [1094, 1169]，留在第 2 页有效区内
+      { id: 'p2-near-footer', top: 1880, bottom: 1920 }, // 叠加 49px 后为 [1929, 1969] > 1950 -> 推至第 3 页有效内容顶界 2050（delta = 121）
+    ];
+    const offsets = computePageBreakPushOffsets(blocks, pageH, marginBottom, marginTop);
+    expect(offsets.has('p0-top')).toBe(false);
+    expect(offsets.get('p2-margin-short')).toBe(49); // 1001 + 49 = 1050
+    expect(offsets.has('p2-next')).toBe(false);
+    expect(offsets.get('p2-near-footer')).toBe(121); // 2050 - (1880 + 49)
+
+    // 2) keepWithNext 标题落入新页上边距禁区 -> 同样推至当前页有效内容顶界 1050
+    const titleInMargin: PageBlockRect[] = [
+      {
+        id: 'p2-title',
+        top: 1005,
+        bottom: 1029,
+        keepWithNext: true,
+        nextFirstLineBottom: 1055,
+      },
+      { id: 'p2-first-item', top: 1032, bottom: 1090 },
+    ];
+    const titleOffsets = computePageBreakPushOffsets(titleInMargin, pageH, marginBottom, marginTop);
+    expect(titleOffsets.get('p2-title')).toBe(45); // 1005 + 45 = 1050
+    expect(titleOffsets.has('p2-first-item')).toBe(false);
+
+    // 3) 高于整页有效内容高度（900px）的超大块与 allowSplit 块沿用既有可拆/溢出策略，不强推上边距
+    const oversizedAndSplit: PageBlockRect[] = [
+      { id: 'p2-oversized', top: 1001, bottom: 1960 }, // height = 959 > 900
+      { id: 'p2-splittable', top: 2001, bottom: 2400, allowSplit: true },
+    ];
+    const skippedOffsets = computePageBreakPushOffsets(oversizedAndSplit, pageH, marginBottom, marginTop);
+    expect(skippedOffsets.size).toBe(0);
+  });
+
   it('is strictly idempotent across consecutive applyDomPaginationPass invocations', () => {
     const sheet = document.createElement('div');
     sheet.setAttribute('data-resume-sheet', 'true');

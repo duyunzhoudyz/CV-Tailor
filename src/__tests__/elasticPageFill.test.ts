@@ -9,7 +9,8 @@ import {
   normalizeResumeDocument,
   type ResumeDocument,
 } from '../core/resumeSchema';
-import { I18nProvider, UI_LOCALE_STORAGE_KEY } from '../core/i18n';
+import { I18nProvider, UI_LOCALE_STORAGE_KEY, translateUi } from '../core/i18n';
+import { toast } from '../components/base/toast/toast';
 import {
   TEMPLATE_MANIFEST_LIST,
   buildTemplateCssVars,
@@ -22,7 +23,9 @@ import {
   ELASTIC_MAX_SAFE_FILL,
   ELASTIC_SPARSE_MAX_EXPAND,
   ELASTIC_TARGET_FILL,
+  fitSheetToOnePageDom,
   solveElasticExpandLevel,
+  solveOnePageCompactLevel,
 } from '../templates/renderer/onePageFitter';
 import type { PhysicalPageMetrics } from '../templates/renderer/paginationEngine';
 import {
@@ -1671,4 +1674,181 @@ describe('Adaptive Elastic A4 Page-Fill Engine', () => {
       else Reflect.deleteProperty(document, 'fonts');
     }
   });
+
+  it('[Wave 3B] guards one-page compaction and elastic expansion against NaN, Infinity, and zero-height unmeasured DOM', () => {
+    // 1) solveOnePageCompactLevel: NaN / Infinity at level=0 must NEVER report fitted: true or jump to 100
+    const nanZero = solveOnePageCompactLevel(() => Number.NaN, { currentCompactLevel: 24 });
+    expect(nanZero.fitted).toBe(false);
+    expect(nanZero.unmeasured).toBe(true);
+    expect(nanZero.compactLevel).toBe(24);
+    expect(nanZero.reachedReadabilityFloor).toBe(false);
+
+    const infZero = solveOnePageCompactLevel(() => Number.POSITIVE_INFINITY, {
+      currentCompactLevel: 18,
+    });
+    expect(infZero.fitted).toBe(false);
+    expect(infZero.unmeasured).toBe(true);
+    expect(infZero.compactLevel).toBe(18);
+    expect(infZero.reachedReadabilityFloor).toBe(false);
+
+    // 2) solveOnePageCompactLevel: NaN mid-binary-search must abort safely without fitted: true or 100
+    const midNan = solveOnePageCompactLevel((lvl) => (lvl === 0 ? 140 : Number.NaN), {
+      currentCompactLevel: 30,
+    });
+    expect(midNan.fitted).toBe(false);
+    expect(midNan.unmeasured).toBe(true);
+    expect(midNan.compactLevel).toBe(30);
+    expect(midNan.reachedReadabilityFloor).toBe(false);
+
+    // 3) fitSheetToOnePageDom: hidden / unmounted non-empty DOM with height 0 or NaN must NEVER report fitted: true
+    const hiddenSheet = document.createElement('div');
+    hiddenSheet.textContent = '非空简历内容：前端架构师 8 年经验';
+    Object.defineProperty(hiddenSheet, 'scrollHeight', { configurable: true, get: () => 0 });
+    hiddenSheet.getBoundingClientRect = () =>
+      ({ height: 0, width: 0, top: 0, bottom: 0, left: 0, right: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+
+    const appliedLevels: number[] = [];
+    const zeroDomRes = fitSheetToOnePageDom(
+      hiddenSheet,
+      1122.5,
+      (lvl) => {
+        appliedLevels.push(lvl);
+      },
+      { currentCompactLevel: 22 }
+    );
+    expect(zeroDomRes.fitted).toBe(false);
+    expect(zeroDomRes.unmeasured).toBe(true);
+    expect(zeroDomRes.compactLevel).toBe(22);
+    expect(appliedLevels[appliedLevels.length - 1]).toBe(22);
+
+    hiddenSheet.getBoundingClientRect = () =>
+      ({
+        height: Number.NaN,
+        width: 794,
+        top: 0,
+        bottom: Number.NaN,
+        left: 0,
+        right: 794,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    const nanDomRes = fitSheetToOnePageDom(hiddenSheet, 1122.5, () => {}, {
+      currentCompactLevel: 16,
+    });
+    expect(nanDomRes.fitted).toBe(false);
+    expect(nanDomRes.unmeasured).toBe(true);
+    expect(nanDomRes.compactLevel).toBe(16);
+
+    // 4) solveElasticExpandLevel: NaN probes must NEVER advance to 100 or return invalid metrics
+    const baseMetrics = makeMetrics(0.64);
+    const allProbesNan = solveElasticExpandLevel((lvl) =>
+      lvl === 0
+        ? baseMetrics
+        : { ...makeMetrics(0.7), contentHeightPx: Number.NaN }
+    );
+    expect(allProbesNan.expandLevel).toBe(0);
+    expect(allProbesNan.unmeasured).toBe(true);
+    expect(Number.isFinite(allProbesNan.metrics.contentHeightPx)).toBe(true);
+    expect(allProbesNan.metrics.contentHeightPx).toBe(baseMetrics.contentHeightPx);
+
+    const upperProbesNan = solveElasticExpandLevel((lvl) =>
+      lvl > 36
+        ? { ...makeMetrics(0.8), contentHeightPx: Number.NaN }
+        : makeMetrics(0.64 + lvl * 0.004)
+    );
+    expect(upperProbesNan.expandLevel).toBeGreaterThan(0);
+    expect(upperProbesNan.expandLevel).toBeLessThanOrEqual(36);
+    expect(Number.isFinite(upperProbesNan.metrics.contentHeightPx)).toBe(true);
+    expect(upperProbesNan.metrics.contentHeightPx).toBeGreaterThan(10);
+
+    const baseNan = solveElasticExpandLevel(
+      () => ({ ...makeMetrics(0.64), contentHeightPx: Number.NaN }),
+      { currentExpandLevel: 28 }
+    );
+    expect(baseNan.unmeasured).toBe(true);
+    expect(baseNan.expandLevel).toBe(28);
+  });
+
+  it('[Wave 3B] localizes studio system toasts into English when uiLocale is en-US while keeping zh-CN copy intact', async () => {
+    localStorage.clear();
+    localStorage.setItem(UI_LOCALE_STORAGE_KEY, 'en-US');
+    window.location.hash = '#/studio';
+
+    const infoSpy = vi.spyOn(toast, 'info').mockImplementation(() => 'info-id');
+    const successSpy = vi.spyOn(toast, 'success').mockImplementation(() => 'success-id');
+    const origCreateObjectURL = Object.getOwnPropertyDescriptor(URL, 'createObjectURL');
+    const origRevokeObjectURL = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL');
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      writable: true,
+      value: vi.fn(() => 'blob:mock-export'),
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: vi.fn(),
+    });
+    const anchorClickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    try {
+      // Verify dictionary parity for core system toast keys
+      const checkedKeys = [
+        'studio.toast.undone',
+        'studio.toast.redone',
+        'studio.toast.exportedJsonResume',
+        'studio.toast.exportedMarkdown',
+        'studio.toast.docxExported',
+        'studio.toast.bilingualSynced',
+        'studio.toast.bilingualPartial',
+        'studio.toast.batchPartialSuccess',
+        'studio.storage.quotaExceeded',
+        'studio.toast.onePageUnmeasured',
+      ];
+      for (const key of checkedKeys) {
+        const enText = translateUi('en-US', key, {
+          count: 3,
+          synced: 2,
+          pending: 1,
+          succeeded: 1,
+          total: 2,
+          failed: 1,
+        });
+        expect(enText).not.toBe(key);
+        expect(/[\u4e00-\u9fa5]/.test(enText)).toBe(false);
+      }
+
+      const user = userEvent.setup();
+      render(React.createElement(App));
+
+      // Trigger an edit, then Undo & Redo in English UI
+      await user.click(await screen.findByRole('button', { name: 'Basics' }));
+      const nameInput = await screen.findByDisplayValue('林知远');
+      fireEvent.change(nameInput, { target: { value: 'Lin Zhiyuan' } });
+
+      await user.click(screen.getByRole('button', { name: 'Undo' }));
+      expect(infoSpy).toHaveBeenCalledWith('Undone');
+
+      await user.click(screen.getByRole('button', { name: 'Redo' }));
+      expect(infoSpy).toHaveBeenCalledWith('Redone');
+
+      // Export JSON Resume and Markdown from Delivery tab in English UI
+      await user.click(screen.getByRole('radio', { name: /Delivery|Export|投递/i }));
+      await user.click(await screen.findByRole('button', { name: 'JSON Resume' }));
+      expect(successSpy).toHaveBeenCalledWith('Exported JSON Resume');
+
+      await user.click(screen.getByRole('button', { name: 'Markdown (.md)' }));
+      expect(successSpy).toHaveBeenCalledWith('Exported Markdown (.md)');
+    } finally {
+      anchorClickSpy.mockRestore();
+      if (origRevokeObjectURL) Object.defineProperty(URL, 'revokeObjectURL', origRevokeObjectURL);
+      else Reflect.deleteProperty(URL, 'revokeObjectURL');
+      if (origCreateObjectURL) Object.defineProperty(URL, 'createObjectURL', origCreateObjectURL);
+      else Reflect.deleteProperty(URL, 'createObjectURL');
+      infoSpy.mockRestore();
+      successSpy.mockRestore();
+      localStorage.clear();
+      cleanup();
+    }
+  }, 15000);
 });
