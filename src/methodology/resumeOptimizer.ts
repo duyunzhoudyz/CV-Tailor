@@ -1067,7 +1067,8 @@ export async function optimizeFullResumeBatchWithByok(params: {
     if (batchPayloadJson.length > 24000) {
       batchPayloadJson = buildPayloadJson(500, 180);
     }
-    const wrappedBatch = wrapUntrustedData(`resume_batch_${chunkTagIndex}`, batchPayloadJson);
+    const batchLabel = isSingleChunkMode ? 'resume_batch' : `resume_batch_${chunkTagIndex}`;
+    const wrappedBatch = wrapUntrustedData(batchLabel, batchPayloadJson);
     const batchFencedTags = [wrappedBatch.tagName];
 
     const lengthCeilingLine =

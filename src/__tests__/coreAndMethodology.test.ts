@@ -886,7 +886,7 @@ describe('resumemaker-pro Core Determinism, BYOK & Methodology Suite', () => {
                   headline: 'Senior Frontend Architect',
                   location: 'Shanghai',
                   yearsOfExperience: '5 Years',
-                  summary: '5 years building React workbenches with 1.2s LCP.',
+                  summary: '5 years building React workbenches for 180,000 daily users, cutting LCP from 3.4s to 1.2s and rolling out quality gates to 90+ teams.',
                 },
                 experience: [
                   {
@@ -895,7 +895,12 @@ describe('resumemaker-pro Core Determinism, BYOK & Methodology Suite', () => {
                     role: 'Senior Frontend Engineer',
                     department: 'Platform',
                     location: 'Shanghai',
-                    bullets: [{ id: 'exp-1-b1', text: 'Built AI workbench streaming flows.' }],
+                    techStack: [...DEFAULT_RESUME_DOCUMENT.experience[0].techStack],
+                    bullets: [
+                      { id: 'exp-1-b1', text: 'Built AI workbench streaming flows.' },
+                      { id: 'exp-1-b2', text: 'Cut INP for long documents from 280 ms to 42 ms and reduced crashes by 92%.' },
+                      { id: 'exp-1-b3', text: 'Added component tests and improved the CI/CD workflow.' },
+                    ],
                   },
                 ],
                 projects: [],
@@ -922,7 +927,11 @@ describe('resumemaker-pro Core Determinism, BYOK & Methodology Suite', () => {
       doc: DEFAULT_RESUME_DOCUMENT,
       fetchImpl: trMock as unknown as typeof fetch,
     });
-    expect(overlay.basics?.fullName).toBe('Zhiyuan Lin');
-    expect(overlay.experience?.['exp-1']?.bullets?.['exp-1-b1']).toContain('AI workbench');
+    expect(overlay.basics?.headline).toBe('Senior Frontend Architect');
+    expect(overlay.experience?.['exp-1']?.bullets).toEqual({
+      'exp-1-b1': 'Built AI workbench streaming flows.',
+      'exp-1-b2': 'Cut INP for long documents from 280 ms to 42 ms and reduced crashes by 92%.',
+      'exp-1-b3': 'Added component tests and improved the CI/CD workflow.',
+    });
   });
 });

@@ -29,6 +29,7 @@ import {
   listResumeDocuments,
   loadActiveResume,
   loadResumeDocumentById,
+  loadSnapshotsSafe,
   readCorruptBackupRaw,
   saveActiveResume,
   saveResumeDocumentById,
@@ -121,7 +122,7 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     localStorage.clear();
     sessionStorage.clear();
     document.documentElement.classList.remove('dark');
-    window.location.hash = '#/studio';
+    window.history.replaceState(null, '', '/#/studio');
     vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
   });
 
@@ -134,10 +135,10 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     localStorage.clear();
     sessionStorage.clear();
     document.documentElement.classList.remove('dark');
-    window.location.hash = '';
+    window.history.replaceState(null, '', '/');
   });
 
-  it('renders BoardUI workspace with zero Pressable warnings, unlocks Pro, exports audit report, and imports old resume', async () => {
+  it('renders BoardUI workspace, navigates Clinic and canvas, and previews layouts without Pressable warnings', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const user = userEvent.setup();
     render(<App />);
@@ -203,10 +204,16 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     await user.click(canvasExperienceBlock!);
     expect(await screen.findByText(/共 \d+ 段经历/)).toBeInTheDocument();
 
-    // Return to Template Gallery and unlock Pro
-    await user.click(tplTab);
-    const unlockButtonsAfterFocus = await screen.findAllByRole('button', { name: /解锁 Pro/ });
-    await user.click(unlockButtonsAfterFocus[0]);
+    expect(warnSpy.mock.calls.filter(([message]) => String(message).includes('Pressable'))).toHaveLength(0);
+  }, 15000);
+
+  it('unlocks Pro and imports an old résumé to the Clinic without Pressable warnings', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole('radio', { name: /模板与精排/ }));
+    const unlockButtons = await screen.findAllByRole('button', { name: /解锁 Pro/ });
+    await user.click(unlockButtons[0]);
     expect(await screen.findByText(/升级 CV-Tailor 简小匠 Pro/)).toBeInTheDocument();
     expect(screen.getByText('¥8.8')).toBeInTheDocument();
     expect(screen.getByText('¥28.8')).toBeInTheDocument();
@@ -217,8 +224,7 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     expect(document.body.textContent).not.toContain('16688');
 
     const licenseInput = screen.getByLabelText('商业版授权码');
-    await user.clear(licenseInput);
-    await user.type(licenseInput, 'RMP-PRO-2026-OPEN');
+    fireEvent.change(licenseInput, { target: { value: 'RMP-PRO-2026-OPEN' } });
     await user.click(screen.getByRole('button', { name: /校验并激活授权/ }));
 
     expect(await screen.findByText(/演示码已在本机解锁 Pro/)).toBeInTheDocument();
@@ -280,7 +286,7 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     expect(screen.getByRole('button', { name: '纯文本' })).toHaveAttribute('aria-pressed', 'false');
   }, 15000);
 
-  it('preserves corrupt recovery banner under React.StrictMode with single cold backup and avoids overwriting corrupt snapshots on mount', async () => {
+  it('cold-backs corrupt active and snapshot payloads once under StrictMode and does not repeat the snapshot warning on remount', async () => {
     const goodDoc = {
       ...DEFAULT_RESUME_DOCUMENT,
       id: 'strict-good-doc',
@@ -292,8 +298,10 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     const brokenSnapshots = '[{"id":"bad-snap", truncated';
     localStorage.setItem(ACTIVE_RESUME_KEY, brokenPrimary);
     localStorage.setItem(SNAPSHOTS_KEY, brokenSnapshots);
+    const warning = '检测到历史快照缓存损坏，已自动冷备原始数据并清空受损列表';
+    const warn = vi.spyOn(toast, 'error');
 
-    render(
+    const { unmount } = render(
       <React.StrictMode>
         <App />
       </React.StrictMode>
@@ -304,13 +312,22 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     expect(alert).toHaveTextContent('从最近一次完好备份恢复');
     expect(screen.getByRole('heading', { name: '张严选' })).toBeInTheDocument();
 
-    // Primary corrupt payload archived exactly once despite StrictMode double render/effect
-    const activeBackups = listCorruptBackups().filter((b) => b.sourceKey === ACTIVE_RESUME_KEY);
-    expect(activeBackups).toHaveLength(1);
-    expect(readCorruptBackupRaw(activeBackups[0].key)).toBe(brokenPrimary);
+    const backups = listCorruptBackups();
+    expect(backups).toHaveLength(2);
+    const rawBySlot = Object.fromEntries(backups.map(({ sourceKey, key }) => [sourceKey, readCorruptBackupRaw(key)]));
+    expect(rawBySlot).toEqual({ [ACTIVE_RESUME_KEY]: brokenPrimary, [SNAPSHOTS_KEY]: brokenSnapshots });
+    const { schemaVersion, checksum } = createStorageEnvelope([]);
+    expect(JSON.parse(localStorage.getItem(SNAPSHOTS_KEY)!)).toMatchObject({ schemaVersion, checksum, data: [] });
+    expect(loadSnapshotsSafe({ heal: false })).toEqual({
+      snapshots: [], recoveredFromCorruption: false, droppedCorruptItems: 0,
+    });
+    expect(warn.mock.calls.filter(([message]) => message === warning)).toHaveLength(1);
 
-    // Mount does not unconditionally overwrite rmp_snapshots_v1
-    expect(localStorage.getItem(SNAPSHOTS_KEY)).toBe(brokenSnapshots);
+    unmount();
+    render(<React.StrictMode><App /></React.StrictMode>);
+    expect(await screen.findByRole('heading', { name: '张严选' })).toBeInTheDocument();
+    expect(warn.mock.calls.filter(([message]) => message === warning)).toHaveLength(1);
+    expect(listCorruptBackups()).toEqual(backups);
   }, 15000);
 
   it('AppErrorBoundary archives raw active doc and clears both active and last_good slots on reset to prevent crash loops', async () => {
@@ -646,8 +663,8 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     expect(loadResumeDocumentById(userDoc.id)?.basics.fullName).toBe('王真实');
 
     // 2. Navigate to blank Standalone ATS and click top-bar "进入完整工作台" -> pure navigation, zero overwrite
-    window.location.hash = '#/ats';
     await act(async () => {
+      window.history.replaceState(null, '', '/#/ats');
       window.dispatchEvent(new HashChangeEvent('hashchange'));
     });
     const openStudioBtn = await screen.findByRole('button', { name: '进入完整工作台' });
@@ -709,14 +726,11 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     // Default editor focus starts on experience; switch to basics to edit candidate name
     await user.click(screen.getByRole('button', { name: '基础' }));
     const nameInput = await screen.findByDisplayValue('林知远');
-    await user.clear(nameInput);
-    await user.type(nameInput, '极速离开不丢稿');
-
-    // Immediately click BrandWordmark (< 350ms) to leave Studio for Landing
-    await user.click(screen.getByRole('button', { name: '返回官网首页' }));
-    await waitFor(() => {
-      expect(window.location.hash).toBe('#/');
-    });
+    fireEvent.change(nameInput, { target: { value: '极速离开不丢稿' } });
+    expect(localStorage.getItem(ACTIVE_RESUME_KEY)).toBeNull();
+    // Leave without yielding to the 350 ms autosave. Wait for the new route, not just the hash.
+    fireEvent.click(screen.getByRole('button', { name: '返回官网首页' }));
+    expect(await screen.findByText(/5 大标准 BYOK 协议/)).toBeInTheDocument();
 
     // Latest typing must already be persisted to active and last_good slots
     const stored = loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc;
@@ -970,7 +984,7 @@ describe('resumemaker-pro Web Workspace Integration', () => {
 
     // Workspace mode radio group supports ArrowDown roving navigation
     const editRadio = screen.getByRole('radio', { name: '内容与改写' });
-    editRadio.focus();
+    act(() => editRadio.focus());
     await user.keyboard('{ArrowDown}');
     const clinicRadio = screen.getByRole('radio', { name: /方法论体检/ });
     expect(clinicRadio).toHaveAttribute('aria-checked', 'true');
@@ -1927,7 +1941,7 @@ describe('resumemaker-pro Web Workspace Integration', () => {
     expect(zhRadio).toHaveAttribute('tabindex', '0');
     expect(enRadio).toHaveAttribute('tabindex', '-1');
     expect(biRadio).toHaveAttribute('tabindex', '-1');
-    zhRadio.focus();
+    act(() => zhRadio.focus());
     await user.keyboard('{ArrowDown}');
     expect(document.activeElement).toBe(enRadio);
     expect(enRadio).toHaveAttribute('aria-checked', 'true');

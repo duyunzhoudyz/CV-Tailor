@@ -429,14 +429,16 @@ describe('Route B Wave 2 Modal & Panel Upgrades', () => {
 
     // 3. Draft persists across Free 2/2 quota upgrade round-trip
     const jdInput = screen.getByLabelText(/粘贴目标岗位 JD/);
-    await user.type(jdInput, '【字节跳动】Staff 后端工程师\n精通 Go、Kafka、分布式存储');
+    await act(async () => {
+      fireEvent.change(jdInput, { target: { value: '【字节跳动】Staff 后端工程师\n精通 Go、Kafka、分布式存储' } });
+    });
     await user.click(screen.getByRole('button', { name: '升级解锁更多版本' }));
     expect(onOpenUpgradeModal).toHaveBeenCalledTimes(1);
     expect(sessionStorage.getItem(DOCHUB_DRAFT_STORAGE_KEY)).toContain('Staff 后端工程师');
 
     // Unmount and remount (simulating returning after upgrade) -> draft auto-restored!
     unmount();
-    render(
+    const reopenedDrawer = (
       <I18nProvider>
         <DocumentHubDrawer
           isOpen
@@ -453,8 +455,9 @@ describe('Route B Wave 2 Modal & Panel Upgrades', () => {
           onOpenUpgradeModal={onOpenUpgradeModal}
           onClose={vi.fn()}
         />
-      </I18nProvider>,
+      </I18nProvider>
     );
+    await act(async () => { render(reopenedDrawer); });
 
     expect((screen.getByLabelText(/粘贴目标岗位 JD/) as HTMLTextAreaElement).value).toContain(
       'Staff 后端工程师',
@@ -552,7 +555,6 @@ describe('Route B Wave 2 Modal & Panel Upgrades', () => {
   });
 
   it('EnglishTranslationModal: hides internal block IDs, filters by All/Pending/Locked, and localizes in en-US', async () => {
-    const user = userEvent.setup();
     const { master } = makeMasterAndTailoredDocs();
     const lockedMaster = applyManualEnglishOverlayEdit(master, 'basics', (ov) => ({
       ...ov,
@@ -583,19 +585,19 @@ describe('Route B Wave 2 Modal & Panel Upgrades', () => {
     expect(screen.getByText(/工作经历 #1 · 职责要点/)).toBeInTheDocument();
 
     // Filter to Locked -> only Basics section stays visible, Experience hidden
-    await user.click(screen.getByRole('button', { name: /已锁定 \(1\)/ }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /已锁定 \(1\)/ })); });
     expect(screen.getByText('基础信息与个人优势')).toBeInTheDocument();
     expect(screen.queryByText(/工作经历 #1 · 云杉科技/)).not.toBeInTheDocument();
 
     // Filter to Pending -> Basics (locked) hidden, Experience visible
-    await user.click(screen.getByRole('button', { name: /待同步 \(/ }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /待同步 \(/ })); });
     expect(screen.queryByText('基础信息与个人优势')).not.toBeInTheDocument();
     expect(screen.getByText(/工作经历 #1 · 云杉科技/)).toBeInTheDocument();
 
     // Verify en-US localization by remounting under en-US I18nProvider
     localStorage.setItem(UI_LOCALE_STORAGE_KEY, 'en-US');
     cleanup();
-    render(
+    const localizedWorkbench = (
       <I18nProvider>
         <EnglishTranslationModal
           isOpen
@@ -605,8 +607,9 @@ describe('Route B Wave 2 Modal & Panel Upgrades', () => {
           onSyncIncremental={vi.fn()}
           onDeriveEnglishDoc={vi.fn()}
         />
-      </I18nProvider>,
+      </I18nProvider>
     );
+    await act(async () => { render(localizedWorkbench); });
     expect(screen.getByText('Bilingual English Translation Workbench')).toBeInTheDocument();
     expect(screen.getByText('Status filter')).toBeInTheDocument();
   });
@@ -921,7 +924,7 @@ describe('Route B Wave 2 Modal & Panel Upgrades', () => {
     }
   });
 
-  it('[Codex P1-09] AtsXrayInspector honors omitted sections in sectionOrder and reflects real manifest column partitions across templates', () => {
+  it('[Codex P1-09] AtsXrayInspector honors omitted sections in sectionOrder and reflects real manifest column partitions across templates', async () => {
     const doc = structuredClone(DEFAULT_RESUME_DOCUMENT);
     doc.layout.sectionOrder = ['summary', 'experience', 'skills', 'education'];
     expect(doc.projects.length).toBeGreaterThan(0);
@@ -971,22 +974,24 @@ describe('Route B Wave 2 Modal & Panel Upgrades', () => {
         />
       </I18nProvider>,
     );
-    fireEvent.click(screen.getByText('双栏串栏模拟'));
+    await act(async () => { fireEvent.click(screen.getByText('双栏串栏模拟')); });
     const deedyCaption = screen.getByTestId('ats-column-partition-caption').textContent || '';
     expect(deedyCaption).toContain('左栏');
     expect(deedyCaption).toContain('技能');
 
-    rerender(
-      <I18nProvider>
-        <AtsXrayInspector
-          document={doc}
-          audit={audit}
-          activeTemplateId="product-growth-pro"
-          onLocateSection={vi.fn()}
-          onAdoptKeyword={vi.fn()}
-        />
-      </I18nProvider>,
-    );
+    await act(async () => {
+      rerender(
+        <I18nProvider>
+          <AtsXrayInspector
+            document={doc}
+            audit={audit}
+            activeTemplateId="product-growth-pro"
+            onLocateSection={vi.fn()}
+            onAdoptKeyword={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
     const growthCaption = screen.getByTestId('ats-column-partition-caption').textContent || '';
     expect(growthCaption).not.toBe(deedyCaption);
     expect(growthCaption).toContain('经历');
@@ -1504,7 +1509,7 @@ describe('Wave 1D: BulletEditorRow guards, BatchReviewModal receipts, and App st
     localStorage.clear();
     sessionStorage.clear();
     toast.dismiss();
-    window.location.hash = '#/studio';
+    window.history.replaceState(null, '', '/#/studio');
     vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
     if (typeof URL.revokeObjectURL !== 'function') {
       Object.defineProperty(URL, 'revokeObjectURL', {
@@ -1521,7 +1526,7 @@ describe('Wave 1D: BulletEditorRow guards, BatchReviewModal receipts, and App st
     toast.dismiss();
     localStorage.clear();
     sessionStorage.clear();
-    window.location.hash = '#/studio';
+    window.history.replaceState(null, '', '/');
   });
 
   it('BulletEditorRow: blocks direct adoption when [待补充指标] or [请补充...] placeholder remains and unlocks after inline replacement', async () => {
@@ -2027,7 +2032,7 @@ describe('Wave 1D: BulletEditorRow guards, BatchReviewModal receipts, and App st
 
     // Enter Studio -> boot recovery detects newer active slot on disk & skips stale overwrite
     act(() => {
-      window.location.hash = '#/studio';
+      window.history.replaceState(null, '', '/#/studio');
       window.dispatchEvent(new HashChangeEvent('hashchange'));
     });
 

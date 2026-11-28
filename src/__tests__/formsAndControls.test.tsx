@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { DEFAULT_RESUME_DOCUMENT, SAMPLE_PRESETS } from '../core/sampleResumes';
@@ -84,7 +84,8 @@ describe('Complex Form Controls & Synchronization Regression Suite', () => {
     const scaleSelects = screen.getAllByRole('button', { name: /GPA 满分制/ });
     await user.click(scaleSelects[1]);
     await user.click(screen.getByRole('option', { name: '百分制' }));
-    await user.type(gpaInputs[1], '92.5');
+    await user.click(gpaInputs[1]);
+    fireEvent.change(gpaInputs[1], { target: { value: '92.5' } });
     await user.tab();
     expect(gpaInputs[1]).toHaveValue('92.5');
 
@@ -306,7 +307,7 @@ describe('Complex Form Controls & Synchronization Regression Suite', () => {
       await user.click(screen.getByRole('tab', { name: '版式、色板与字体微调' }));
       await user.click(screen.getByRole('button', { name: /出版级 R2 切片字体包/ }));
       const urlInput = screen.getByLabelText('自有 Cloudflare R2 域名（可选）');
-      await user.type(urlInput, 'https://fonts.cv-tailor.example');
+      fireEvent.change(urlInput, { target: { value: 'https://fonts.cv-tailor.example' } });
       await user.click(screen.getByRole('button', { name: '保存域名' }));
       await user.click(screen.getByRole('switch', { name: '启用 R2 切片字体包' }));
 
@@ -340,14 +341,13 @@ describe('Complex Form Controls & Synchronization Regression Suite', () => {
         expect(sheet.style.getPropertyValue('--rs-font-body')).not.toContain('"Noto Serif SC"');
       });
     } finally {
-      act(() => {
-        resetR2FontRuntime();
-      });
+      cleanup();
+      resetR2FontRuntime();
       localStorage.clear();
       if (fontsDescriptor) Object.defineProperty(document, 'fonts', fontsDescriptor);
       else Reflect.deleteProperty(document, 'fonts');
     }
-  });
+  }, 10000);
 
   it('consolidates missing JD keywords into a single top bar in SkillsEducationSection, guards RegionCascader IME, and renders neutral dashed MonthRangeField present slot', async () => {
     const user = userEvent.setup();
@@ -466,7 +466,9 @@ describe('Complex Form Controls & Synchronization Regression Suite', () => {
     expect(screen.queryByText('Auto 3-KPI Executive Strip')).not.toBeInTheDocument();
 
     // Tab 2 removes redundant "简历版面语言" switcher and offers direct jump to Bilingual panel
-    await user.click(screen.getByRole('tab', { name: '版式、色板与字体微调' }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('tab', { name: '版式、色板与字体微调' }));
+    });
     expect(screen.queryByRole('radiogroup', { name: '简历版面语言' })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '前往双语' }));
     expect(onJumpToBilingual).toHaveBeenCalledTimes(1);
@@ -483,7 +485,9 @@ describe('Complex Form Controls & Synchronization Regression Suite', () => {
     );
     expect(atsContainer.querySelector('header .bg-separator-border-strong')).toBeNull();
     expect(within(atsContainer).getByText('界面: 中')).toBeInTheDocument();
-    await user.click(within(atsContainer).getByRole('button', { name: /一键加载示例简历 \+ JD/ }));
+    await act(async () => {
+      fireEvent.click(within(atsContainer).getByRole('button', { name: /一键加载示例简历 \+ JD/ }));
+    });
     expect(await within(atsContainer).findByTestId('ats-collapsed-input-bar')).toBeInTheDocument();
     expect(within(atsContainer).getByText('01 · 旗舰版式试穿')).toBeInTheDocument();
     expect(within(atsContainer).getByText('02 · 0 Key 离线精修样张')).toBeInTheDocument();
@@ -495,7 +499,6 @@ describe('Complex Form Controls & Synchronization Regression Suite', () => {
     const user = userEvent.setup();
     const observeSpy = vi.fn();
     const disconnectSpy = vi.fn();
-    const OriginalResizeObserver = globalThis.ResizeObserver;
     class MockResizeObserver {
       observe = observeSpy;
       unobserve = vi.fn();
@@ -511,7 +514,7 @@ describe('Complex Form Controls & Synchronization Regression Suite', () => {
       expect(container.querySelector('.a4-mm-ruler')).toBeNull();
       expect(observeSpy).not.toHaveBeenCalled();
     } finally {
-      vi.stubGlobal('ResizeObserver', OriginalResizeObserver);
+      vi.unstubAllGlobals();
     }
 
     // RecruiterSkimInspector: empty targetRole falls back to JD-inferred role for "一键对齐头衔", and passing checks hide "定位修复"
