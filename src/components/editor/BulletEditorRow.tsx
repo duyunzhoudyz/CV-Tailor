@@ -7,8 +7,10 @@ import {
   RiArrowUpSLine,
   RiBarChart2Line,
   RiCheckLine,
+  RiCheckboxCircleLine,
   RiCloseLine,
   RiDeleteBinLine,
+  RiEdit2Line,
   RiErrorWarningLine,
   RiKey2Line,
   RiLoader4Line,
@@ -25,6 +27,12 @@ import type { ByokConfig } from '@/byok/byokClient';
 import { ByokClientError } from '@/byok/byokClient';
 import { METRIC_REGEX, type BulletDiagnosticItem } from '@/methodology/resumeAuditEngine';
 import {
+  METRIC_PLACEHOLDER_REGEX,
+  verifyEditedCandidate,
+  type BulletRiskAuditResult,
+} from '@/methodology/aiRiskGuard';
+import {
+  computeReadableDiff,
   optimizeSingleBulletWithByok,
   type SingleBulletRewriteResult,
 } from '@/methodology/resumeOptimizer';
@@ -56,6 +64,7 @@ import {
 import { cx } from '@/utils/cx';
 
 export interface BulletEditorRowProps {
+  docId?: string;
   bullet: BulletItem;
   diagnostic?: BulletDiagnosticItem;
   contextTitle: string;
@@ -85,14 +94,100 @@ export interface BulletEditorRowProps {
   onOpenByokModal: () => void;
 }
 
+interface ProposalSourceSnapshot {
+  docId?: string;
+  bulletId: string;
+  factTargetRef?: string;
+  sourceTextSnapshot: string;
+}
+
+interface TrackedByokProposal {
+  result: SingleBulletRewriteResult;
+  snapshot: ProposalSourceSnapshot;
+  staleOnArrival: boolean;
+}
+
 interface LocalMultiStyleProposal {
   candidates: MultiStyleLocalCandidate[];
   activeStyle: LocalRewriteStyle;
   sourceText: string;
+  sourceTextSnapshot: string;
+  docId?: string;
+  bulletId: string;
+  factTargetRef?: string;
   framework: 'XYZ' | 'STAR' | 'CAR';
 }
 
 const ADOPTED_FLASH_MS = 640;
+
+const EXTRA_PLACEHOLDER_REGEX =
+  /(?:[\[［【]\s*(?:请补充|待补充|请填写|待填写|请确认|待确认)[^\]］】]*[\]］】]|[(（]\s*(?:请补充|待补充|请填写|待填写|请确认|待确认)[^)）]*[)）])/g;
+
+function normalizeSnapshotText(text: string): string {
+  return (text || '').replace(/\s+/g, ' ').trim();
+}
+
+function findRemainingPlaceholders(text: string): string[] {
+  if (!text) return [];
+  const found = new Set<string>();
+  const baseMatches = text.match(new RegExp(METRIC_PLACEHOLDER_REGEX.source, 'g')) ?? [];
+  for (const match of baseMatches) {
+    if (match.trim()) found.add(match.trim());
+  }
+  const extraMatches = text.match(new RegExp(EXTRA_PLACEHOLDER_REGEX.source, 'g')) ?? [];
+  for (const match of extraMatches) {
+    if (match.trim()) found.add(match.trim());
+  }
+  return Array.from(found);
+}
+
+function deduplicateRiskWarnings(messages: string[]): string[] {
+  const cleaned = Array.from(new Set(messages.map((m) => m.trim()).filter(Boolean)));
+  return cleaned.filter(
+    (msg, idx) =>
+      !cleaned.some(
+        (other, otherIdx) =>
+          otherIdx !== idx && other.length > msg.length && other.includes(msg)
+      )
+  );
+}
+
+function evaluateCandidateWithRiskGuard(
+  originalText: string,
+  candidateText: string,
+  verifiedFactAnswers: string[]
+): {
+  audit: BulletRiskAuditResult;
+  remainingPlaceholders: string[];
+  warnings: string[];
+  unverifiedNumbers: string[];
+} {
+  const audit = verifyEditedCandidate(originalText, candidateText, verifiedFactAnswers);
+  const remainingPlaceholders = findRemainingPlaceholders(candidateText);
+  const warningMessages = new Set<string>(audit.warnings.map((w) => w.message));
+  const coveredClaims = new Set<string>(
+    audit.warnings.filter((w) => w.code === 'UNFILLED_PLACEHOLDER').map((w) => w.claim)
+  );
+  for (const ph of remainingPlaceholders) {
+    if (!coveredClaims.has(ph)) {
+      warningMessages.add(`正文仍有未填写的占位「${ph}」，请删除或替换为已核实的数据。`);
+    }
+  }
+  return {
+    audit:
+      remainingPlaceholders.length > 0 && audit.passed
+        ? {
+            ...audit,
+            passed: false,
+            hasHardRisk: true,
+            defaultChecked: false,
+          }
+        : audit,
+    remainingPlaceholders,
+    warnings: Array.from(warningMessages),
+    unverifiedNumbers: audit.unverifiedNumbers,
+  };
+}
 
 const QUANT_DIMENSIONS: ReadonlyArray<QuantDimension> = [
   'efficiency',
@@ -116,6 +211,7 @@ function formatCharDeltaBadge(delta: number, isEn: boolean): string {
 
 export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
   ({
+    docId,
     bullet,
     diagnostic,
     contextTitle,
@@ -149,7 +245,11 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
     );
     const [loading, setLoading] = useState(false);
     const [errorState, setErrorState] = useState<{ message: string; fix?: string } | null>(null);
-    const [proposal, setProposal] = useState<SingleBulletRewriteResult | null>(null);
+    const [trackedProposal, setTrackedProposal] = useState<TrackedByokProposal | null>(null);
+    const [isEditingProposal, setIsEditingProposal] = useState(false);
+    const [proposalDraftText, setProposalDraftText] = useState('');
+    const [editedProposalText, setEditedProposalText] = useState<string | undefined>(undefined);
+    const [riskConfirmed, setRiskConfirmed] = useState(false);
     const [localProposal, setLocalProposal] = useState<LocalMultiStyleProposal | null>(null);
     const [adoptedFlash, setAdoptedFlash] = useState(false);
     const [issuesExpanded, setIssuesExpanded] = useState(false);
@@ -174,10 +274,22 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
 
     const abortControllerRef = useRef<AbortController | null>(null);
     const flashTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+    const latestBulletTextRef = useRef(bullet.text);
+    latestBulletTextRef.current = bullet.text;
+    const latestBulletIdRef = useRef(bullet.id);
+    latestBulletIdRef.current = bullet.id;
+    const latestDocIdRef = useRef(docId);
+    latestDocIdRef.current = docId;
+    const latestFactTargetRef = useRef(factTargetRef);
+    latestFactTargetRef.current = factTargetRef;
 
-    // Abort any in-flight request & clear state only when switching bullet identity or unmounting
+    // Abort any in-flight request & clear state when switching bullet/document identity or unmounting
     useEffect(() => {
-      setProposal(null);
+      setTrackedProposal(null);
+      setIsEditingProposal(false);
+      setProposalDraftText('');
+      setEditedProposalText(undefined);
+      setRiskConfirmed(false);
       setLocalProposal(null);
       setErrorState(null);
       setAdoptedFlash(false);
@@ -198,7 +310,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
           flashTimerRef.current = undefined;
         }
       };
-    }, [bullet.id]);
+    }, [bullet.id, docId, factTargetRef]);
 
     // Sync framework preference without wiping an open rewrite reference diff during manual character edits
     useEffect(() => {
@@ -397,18 +509,37 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
       setLoading(false);
     };
 
+    const clearByokProposalState = () => {
+      setTrackedProposal(null);
+      setIsEditingProposal(false);
+      setProposalDraftText('');
+      setEditedProposalText(undefined);
+      setRiskConfirmed(false);
+    };
+
     const runByokOptimize = async (bypassCache = false) => {
       abortControllerRef.current?.abort();
       const controller = new AbortController();
       abortControllerRef.current = controller;
 
+      const requestSnapshot: ProposalSourceSnapshot = {
+        docId: latestDocIdRef.current,
+        bulletId: latestBulletIdRef.current,
+        factTargetRef: latestFactTargetRef.current,
+        sourceTextSnapshot: normalizeSnapshotText(latestBulletTextRef.current),
+      };
+
       setLoading(true);
       setErrorState(null);
       setLocalProposal(null);
+      setIsEditingProposal(false);
+      setProposalDraftText('');
+      setEditedProposalText(undefined);
+      setRiskConfirmed(false);
       try {
         const res = await optimizeSingleBulletWithByok({
           config: byokConfig,
-          bulletText: bullet.text,
+          bulletText: latestBulletTextRef.current,
           contextTitle,
           techStack,
           targetRole,
@@ -423,7 +554,21 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
           bypassCache,
         });
         if (!controller.signal.aborted) {
-          setProposal(res);
+          if (
+            latestDocIdRef.current !== requestSnapshot.docId ||
+            latestBulletIdRef.current !== requestSnapshot.bulletId ||
+            latestFactTargetRef.current !== requestSnapshot.factTargetRef
+          ) {
+            return;
+          }
+          const staleOnArrival =
+            normalizeSnapshotText(latestBulletTextRef.current) !==
+            requestSnapshot.sourceTextSnapshot;
+          setTrackedProposal({
+            result: res,
+            snapshot: requestSnapshot,
+            staleOnArrival,
+          });
         }
       } catch (err) {
         if (controller.signal.aborted) {
@@ -446,9 +591,10 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
 
     const runLocalSuggestion = () => {
       setErrorState(null);
-      setProposal(null);
+      clearByokProposalState();
+      const currentText = latestBulletTextRef.current;
       const candidates = buildMultiStyleLocalRewrites({
-        bulletText: bullet.text,
+        bulletText: currentText,
         targetProfile,
         techStack,
         verifiedFacts,
@@ -466,7 +612,11 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
       setLocalProposal({
         candidates,
         activeStyle: initialStyle,
-        sourceText: bullet.text,
+        sourceText: currentText,
+        sourceTextSnapshot: normalizeSnapshotText(currentText),
+        docId: latestDocIdRef.current,
+        bulletId: bullet.id,
+        factTargetRef: latestFactTargetRef.current,
         framework,
       });
     };
@@ -477,17 +627,198 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
         null)
       : null;
 
-    const localHasManualEdits = Boolean(
-      localProposal && bullet.text !== localProposal.sourceText
+    const currentNormalizedBullet = normalizeSnapshotText(bullet.text);
+
+    const isLocalProposalStale = Boolean(
+      localProposal &&
+        (localProposal.docId !== docId ||
+          localProposal.bulletId !== bullet.id ||
+          localProposal.factTargetRef !== factTargetRef ||
+          localProposal.sourceTextSnapshot !== currentNormalizedBullet)
     );
     const localNeedsQuantBridge = Boolean(
       activeLocalCandidate &&
         !METRIC_REGEX.test(activeLocalCandidate.rewrittenText) &&
         !hasMetricPlaceholder
     );
-    const proposalHasManualEdits = Boolean(
-      proposal && bullet.text.trim() !== proposal.originalText.trim()
+    const localRemainingPlaceholders = useMemo(
+      () =>
+        activeLocalCandidate ? findRemainingPlaceholders(activeLocalCandidate.rewrittenText) : [],
+      [activeLocalCandidate]
     );
+
+    const proposal = trackedProposal?.result ?? null;
+    const isProposalStale = Boolean(
+      trackedProposal &&
+        (trackedProposal.staleOnArrival ||
+          trackedProposal.snapshot.docId !== docId ||
+          trackedProposal.snapshot.bulletId !== bullet.id ||
+          trackedProposal.snapshot.factTargetRef !== factTargetRef ||
+          trackedProposal.snapshot.sourceTextSnapshot !== currentNormalizedBullet)
+    );
+
+    const verifiedFactAnswers = useMemo(
+      () => (verifiedFacts || []).map((f) => (f.answer || '').trim()).filter(Boolean),
+      [verifiedFacts]
+    );
+
+    const proposalBaselineText =
+      proposal?.originalText || trackedProposal?.snapshot.sourceTextSnapshot || bullet.text;
+    const effectiveProposalText = editedProposalText ?? proposal?.rewrittenText ?? '';
+
+    const effectiveProposalGuard = useMemo(() => {
+      if (!proposal) {
+        return {
+          remainingPlaceholders: [] as string[],
+          warnings: [] as string[],
+          unverifiedNumbers: [] as string[],
+          passed: true,
+        };
+      }
+      const liveEval = evaluateCandidateWithRiskGuard(
+        proposalBaselineText,
+        effectiveProposalText,
+        verifiedFactAnswers
+      );
+      if (editedProposalText !== undefined) {
+        return {
+          remainingPlaceholders: liveEval.remainingPlaceholders,
+          warnings: liveEval.warnings,
+          unverifiedNumbers: liveEval.unverifiedNumbers,
+          passed:
+            liveEval.audit.passed &&
+            liveEval.remainingPlaceholders.length === 0 &&
+            liveEval.warnings.length === 0,
+        };
+      }
+      const mergedWarnings = deduplicateRiskWarnings([
+        ...(proposal.riskWarnings ?? []),
+        ...liveEval.warnings,
+      ]);
+      const mergedUnverifiedNumbers = Array.from(
+        new Set([...(proposal.unverifiedNumbers ?? []), ...liveEval.unverifiedNumbers])
+      );
+      if (
+        proposal.defaultChecked === false &&
+        mergedWarnings.length === 0 &&
+        mergedUnverifiedNumbers.length === 0 &&
+        liveEval.remainingPlaceholders.length === 0
+      ) {
+        mergedWarnings.push('该改写未通过默认 Risk Guard 校验，请人工核实真实性后再采纳。');
+      }
+      return {
+        remainingPlaceholders: liveEval.remainingPlaceholders,
+        warnings: mergedWarnings,
+        unverifiedNumbers: mergedUnverifiedNumbers,
+        passed:
+          liveEval.remainingPlaceholders.length === 0 &&
+          mergedWarnings.length === 0 &&
+          mergedUnverifiedNumbers.length === 0,
+      };
+    }, [
+      proposal,
+      proposalBaselineText,
+      effectiveProposalText,
+      editedProposalText,
+      verifiedFactAnswers,
+    ]);
+
+    const proposalDiffTokens = useMemo(() => {
+      if (!proposal) return [];
+      if (editedProposalText !== undefined) {
+        return computeReadableDiff(proposalBaselineText, editedProposalText);
+      }
+      return proposal.diffTokens;
+    }, [proposal, proposalBaselineText, editedProposalText]);
+
+    const proposalDraftEval = useMemo(() => {
+      if (!isEditingProposal || !proposal) return null;
+      return evaluateCandidateWithRiskGuard(
+        proposalBaselineText,
+        proposalDraftText.trim(),
+        verifiedFactAnswers
+      );
+    }, [isEditingProposal, proposal, proposalBaselineText, proposalDraftText, verifiedFactAnswers]);
+
+    const proposalHasRemainingPlaceholders =
+      effectiveProposalGuard.remainingPlaceholders.length > 0;
+    const proposalHasRiskWarnings =
+      !proposalHasRemainingPlaceholders &&
+      (effectiveProposalGuard.warnings.length > 0 ||
+        effectiveProposalGuard.unverifiedNumbers.length > 0);
+    const proposalEditedReverified =
+      editedProposalText !== undefined && effectiveProposalGuard.passed;
+
+    const startEditingProposal = () => {
+      if (!proposal || isProposalStale) return;
+      setProposalDraftText(effectiveProposalText);
+      setIsEditingProposal(true);
+    };
+
+    const commitInlineProposalEdit = () => {
+      const trimmed = proposalDraftText.trim();
+      if (!trimmed) return;
+      setEditedProposalText(trimmed);
+      setRiskConfirmed(false);
+      setIsEditingProposal(false);
+      setProposalDraftText('');
+    };
+
+    const resetInlineProposalEdit = () => {
+      setEditedProposalText(undefined);
+      setRiskConfirmed(false);
+      setIsEditingProposal(false);
+      setProposalDraftText('');
+    };
+
+    const handleAdoptProposal = () => {
+      if (!trackedProposal || !proposal) return;
+      // Defense-in-depth live snapshot verification right before write
+      const liveSnapshotMismatch =
+        trackedProposal.staleOnArrival ||
+        trackedProposal.snapshot.docId !== latestDocIdRef.current ||
+        trackedProposal.snapshot.bulletId !== latestBulletIdRef.current ||
+        trackedProposal.snapshot.factTargetRef !== latestFactTargetRef.current ||
+        trackedProposal.snapshot.sourceTextSnapshot !==
+          normalizeSnapshotText(latestBulletTextRef.current);
+      if (liveSnapshotMismatch) {
+        setTrackedProposal((prev) => (prev ? { ...prev, staleOnArrival: true } : null));
+        return;
+      }
+      const finalText = effectiveProposalText.trim();
+      if (!finalText) return;
+      if (findRemainingPlaceholders(finalText).length > 0) return;
+      if (proposalHasRiskWarnings && !riskConfirmed) return;
+
+      if (onAdoptRewrite) {
+        onAdoptRewrite(finalText, proposal.frameworkApplied);
+      } else {
+        onUpdateText(finalText, proposal.frameworkApplied);
+      }
+      clearByokProposalState();
+      triggerAdoptFlash();
+    };
+
+    const handleAdoptLocalProposal = () => {
+      if (!localProposal || !activeLocalCandidate) return;
+      const liveSnapshotMismatch =
+        localProposal.docId !== latestDocIdRef.current ||
+        localProposal.bulletId !== latestBulletIdRef.current ||
+        localProposal.factTargetRef !== latestFactTargetRef.current ||
+        localProposal.sourceTextSnapshot !== normalizeSnapshotText(latestBulletTextRef.current);
+      if (liveSnapshotMismatch) return;
+      const finalText = activeLocalCandidate.rewrittenText.trim();
+      if (!finalText || !activeLocalCandidate.riskClean) return;
+      if (findRemainingPlaceholders(finalText).length > 0) return;
+
+      if (onAdoptRewrite) {
+        onAdoptRewrite(finalText, localProposal.framework);
+      } else {
+        onUpdateText(finalText, localProposal.framework);
+      }
+      setLocalProposal(null);
+      triggerAdoptFlash();
+    };
 
     const activeDimMeta = QUANT_DIMENSION_META[quantDimension];
 
@@ -1132,13 +1463,38 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                     <span>需人工复核</span>
                   </Chip>
                 )}
-                {localHasManualEdits ? (
-                  <Chip color="soft" variant="caption">
-                    已手动微调 · 保留对照
+                {isLocalProposalStale ? (
+                  <Chip color="orange" variant="caption">
+                    {isEnUi ? 'Outdated' : '原句已修改 · 已过期'}
                   </Chip>
                 ) : null}
               </div>
             </div>
+
+            {isLocalProposalStale ? (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-status-orange-text/30 bg-status-orange-background/45 px-2.5 py-2 text-caption-1-medium text-status-orange-text"
+              >
+                <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <RiAlertLine className="size-4 shrink-0" aria-hidden />
+                  <span>
+                    {isEnUi
+                      ? 'Original text changed. Regenerate from the latest text before applying.'
+                      : '原句已修改，请基于最新内容重新生成'}
+                  </span>
+                </div>
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  leadingIcon={RiRefreshLine}
+                  onClick={runLocalSuggestion}
+                  className="shrink-0"
+                >
+                  {isEnUi ? 'Regenerate' : '基于最新内容重新生成'}
+                </Button>
+              </div>
+            ) : null}
 
             <div className="rounded-lg bg-background-secondary-default p-2 leading-relaxed">
               {activeLocalCandidate.diffTokens.map((tok, i) => (
@@ -1173,16 +1529,6 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
             </div>
 
             <div className="flex flex-wrap items-center justify-end gap-1.5">
-              {localHasManualEdits ? (
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  leadingIcon={RiRefreshLine}
-                  onClick={runLocalSuggestion}
-                >
-                  基于新正文重算
-                </Button>
-              ) : null}
               <Button variant="secondary" size="xs" onClick={() => setLocalProposal(null)}>
                 {isEnUi ? 'Dismiss' : '关闭参考'}
               </Button>
@@ -1190,24 +1536,15 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                 variant="primary"
                 size="xs"
                 leadingIcon={RiCheckLine}
-                disabled={!activeLocalCandidate.riskClean || !activeLocalCandidate.rewrittenText.trim()}
-                onClick={() => {
-                  if (onAdoptRewrite) {
-                    onAdoptRewrite(activeLocalCandidate.rewrittenText, localProposal.framework);
-                  } else {
-                    onUpdateText(activeLocalCandidate.rewrittenText, localProposal.framework);
-                  }
-                  setLocalProposal(null);
-                  triggerAdoptFlash();
-                }}
+                disabled={
+                  isLocalProposalStale ||
+                  !activeLocalCandidate.riskClean ||
+                  !activeLocalCandidate.rewrittenText.trim() ||
+                  localRemainingPlaceholders.length > 0
+                }
+                onClick={handleAdoptLocalProposal}
               >
-                {localHasManualEdits
-                  ? isEnUi
-                    ? 'Re-apply'
-                    : '重新采纳'
-                  : isEnUi
-                    ? 'Apply'
-                    : '采纳'}
+                {isEnUi ? 'Apply' : '采纳'}
               </Button>
             </div>
           </div>
@@ -1217,42 +1554,108 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
           <div
             className={cx(
               'space-y-2 rounded-xl border bg-background-primary-default p-3 text-caption-1-regular shadow-xs',
-              proposal.riskWarnings?.length || proposal.unverifiedNumbers?.length
-                ? 'border-status-rose-text/40'
-                : 'border-accent-500/35'
+              isProposalStale
+                ? 'border-status-orange-text/45'
+                : proposalHasRemainingPlaceholders || proposalHasRiskWarnings
+                  ? 'border-status-rose-text/40'
+                  : 'border-accent-500/35'
             )}
           >
-            {proposal.riskWarnings?.length || proposal.unverifiedNumbers?.length ? (
+            {isProposalStale ? (
               <div
                 role="alert"
-                className="flex items-start gap-2 rounded-xl border border-status-rose-text/30 bg-status-rose-background/45 px-2.5 py-2 text-caption-1-regular text-status-rose-text"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-status-orange-text/30 bg-status-orange-background/45 px-2.5 py-2 text-caption-1-medium text-status-orange-text"
               >
-                <RiShieldFlashLine className="mt-0.5 size-4 shrink-0" aria-hidden />
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex flex-wrap items-center gap-1.5 text-body-2-medium text-status-rose-text">
-                    <span>Risk Guard 提醒：检测到未核实数字，请人工确认真实性后再采纳</span>
-                  </div>
-                  {proposal.unverifiedNumbers && proposal.unverifiedNumbers.length > 0 ? (
-                    <div className="flex flex-wrap items-center gap-1">
-                      <span className="text-text-secondary">未核实数值：</span>
-                      {proposal.unverifiedNumbers.map((num) => (
-                        <Chip key={num} color="orange" variant="caption">
-                          {num}
-                        </Chip>
-                      ))}
-                    </div>
-                  ) : null}
-                  {proposal.riskWarnings && proposal.riskWarnings.length > 0 ? (
-                    <ul className="space-y-0.5 text-text-secondary">
-                      {proposal.riskWarnings.map((warning, idx) => (
-                        <li key={idx} className="flex items-start gap-1">
-                          <RiAlertLine className="mt-0.5 size-3.5 shrink-0 text-status-orange-text" aria-hidden />
-                          <span>{warning}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : null}
+                <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <RiAlertLine className="size-4 shrink-0" aria-hidden />
+                  <span>
+                    {isEnUi
+                      ? 'Original text changed. Regenerate from the latest text before applying.'
+                      : '原句已修改，请基于最新内容重新生成'}
+                  </span>
                 </div>
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  leadingIcon={RiRefreshLine}
+                  disabled={loading || !bullet.text.trim()}
+                  onClick={() => runByokOptimize(true)}
+                  className="shrink-0"
+                >
+                  {isEnUi ? 'Regenerate' : '基于最新内容重新生成'}
+                </Button>
+              </div>
+            ) : null}
+
+            {!isProposalStale && (proposalHasRemainingPlaceholders || proposalHasRiskWarnings) ? (
+              <div
+                role="alert"
+                className="flex flex-wrap items-start justify-between gap-2 rounded-xl border border-status-rose-text/30 bg-status-rose-background/45 px-2.5 py-2 text-caption-1-regular text-status-rose-text"
+              >
+                <div className="flex min-w-0 flex-1 items-start gap-2">
+                  <RiShieldFlashLine className="mt-0.5 size-4 shrink-0" aria-hidden />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="text-body-2-medium text-status-rose-text">
+                      {proposalHasRemainingPlaceholders
+                        ? isEnUi
+                          ? 'Placeholder detected — fill in real figures or remove placeholders before applying'
+                          : 'Risk Guard 拦截：正文残留未替换占位符，请先就地填数或清除占位后再采纳'
+                        : isEnUi
+                          ? 'Risk Guard alert — review warnings below, edit in place, or confirm before applying'
+                          : 'Risk Guard 提醒：检测到未核实数字或职责风险，请就地修正或勾选确认后再采纳'}
+                    </div>
+                    {proposalHasRemainingPlaceholders ? (
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className="text-text-secondary">残留占位：</span>
+                        {effectiveProposalGuard.remainingPlaceholders.map((ph) => (
+                          <Chip key={ph} color="rose" variant="caption">
+                            {ph}
+                          </Chip>
+                        ))}
+                      </div>
+                    ) : null}
+                    {effectiveProposalGuard.unverifiedNumbers.length > 0 ? (
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className="text-text-secondary">未核实数值：</span>
+                        {effectiveProposalGuard.unverifiedNumbers.map((num) => (
+                          <Chip key={num} color="orange" variant="caption">
+                            {num}
+                          </Chip>
+                        ))}
+                      </div>
+                    ) : null}
+                    {effectiveProposalGuard.warnings.length > 0 ? (
+                      <ul className="space-y-0.5 text-text-secondary">
+                        {effectiveProposalGuard.warnings.map((warning, idx) => (
+                          <li key={idx} className="flex items-start gap-1">
+                            <RiAlertLine
+                              className="mt-0.5 size-3.5 shrink-0 text-status-orange-text"
+                              aria-hidden
+                            />
+                            <span>{warning}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
+                  </div>
+                </div>
+                {!isEditingProposal ? (
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    leadingIcon={RiEdit2Line}
+                    onClick={startEditingProposal}
+                    className="shrink-0"
+                  >
+                    {proposalHasRemainingPlaceholders
+                      ? isEnUi
+                        ? 'Fill / Edit'
+                        : '就地填数/修正'
+                      : isEnUi
+                        ? 'Edit in place'
+                        : '就地微调'}
+                  </Button>
+                ) : null}
               </div>
             ) : null}
 
@@ -1261,9 +1664,14 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                 <Chip color="blue" variant="caption">
                   {proposal.frameworkApplied} 改写
                 </Chip>
-                {proposalHasManualEdits ? (
-                  <Chip color="soft" variant="caption">
-                    已手动微调 · 保留对照
+                {isProposalStale ? (
+                  <Chip color="orange" variant="caption">
+                    {isEnUi ? 'Outdated' : '原句已修改 · 已过期'}
+                  </Chip>
+                ) : proposalEditedReverified ? (
+                  <Chip color="lime" variant="caption" className="gap-1">
+                    <RiShieldCheckLine className="size-3 shrink-0" aria-hidden />
+                    <span>{isEnUi ? 'Re-verified' : '就地复验通过'}</span>
                   </Chip>
                 ) : null}
                 {!proposal.fromDeterministicCache && proposal.latencyMs > 0 ? (
@@ -1272,32 +1680,130 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                   </span>
                 ) : null}
               </div>
-              <Button
-                variant="secondary"
-                size="xs"
-                leadingIcon={RiRefreshLine}
-                onClick={() => runByokOptimize(true)}
-              >
-                重试
-              </Button>
+              <div className="flex flex-wrap items-center gap-1">
+                {!isProposalStale && !isEditingProposal ? (
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    leadingIcon={RiEdit2Line}
+                    onClick={startEditingProposal}
+                  >
+                    {isEnUi ? 'Edit draft' : '就地微调候选'}
+                  </Button>
+                ) : null}
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  leadingIcon={RiRefreshLine}
+                  disabled={loading || !bullet.text.trim()}
+                  onClick={() => runByokOptimize(true)}
+                >
+                  {isEnUi ? 'Retry' : '重试'}
+                </Button>
+              </div>
             </div>
 
-            <div className="rounded-lg bg-background-secondary-default p-2.5 leading-relaxed">
-              {proposal.diffTokens.map((tok, i) => (
-                <span
-                  key={i}
-                  className={
-                    tok.type === 'removed'
-                      ? 'bg-status-rose-background text-status-rose-text line-through'
-                      : tok.type === 'added'
-                        ? 'bg-status-lime-background font-medium text-status-lime-text'
-                        : 'text-text-primary'
-                  }
-                >
-                  {tok.value}
-                </span>
-              ))}
-            </div>
+            {isEditingProposal && !isProposalStale ? (
+              <div className="space-y-2 rounded-xl border border-accent-500/40 bg-background-secondary-default p-2.5">
+                <Textarea
+                  label={isEnUi ? 'Edit rewrite candidate (live Risk Guard check)' : '就地微调候选文本（实时复验）'}
+                  size="small"
+                  rows={3}
+                  autoResize
+                  value={proposalDraftText}
+                  onChange={setProposalDraftText}
+                />
+
+                {proposalDraftEval ? (
+                  proposalDraftText.trim().length > 0 &&
+                  proposalDraftEval.audit.passed &&
+                  proposalDraftEval.remainingPlaceholders.length === 0 ? (
+                    <div
+                      role="status"
+                      className="flex items-center gap-1.5 rounded-lg border border-status-lime-text/30 bg-status-lime-background/50 px-2.5 py-1.5 text-caption-1-medium text-status-lime-text"
+                    >
+                      <RiCheckboxCircleLine className="size-4 shrink-0" aria-hidden />
+                      <span>
+                        {isEnUi
+                          ? 'Risk Guard live check passed · ready to apply'
+                          : 'Risk Guard 实时复验通过 · 保存后可直接采纳'}
+                      </span>
+                    </div>
+                  ) : (
+                    <div
+                      role="status"
+                      className="space-y-1 rounded-lg border border-status-rose-text/25 bg-status-rose-background/40 px-2.5 py-1.5 text-caption-1-regular text-status-rose-text"
+                    >
+                      <div className="flex items-center gap-1.5 text-caption-1-semibold">
+                        <RiAlertLine className="size-3.5 shrink-0" aria-hidden />
+                        <span>
+                          {!proposalDraftText.trim()
+                            ? isEnUi
+                              ? 'Candidate text cannot be empty'
+                              : '候选文本不能为空'
+                            : proposalDraftEval.remainingPlaceholders.length > 0
+                              ? isEnUi
+                                ? `${proposalDraftEval.remainingPlaceholders.length} placeholder(s) remaining`
+                                : `仍有 ${proposalDraftEval.remainingPlaceholders.length} 处未替换占位待处理`
+                              : isEnUi
+                                ? `${proposalDraftEval.warnings.length} warning(s) remaining`
+                                : `仍有 ${proposalDraftEval.warnings.length || 1} 项风险待核实`}
+                        </span>
+                      </div>
+                      {proposalDraftEval.warnings.map((msg, idx) => (
+                        <p key={idx} className="text-caption-2-regular text-status-rose-text">
+                          · {msg}
+                        </p>
+                      ))}
+                    </div>
+                  )
+                ) : null}
+
+                <div className="flex flex-wrap items-center justify-end gap-1.5">
+                  {editedProposalText !== undefined ? (
+                    <Button variant="ghost" size="xs" onClick={resetInlineProposalEdit}>
+                      {isEnUi ? 'Restore draft' : '恢复原改写'}
+                    </Button>
+                  ) : null}
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    onClick={() => {
+                      setIsEditingProposal(false);
+                      setProposalDraftText('');
+                    }}
+                  >
+                    {isEnUi ? 'Cancel' : '取消'}
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="xs"
+                    leadingIcon={RiCheckLine}
+                    disabled={!proposalDraftText.trim()}
+                    onClick={commitInlineProposalEdit}
+                  >
+                    {isEnUi ? 'Save edit' : '保存微调'}
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-lg bg-background-secondary-default p-2.5 leading-relaxed">
+                {proposalDiffTokens.map((tok, i) => (
+                  <span
+                    key={i}
+                    className={
+                      tok.type === 'removed'
+                        ? 'bg-status-rose-background text-status-rose-text line-through'
+                        : tok.type === 'added'
+                          ? 'bg-status-lime-background font-medium text-status-lime-text'
+                          : 'text-text-primary'
+                    }
+                  >
+                    {tok.value}
+                  </span>
+                ))}
+              </div>
+            )}
 
             <div className="text-text-secondary">{proposal.rationale}</div>
 
@@ -1318,28 +1824,45 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
               </div>
             ) : null}
 
-            <div className="flex justify-end gap-1.5 pt-1">
-              <Button variant="secondary" size="xs" onClick={() => setProposal(null)}>
+            {!isProposalStale && proposalHasRiskWarnings && !isEditingProposal ? (
+              <div className="rounded-lg border border-status-orange-text/25 bg-status-orange-background/35 px-2.5 py-2">
+                <Checkbox
+                  size="sm"
+                  isSelected={riskConfirmed}
+                  onChange={setRiskConfirmed}
+                >
+                  <span className="text-caption-1-medium text-text-primary">
+                    {isEnUi
+                      ? 'I have verified these figures and ownership wording are accurate'
+                      : '我已核实上述风险提示，确认数字与职责表述真实无误'}
+                  </span>
+                </Checkbox>
+              </div>
+            ) : null}
+
+            <div className="flex flex-wrap justify-end gap-1.5 pt-1">
+              <Button variant="secondary" size="xs" onClick={clearByokProposalState}>
                 {isEnUi ? 'Dismiss' : '关闭参考'}
               </Button>
               <Button
-                variant="primary"
+                variant={proposalHasRiskWarnings && !isProposalStale ? 'danger' : 'primary'}
                 size="xs"
-                leadingIcon={RiCheckLine}
-                onClick={() => {
-                  if (onAdoptRewrite) {
-                    onAdoptRewrite(proposal.rewrittenText, proposal.frameworkApplied);
-                  } else {
-                    onUpdateText(proposal.rewrittenText, proposal.frameworkApplied);
-                  }
-                  setProposal(null);
-                  triggerAdoptFlash();
-                }}
+                leadingIcon={
+                  proposalHasRiskWarnings && !isProposalStale ? RiShieldFlashLine : RiCheckLine
+                }
+                disabled={
+                  isProposalStale ||
+                  isEditingProposal ||
+                  !effectiveProposalText.trim() ||
+                  proposalHasRemainingPlaceholders ||
+                  (proposalHasRiskWarnings && !riskConfirmed)
+                }
+                onClick={handleAdoptProposal}
               >
-                {proposalHasManualEdits
+                {proposalHasRiskWarnings && !isProposalStale
                   ? isEnUi
-                    ? 'Re-apply'
-                    : '重新采纳'
+                    ? 'Confirm & Apply'
+                    : '确认无误并采纳'
                   : isEnUi
                     ? 'Apply'
                     : '采纳'}

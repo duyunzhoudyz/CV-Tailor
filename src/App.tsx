@@ -39,7 +39,7 @@ import {
   extractJobMetadataFromJd,
   parseTieredJdRequirements,
 } from './methodology/jdGapAnalyzer';
-import { verifyEditedCandidate } from './methodology/aiRiskGuard';
+import { METRIC_PLACEHOLDER_REGEX, verifyEditedCandidate } from './methodology/aiRiskGuard';
 import {
   getCareerStageProfile,
   getRoleCategoryProfile,
@@ -77,6 +77,7 @@ import { navigateToRoute, useAppRoute } from './core/appRouter';
 import { I18nProvider, useI18n, useOptionalI18n } from './core/i18n';
 import {
   type ActiveResumeSaveOptions,
+  type CommitRecoveryResult,
   CorruptBackupRecord,
   LoadActiveResumeResult,
   LoadSnapshotsResult,
@@ -207,7 +208,7 @@ import { Chip } from '@/components/base/badges/chip';
 import { ProgressBar } from '@/components/base/progress/progress';
 import { Modal, ModalBody, ModalFooter, ModalHeader } from '@/components/base/modal/modal';
 import { Skeleton } from '@/components/base/skeleton/skeleton';
-import { toast } from '@/components/base/toast/toast';
+import { toast, type ToastOptions } from '@/components/base/toast/toast';
 import { DirectionProvider } from '@/components/foundations/direction/direction';
 import { ScrollFade, useScrollFade } from '@/components/foundations/scroll-fade/scroll-fade';
 import { cx } from '@/utils/cx';
@@ -339,10 +340,299 @@ function hasCustomSectionOrder(doc: ResumeDocument): boolean {
   return currentOrder.some((section, index) => section !== baseOrder[index]);
 }
 
+interface BatchBulletSourceSnapshot {
+  textSnapshot: string;
+  section: 'experience' | 'project';
+  parentId: string;
+  parentFingerprint: string;
+}
+
+interface BatchSourceSnapshot {
+  summaryTextSnapshot: string;
+  summaryDependencyFingerprint: string;
+  bulletSnapshots: Record<string, BatchBulletSourceSnapshot>;
+}
+
 interface PendingBatchReviewState {
   proposal: BatchPolishResult;
   docId: string;
   verifiedFactAnswers: string[];
+  sourceSnapshot: BatchSourceSnapshot;
+}
+
+type CompatibleStorageWriteResult = StorageWriteResult & {
+  warning?: string;
+  warnings?: string[];
+};
+
+type CompatibleCommitRecoveryResult = CommitRecoveryResult & {
+  conflict?: boolean;
+  skipped?: boolean;
+  reason?: string;
+};
+
+interface StorageAlertState {
+  severity: 'error' | 'warning';
+  code: string;
+  message: string;
+}
+
+const STORAGE_ALERT_TOAST_ID = 'rmp-storage-health-alert';
+
+const EXTRA_PLACEHOLDER_REGEX =
+  /(?:[\[［【]\s*(?:请补充|待补充|请填写|待填写|请确认|待确认)[^\]］】]*[\]］】]|[(（]\s*(?:请补充|待补充|请填写|待填写|请确认|待确认)[^)）]*[)）])/g;
+
+function findRemainingPlaceholders(text: string): string[] {
+  if (!text) return [];
+  const found = new Set<string>();
+  const baseMatches = text.match(new RegExp(METRIC_PLACEHOLDER_REGEX.source, 'g')) ?? [];
+  for (const match of baseMatches) {
+    if (match.trim()) found.add(match.trim());
+  }
+  const extraMatches = text.match(new RegExp(EXTRA_PLACEHOLDER_REGEX.source, 'g')) ?? [];
+  for (const match of extraMatches) {
+    if (match.trim()) found.add(match.trim());
+  }
+  return Array.from(found);
+}
+
+function buildSummaryDependencyFingerprint(doc: ResumeDocument): string {
+  return JSON.stringify({
+    summary: normalizeTextForComparison(doc.basics.summary),
+    headline: normalizeTextForComparison(doc.basics.headline),
+    targetRole: normalizeTextForComparison(doc.targetRole),
+    experience: doc.experience.map((exp) => ({
+      id: exp.id,
+      company: normalizeTextForComparison(exp.company),
+      role: normalizeTextForComparison(exp.role),
+      startDate: exp.startDate,
+      endDate: exp.endDate,
+      bullets: exp.bullets.map((b) => [b.id, normalizeTextForComparison(b.text)]),
+    })),
+    projects: doc.projects.map((proj) => ({
+      id: proj.id,
+      name: normalizeTextForComparison(proj.name),
+      role: normalizeTextForComparison(proj.role),
+      summary: normalizeTextForComparison(proj.summary),
+      bullets: proj.bullets.map((b) => [b.id, normalizeTextForComparison(b.text)]),
+    })),
+    skills: doc.skills.map((s) => [
+      s.id,
+      normalizeTextForComparison(s.category),
+      s.items.map(normalizeTextForComparison),
+    ]),
+    education: doc.education.map((edu) => [
+      edu.id,
+      normalizeTextForComparison(edu.school),
+      normalizeTextForComparison(edu.degree),
+      normalizeTextForComparison(edu.major),
+    ]),
+  });
+}
+
+function buildBatchSourceSnapshot(doc: ResumeDocument): BatchSourceSnapshot {
+  const bulletSnapshots: Record<string, BatchBulletSourceSnapshot> = {};
+  for (const exp of doc.experience) {
+    const parentFingerprint = JSON.stringify([
+      normalizeTextForComparison(exp.company),
+      normalizeTextForComparison(exp.role),
+      exp.startDate,
+      exp.endDate,
+    ]);
+    for (const b of exp.bullets) {
+      bulletSnapshots[b.id] = {
+        textSnapshot: normalizeTextForComparison(b.text),
+        section: 'experience',
+        parentId: exp.id,
+        parentFingerprint,
+      };
+    }
+  }
+  for (const proj of doc.projects) {
+    const parentFingerprint = JSON.stringify([
+      normalizeTextForComparison(proj.name),
+      normalizeTextForComparison(proj.role),
+      proj.startDate,
+      proj.endDate,
+    ]);
+    for (const b of proj.bullets) {
+      bulletSnapshots[b.id] = {
+        textSnapshot: normalizeTextForComparison(b.text),
+        section: 'project',
+        parentId: proj.id,
+        parentFingerprint,
+      };
+    }
+  }
+  return {
+    summaryTextSnapshot: normalizeTextForComparison(doc.basics.summary),
+    summaryDependencyFingerprint: buildSummaryDependencyFingerprint(doc),
+    bulletSnapshots,
+  };
+}
+
+function buildLiveBulletLookup(
+  doc: ResumeDocument
+): Map<string, { text: string; section: 'experience' | 'project'; parentId: string; parentFingerprint: string }> {
+  const map = new Map<
+    string,
+    { text: string; section: 'experience' | 'project'; parentId: string; parentFingerprint: string }
+  >();
+  for (const exp of doc.experience) {
+    const parentFingerprint = JSON.stringify([
+      normalizeTextForComparison(exp.company),
+      normalizeTextForComparison(exp.role),
+      exp.startDate,
+      exp.endDate,
+    ]);
+    for (const b of exp.bullets) {
+      map.set(b.id, {
+        text: b.text,
+        section: 'experience',
+        parentId: exp.id,
+        parentFingerprint,
+      });
+    }
+  }
+  for (const proj of doc.projects) {
+    const parentFingerprint = JSON.stringify([
+      normalizeTextForComparison(proj.name),
+      normalizeTextForComparison(proj.role),
+      proj.startDate,
+      proj.endDate,
+    ]);
+    for (const b of proj.bullets) {
+      map.set(b.id, {
+        text: b.text,
+        section: 'project',
+        parentId: proj.id,
+        parentFingerprint,
+      });
+    }
+  }
+  return map;
+}
+
+function isBatchSummaryStale(
+  current: ResumeDocument,
+  proposal: BatchPolishResult,
+  snapshot?: BatchSourceSnapshot
+): boolean {
+  const currentSummaryNorm = normalizeTextForComparison(current.basics.summary);
+  if (currentSummaryNorm !== normalizeTextForComparison(proposal.originalSummary)) {
+    return true;
+  }
+  if (!snapshot) return false;
+  if (currentSummaryNorm !== snapshot.summaryTextSnapshot) {
+    return true;
+  }
+  return buildSummaryDependencyFingerprint(current) !== snapshot.summaryDependencyFingerprint;
+}
+
+function isBatchBulletStale(
+  bulletId: string,
+  detailOriginalText: string,
+  liveLookup: Map<
+    string,
+    { text: string; section: 'experience' | 'project'; parentId: string; parentFingerprint: string }
+  >,
+  snapshot?: BatchSourceSnapshot
+): boolean {
+  const live = liveLookup.get(bulletId);
+  if (!live) return true;
+  const snap = snapshot?.bulletSnapshots[bulletId];
+  if (snap) {
+    if (
+      live.section !== snap.section ||
+      live.parentId !== snap.parentId ||
+      live.parentFingerprint !== snap.parentFingerprint ||
+      normalizeTextForComparison(live.text) !== snap.textSnapshot
+    ) {
+      return true;
+    }
+    return false;
+  }
+  return normalizeTextForComparison(live.text) !== normalizeTextForComparison(detailOriginalText);
+}
+
+function computeStaleBatchKeys(
+  current: ResumeDocument,
+  proposal: BatchPolishResult,
+  snapshot?: BatchSourceSnapshot
+): string[] {
+  const staleKeys: string[] = [];
+  if (isBatchSummaryStale(current, proposal, snapshot)) {
+    staleKeys.push('__summary__');
+  }
+  const liveLookup = buildLiveBulletLookup(current);
+  for (const item of proposal.detailedUpdates) {
+    if (isBatchBulletStale(item.bulletId, item.originalText, liveLookup, snapshot)) {
+      staleKeys.push(item.bulletId);
+    }
+  }
+  return staleKeys;
+}
+
+function isSameResumeSnapshot(a: ResumeDocument, b: ResumeDocument): boolean {
+  return (
+    a.id === b.id &&
+    a.title === b.title &&
+    getResumeContentFingerprint(a) === getResumeContentFingerprint(b) &&
+    JSON.stringify(a.layout) === JSON.stringify(b.layout) &&
+    JSON.stringify(a.verifiedFacts ?? []) === JSON.stringify(b.verifiedFacts ?? []) &&
+    JSON.stringify(a.enTranslation ?? null) === JSON.stringify(b.enTranslation ?? null)
+  );
+}
+
+function describeStorageWriteIssue(res: CompatibleStorageWriteResult): StorageAlertState | null {
+  if (!res.ok) {
+    if (res.error === 'QUOTA_EXCEEDED') {
+      return {
+        severity: 'error',
+        code: 'QUOTA_EXCEEDED',
+        message: '本地存储空间已满，未保存改动已暂留内存，请立即导出 JSON 备份并清理多余数据',
+      };
+    }
+    if (res.error === 'STORAGE_UNAVAILABLE') {
+      return {
+        severity: 'error',
+        code: 'STORAGE_UNAVAILABLE',
+        message: '浏览器本地存储不可用，当前改动无法持久化，请立即导出 JSON 备份',
+      };
+    }
+    return {
+      severity: 'error',
+      code: res.error || 'WRITE_FAILED',
+      message: '本地保存失败，未保存改动已暂留内存，请立即导出 JSON 备份',
+    };
+  }
+
+  const warningCodes = [
+    ...(typeof res.warning === 'string' && res.warning.trim() ? [res.warning.trim()] : []),
+    ...(Array.isArray(res.warnings) ? res.warnings.map((w) => String(w).trim()).filter(Boolean) : []),
+  ];
+  if (warningCodes.length === 0) return null;
+
+  if (warningCodes.some((code) => /INDEX_SYNC/i.test(code))) {
+    return {
+      severity: 'warning',
+      code: 'INDEX_SYNC_FAILED',
+      message:
+        '活动简历已保存，但文档库索引同步失败（可能受存储配额影响），请立即导出 JSON 备份以防记录不同步',
+    };
+  }
+  if (warningCodes.some((code) => /LAST_GOOD/i.test(code))) {
+    return {
+      severity: 'warning',
+      code: 'LAST_GOOD_SKIPPED',
+      message: '本地存储空间紧张，容灾备份槽未同步更新，请及时导出 JSON 备份并清理旧快照或文档',
+    };
+  }
+  return {
+    severity: 'warning',
+    code: warningCodes[0],
+    message: `本地保存触发异常告警（${warningCodes.join('、')}），请及时导出 JSON 备份`,
+  };
 }
 
 type PendingUpgradeContinuation =
@@ -758,13 +1048,21 @@ function triggerBrowserDownload(filename: string, content: string | Blob, mimeTy
   URL.revokeObjectURL(url);
 }
 
-function notifyWarningToast(message: string) {
+function notifyWarningToast(message: string, options?: ToastOptions) {
   const maybeWarning = (toast as typeof toast & { warning?: typeof toast.error }).warning;
   if (typeof maybeWarning === 'function') {
-    maybeWarning(message);
+    if (options) {
+      maybeWarning(message, options);
+    } else {
+      maybeWarning(message);
+    }
     return;
   }
-  toast.error(message);
+  if (options) {
+    toast.error(message, options);
+  } else {
+    toast.error(message);
+  }
 }
 
 const StandaloneDirectionBridge: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -841,6 +1139,8 @@ const AppInner: React.FC = () => {
         }
       : null
   );
+  const [storageAlertBanner, setStorageAlertBanner] = useState<StorageAlertState | null>(null);
+  const lastStorageAlertKeyRef = useRef<string | null>(null);
   const resumeDoc = docHistory.present;
   const undoStackLength = docHistory.past.length;
   const redoStackLength = docHistory.future.length;
@@ -1395,17 +1695,54 @@ const AppInner: React.FC = () => {
     setDocIndex(listResumeDocuments());
   }, []);
 
-  const commitActiveDocNow = useCallback((doc: ResumeDocument, options?: ActiveResumeSaveOptions): StorageWriteResult => {
-    if (deletedDocIdsRef.current.has(doc.id)) {
-      if (pendingSaveDocRef.current?.id === doc.id) {
-        pendingSaveDocRef.current = null;
+  const reportStorageWriteResult = useCallback(
+    (
+      res: CompatibleStorageWriteResult,
+      options?: { silentToast?: boolean; silentErrorToast?: boolean }
+    ) => {
+      const issue = describeStorageWriteIssue(res);
+      if (!issue) {
+        setStorageAlertBanner(null);
+        lastStorageAlertKeyRef.current = null;
+        toast.dismiss(STORAGE_ALERT_TOAST_ID);
+        return;
       }
-      return { ok: true };
-    }
-    const res = saveActiveResume(doc, options);
-    if (res.ok) markActiveDocCommitted(doc);
-    return res;
-  }, [markActiveDocCommitted]);
+      setStorageAlertBanner(issue);
+      const shouldSuppressToast =
+        Boolean(options?.silentToast) ||
+        (issue.severity === 'error' && Boolean(options?.silentErrorToast));
+      if (shouldSuppressToast) return;
+      const alertKey = `${issue.severity}:${issue.code}`;
+      if (lastStorageAlertKeyRef.current === alertKey) return;
+      lastStorageAlertKeyRef.current = alertKey;
+      if (issue.severity === 'error') {
+        toast.error(issue.message, { id: STORAGE_ALERT_TOAST_ID, duration: Infinity });
+      } else {
+        notifyWarningToast(issue.message, { id: STORAGE_ALERT_TOAST_ID, duration: Infinity });
+      }
+    },
+    []
+  );
+
+  const commitActiveDocNow = useCallback(
+    (
+      doc: ResumeDocument,
+      options?: ActiveResumeSaveOptions,
+      reportOptions?: { silentToast?: boolean; silentErrorToast?: boolean }
+    ): StorageWriteResult => {
+      if (deletedDocIdsRef.current.has(doc.id)) {
+        if (pendingSaveDocRef.current?.id === doc.id) {
+          pendingSaveDocRef.current = null;
+        }
+        return { ok: true };
+      }
+      const res = saveActiveResume(doc, options);
+      if (res.ok) markActiveDocCommitted(doc);
+      reportStorageWriteResult(res, reportOptions);
+      return res;
+    },
+    [markActiveDocCommitted, reportStorageWriteResult]
+  );
 
   const flushPendingActiveSave = useCallback(
     (options?: { silent?: boolean }): StorageWriteResult | null => {
@@ -1423,42 +1760,99 @@ const AppInner: React.FC = () => {
       const res = saveActiveResume(dirty);
       if (res.ok) {
         markActiveDocCommitted(dirty);
-      } else if (!options?.silent && !saveWriteFailureNotifiedRef.current) {
-        saveWriteFailureNotifiedRef.current = true;
-        toast.error(
-          res.error === 'QUOTA_EXCEEDED'
-            ? '本地存储空间已满，未保存改动已暂留内存，请先导出 JSON 备份'
-            : '本地保存失败，未保存改动已暂留内存，请及时导出 JSON 备份'
-        );
+        reportStorageWriteResult(res, { silentToast: options?.silent });
+      } else {
+        reportStorageWriteResult(res, {
+          silentToast: Boolean(options?.silent) || saveWriteFailureNotifiedRef.current,
+        });
+        if (!options?.silent) {
+          saveWriteFailureNotifiedRef.current = true;
+        }
       }
       return res;
     },
-    [cancelAutosaveTimer, markActiveDocCommitted]
+    [cancelAutosaveTimer, markActiveDocCommitted, reportStorageWriteResult]
   );
 
   // Commit deferred cold-backup/healing and register default master index once Studio is entered (StrictMode-safe).
-  // Respects the current edition document cap so entering Studio with an unregistered active doc never creates a 3rd entry.
+  // Respects the current edition document cap and never lets stale boot recovery overwrite a newer active slot.
   useEffect(() => {
     if (appRoute !== 'studio' || studioBootCommittedRef.current) return;
     studioBootCommittedRef.current = true;
+    let skipStaleBootRegister = false;
+
     if (latestResumeDocRef.current === initialLoad.doc) {
-      const activeRecovery = commitActiveResumeRecovery(initialLoad);
+      const activeRecovery = commitActiveResumeRecovery(initialLoad) as CompatibleCommitRecoveryResult;
       if (activeRecovery.corruptBackup) {
         setCorruptRecoveryBanner((prev) =>
           prev ? { ...prev, backup: activeRecovery.corruptBackup! } : prev
         );
       }
+      if (activeRecovery.writeResult) {
+        reportStorageWriteResult(activeRecovery.writeResult);
+      }
+
+      const liveSlot = readRecoverableActiveResume();
+      const hasNewerSlotOnDisk = Boolean(
+        liveSlot && !isSameResumeSnapshot(liveSlot.doc, initialLoad.doc)
+      );
+      const neededBootRecovery =
+        initialLoad.recoveredFromCorruption ||
+        initialLoad.recoveredFromLastGood ||
+        initialLoad.upgradedFromLegacy;
+      const recoveryRefusedOrConflicted =
+        activeRecovery.conflict === true ||
+        activeRecovery.skipped === true ||
+        hasNewerSlotOnDisk ||
+        (activeRecovery.committed === false && neededBootRecovery);
+
+      if (recoveryRefusedOrConflicted) {
+        skipStaleBootRegister = true;
+        const latestLoad = loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false });
+        const freshIndex = listResumeDocuments();
+        setDocIndex(freshIndex);
+        if (freshIndex.length > 0 || Boolean(liveSlot)) {
+          setHasStoredLocalData(true);
+        }
+        if (
+          pendingSaveDocRef.current === null &&
+          !isSameResumeSnapshot(latestLoad.doc, latestResumeDocRef.current)
+        ) {
+          latestResumeDocRef.current = latestLoad.doc;
+          lastCommittedDocRef.current = latestLoad.doc;
+          dispatchDoc({ type: 'RESET', next: latestLoad.doc });
+          const matchedPreset = SAMPLE_PRESETS.find((p) => p.document.id === latestLoad.doc.id);
+          setActivePresetId(matchedPreset ? matchedPreset.id : 'custom-imported');
+          const matchedBaseline = snapshots.find(
+            (s) => s.isBaseline && s.document.id === latestLoad.doc.id
+          );
+          setBaselineScore(matchedBaseline ? matchedBaseline.overallScore : null);
+          if (!latestLoad.recoveredFromCorruption) {
+            setCorruptRecoveryBanner(null);
+          }
+          notifyWarningToast(
+            '检测到本地活动简历已有较新保存，已自动加载最新有效状态并跳过旧启动恢复写入'
+          );
+        } else {
+          notifyWarningToast(
+            '启动恢复检测到活动槽状态冲突，已跳过覆盖写入并保留当前本地有效状态'
+          );
+        }
+      }
     }
-    const maxDocs = getEffectiveCapabilities(licenseStateRef.current).maxManagedDocuments;
-    const initializedIndex = ensureDefaultMasterIndex(latestResumeDocRef.current, {
-      maxDocuments: maxDocs,
-    });
-    if (pendingSaveDocRef.current === null) {
-      lastCommittedDocRef.current = latestResumeDocRef.current;
-    }
-    setDocIndex(initializedIndex);
-    if (initializedIndex.length > 0) {
-      setHasStoredLocalData(true);
+
+    if (!skipStaleBootRegister) {
+      const maxDocs = getEffectiveCapabilities(licenseStateRef.current).maxManagedDocuments;
+      const initializedIndex = ensureDefaultMasterIndex(latestResumeDocRef.current, {
+        maxDocuments: maxDocs,
+      });
+      if (pendingSaveDocRef.current === null) {
+        lastCommittedDocRef.current = latestResumeDocRef.current;
+      }
+      setDocIndex(initializedIndex);
+      if (initializedIndex.length > 0) {
+        setHasStoredLocalData(true);
+      }
     }
 
     if (
@@ -1603,7 +1997,8 @@ const AppInner: React.FC = () => {
               basics: { ...current.basics, hasAvatar: false },
             };
             dispatchDoc({ type: 'RESET', next: fixedDoc });
-            saveActiveResume(fixedDoc);
+            const avatarFixRes = saveActiveResume(fixedDoc);
+            reportStorageWriteResult(avatarFixRes);
           }
           return;
         }
@@ -1615,7 +2010,7 @@ const AppInner: React.FC = () => {
           });
         }
       });
-  }, []);
+  }, [reportStorageWriteResult]);
 
   useEffect(() => {
     if (appRoute !== 'studio') return;
@@ -1634,14 +2029,7 @@ const AppInner: React.FC = () => {
       ) {
         return;
       }
-      const res = commitActiveDocNow(resumeDoc);
-      if (!res.ok) {
-        toast.error(
-          res.error === 'QUOTA_EXCEEDED'
-            ? '本地存储空间已满，请先导出备份'
-            : '本地自动保存失败，请及时导出 JSON 备份'
-        );
-      }
+      commitActiveDocNow(resumeDoc);
     }, 350);
     return () => cancelAutosaveTimer();
   }, [appRoute, resumeDoc, cancelAutosaveTimer, commitActiveDocNow]);
@@ -1685,6 +2073,7 @@ const AppInner: React.FC = () => {
         lastCommittedDocRef.current = dirty;
         pendingSaveDocRef.current = null;
       }
+      reportStorageWriteResult(res);
     };
     window.addEventListener('beforeunload', flushNow);
     window.addEventListener('pagehide', flushNow);
@@ -1694,7 +2083,7 @@ const AppInner: React.FC = () => {
       pdfExportInFlightRef.current = false;
       flushNow();
     };
-  }, [cancelAutosaveTimer]);
+  }, [cancelAutosaveTimer, reportStorageWriteResult]);
 
   useEffect(() => {
     if (!snapshotsDidMountRef.current) {
@@ -1969,7 +2358,7 @@ const AppInner: React.FC = () => {
       toast.error('派生独立英文简历失败，请检查本地存储空间');
       return;
     }
-    const activeRes = commitActiveDocNow(derived);
+    const activeRes = commitActiveDocNow(derived, undefined, { silentErrorToast: true });
     if (!activeRes.ok) {
       setDocIndex(listResumeDocuments());
       toast.error('切换至派生独立英文简历失败，请检查本地存储空间');
@@ -2019,11 +2408,13 @@ const AppInner: React.FC = () => {
     }
     const result = saveActiveResume(target, { lastGood: 'required' });
     if (!result.ok) {
+      reportStorageWriteResult(result, { silentToast: true });
       toast.error(result.error === 'QUOTA_EXCEEDED'
         ? '本地存储空间已满，未切换简历'
         : '写入目标简历失败，未切换简历');
       return;
     }
+    reportStorageWriteResult(result);
     deletedDocIdsRef.current.delete(target.id);
     markActiveDocCommitted(target);
     resetTransientDocState();
@@ -2101,7 +2492,7 @@ const AppInner: React.FC = () => {
       toast.error('派生岗位定制版失败，请检查本地存储空间');
       return false;
     }
-    const activeRes = commitActiveDocNow(newDoc);
+    const activeRes = commitActiveDocNow(newDoc, undefined, { silentErrorToast: true });
     if (!activeRes.ok) {
       setDocIndex(listResumeDocuments());
       toast.error('切换至派生岗位定制版失败，请检查本地存储空间');
@@ -2157,14 +2548,19 @@ const AppInner: React.FC = () => {
     if (nextActive) {
       const result = saveActiveResume(nextActive, { lastGood: 'required' });
       if (result.ok !== true) {
+        reportStorageWriteResult(result, { silentToast: true });
         toast.error(result.error === 'QUOTA_EXCEEDED'
           ? '本地存储空间已满，未删除原简历'
           : '写入替补简历失败，未删除原简历');
         return;
       }
+      reportStorageWriteResult(result);
     }
     if (!deleteResumeDocumentById(docId)) {
-      if (nextActive) saveActiveResume(resumeDoc);
+      if (nextActive) {
+        const rollbackRes = saveActiveResume(resumeDoc);
+        reportStorageWriteResult(rollbackRes, { silentToast: true });
+      }
       toast.error('简历库写入失败，未删除原简历');
       return;
     }
@@ -2318,11 +2714,13 @@ const AppInner: React.FC = () => {
    */
   const handleRunLocalOfflineTrial = useCallback(() => {
     const current = latestResumeDocRef.current;
+    const sourceSnapshot = buildBatchSourceSnapshot(current);
     const localBatch = buildLocalBatchPolishProposal(current, 3);
     setPendingBatchReview({
       proposal: localBatch,
       docId: current.id,
       verifiedFactAnswers: extractFactAnswerList(current.verifiedFacts),
+      sourceSnapshot,
     });
     toast.info('已生成纯本地 3 条离线试修 Diff 预览（零联网，未发送至任何模型）');
   }, []);
@@ -2336,17 +2734,20 @@ const AppInner: React.FC = () => {
       });
       return;
     }
-    const currentFacts = extractFactAnswerList(resumeDoc.verifiedFacts);
+    const startDoc = latestResumeDocRef.current;
+    const startSnapshot = buildBatchSourceSnapshot(startDoc);
+    const currentFacts = extractFactAnswerList(startDoc.verifiedFacts);
     const hasByokReady = isByokConfigUsable(byokConfig);
     if (!hasByokReady) {
       const localBatch = buildLocalBatchPolishProposal(
-        resumeDoc,
+        startDoc,
         mode === 'low-score-trial' ? 3 : 8
       );
       setPendingBatchReview({
         proposal: localBatch,
-        docId: resumeDoc.id,
+        docId: startDoc.id,
         verifiedFactAnswers: currentFacts,
+        sourceSnapshot: startSnapshot,
       });
       toast.info('未配置模型 Key，已生成离线规则 Diff 预览；配置 BYOK 可解锁深度语义改写');
       return;
@@ -2354,17 +2755,17 @@ const AppInner: React.FC = () => {
     batchAbortControllerRef.current?.abort();
     const controller = new AbortController();
     batchAbortControllerRef.current = controller;
-    const startDocId = resumeDoc.id;
+    const startDocId = startDoc.id;
 
     setIsBatchRunning(true);
     setBatchStreamStatus('正在连接模型并准备流式精修…');
     try {
       const batchRes = await optimizeFullResumeBatchWithByok({
         config: byokConfig,
-        doc: resumeDoc,
+        doc: startDoc,
         onlyLowScoreThreshold: mode === 'low-score-trial' ? 85 : undefined,
         maxBullets: mode === 'low-score-trial' ? 3 : undefined,
-        verifiedFacts: resumeDoc.verifiedFacts,
+        verifiedFacts: startDoc.verifiedFacts,
         signal: controller.signal,
         onStreamProgress: (info) => {
           if (!controller.signal.aborted && latestResumeDocRef.current.id === startDocId) {
@@ -2377,6 +2778,7 @@ const AppInner: React.FC = () => {
           proposal: batchRes,
           docId: startDocId,
           verifiedFactAnswers: currentFacts,
+          sourceSnapshot: startSnapshot,
         });
       }
     } catch (err) {
@@ -2400,9 +2802,21 @@ const AppInner: React.FC = () => {
     }
   };
 
+  const batchReviewStaleKeys = useMemo(() => {
+    if (!pendingBatchReview) return [];
+    if (resumeDoc.id !== pendingBatchReview.docId) {
+      return ['__summary__', ...pendingBatchReview.proposal.detailedUpdates.map((u) => u.bulletId)];
+    }
+    return computeStaleBatchKeys(
+      resumeDoc,
+      pendingBatchReview.proposal,
+      pendingBatchReview.sourceSnapshot
+    );
+  }, [pendingBatchReview, resumeDoc]);
+
   const handleApplyBatchSelection = (selection: BatchReviewSelection) => {
     if (!pendingBatchReview) return;
-    const { proposal, docId, verifiedFactAnswers } = pendingBatchReview;
+    const { proposal, docId, verifiedFactAnswers, sourceSnapshot } = pendingBatchReview;
     const current = latestResumeDocRef.current;
 
     if (current.id !== docId) {
@@ -2416,27 +2830,28 @@ const AppInner: React.FC = () => {
     );
     const detailedById = new Map(proposal.detailedUpdates.map((item) => [item.bulletId, item]));
     const selectedSet = new Set(selection.selectedBulletIds);
+    const liveBulletLookup = buildLiveBulletLookup(current);
 
+    const staleSkippedKeys = new Set<string>(selection.staleSkippedKeys ?? []);
     let blockedRiskCount = 0;
-    let staleMismatchCount = 0;
     let appliedCount = 0;
 
-    // 1. Validate & resolve summary
+    // Items locked/unselected due to Risk Guard in BatchReviewModal are reported explicitly via selection.riskUncheckedCount
+    const riskUncheckedCount = selection.riskUncheckedCount ?? 0;
+
+    // 1. Validate & resolve summary against live source snapshot + Risk Guard
     let nextSummary = current.basics.summary;
     if (selection.applySummary) {
       const candidateSummary = (selection.editedSummary ?? proposal.polishedSummary).trim();
-      const summaryStillMatches =
-        normalizeTextForComparison(current.basics.summary) ===
-        normalizeTextForComparison(proposal.originalSummary);
-      if (!summaryStillMatches) {
-        staleMismatchCount += 1;
+      if (isBatchSummaryStale(current, proposal, sourceSnapshot)) {
+        staleSkippedKeys.add('__summary__');
       } else if (candidateSummary) {
         const check = verifyEditedCandidate(
           current.basics.summary,
           candidateSummary,
           effectiveFacts
         );
-        if (check.passed) {
+        if (check.passed && findRemainingPlaceholders(candidateSummary).length === 0) {
           nextSummary = candidateSummary;
           appliedCount += 1;
         } else {
@@ -2445,40 +2860,29 @@ const AppInner: React.FC = () => {
       }
     }
 
-    // 2. Validate & resolve selected bullets (experience & projects) using final edited text
+    // 2. Validate & resolve selected bullets (experience & projects) against live source snapshot + Risk Guard
     const verifiedBulletWrites = new Map<
       string,
       { text: string; methodologyTag: ResumeDocument['experience'][number]['bullets'][number]['methodologyTag'] }
     >();
 
-    const currentBulletMap = new Map<string, string>();
-    for (const exp of current.experience) {
-      for (const b of exp.bullets) currentBulletMap.set(b.id, b.text);
-    }
-    for (const proj of current.projects) {
-      for (const b of proj.bullets) currentBulletMap.set(b.id, b.text);
-    }
-
     for (const bulletId of selectedSet) {
       const detailItem = detailedById.get(bulletId);
-      const liveText = currentBulletMap.get(bulletId);
-      if (!detailItem || liveText === undefined) {
-        staleMismatchCount += 1;
-        continue;
-      }
+      const liveEntry = liveBulletLookup.get(bulletId);
       if (
-        normalizeTextForComparison(liveText) !==
-        normalizeTextForComparison(detailItem.originalText)
+        !detailItem ||
+        !liveEntry ||
+        isBatchBulletStale(bulletId, detailItem.originalText, liveBulletLookup, sourceSnapshot)
       ) {
-        staleMismatchCount += 1;
+        staleSkippedKeys.add(bulletId);
         continue;
       }
       const candidateText = (selection.editedBullets?.[bulletId] ?? detailItem.rewrittenText).trim();
-      if (!candidateText) {
+      if (!candidateText || findRemainingPlaceholders(candidateText).length > 0) {
         blockedRiskCount += 1;
         continue;
       }
-      const check = verifyEditedCandidate(liveText, candidateText, effectiveFacts);
+      const check = verifyEditedCandidate(liveEntry.text, candidateText, effectiveFacts);
       if (!check.passed) {
         blockedRiskCount += 1;
         continue;
@@ -2490,13 +2894,20 @@ const AppInner: React.FC = () => {
       appliedCount += 1;
     }
 
+    const staleSkippedCount = staleSkippedKeys.size;
+
     if (appliedCount === 0) {
-      if (blockedRiskCount > 0) {
-        toast.error('所选项未通过 Risk Guard 复验，请先就地修正数字或职责表述后再提交');
-      } else if (staleMismatchCount > 0) {
-        toast.error('原简历内容已变更，已阻止写入过期的批改结果');
+      const zeroParts: string[] = [];
+      if (riskUncheckedCount > 0) zeroParts.push(`${riskUncheckedCount} 项因风险未勾选`);
+      if (blockedRiskCount > 0) zeroParts.push(`${blockedRiskCount} 项未通过 Risk Guard 复验`);
+      if (staleSkippedCount > 0) zeroParts.push(`${staleSkippedCount} 项因原文已变更已跳过`);
+      if (zeroParts.length > 0) {
+        toast.error(`未写入任何项（${zeroParts.join('，')}）`);
       } else {
         toast.info('未选中可应用项');
+      }
+      if (staleSkippedCount > 0 && blockedRiskCount === 0) {
+        setPendingBatchReview(null);
       }
       return;
     }
@@ -2526,12 +2937,20 @@ const AppInner: React.FC = () => {
 
     updateResumeDoc(nextDoc);
     setPendingBatchReview(null);
-    if (blockedRiskCount > 0 || staleMismatchCount > 0) {
-      notifyWarningToast(
-        `已回填 ${appliedCount} 项（已拦截 ${blockedRiskCount} 项未过复验、${staleMismatchCount} 项原文变更）`
-      );
+    const detailParts: string[] = [];
+    if (riskUncheckedCount > 0) {
+      detailParts.push(`${riskUncheckedCount} 项因风险未勾选`);
+    }
+    if (blockedRiskCount > 0) {
+      detailParts.push(`${blockedRiskCount} 项因风险复验拦截`);
+    }
+    if (staleSkippedCount > 0) {
+      detailParts.push(`${staleSkippedCount} 项因原文已变更已跳过`);
+    }
+    if (detailParts.length > 0) {
+      notifyWarningToast(`已写入 ${appliedCount} 项（${detailParts.join('，')}）`);
     } else {
-      toast.success(`已回填 ${appliedCount} 项`);
+      toast.success(`已写入 ${appliedCount} 项`);
     }
   };
 
@@ -2909,7 +3328,7 @@ const AppInner: React.FC = () => {
     if (original && original.id !== latestResumeDocRef.current.id) {
       const flushRes = flushPendingActiveSave();
       if (flushRes && !flushRes.ok) return;
-      if (!commitActiveDocNow(original, { lastGood: 'preserve' }).ok) {
+      if (!commitActiveDocNow(original, { lastGood: 'preserve' }, { silentErrorToast: true }).ok) {
         toast.error('打开本地原稿失败，请检查本地存储空间');
         return;
       }
@@ -3152,7 +3571,8 @@ const AppInner: React.FC = () => {
         return null;
       }
 
-      saveActiveResume(latestResumeDocRef.current);
+      const preDeriveSaveRes = saveActiveResume(latestResumeDocRef.current);
+      reportStorageWriteResult(preDeriveSaveRes);
       const occupiedIds = new Set(quota.liveIndex.map((d) => d.id));
       let targetId = tailoredDoc.id.trim();
       while (!targetId || occupiedIds.has(targetId)) {
@@ -3191,7 +3611,7 @@ const AppInner: React.FC = () => {
       cloneAvatarForDerivedDoc(sourceMaster.id, finalDoc);
       return { docId: finalDoc.id, created: true };
     },
-    [checkCanCreateNewDocument, cloneAvatarForDerivedDoc, masterDocument]
+    [checkCanCreateNewDocument, cloneAvatarForDerivedDoc, masterDocument, reportStorageWriteResult]
   );
 
   const executeDocxExport = useCallback(
@@ -3814,7 +4234,7 @@ const AppInner: React.FC = () => {
         layout: nextLayout,
       };
 
-      const saveRes = commitActiveDocNow(nextDoc);
+      const saveRes = commitActiveDocNow(nextDoc, undefined, { silentErrorToast: true });
       if (!saveRes.ok) {
         committedActivationRef.current = {
           docId: current.id,
@@ -4640,6 +5060,36 @@ const AppInner: React.FC = () => {
               variant="ghost"
               size="xs"
               onClick={() => setCorruptRecoveryBanner(null)}
+            >
+              知道了
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      {storageAlertBanner ? (
+        <div
+          role="alert"
+          data-testid="storage-health-alert-banner"
+          className={cx(
+            'no-print flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-caption-1-medium',
+            storageAlertBanner.severity === 'error'
+              ? 'border-status-rose-text/25 bg-status-rose-background/85 text-status-rose-text'
+              : 'border-status-orange-text/25 bg-status-orange-background/85 text-status-orange-text'
+          )}
+        >
+          <span className="flex min-w-0 flex-1 items-center gap-1.5">
+            <RiAlertLine className="size-4 shrink-0" aria-hidden />
+            <span>{storageAlertBanner.message}</span>
+          </span>
+          <div className="flex items-center gap-1.5">
+            <Button variant="secondary" size="xs" onClick={handleExportSourceJson}>
+              立即导出 JSON 备份
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={() => setStorageAlertBanner(null)}
             >
               知道了
             </Button>
@@ -6845,6 +7295,7 @@ const AppInner: React.FC = () => {
           <BatchReviewModal
             proposal={pendingBatchReview.proposal}
             verifiedFacts={pendingBatchReview.verifiedFactAnswers}
+            staleKeys={batchReviewStaleKeys}
             onApplySelected={handleApplyBatchSelection}
             onClose={() => setPendingBatchReview(null)}
           />
