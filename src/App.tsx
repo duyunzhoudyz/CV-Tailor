@@ -74,7 +74,7 @@ import {
   verifyCurrentDeviceToken,
 } from './core/licenseService';
 import { navigateToRoute, useAppRoute } from './core/appRouter';
-import { I18nProvider, useI18n, useOptionalI18n } from './core/i18n';
+import { I18nProvider, type UiLocale, useI18n, useOptionalI18n } from './core/i18n';
 import {
   type ActiveResumeSaveOptions,
   type CommitRecoveryResult,
@@ -374,7 +374,7 @@ type CompatibleCommitRecoveryResult = CommitRecoveryResult & {
 interface StorageAlertState {
   severity: 'error' | 'warning';
   code: string;
-  message: string;
+  warningCodes?: string[];
 }
 
 const STORAGE_ALERT_TOAST_ID = 'rmp-storage-health-alert';
@@ -590,20 +590,17 @@ function describeStorageWriteIssue(res: CompatibleStorageWriteResult): StorageAl
       return {
         severity: 'error',
         code: 'QUOTA_EXCEEDED',
-        message: '本地存储空间已满，未保存改动已暂留内存，请立即导出 JSON 备份并清理多余数据',
       };
     }
     if (res.error === 'STORAGE_UNAVAILABLE') {
       return {
         severity: 'error',
         code: 'STORAGE_UNAVAILABLE',
-        message: '浏览器本地存储不可用，当前改动无法持久化，请立即导出 JSON 备份',
       };
     }
     return {
       severity: 'error',
       code: res.error || 'WRITE_FAILED',
-      message: '本地保存失败，未保存改动已暂留内存，请立即导出 JSON 备份',
     };
   }
 
@@ -617,22 +614,38 @@ function describeStorageWriteIssue(res: CompatibleStorageWriteResult): StorageAl
     return {
       severity: 'warning',
       code: 'INDEX_SYNC_FAILED',
-      message:
-        '活动简历已保存，但文档库索引同步失败（可能受存储配额影响），请立即导出 JSON 备份以防记录不同步',
+      warningCodes,
     };
   }
   if (warningCodes.some((code) => /LAST_GOOD/i.test(code))) {
     return {
       severity: 'warning',
       code: 'LAST_GOOD_SKIPPED',
-      message: '本地存储空间紧张，容灾备份槽未同步更新，请及时导出 JSON 备份并清理旧快照或文档',
+      warningCodes,
     };
   }
   return {
     severity: 'warning',
     code: warningCodes[0],
-    message: `本地保存触发异常告警（${warningCodes.join('、')}），请及时导出 JSON 备份`,
+    warningCodes,
   };
+}
+
+function formatStorageAlertMessage(
+  issue: StorageAlertState,
+  uiLocale: UiLocale,
+  t: (key: string, params?: Readonly<Record<string, string | number>>) => string
+): string {
+  if (issue.severity === 'error') {
+    if (issue.code === 'QUOTA_EXCEEDED') return t('studio.storage.quotaExceeded');
+    if (issue.code === 'STORAGE_UNAVAILABLE') return t('studio.storage.unavailable');
+    return t('studio.storage.writeFailed');
+  }
+  if (issue.code === 'INDEX_SYNC_FAILED') return t('studio.storage.indexSyncFailed');
+  if (issue.code === 'LAST_GOOD_SKIPPED') return t('studio.storage.lastGoodSkipped');
+  const sep = uiLocale === 'en-US' ? ', ' : '、';
+  const codes = (issue.warningCodes && issue.warningCodes.length > 0 ? issue.warningCodes : [issue.code]).join(sep);
+  return t('studio.storage.genericWarning', { codes });
 }
 
 type PendingUpgradeContinuation =
@@ -1087,6 +1100,10 @@ export const App: React.FC = () => {
 const AppInner: React.FC = () => {
   const appRoute = useAppRoute();
   const { locale: uiLocale, toggleLocale: toggleUiLocale, t } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
+  const uiLocaleRef = useRef(uiLocale);
+  uiLocaleRef.current = uiLocale;
   const [isDark, setIsDark] = useState<boolean>(() => {
     try {
       return localStorage.getItem(STORAGE_THEME_KEY) === 'dark';
@@ -1340,6 +1357,11 @@ const AppInner: React.FC = () => {
   const [isBatchRunning, setIsBatchRunning] = useState(false);
   const [batchStreamStatus, setBatchStreamStatus] = useState<string | null>(null);
   const [isTranslating, setIsTranslating] = useState(false);
+  const [translationProgress, setTranslationProgress] = useState<{
+    synced: number;
+    total: number;
+    pending: number;
+  } | null>(null);
   const [pendingBatchReview, setPendingBatchReview] = useState<PendingBatchReviewState | null>(null);
   const batchAbortControllerRef = useRef<AbortController | null>(null);
   const translationAbortRef = useRef<AbortController | null>(null);
@@ -1489,7 +1511,7 @@ const AppInner: React.FC = () => {
     if (deadline === null || now < deadline) return false;
     setLicenseState({ ...state, tier: 'community', deviceToken: undefined }, state);
     bootLicenseToastSentRef.current = true;
-    toast.error('购买的 Pro 授权已到期，已切回免费基础版');
+    toast.error(tRef.current('studio.toast.licenseExpired'));
     return true;
   }, [setLicenseState]);
 
@@ -1533,7 +1555,7 @@ const AppInner: React.FC = () => {
           setLicenseState(verified, current);
           if (!bootLicenseToastSentRef.current) {
             bootLicenseToastSentRef.current = true;
-            toast.error('本地 Pro 授权凭证缺失或离线验签未通过，已自动切回免费基础版');
+            toast.error(tRef.current('studio.toast.licenseInvalidOffline'));
           }
           return;
         }
@@ -1563,7 +1585,7 @@ const AppInner: React.FC = () => {
               setLicenseState(renewed, latest);
               if (restoredFromOfflineExpiry) {
                 bootLicenseToastSentRef.current = false;
-                toast.success('网络已恢复，Pro 授权票据已自动续签');
+                toast.success(tRef.current('studio.toast.licenseRenewed'));
               }
             }
             return;
@@ -1578,7 +1600,7 @@ const AppInner: React.FC = () => {
             if (!bootLicenseToastSentRef.current) {
               bootLicenseToastSentRef.current = true;
               toast.info(
-                res.message || '离线授权票据已到期，已暂切回免费基础版；恢复联网后将自动续签 Pro'
+                res.message || tRef.current('studio.toast.licenseOfflineGraceExpired')
               );
             }
             return;
@@ -1592,7 +1614,7 @@ const AppInner: React.FC = () => {
           setLicenseState(downgraded, latest);
           if (!bootLicenseToastSentRef.current) {
             bootLicenseToastSentRef.current = true;
-            toast.error(res.message || '授权已在其他设备迁移或已过期，当前已切回免费基础版');
+            toast.error(res.message || tRef.current('studio.toast.licenseRevokedOrExpired'));
           }
         })
         .finally(() => {
@@ -1715,10 +1737,11 @@ const AppInner: React.FC = () => {
       const alertKey = `${issue.severity}:${issue.code}`;
       if (lastStorageAlertKeyRef.current === alertKey) return;
       lastStorageAlertKeyRef.current = alertKey;
+      const message = formatStorageAlertMessage(issue, uiLocaleRef.current, tRef.current);
       if (issue.severity === 'error') {
-        toast.error(issue.message, { id: STORAGE_ALERT_TOAST_ID, duration: Infinity });
+        toast.error(message, { id: STORAGE_ALERT_TOAST_ID, duration: Infinity });
       } else {
-        notifyWarningToast(issue.message, { id: STORAGE_ALERT_TOAST_ID, duration: Infinity });
+        notifyWarningToast(message, { id: STORAGE_ALERT_TOAST_ID, duration: Infinity });
       }
     },
     []
@@ -1830,13 +1853,9 @@ const AppInner: React.FC = () => {
           if (!latestLoad.recoveredFromCorruption) {
             setCorruptRecoveryBanner(null);
           }
-          notifyWarningToast(
-            '检测到本地活动简历已有较新保存，已自动加载最新有效状态并跳过旧启动恢复写入'
-          );
+          notifyWarningToast(tRef.current('studio.toast.bootRecoveryLoadedNewer'));
         } else {
-          notifyWarningToast(
-            '启动恢复检测到活动槽状态冲突，已跳过覆盖写入并保留当前本地有效状态'
-          );
+          notifyWarningToast(tRef.current('studio.toast.bootRecoveryConflict'));
         }
       }
     }
@@ -1864,11 +1883,13 @@ const AppInner: React.FC = () => {
         snapshotsAlertedRef.current = true;
         notifyWarningToast(
           initialSnapshotsLoad.droppedCorruptItems > 0
-            ? `历史快照中检测到 ${initialSnapshotsLoad.droppedCorruptItems} 条损坏记录，已自动冷备原文并隔离坏项`
-            : '检测到历史快照缓存损坏，已自动冷备原始数据并清空受损列表'
+            ? tRef.current('studio.toast.snapshotsDroppedCorrupt', {
+                count: initialSnapshotsLoad.droppedCorruptItems,
+              })
+            : tRef.current('studio.toast.snapshotsCorruptCleared')
         );
       } else if (recovery.ok === false) {
-        notifyWarningToast('历史快照恢复未完成，未覆盖原始数据');
+        notifyWarningToast(tRef.current('studio.toast.snapshotsRecoveryFailed'));
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1903,8 +1924,8 @@ const AppInner: React.FC = () => {
         ? null
         : nextPresent;
     dispatchDoc({ type: 'UNDO' });
-    toast.info('已撤销');
-  }, [cancelAutosaveTimer]);
+    toast.info(t('studio.toast.undone'));
+  }, [cancelAutosaveTimer, t]);
 
   const handleRedo = useCallback(() => {
     const future = docHistoryRef.current.future;
@@ -1916,8 +1937,8 @@ const AppInner: React.FC = () => {
         ? null
         : nextPresent;
     dispatchDoc({ type: 'REDO' });
-    toast.info('已重做');
-  }, [cancelAutosaveTimer]);
+    toast.info(t('studio.toast.redone'));
+  }, [cancelAutosaveTimer, t]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1973,6 +1994,7 @@ const AppInner: React.FC = () => {
     translationAbortRef.current?.abort();
     translationAbortRef.current = null;
     setIsTranslating(false);
+    setTranslationProgress(null);
     dismissPeakEndCard();
   }, [dismissPeakEndCard]);
 
@@ -2097,7 +2119,7 @@ const AppInner: React.FC = () => {
     }
     const res = saveSnapshotsSafe(snapshots);
     if (!res.ok) {
-      toast.error('快照保存失败');
+      toast.error(tRef.current('studio.toast.snapshotSaveFailed'));
     }
   }, [snapshots]);
 
@@ -2253,13 +2275,22 @@ const AppInner: React.FC = () => {
     setPhysicalMetrics(cached);
   }, [metricsVersionKey]);
 
+  const handleCancelTranslation = useCallback(() => {
+    if (!translationAbortRef.current) return;
+    translationAbortRef.current.abort();
+    translationAbortRef.current = null;
+    setIsTranslating(false);
+    setTranslationProgress(null);
+    toast.info(t('studio.toast.bilingualCancelled'));
+  }, [t]);
+
   const handleSyncIncrementalTranslation = async (options?: {
     forceAll?: boolean;
     glossary?: Record<string, string>;
     targetLocale?: ResumeLocale;
   }) => {
     if (!capabilities.allowAiBilingualTranslate) {
-      toast.info('AI 全篇英文/双语精译为 Pro 专属权益，升级后可一键精译全篇');
+      toast.info(t('studio.toast.bilingualProOnly'));
       openEditionModal({
         trigger: 'bilingual',
         resumeDocId: resumeDoc.id,
@@ -2273,6 +2304,7 @@ const AppInner: React.FC = () => {
     const startDocId = resumeDoc.id;
 
     setIsTranslating(true);
+    setTranslationProgress(null);
     try {
       const res = await translateResumeIncrementalWithByok({
         config: byokConfig,
@@ -2280,6 +2312,28 @@ const AppInner: React.FC = () => {
         forceAll: Boolean(options?.forceAll),
         glossary: options?.glossary,
         signal: controller.signal,
+        getCurrentDocument: () => latestResumeDocRef.current,
+        onChunkCommitted: (partial) => {
+          if (controller.signal.aborted || latestResumeDocRef.current.id !== startDocId) {
+            return;
+          }
+          const synced = partial.translatedBlockIds.length;
+          const pending = partial.pendingBlockIds.length;
+          setTranslationProgress({
+            synced,
+            total: synced + pending,
+            pending,
+          });
+          const liveDoc = latestResumeDocRef.current;
+          updateResumeDoc(
+            {
+              ...liveDoc,
+              enTranslation: partial.overlay,
+              updatedAt: new Date().toISOString(),
+            },
+            true
+          );
+        },
       });
       if (controller.signal.aborted || latestResumeDocRef.current.id !== startDocId) {
         return;
@@ -2295,7 +2349,7 @@ const AppInner: React.FC = () => {
           },
           false
         );
-        toast.info('全部内容已是最新或已锁定，无需重复调用模型');
+        toast.info(t('studio.toast.bilingualUpToDate'));
         return;
       }
       updateResumeDoc(
@@ -2309,7 +2363,20 @@ const AppInner: React.FC = () => {
         },
         false
       );
-      toast.success(`已完成英文精译，同步了 ${res.translatedBlockIds.length} 个区块`);
+      if (res.pendingBlockIds.length > 0 || res.interruptedBy) {
+        notifyWarningToast(
+          res.translatedBlockIds.length > 0
+            ? t('studio.toast.bilingualPartial', {
+                synced: res.translatedBlockIds.length,
+                pending: res.pendingBlockIds.length,
+              })
+            : t('studio.toast.bilingualIncomplete', {
+                pending: res.pendingBlockIds.length,
+              })
+        );
+      } else {
+        toast.success(t('studio.toast.bilingualSynced', { count: res.translatedBlockIds.length }));
+      }
     } catch (err) {
       if (controller.signal.aborted || latestResumeDocRef.current.id !== startDocId) {
         return;
@@ -2320,25 +2387,26 @@ const AppInner: React.FC = () => {
           setIsByokModalOpen(true);
         }
       } else {
-        toast.error(err instanceof Error ? err.message : '英文同步翻译失败');
+        toast.error(err instanceof Error ? err.message : t('studio.toast.bilingualFailed'));
       }
     } finally {
       if (translationAbortRef.current === controller) {
         translationAbortRef.current = null;
         setIsTranslating(false);
+        setTranslationProgress(null);
       }
     }
   };
 
   const handleDeriveStandaloneEnglish = (derivedFromModal?: ResumeDocument) => {
     if (!translationStatus.hasOverlay || translationStatus.coveredBlockCount === 0) {
-      notifyWarningToast('请先完成英文翻译后再派生独立英文简历');
+      notifyWarningToast(t('studio.toast.bilingualDeriveNeedTranslation'));
       return;
     }
     const liveCaps = getEffectiveCapabilities(licenseStateRef.current);
     const quota = checkCanCreateNewDocument(liveCaps.maxManagedDocuments, {
       resumeAction: 'bilingual',
-      toastMessage: `当前版本最多管理 ${liveCaps.maxManagedDocuments} 份简历，升级 Pro 解锁无限岗位派生版`,
+      toastMessage: t('studio.toast.docQuotaLimit', { max: liveCaps.maxManagedDocuments }),
     });
     if (!quota.allowed) {
       return;
@@ -2357,13 +2425,13 @@ const AppInner: React.FC = () => {
       targetJobTitle: derived.targetRole || undefined,
     });
     if (!saveRes.ok) {
-      toast.error('派生独立英文简历失败，请检查本地存储空间');
+      toast.error(t('studio.toast.deriveEnglishSaveFailed'));
       return;
     }
     const activeRes = commitActiveDocNow(derived, undefined, { silentErrorToast: true });
     if (!activeRes.ok) {
       setDocIndex(listResumeDocuments());
-      toast.error('切换至派生独立英文简历失败，请检查本地存储空间');
+      toast.error(t('studio.toast.deriveEnglishSwitchFailed'));
       return;
     }
     resetTransientDocState();
@@ -2373,7 +2441,7 @@ const AppInner: React.FC = () => {
     setDocIndex(listResumeDocuments());
     setIsEnglishModalOpen(false);
     cloneAvatarForDerivedDoc(sourceDocId, derived);
-    toast.success(`已派生独立英文简历「${derived.title}」并切换过去`);
+    toast.success(t('studio.toast.deriveEnglishSuccess', { title: derived.title }));
   };
 
   const handleSwitchDocument = (docId: string, explicitPreviewTemplateId?: string) => {
@@ -2400,20 +2468,22 @@ const AppInner: React.FC = () => {
     }
     const target = loadResumeDocumentById(docId);
     if (!target) {
-      toast.error('未找到目标简历文档，已刷新文档列表');
+      toast.error(t('studio.toast.docNotFound'));
       setDocIndex(listResumeDocuments());
       return;
     }
     if (unindexedRecoveryDrafts(listResumeDocuments()).some(({ id }) => id !== target.id)) {
-      toast.error('检测到未入库本地原稿，未切换简历，请先导出备份或释放文档槽位');
+      toast.error(t('studio.toast.docSwitchBlockedUnindexed'));
       return;
     }
     const result = saveActiveResume(target, { lastGood: 'required' });
     if (!result.ok) {
       reportStorageWriteResult(result, { silentToast: true });
-      toast.error(result.error === 'QUOTA_EXCEEDED'
-        ? '本地存储空间已满，未切换简历'
-        : '写入目标简历失败，未切换简历');
+      toast.error(
+        result.error === 'QUOTA_EXCEEDED'
+          ? t('studio.toast.docSwitchQuotaFull')
+          : t('studio.toast.docSwitchWriteFailed')
+      );
       return;
     }
     reportStorageWriteResult(result);
@@ -2449,7 +2519,7 @@ const AppInner: React.FC = () => {
     const matchedBaseline = snapshots.find((s) => s.isBaseline && s.document.id === target.id);
     setBaselineScore(matchedBaseline ? matchedBaseline.overallScore : null);
     setIsDocHubOpen(false);
-    toast.success(`已切换至「${target.title}」`);
+    toast.success(t('studio.toast.docSwitched', { title: target.title }));
   };
 
   const handleCreateTailoredFromMaster = (params: {
@@ -2461,7 +2531,7 @@ const AppInner: React.FC = () => {
     const liveCaps = getEffectiveCapabilities(licenseStateRef.current);
     const quota = checkCanCreateNewDocument(liveCaps.maxManagedDocuments, {
       resumeAction: 'derive-jd',
-      toastMessage: `免费基础版最多管理 ${liveCaps.maxManagedDocuments} 份简历，升级 Pro 解锁无限岗位派生版`,
+      toastMessage: t('studio.toast.freeDocQuotaLimit', { max: liveCaps.maxManagedDocuments }),
     });
     if (!quota.allowed) {
       return false;
@@ -2491,13 +2561,13 @@ const AppInner: React.FC = () => {
       targetJobTitle: newDoc.targetRole || undefined,
     });
     if (!saveRes.ok) {
-      toast.error('派生岗位定制版失败，请检查本地存储空间');
+      toast.error(t('studio.toast.deriveTailoredSaveFailed'));
       return false;
     }
     const activeRes = commitActiveDocNow(newDoc, undefined, { silentErrorToast: true });
     if (!activeRes.ok) {
       setDocIndex(listResumeDocuments());
-      toast.error('切换至派生岗位定制版失败，请检查本地存储空间');
+      toast.error(t('studio.toast.deriveTailoredSwitchFailed'));
       return false;
     }
     resetTransientDocState();
@@ -2509,7 +2579,7 @@ const AppInner: React.FC = () => {
     setLeftTab('clinic');
     setMobilePane('workbench');
     cloneAvatarForDerivedDoc(sourceDoc.id, newDoc);
-    toast.success(`已派生岗位定制版「${newDoc.title}」，前往体检查看 JD 差距`);
+    toast.success(t('studio.toast.deriveTailoredSuccess', { title: newDoc.title }));
     return true;
   };
 
@@ -2525,7 +2595,7 @@ const AppInner: React.FC = () => {
       });
     }
     setDocIndex(listResumeDocuments());
-    toast.success('已切换母版简历');
+    toast.success(t('studio.toast.masterRoleSwitched'));
   };
 
   const handleDeleteDocument = (docId: string) => {
@@ -2538,7 +2608,7 @@ const AppInner: React.FC = () => {
       ? index.filter(({ id }) => id !== docId).map(({ id }) => loadResumeDocumentById(id)).find(Boolean)
       : mustReplaceSlots ? resumeDoc : null;
     if (mustReplaceSlots && !nextActive) {
-      toast.error('未找到可切换的简历，已取消删除');
+      toast.error(t('studio.toast.docDeleteNoFallback'));
       return;
     }
     if (nextActive && slots.some(({ doc }) =>
@@ -2551,9 +2621,11 @@ const AppInner: React.FC = () => {
       const result = saveActiveResume(nextActive, { lastGood: 'required' });
       if (result.ok !== true) {
         reportStorageWriteResult(result, { silentToast: true });
-        toast.error(result.error === 'QUOTA_EXCEEDED'
-          ? '本地存储空间已满，未删除原简历'
-          : '写入替补简历失败，未删除原简历');
+        toast.error(
+          result.error === 'QUOTA_EXCEEDED'
+            ? t('studio.toast.docDeleteQuotaFull')
+            : t('studio.toast.docDeleteFallbackFailed')
+        );
         return;
       }
       reportStorageWriteResult(result);
@@ -2563,7 +2635,7 @@ const AppInner: React.FC = () => {
         const rollbackRes = saveActiveResume(resumeDoc);
         reportStorageWriteResult(rollbackRes, { silentToast: true });
       }
-      toast.error('简历库写入失败，未删除原简历');
+      toast.error(t('studio.toast.docDeleteIndexFailed'));
       return;
     }
 
@@ -2586,7 +2658,7 @@ const AppInner: React.FC = () => {
       setBaselineScore(null);
     }
     setDocIndex(listResumeDocuments());
-    toast.info('已删除该简历版本');
+    toast.info(t('studio.toast.docDeleted'));
   };
 
   const handleSwitchLocale = (nextLocale: ResumeLocale) => {
@@ -2602,9 +2674,9 @@ const AppInner: React.FC = () => {
       if (capabilities.allowAiBilingualTranslate && isByokConfigUsable(byokConfig)) {
         void handleSyncIncrementalTranslation({ forceAll: false, targetLocale: nextLocale });
       } else if (!capabilities.allowAiBilingualTranslate) {
-        toast.info('已切换双语/英文版式，升级 Pro 可一键 AI 全篇精译自定义中文内容');
+        toast.info(t('studio.toast.localeSwitchedProHint'));
       } else {
-        toast.info('已切换视图，配置 BYOK Key 后在左侧「双语」面板即可一键同步英文内容');
+        toast.info(t('studio.toast.localeSwitchedByokHint'));
       }
     }
   };
@@ -2612,7 +2684,7 @@ const AppInner: React.FC = () => {
   const handleSaveByok = (next: ByokConfig) => {
     saveByokConfig(next);
     setByokConfig(next);
-    toast.success(`已配置 ${next.model}`);
+    toast.success(t('studio.toast.byokConfigured', { model: next.model }));
   };
 
   const handleLoadPresetSample = (presetId: string) => {
@@ -2635,7 +2707,7 @@ const AppInner: React.FC = () => {
       doc: nextDoc,
       label: preset.label,
       presetId,
-      successMessage: `已加载样例：${preset.label}`,
+      successMessage: t('studio.toast.sampleLoaded', { label: preset.label }),
     });
   };
 
@@ -2663,7 +2735,12 @@ const AppInner: React.FC = () => {
         sectionOrder: stageProfile.recommendedSectionOrder,
       },
     });
-    toast.success(`已匹配「${stageProfile.shortLabel} × ${roleProfile.label}」模板`);
+    toast.success(
+      t('studio.toast.strategyMatched', {
+        stage: stageProfile.shortLabel,
+        role: roleProfile.label,
+      })
+    );
   };
 
   const handleConfirmOldResumeImport = (preview: ParsedResumeImportPreview) => {
@@ -2677,13 +2754,15 @@ const AppInner: React.FC = () => {
       doc: { ...importedDoc, layout: { ...importedDoc.layout, templateId: safeTplId } },
       label: preview.sourceFileName,
       baselineScore: preview.initialAudit.overallScore,
-      successMessage: `老简历初诊 ${preview.initialAudit.overallScore} 分，已锁基线`,
+      successMessage: t('studio.toast.oldResumeImported', {
+        score: preview.initialAudit.overallScore,
+      }),
     });
   };
 
   const handleSaveSnapshot = (customLabel: string) => {
     if (snapshots.length >= capabilities.maxStoredSnapshots) {
-      toast.error(`当前最多保存 ${capabilities.maxStoredSnapshots} 份快照`);
+      toast.error(t('studio.toast.snapshotLimitReached', { max: capabilities.maxStoredSnapshots }));
       openEditionModal({
         trigger: 'doc-quota',
         resumeDocId: resumeDoc.id,
@@ -2699,7 +2778,7 @@ const AppInner: React.FC = () => {
       document: stripHeavyImportTextForSnapshot(normalizedDoc),
     };
     setSnapshots((prev) => [snap, ...prev]);
-    toast.success(`已保存快照「${customLabel}」`);
+    toast.success(t('studio.toast.snapshotSaved', { label: customLabel }));
   };
 
   const handleCancelBatchRewrite = useCallback(() => {
@@ -2707,8 +2786,8 @@ const AppInner: React.FC = () => {
     batchAbortControllerRef.current = null;
     setIsBatchRunning(false);
     setBatchStreamStatus(null);
-    toast.info('已取消全篇精修请求');
-  }, []);
+    toast.info(t('studio.toast.batchCancelled'));
+  }, [t]);
 
   /**
    * Pure offline 3-bullet rule trial CTA in ResumeEditorPanel: strictly local, zero network / zero BYOK calls
@@ -2724,8 +2803,8 @@ const AppInner: React.FC = () => {
       verifiedFactAnswers: extractFactAnswerList(current.verifiedFacts),
       sourceSnapshot,
     });
-    toast.info('已生成纯本地 3 条离线试修 Diff 预览（零联网，未发送至任何模型）');
-  }, []);
+    toast.info(t('studio.toast.batchOfflineTrialReady'));
+  }, [t]);
 
   const handleRunBatchRewrite = async (mode: 'full' | 'low-score-trial') => {
     if (mode === 'full' && !capabilities.allowFullBatchRewrite) {
@@ -2751,7 +2830,7 @@ const AppInner: React.FC = () => {
         verifiedFactAnswers: currentFacts,
         sourceSnapshot: startSnapshot,
       });
-      toast.info('未配置模型 Key，已生成离线规则 Diff 预览；配置 BYOK 可解锁深度语义改写');
+      toast.info(t('studio.toast.batchOfflineNoByok'));
       return;
     }
     batchAbortControllerRef.current?.abort();
@@ -2760,7 +2839,7 @@ const AppInner: React.FC = () => {
     const startDocId = startDoc.id;
 
     setIsBatchRunning(true);
-    setBatchStreamStatus('正在连接模型并准备流式精修…');
+    setBatchStreamStatus(t('studio.batch.connecting'));
     try {
       const batchRes = await optimizeFullResumeBatchWithByok({
         config: byokConfig,
@@ -2769,9 +2848,44 @@ const AppInner: React.FC = () => {
         maxBullets: mode === 'low-score-trial' ? 3 : undefined,
         verifiedFacts: startDoc.verifiedFacts,
         signal: controller.signal,
+        getLatestDoc: () => latestResumeDocRef.current,
         onStreamProgress: (info) => {
           if (!controller.signal.aborted && latestResumeDocRef.current.id === startDocId) {
-            setBatchStreamStatus(info.stageText);
+            if (uiLocaleRef.current === 'en-US') {
+              setBatchStreamStatus(
+                info.streamedChars > 0
+                  ? tRef.current('studio.batch.streamingChars', { chars: info.streamedChars })
+                  : tRef.current('studio.batch.connecting')
+              );
+            } else {
+              setBatchStreamStatus(info.stageText);
+            }
+          }
+        },
+        onProgress: (info) => {
+          if (!controller.signal.aborted && latestResumeDocRef.current.id === startDocId) {
+            if (info.totalChunks <= 1) {
+              setBatchStreamStatus(tRef.current('studio.batch.verifyingRiskGuard'));
+            } else if (info.failedBulletIds.length > 0) {
+              setBatchStreamStatus(
+                tRef.current('studio.batch.chunkProgressWithFailed', {
+                  completed: info.completedChunks,
+                  total: info.totalChunks,
+                  bulletsDone: info.completedBullets,
+                  bulletsTotal: info.totalBullets,
+                  failed: info.failedBulletIds.length,
+                })
+              );
+            } else {
+              setBatchStreamStatus(
+                tRef.current('studio.batch.chunkProgress', {
+                  completed: info.completedChunks,
+                  total: info.totalChunks,
+                  bulletsDone: info.completedBullets,
+                  bulletsTotal: info.totalBullets,
+                })
+              );
+            }
           }
         },
       });
@@ -2782,6 +2896,17 @@ const AppInner: React.FC = () => {
           verifiedFactAnswers: currentFacts,
           sourceSnapshot: startSnapshot,
         });
+        const retryableCount =
+          batchRes.retryableBulletIds?.length ?? batchRes.failedBulletIds?.length ?? 0;
+        if (batchRes.partialSuccess || retryableCount > 0) {
+          notifyWarningToast(
+            tRef.current('studio.toast.batchPartialSuccess', {
+              succeeded: batchRes.succeededChunks ?? 0,
+              total: batchRes.totalChunks ?? 1,
+              failed: retryableCount,
+            })
+          );
+        }
       }
     } catch (err) {
       if (controller.signal.aborted || latestResumeDocRef.current.id !== startDocId) {
@@ -2793,7 +2918,7 @@ const AppInner: React.FC = () => {
           setIsByokModalOpen(true);
         }
       } else {
-        toast.error(err instanceof Error ? err.message : '精修调用失败');
+        toast.error(err instanceof Error ? err.message : tRef.current('studio.toast.batchFailed'));
       }
     } finally {
       if (batchAbortControllerRef.current === controller) {
@@ -2822,7 +2947,7 @@ const AppInner: React.FC = () => {
     const current = latestResumeDocRef.current;
 
     if (current.id !== docId) {
-      toast.error('当前文档已切换，已取消本次批量精修写入以避免串稿');
+      toast.error(t('studio.toast.batchDocSwitched'));
       setPendingBatchReview(null);
       return;
     }
@@ -2897,16 +3022,25 @@ const AppInner: React.FC = () => {
     }
 
     const staleSkippedCount = staleSkippedKeys.size;
+    const detailJoiner = uiLocale === 'en-US' ? '; ' : '，';
 
     if (appliedCount === 0) {
       const zeroParts: string[] = [];
-      if (riskUncheckedCount > 0) zeroParts.push(`${riskUncheckedCount} 项因风险未勾选`);
-      if (blockedRiskCount > 0) zeroParts.push(`${blockedRiskCount} 项未通过 Risk Guard 复验`);
-      if (staleSkippedCount > 0) zeroParts.push(`${staleSkippedCount} 项因原文已变更已跳过`);
+      if (riskUncheckedCount > 0) {
+        zeroParts.push(t('studio.toast.batchDetailRiskUnchecked', { count: riskUncheckedCount }));
+      }
+      if (blockedRiskCount > 0) {
+        zeroParts.push(t('studio.toast.batchDetailRiskReverify', { count: blockedRiskCount }));
+      }
+      if (staleSkippedCount > 0) {
+        zeroParts.push(t('studio.toast.batchDetailStaleSkipped', { count: staleSkippedCount }));
+      }
       if (zeroParts.length > 0) {
-        toast.error(`未写入任何项（${zeroParts.join('，')}）`);
+        toast.error(
+          t('studio.toast.batchAppliedZeroWithReasons', { reasons: zeroParts.join(detailJoiner) })
+        );
       } else {
-        toast.info('未选中可应用项');
+        toast.info(t('studio.toast.batchAppliedZeroNoneSelected'));
       }
       if (riskUncheckedCount === 0 && blockedRiskCount === 0) {
         setPendingBatchReview(null);
@@ -2941,18 +3075,23 @@ const AppInner: React.FC = () => {
     setPendingBatchReview(null);
     const detailParts: string[] = [];
     if (riskUncheckedCount > 0) {
-      detailParts.push(`${riskUncheckedCount} 项因风险未勾选`);
+      detailParts.push(t('studio.toast.batchDetailRiskUnchecked', { count: riskUncheckedCount }));
     }
     if (blockedRiskCount > 0) {
-      detailParts.push(`${blockedRiskCount} 项因风险复验拦截`);
+      detailParts.push(t('studio.toast.batchDetailRiskBlocked', { count: blockedRiskCount }));
     }
     if (staleSkippedCount > 0) {
-      detailParts.push(`${staleSkippedCount} 项因原文已变更已跳过`);
+      detailParts.push(t('studio.toast.batchDetailStaleSkipped', { count: staleSkippedCount }));
     }
     if (detailParts.length > 0) {
-      notifyWarningToast(`已写入 ${appliedCount} 项（${detailParts.join('，')}）`);
+      notifyWarningToast(
+        t('studio.toast.batchAppliedWithDetails', {
+          count: appliedCount,
+          details: detailParts.join(detailJoiner),
+        })
+      );
     } else {
-      toast.success(`已写入 ${appliedCount} 项`);
+      toast.success(t('studio.toast.batchApplied', { count: appliedCount }));
     }
   };
 
@@ -3002,12 +3141,8 @@ const AppInner: React.FC = () => {
       },
       false
     );
-    toast.success(
-      uiLocale === 'en-US'
-        ? 'Profile photo hidden to align with international anti-bias norms (Ctrl+Z to undo)'
-        : '已隐藏头像以符合外企无照片规范（按 Ctrl+Z 可撤销）'
-    );
-  }, [resumeDoc, uiLocale, updateResumeDoc]);
+    toast.success(t('studio.toast.avatarHiddenCompliance'));
+  }, [resumeDoc, t, updateResumeDoc]);
 
   const handleAlignHeadlineToTarget = useCallback(
     (suggestedHeadline: string) => {
@@ -3021,13 +3156,9 @@ const AppInner: React.FC = () => {
         },
         false
       );
-      toast.success(
-        uiLocale === 'en-US'
-          ? `Headline aligned to "${cleaned}" (Ctrl+Z to undo)`
-          : `职业头衔已对齐为「${cleaned}」（按 Ctrl+Z 可撤销）`
-      );
+      toast.success(t('studio.toast.headlineAligned', { headline: cleaned }));
     },
-    [resumeDoc, uiLocale, updateResumeDoc]
+    [resumeDoc, t, updateResumeDoc]
   );
 
   const handleAdoptMissingKeyword = (kw: string) => {
@@ -3049,7 +3180,7 @@ const AppInner: React.FC = () => {
         });
       }
     }
-    toast.success(`已加入「${kw}」`);
+    toast.success(t('studio.toast.keywordAdded', { keyword: kw }));
   };
 
   const a4Scale = zoomPercent / 100;
@@ -3162,7 +3293,7 @@ const AppInner: React.FC = () => {
     setJustConvergedOnePage(false);
     if (activePreviewTemplateId) {
       setPreviewLayoutPatch((prev) => ({ ...(prev ?? {}), compactLevel: 0 }));
-      toast.info('已重置试穿模式的一页纸压缩参数');
+      toast.info(t('studio.toast.compactResetTryOn'));
       return;
     }
     updateResumeDoc(
@@ -3176,8 +3307,8 @@ const AppInner: React.FC = () => {
       },
       false
     );
-    toast.info('已重置一页纸压缩参数');
-  }, [activePreviewTemplateId, resumeDoc, updateResumeDoc]);
+    toast.info(t('studio.toast.compactReset'));
+  }, [activePreviewTemplateId, resumeDoc, t, updateResumeDoc]);
 
   const handlePhysicalMetricsChange = useCallback(
     (next: PhysicalPageMetrics | null, versionKeyOverride?: string) => {
@@ -3216,7 +3347,7 @@ const AppInner: React.FC = () => {
     }
     const result = saveResumeDocumentById(doc.id, doc, meta, { lastGood: preserveBackup ? 'preserve' : 'required' });
     if (!result.ok) {
-      toast.error('导入未完成，请检查本地存储空间');
+      toast.error(t('studio.toast.importStorageFailed'));
       return false;
     }
     deletedDocIdsRef.current.delete(doc.id);
@@ -3265,7 +3396,7 @@ const AppInner: React.FC = () => {
     navigateToRoute('studio');
     toast.success(params.successMessage);
     return true;
-  }, [capabilities.maxStoredSnapshots, initialLoad, markActiveDocCommitted, resetTransientDocState]);
+  }, [capabilities.maxStoredSnapshots, initialLoad, markActiveDocCommitted, resetTransientDocState, t]);
 
   const requestDocumentImport = useCallback(
     (params: PendingQuotaImport) => {
@@ -3294,7 +3425,7 @@ const AppInner: React.FC = () => {
         setDocIndex(existingDocs);
         if (!archiveRes.ok || !existingDocs.some(({ id }) => id === original.id) ||
             JSON.stringify(loadResumeDocumentById(original.id)) !== JSON.stringify(original)) {
-          toast.error('现有可恢复原稿归档失败，已中止覆盖，请先导出 JSON 备份后再试');
+          toast.error(t('studio.toast.importArchiveFailed'));
           return;
         }
         setHasStoredLocalData(true);
@@ -3322,7 +3453,7 @@ const AppInner: React.FC = () => {
         targetJobTitle: params.doc.targetRole || undefined,
       });
     },
-    [commitImportedDocument, flushPendingActiveSave]
+    [commitImportedDocument, flushPendingActiveSave, t]
   );
 
   const handleResolveQuotaKeepExisting = useCallback(() => {
@@ -3331,7 +3462,7 @@ const AppInner: React.FC = () => {
       const flushRes = flushPendingActiveSave();
       if (flushRes && !flushRes.ok) return;
       if (!commitActiveDocNow(original, { lastGood: 'preserve' }, { silentErrorToast: true }).ok) {
-        toast.error('打开本地原稿失败，请检查本地存储空间');
+        toast.error(t('studio.toast.openLocalDraftFailed'));
         return;
       }
       resetTransientDocState();
@@ -3342,7 +3473,7 @@ const AppInner: React.FC = () => {
     setPendingQuotaImport(null);
     setQuotaReplaceTargetId('');
     navigateToRoute('studio');
-  }, [commitActiveDocNow, flushPendingActiveSave, pendingQuotaImport, resetTransientDocState]);
+  }, [commitActiveDocNow, flushPendingActiveSave, pendingQuotaImport, resetTransientDocState, t]);
 
   const handleResolveQuotaReplaceCurrent = useCallback(() => {
     if (!pendingQuotaImport || !quotaReplaceTargetId) return;
@@ -3359,7 +3490,7 @@ const AppInner: React.FC = () => {
 
     const existingMeta = currentDocs.find((d) => d.id === quotaReplaceTargetId);
     if (!existingMeta) {
-      toast.error('未找到可替换的已登记简历，请先在简历库中清理或升级 Pro');
+      toast.error(t('studio.toast.quotaReplaceNotFound'));
       return;
     }
 
@@ -3378,7 +3509,7 @@ const AppInner: React.FC = () => {
       setPendingQuotaImport(null);
       setQuotaReplaceTargetId('');
     }
-  }, [commitImportedDocument, flushPendingActiveSave, pendingQuotaImport, quotaReplaceTargetId]);
+  }, [commitImportedDocument, flushPendingActiveSave, pendingQuotaImport, quotaReplaceTargetId, t]);
 
   const handleResolveQuotaUpgrade = useCallback(() => {
     const pending = pendingQuotaImport;
@@ -3468,14 +3599,14 @@ const AppInner: React.FC = () => {
             doc: nextDoc,
             label: preset.label,
             presetId: preset.id,
-            successMessage: `已以新文档加载示例「${preset.label}」`,
+            successMessage: t('studio.toast.sampleLoadedAsDoc', { label: preset.label }),
           });
           return;
         }
       }
       navigateToRoute('studio');
     },
-    [capabilities.allowProTemplates, requestDocumentImport, updateResumeDoc]
+    [capabilities.allowProTemplates, requestDocumentImport, t, updateResumeDoc]
   );
 
   const handleImportFromStandaloneAts = useCallback(
@@ -3527,11 +3658,11 @@ const AppInner: React.FC = () => {
             ? payload.previewAccentColor || requestedTpl!.defaultAccent
             : undefined,
         successMessage: mergedJd
-          ? `已导入解析简历与目标 JD（初诊 ${initialAudit.overallScore} 分）`
-          : `已导入解析简历至工作台（初诊 ${initialAudit.overallScore} 分）`,
+          ? t('studio.toast.atsImportedWithJd', { score: initialAudit.overallScore })
+          : t('studio.toast.atsImported', { score: initialAudit.overallScore }),
       });
     },
-    [requestDocumentImport]
+    [requestDocumentImport, t]
   );
 
   const handleCreateTailoredFromBatchQueue = useCallback(
@@ -3602,7 +3733,7 @@ const AppInner: React.FC = () => {
         targetJobTitle: finalDoc.targetRole || undefined,
       });
       if (!saveRes.ok) {
-        toast.error('派生岗位定制版失败，请检查本地存储空间');
+        toast.error(t('studio.toast.deriveTailoredSaveFailed'));
         return null;
       }
       if (mustPreviewPro) {
@@ -3613,7 +3744,7 @@ const AppInner: React.FC = () => {
       cloneAvatarForDerivedDoc(sourceMaster.id, finalDoc);
       return { docId: finalDoc.id, created: true };
     },
-    [checkCanCreateNewDocument, cloneAvatarForDerivedDoc, masterDocument, reportStorageWriteResult]
+    [checkCanCreateNewDocument, cloneAvatarForDerivedDoc, masterDocument, reportStorageWriteResult, t]
   );
 
   const executeDocxExport = useCallback(
@@ -3636,9 +3767,7 @@ const AppInner: React.FC = () => {
           }
         : sourceDoc;
       if (mustFallbackFree) {
-        toast.info(
-          `当前为免费基础版，Word 导出已使用免费无水印模板「${fallbackTpl.name}」`
-        );
+        toast.info(t('studio.toast.docxFreeFallback', { name: fallbackTpl.name }));
       }
       const isMasked = options?.overrideRedacted ?? privacyMask;
       const resolveAvatarDataUrl = async (): Promise<string | null> => {
@@ -3666,14 +3795,16 @@ const AppInner: React.FC = () => {
         .then((blob) => {
           const baseName = buildSafeExportBasename(targetDoc, isMasked);
           triggerBrowserDownload(`${baseName}.docx`, blob);
-          toast.success(isMasked ? '已导出脱敏版 Word (.docx)' : '已导出 Word (.docx)');
+          toast.success(
+            isMasked ? t('studio.toast.docxExportedMasked') : t('studio.toast.docxExported')
+          );
           triggerPeakEndCard();
         })
         .catch(() => {
-          toast.error('Word 导出失败，请重试');
+          toast.error(t('studio.toast.docxExportFailed'));
         });
     },
-    [exportTemplateId, privacyMask, resumeDoc, triggerPeakEndCard]
+    [exportTemplateId, privacyMask, resumeDoc, t, triggerPeakEndCard]
   );
 
   const handleExportDocx = useCallback(() => {
@@ -3786,7 +3917,7 @@ const AppInner: React.FC = () => {
   const handleAutoFitOnePage = useCallback(() => {
     const sheetEl = sheetRef.current;
     if (!sheetEl) {
-      toast.info('请先切换至「实景」视图后再执行一键压缩');
+      toast.info(t('studio.toast.onePageNeedSheetView'));
       return;
     }
 
@@ -3829,7 +3960,10 @@ const AppInner: React.FC = () => {
 
     let res: ReturnType<typeof fitSheetToOnePageDom>;
     try {
-      res = fitSheetToOnePageDom(sheetEl, pageHeightPx, applyLevel, { scale: a4Scale });
+      res = fitSheetToOnePageDom(sheetEl, pageHeightPx, applyLevel, {
+        scale: a4Scale,
+        currentCompactLevel: baseLayout.compactLevel ?? 0,
+      });
     } finally {
       sheetEl.style.lineHeight = prevLineHeight;
       sheetEl.style.padding = prevPadding;
@@ -3841,6 +3975,12 @@ const AppInner: React.FC = () => {
         }
       }
       setIsOnePageFitting(false);
+    }
+
+    if (res.unmeasured) {
+      setJustConvergedOnePage(false);
+      toast.info(t('studio.toast.onePageUnmeasured'));
+      return;
     }
 
     if (res.compactLevel !== (baseLayout.compactLevel ?? 0)) {
@@ -3896,7 +4036,7 @@ const AppInner: React.FC = () => {
     }
 
     if (res.fitted && res.compactLevel === 0) {
-      toast.info('当前内容已在一页以内，无需压缩');
+      toast.info(t('studio.toast.onePageAlreadyFits'));
     } else if (res.fitted) {
       setJustConvergedOnePage(true);
       if (onePageConvergeTimerRef.current !== null) {
@@ -3906,11 +4046,13 @@ const AppInner: React.FC = () => {
         onePageConvergeTimerRef.current = null;
         setJustConvergedOnePage(false);
       }, 3000);
-      toast.success(`已智能压缩至 1 页（紧凑度 ${res.compactLevel}%）`);
+      toast.success(t('studio.toast.onePageFitted', { level: res.compactLevel }));
     } else {
       setJustConvergedOnePage(false);
       notifyWarningToast(
-        `已达排版可读底线，仍超出约 ${Math.round(res.remainingOverflowPx / (physicalMetrics?.pxPerMm || DEFAULT_PX_PER_MM))}mm，建议精简部分文案或改为两页`
+        t('studio.toast.onePageReadabilityFloor', {
+          mm: Math.round(res.remainingOverflowPx / (physicalMetrics?.pxPerMm || DEFAULT_PX_PER_MM)),
+        })
       );
     }
   }, [
@@ -3922,6 +4064,7 @@ const AppInner: React.FC = () => {
     previewLayoutPatch?.accentColor,
     resumeDoc,
     syncPaginationBeforePrint,
+    t,
     updateResumeDoc,
   ]);
 
@@ -3932,8 +4075,8 @@ const AppInner: React.FC = () => {
       'application/json;charset=utf-8'
     );
     setExportMenuOpen(false);
-    toast.success('已导出源码 JSON');
-  }, [normalizedDoc, resumeDoc.basics.fullName]);
+    toast.success(t('studio.toast.exportedSourceJson'));
+  }, [normalizedDoc, resumeDoc.basics.fullName, t]);
 
   const handleExportJsonResume = useCallback(() => {
     triggerBrowserDownload(
@@ -3942,8 +4085,8 @@ const AppInner: React.FC = () => {
       'application/json;charset=utf-8'
     );
     setExportMenuOpen(false);
-    toast.success('已导出 JSON Resume');
-  }, [resumeDoc]);
+    toast.success(t('studio.toast.exportedJsonResume'));
+  }, [resumeDoc, t]);
 
   const handleExportMarkdown = useCallback(() => {
     triggerBrowserDownload(
@@ -3952,8 +4095,8 @@ const AppInner: React.FC = () => {
       'text/markdown;charset=utf-8'
     );
     setExportMenuOpen(false);
-    toast.success('已导出 Markdown');
-  }, [resumeDoc]);
+    toast.success(t('studio.toast.exportedMarkdown'));
+  }, [resumeDoc, t]);
 
   const handleOpenQuickApply = useCallback(() => {
     setExportMenuOpen(false);
@@ -4016,9 +4159,7 @@ const AppInner: React.FC = () => {
       if (frozenNeedsFreeFallback) {
         // Keep previewTemplateId / previewAccentColor / previewLayoutPatch intact so exiting print restores try-on!
         setExportFallbackTemplateId(frozenTargetTemplateId);
-        toast.info(
-          `当前为免费基础版，已按免费无水印模板「${frozenTargetTemplate.name}」导出；试穿视图已为您保留`
-        );
+        toast.info(t('studio.toast.pdfFreeFallback', { name: frozenTargetTemplate.name }));
       }
       if (needsViewSwitch) {
         setPreviewMode('a4-paper');
@@ -4129,7 +4270,7 @@ const AppInner: React.FC = () => {
             toast.info(t('studio.export.pdfUnavailable'));
           } else {
             if (result.fontTimedOut) {
-              toast.info('部分字体加载较慢，已回退系统稳态字体以保证折行一致');
+              toast.info(t('studio.toast.pdfFontFallback'));
             }
             triggerPeakEndCard();
           }
@@ -4243,7 +4384,7 @@ const AppInner: React.FC = () => {
           doc: current,
           storageFailed: true,
         };
-        toast.error('存储空间不足，未能保存版式');
+        toast.error(t('studio.toast.activationStorageFailed'));
         return { ok: false, storageFailed: true };
       }
 
@@ -4268,6 +4409,7 @@ const AppInner: React.FC = () => {
       previewLayoutPatch,
       previewTemplateId,
       savedTemplate.id,
+      t,
       updateResumeDoc,
     ]
   );
@@ -4280,7 +4422,7 @@ const AppInner: React.FC = () => {
         committedActivationRef.current = null;
         setIsEditionModalOpen(false);
         setUpgradeContext(null);
-        toast.info('当前文档已切换，已取消针对旧文档的自动续办');
+        toast.info(t('studio.toast.activationDocSwitched'));
         return;
       }
 
@@ -4294,7 +4436,7 @@ const AppInner: React.FC = () => {
       }
 
       if (committed?.storageFailed) {
-        toast.error('存储空间不足，未能保存版式');
+        toast.error(t('studio.toast.activationStorageFailed'));
         return;
       }
 
@@ -4374,7 +4516,9 @@ const AppInner: React.FC = () => {
         }
         case 'apply-template':
           toast.success(
-            `已解锁 Pro 并落盘「${getTemplateById(nextDoc.layout.templateId).name}」`
+            t('studio.toast.activationTemplateApplied', {
+              name: getTemplateById(nextDoc.layout.templateId).name,
+            })
           );
           break;
         default:
@@ -4389,6 +4533,7 @@ const AppInner: React.FC = () => {
       masterDocument,
       privacyMask,
       requestDocumentImport,
+      t,
     ]
   );
 
@@ -5039,10 +5184,9 @@ const AppInner: React.FC = () => {
           className="no-print flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-status-orange-text/20 bg-status-orange-background/80 px-4 py-2 text-caption-1-medium text-status-orange-text"
         >
           <span>
-            检测到上次本地缓存损坏，已自动冷备原始数据并
             {corruptRecoveryBanner.recoveredFromLastGood
-              ? '从最近一次完好备份恢复。'
-              : '回退至默认示例，可下载原始缓存排查。'}
+              ? t('studio.storage.corruptRecovered')
+              : t('studio.storage.corruptFallback')}
           </span>
           <div className="flex items-center gap-1.5">
             <Button
@@ -5056,14 +5200,14 @@ const AppInner: React.FC = () => {
                 );
               }}
             >
-              导出损坏原文
+              {t('studio.storage.exportCorruptRaw')}
             </Button>
             <Button
               variant="ghost"
               size="xs"
               onClick={() => setCorruptRecoveryBanner(null)}
             >
-              知道了
+              {t('studio.storage.dismissAlert')}
             </Button>
           </div>
         </div>
@@ -5082,18 +5226,18 @@ const AppInner: React.FC = () => {
         >
           <span className="flex min-w-0 flex-1 items-center gap-1.5">
             <RiAlertLine className="size-4 shrink-0" aria-hidden />
-            <span>{storageAlertBanner.message}</span>
+            <span>{formatStorageAlertMessage(storageAlertBanner, uiLocale, t)}</span>
           </span>
           <div className="flex items-center gap-1.5">
             <Button variant="secondary" size="xs" onClick={handleExportSourceJson}>
-              立即导出 JSON 备份
+              {t('studio.storage.exportJsonBackupNow')}
             </Button>
             <Button
               variant="ghost"
               size="xs"
               onClick={() => setStorageAlertBanner(null)}
             >
-              知道了
+              {t('studio.storage.dismissAlert')}
             </Button>
           </div>
         </div>
@@ -5275,7 +5419,7 @@ const AppInner: React.FC = () => {
                       leadingIcon={RiStopCircleLine}
                       onClick={handleCancelBatchRewrite}
                     >
-                      取消精修
+                      {t('studio.batch.cancel')}
                     </Button>
                   </div>
                 ) : null}
@@ -5295,7 +5439,7 @@ const AppInner: React.FC = () => {
                       exportAuditReportToMarkdown(normalizedDoc, auditReport),
                       'text/markdown;charset=utf-8'
                     );
-                    toast.success('已导出诊断审计单');
+                    toast.success(t('studio.toast.exportedAuditReport'));
                   }}
                   onOpenUpgradeModal={() =>
                     openEditionModal({
@@ -5327,7 +5471,7 @@ const AppInner: React.FC = () => {
                         ),
                       });
                     }
-                    toast.success('已写入草稿');
+                    toast.success(t('studio.toast.coachedBulletInserted'));
                   }}
                   masterDocument={masterDocument}
                   byokConfig={byokConfig}
@@ -5382,7 +5526,7 @@ const AppInner: React.FC = () => {
                       compactLevel: 0,
                     },
                   });
-                  toast.success(`已切换「${tpl.name}」`);
+                  toast.success(t('studio.toast.templateSwitched', { name: tpl.name }));
                 }}
                 onPreviewProTemplate={(tpl) => {
                   const next = previewTemplateId === tpl.id ? null : tpl.id;
@@ -6091,6 +6235,31 @@ const AppInner: React.FC = () => {
                     </div>
                   );
                 })()}
+
+                {isTranslating ? (
+                  <div
+                    role="status"
+                    data-testid="bilingual-shard-progress-banner"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-accent-500/30 bg-status-blue-background/35 px-3 py-2 text-caption-1-medium text-status-blue-text"
+                  >
+                    <span className="min-w-0 flex-1 truncate tabular-nums">
+                      {translationProgress
+                        ? t('studio.bilingual.progressSyncing', {
+                            synced: translationProgress.synced,
+                            total: translationProgress.total,
+                          })
+                        : t('studio.bilingual.progressStarting')}
+                    </span>
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      leadingIcon={RiStopCircleLine}
+                      onClick={handleCancelTranslation}
+                    >
+                      {t('studio.bilingual.cancelSync')}
+                    </Button>
+                  </div>
+                ) : null}
 
                 <div className="flex flex-col gap-2">
                   <Button
@@ -7312,11 +7481,11 @@ const AppInner: React.FC = () => {
             onSaveSnapshot={handleSaveSnapshot}
             onRestoreSnapshot={(snap) => {
               updateResumeDoc(snap.document);
-              toast.success(`已恢复「${snap.label}」`);
+              toast.success(t('studio.toast.snapshotRestored', { label: snap.label }));
             }}
             onDeleteSnapshot={(id) => {
               setSnapshots((prev) => prev.filter((s) => s.id !== id));
-              toast.info('已删除快照');
+              toast.info(t('studio.toast.snapshotDeleted'));
             }}
             onOpenUpgradeModal={() =>
               openEditionModal({

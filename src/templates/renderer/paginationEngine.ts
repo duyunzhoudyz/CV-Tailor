@@ -61,27 +61,59 @@ export function computePageBreakPushOffsets(
   let cumulativeShift = 0;
 
   for (const block of blocks) {
-    const adjTop = block.top + cumulativeShift;
-    const adjBottom = block.bottom + cumulativeShift;
+    let adjTop = block.top + cumulativeShift;
+    let adjBottom = block.bottom + cumulativeShift;
     const blockHeight = Math.max(0, block.bottom - block.top);
 
-    const pageIndex = Math.max(0, Math.floor(adjTop / pageHeightPx));
-    const pageContentBottom = (pageIndex + 1) * pageHeightPx - safeMarginBottom;
-    const nextPageContentTop = (pageIndex + 1) * pageHeightPx + safeMarginTop;
+    let pageIndex = Math.max(0, Math.floor(adjTop / pageHeightPx));
+    const currentPageContentTop = pageIndex * pageHeightPx + safeMarginTop;
+    let blockDelta = 0;
 
     if (block.keepWithNext) {
       const hasNextLine = typeof block.nextFirstLineBottom === 'number' && Number.isFinite(block.nextFirstLineBottom);
-      const groupBottom = hasNextLine
+      let groupBottom = hasNextLine
         ? Math.max(adjBottom, (block.nextFirstLineBottom as number) + cumulativeShift)
         : adjBottom;
       const groupHeight = Math.max(0, groupBottom - adjTop);
 
-      if (groupBottom > pageContentBottom + 0.5 && groupHeight <= usablePageHeight && adjTop < nextPageContentTop) {
-        const delta = Math.ceil(nextPageContentTop - adjTop);
-        if (delta > 0) {
-          offsets.set(block.id, delta);
-          cumulativeShift += delta;
+      // 当第 2+ 页不可拆标题组顶部落入新页上边距禁区且高度未超整页有效内容高度时，先推入当前页有效内容顶界
+      let topDelta = 0;
+      if (
+        pageIndex >= 1 &&
+        rawUsableHeight > 0 &&
+        safeMarginTop > 0 &&
+        adjTop < currentPageContentTop - 0.5 &&
+        groupHeight <= usablePageHeight
+      ) {
+        topDelta = Math.ceil(currentPageContentTop - adjTop);
+        if (topDelta > 0) {
+          blockDelta += topDelta;
+          cumulativeShift += topDelta;
+          adjTop += topDelta;
+          adjBottom += topDelta;
+          groupBottom += topDelta;
+          pageIndex = Math.max(0, Math.floor(adjTop / pageHeightPx));
         }
+      }
+
+      const pageContentBottom = (pageIndex + 1) * pageHeightPx - safeMarginBottom;
+      const nextPageContentTop = (pageIndex + 1) * pageHeightPx + safeMarginTop;
+
+      if (
+        groupBottom > pageContentBottom + 0.5 &&
+        groupHeight <= usablePageHeight &&
+        adjTop < nextPageContentTop &&
+        (topDelta === 0 || groupBottom - pageContentBottom > 1)
+      ) {
+        const footerDelta = Math.ceil(nextPageContentTop - adjTop);
+        if (footerDelta > 0) {
+          blockDelta += footerDelta;
+          cumulativeShift += footerDelta;
+        }
+      }
+
+      if (blockDelta > 0) {
+        offsets.set(block.id, blockDelta);
       }
       continue;
     }
@@ -90,12 +122,43 @@ export function computePageBreakPushOffsets(
       continue;
     }
 
-    if (adjBottom > pageContentBottom + 0.5 && blockHeight <= usablePageHeight && adjTop < nextPageContentTop) {
-      const delta = Math.ceil(nextPageContentTop - adjTop);
-      if (delta > 0) {
-        offsets.set(block.id, delta);
-        cumulativeShift += delta;
+    // 当第 2+ 页不可拆短块顶部落入新页上边距禁区且高度未超整页有效内容高度时，先补齐当前页上边距偏移量
+    let topDelta = 0;
+    if (
+      pageIndex >= 1 &&
+      rawUsableHeight > 0 &&
+      safeMarginTop > 0 &&
+      adjTop < currentPageContentTop - 0.5 &&
+      blockHeight <= usablePageHeight
+    ) {
+      topDelta = Math.ceil(currentPageContentTop - adjTop);
+      if (topDelta > 0) {
+        blockDelta += topDelta;
+        cumulativeShift += topDelta;
+        adjTop += topDelta;
+        adjBottom += topDelta;
+        pageIndex = Math.max(0, Math.floor(adjTop / pageHeightPx));
       }
+    }
+
+    const pageContentBottom = (pageIndex + 1) * pageHeightPx - safeMarginBottom;
+    const nextPageContentTop = (pageIndex + 1) * pageHeightPx + safeMarginTop;
+
+    if (
+      adjBottom > pageContentBottom + 0.5 &&
+      blockHeight <= usablePageHeight &&
+      adjTop < nextPageContentTop &&
+      (topDelta === 0 || adjBottom - pageContentBottom > 1)
+    ) {
+      const footerDelta = Math.ceil(nextPageContentTop - adjTop);
+      if (footerDelta > 0) {
+        blockDelta += footerDelta;
+        cumulativeShift += footerDelta;
+      }
+    }
+
+    if (blockDelta > 0) {
+      offsets.set(block.id, blockDelta);
     }
   }
 
