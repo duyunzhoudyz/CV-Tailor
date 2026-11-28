@@ -207,11 +207,10 @@ function numericFacts(text: string): string[] {
     .replace(/\bJLPT\s*N\s*([1-5])\b/gi, 'JLPT N$1')
     // Equivalent certificate labels must count their level only once, in either order.
     .replace(/((?:英语\s*|English Test\s+(?:Band|Level)\s+)([46])\s*[级級]?)\s*(?:\(\s*CET-\2\s*\)|CET-\2\b)/gi, '$1')
-    .replace(/(\bCET-([46]))\s*\(\s*英语\s*\2\s*[级級]\s*\)/gi, '$1')
+    .replace(/(\b(?:CET|TEM)-([468]))\s*\(\s*(?:英语(?:专业)?\s*\2\s*[级級]|(?:College English Test|Test for English Majors)(?:,?\s*(?:Band|Level))?\s*\2)\s*\)/gi, '$1')
     .replace(/((?:英语专业|Test for English Majors\s+(?:Band|Level)\s+)([48])\s*[级級]?)\s*\(\s*TEM-\2\s*\)/gi, '$1')
-    .replace(/(\bTEM-([48]))\s*\(\s*英语专业\s*\2\s*[级級]\s*\)/gi, '$1')
-    .replace(/((?:日本[语語]能力[测測][试試]\s*|Japanese Language Proficiency Test\s+(?:Level\s+)?N?)([1-5])\s*[级級]?)\s*\(\s*JLPT N\2\s*\)/gi, '$1')
-    .replace(/(\bJLPT N([1-5]))\s*\(\s*日本[语語]能力[测測][试試]\s*\2\s*[级級]\s*\)/gi, '$1');
+    .replace(/((?:日本[语語]能力[测測][试試]\s*|Japanese[- ]Language Proficiency Test\s+(?:Level\s+)?N?)([1-5])\s*[级級]?)\s*\(\s*JLPT N\2\s*\)/gi, '$1')
+    .replace(/(\bJLPT N([1-5]))\s*\(\s*(?:日本[语語]能力[测測][试試]\s*\2\s*[级級]|Japanese[- ]Language Proficiency Test(?:,?\s*(?:Level\s*)?)?N?\2)\s*\)/gi, '$1');
   const facts: string[] = [];
   for (const match of normalized.matchAll(/[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?/g)) {
     const before = normalized.slice(0, match.index);

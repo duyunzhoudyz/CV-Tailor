@@ -605,7 +605,8 @@ function detectStatQualifier(
 ): StatQualifier {
   const { start: clauseStart } = findClauseBounds(masked, numStart);
   const windowStart = Math.max(clauseStart, prevNumEndInClause);
-  const scope = masked.slice(windowStart, numStart);
+  const rawScope = masked.slice(windowStart, numStart);
+  const scope = rawScope.split(/(?:并且?|以及|同时|而且|\band\b)/i).pop() ?? rawScope;
 
   let bestQualifier: StatQualifier = '';
   let bestEnd = -1;
