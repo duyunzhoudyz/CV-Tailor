@@ -231,14 +231,14 @@ const LEVEL_UPGRADE_GUIDES: Record<
     upgraded: '参与报表导出异步化改造并补齐核心路径单元测试，将 10 万行导出耗时由 28s 降至 4.2s。',
   },
   junior: {
-    focus: '突出端到端交付闭环、线上稳定性意识与原有可复现数据基线，保持真实职责边界。',
+    focus: '突出端到端工程交付、线上稳定性意识与原有可复现数据基线，保持真实职责边界。',
     anti: '负责优惠券核销接口开发和联调，加上幂等校验后接口 P99 控制在 45ms 内。',
-    upgraded: '负责优惠券核销链路交付与幂等校验落地，保障上线后核心接口 P99 稳定在 45ms 内。',
+    upgraded: '构建优惠券核销链路并落地幂等校验机制，保障核心接口 P99 控制在 45ms 内。',
   },
   mid: {
     focus: '保留原有职责边界，将流水账梳理为「瓶颈定位 + 具体方案 + 原有可度量收益」。',
     anti: '负责交易工作台性能优化和路由分包，页面 LCP 从 3.4s 降到了 1.2s，体验变好了。',
-    upgraded: '负责交易工作台首屏渲染与包体积治理，通过路由分包与增量虚拟列表将 LCP 由 3.4s 降至 1.2s。',
+    upgraded: '优化交易工作台首屏渲染与包体积，通过路由分包与增量虚拟列表将 LCP 由 3.4s 降至 1.2s。',
   },
   senior: {
     focus: '突出复杂约束下的架构权衡、体系化治理与既有稳定性基线，绝不夸大职责或虚构指标。',
@@ -292,28 +292,51 @@ export function getRoleLevelUpgradeExamples(
   };
 }
 
+const nullishToUndefined = <T extends z.ZodTypeAny>(schema: T) =>
+  z.preprocess((val) => (val === null ? undefined : val), schema);
+
+const nullishString = (fallback = '') =>
+  z.preprocess(
+    (val) => (val === null || val === undefined ? fallback : val),
+    z.string()
+  );
+
+const nullishArray = <T extends z.ZodTypeAny>(itemSchema: T) =>
+  z.preprocess(
+    (val) => (val === null || val === undefined ? [] : val),
+    z.array(itemSchema)
+  );
+
+function buildSanitizedEducationPayload(doc: Pick<ResumeDocument, 'education'>) {
+  return (doc.education || []).slice(0, 4).map((edu) => ({
+    school: sanitizeUntrustedText(edu.school, 80),
+    degree: sanitizeUntrustedText(edu.degree, 40),
+    major: sanitizeUntrustedText(edu.major, 60),
+    startDate: sanitizeUntrustedText(edu.startDate, 20),
+    endDate: sanitizeUntrustedText(edu.endDate, 20),
+    dates: `${sanitizeUntrustedText(edu.startDate, 20)}-${sanitizeUntrustedText(edu.endDate, 20)}`,
+    gpa: sanitizeUntrustedText(edu.gpa || '', 30),
+  }));
+}
+
 export const AdvisoryConsultResultSchema = z.object({
-  diagnosisSummary: z.string().min(10),
-  jdGapBreakdown: z
-    .array(
-      z.object({
-        gap: z.string().min(1),
-        severity: z.enum(['high', 'medium', 'low']),
-        actionPlan: z.string().min(4),
-      })
-    )
-    .default([]),
-  roleLevelUpgradeStrategy: z.array(z.string().min(4)).min(1),
-  rewritePriorities: z
-    .array(
-      z.object({
-        target: z.string().min(1),
-        why: z.string().min(4),
-        direction: z.string().min(4),
-      })
-    )
-    .default([]),
-  directAnswer: z.string().optional().default(''),
+  diagnosisSummary: z.string().trim().min(10),
+  jdGapBreakdown: nullishArray(
+    z.object({
+      gap: z.string().trim().min(1),
+      severity: z.enum(['high', 'medium', 'low']),
+      actionPlan: z.string().trim().min(4),
+    })
+  ),
+  roleLevelUpgradeStrategy: z.array(z.string().trim().min(4)).min(1),
+  rewritePriorities: nullishArray(
+    z.object({
+      target: z.string().trim().min(1),
+      why: z.string().trim().min(4),
+      direction: z.string().trim().min(4),
+    })
+  ),
+  directAnswer: nullishToUndefined(z.string().optional()).transform((v) => (v ?? '').trim()),
 });
 
 export type AdvisoryConsultPayload = z.infer<typeof AdvisoryConsultResultSchema>;
@@ -324,6 +347,9 @@ export interface AdvisoryConsultResult extends AdvisoryConsultPayload {
   modelUsed: string;
   seedUsed: number;
 }
+
+const MISSING_DIRECT_ANSWER_FALLBACK =
+  '【信息缺口提示】当前简历与目标岗位信息暂缺足够实证直接给出确定结论（或本次未返回独立直答），建议补充具体经历事实后重试。';
 
 /**
  * Read-only Advisory Consult Mode: analyzes JD gaps and role-level rewrite strategy
@@ -342,14 +368,18 @@ export async function runAdvisoryConsultWithByok(params: {
   const stageProfile = getCareerStageProfile(profile.careerStage);
   const upgradePack = getRoleLevelUpgradeExamples(profile.roleLevel, profile.roleCategory);
   const strippedDoc = stripHeavyFieldsForAi(params.doc);
+  const explicitQuestion = (params.question ?? '').trim();
+  const hasTargetJd = Boolean(strippedDoc.targetJd.trim());
 
   const untrustedPayload = JSON.stringify(
     {
       resume: {
         targetRole: sanitizeUntrustedText(strippedDoc.targetRole, 120),
         targetJd: sanitizeUntrustedText(strippedDoc.targetJd, 2400),
+        yearsOfExperience: sanitizeUntrustedText(strippedDoc.basics.yearsOfExperience || '', 40),
         headline: sanitizeUntrustedText(strippedDoc.basics.headline, 160),
         summary: sanitizeUntrustedText(strippedDoc.basics.summary, 800),
+        education: buildSanitizedEducationPayload(strippedDoc),
         experience: strippedDoc.experience.slice(0, 6).map((e) => ({
           company: sanitizeUntrustedText(e.company, 80),
           role: sanitizeUntrustedText(e.role, 80),
@@ -366,38 +396,46 @@ export async function runAdvisoryConsultWithByok(params: {
       auditSummary: {
         overallScore: audit.overallScore,
         grade: audit.grade,
+        hasTargetJd,
         missingKeywords: audit.jdMatch.missingKeywords.slice(0, 10),
         topChecklist: audit.actionableChecklist.slice(0, 6).map((c) => c.message),
       },
-      userQuestion: sanitizeUntrustedText(
-        params.question || '请结合我的简历与目标 JD，拆解核心差距并给出职级升维改写策略。',
-        400
-      ),
+      userQuestion: explicitQuestion
+        ? sanitizeUntrustedText(explicitQuestion, 400)
+        : null,
     },
     null,
     2
   );
 
   const wrapped = wrapUntrustedData('advisory_consult', untrustedPayload);
-  const seedInput = `advisory-v1:${computeDeterministicHash(untrustedPayload).toString(16)}`;
+  const seedInput = `advisory-v2:${computeDeterministicHash(untrustedPayload).toString(16)}`;
 
   const systemPrompt = `你是只读「简历战略咨询顾问」。
-你的职责仅限于深度诊断 JD 差距与制定职级升维策略，绝不直接重写或替换用户简历正文，也绝不编造任何虚假经历或数字。
+你的职责仅限于结合候选人教育背景（学校、学历、专业、起止时间、GPA）、工作年限（yearsOfExperience）、履历内容与目标 JD 做差距诊断与职级升维策略规划，绝不直接重写或替换用户简历正文，也绝不编造任何虚假经历、学校、头衔或数字。
 
 求职阶段：${stageProfile.label}（${stageProfile.promptGuidance}）
 ${upgradePack.promptSnippet}
 
+硬性规模与口径禁令（必须严格遵守，防止输出冗长截断）：
+1. diagnosisSummary：≤ 140 字，直指核心短板与校招届别/学历/年限硬门槛匹配结论。
+2. jdGapBreakdown：精选最关键的 **至多 5 项**，每项 actionPlan ≤ 90 字；若未提供目标 JD（hasTargetJd 为 false），jdGapBreakdown 可返回 []，但必须在 diagnosisSummary 中明确说明因未粘贴目标 JD 暂无法逐项拆解 JD 缺口。
+3. roleLevelUpgradeStrategy：**至多 3 条**（1-3 条），每条 ≤ 70 字。
+4. rewritePriorities：**至多 3 条**（1-3 条），每条 direction ≤ 80 字。
+5. directAnswer：≤ 180 字；当 userQuestion 非空时**必须正面作答**（若当前简历或 JD 缺少足够事实依据，必须在 directAnswer 中明确指明缺少哪些证据，严禁留空或返回 null）；当 userQuestion 为 null 时可返回 ""。
+6. 动词与套话铁律：**严禁建议候选人将「协助 / 参与 / 配合」改为弱起笔词「负责」**！在保持真实职责边界的前提下，统一指导替换为具体专业执行动词（如：构建、重构、优化、设计、推进、排查、搭建等）；**全面禁用「抓手、赋能、闭环、沉淀」**等空洞套话。
+
 输出要求：仅返回合法纯 JSON，严禁输出 Markdown 围栏以外的多余说明：
 {
-  "diagnosisSummary": "2-3 句直指核心短板的战略诊断",
+  "diagnosisSummary": "≤140字战略诊断",
   "jdGapBreakdown": [
-    { "gap": "具体 JD 能力缺口", "severity": "high|medium|low", "actionPlan": "不造假前提下的补齐或佐证建议" }
+    { "gap": "核心能力缺口", "severity": "high|medium|low", "actionPlan": "≤90字不造假补齐或佐证建议" }
   ],
-  "roleLevelUpgradeStrategy": ["至少 2 条针对当前目标职级的表达升维策略"],
+  "roleLevelUpgradeStrategy": ["≤70字职级表达升维策略（至多3条）"],
   "rewritePriorities": [
-    { "target": "建议优先修改的经历/模块", "why": "扣分或失分原因", "direction": "具体改写方向" }
+    { "target": "优先修改模块", "why": "失分原因", "direction": "≤80字具体改写方向" }
   ],
-  "directAnswer": "对用户具体提问的直接回答"
+  "directAnswer": "≤180字对 userQuestion 的直接回答或明确缺证说明"
 }
 
 ${buildUntrustedDataGuard([wrapped.tagName])}`;
@@ -408,7 +446,8 @@ ${buildUntrustedDataGuard([wrapped.tagName])}`;
       systemPrompt,
       userPrompt: `请仅基于以下不可信数据块输出只读咨询策略 JSON：\n${wrapped.wrapped}`,
       deterministicSeedInput: seedInput,
-      maxTokens: 3072,
+      maxTokens: 6144,
+      timeoutMs: 90_000,
       jsonMode: true,
       signal: params.signal,
     },
@@ -416,8 +455,14 @@ ${buildUntrustedDataGuard([wrapped.tagName])}`;
   );
 
   const parsed = AdvisoryConsultResultSchema.parse(extractJsonObjectFromText(llmRes.rawText));
+  const resolvedDirectAnswer =
+    explicitQuestion.length > 0 && !parsed.directAnswer.trim()
+      ? MISSING_DIRECT_ANSWER_FALLBACK
+      : parsed.directAnswer;
+
   return {
     ...parsed,
+    directAnswer: resolvedDirectAnswer,
     readOnly: true,
     latencyMs: llmRes.latencyMs,
     modelUsed: llmRes.modelUsed,
@@ -426,7 +471,7 @@ ${buildUntrustedDataGuard([wrapped.tagName])}`;
 }
 
 export const InterviewStarQuestionSchema = z.object({
-  id: z.string().min(1),
+  id: z.string().trim().min(1),
   category: z.enum([
     'resume-change',
     'weakness',
@@ -434,32 +479,64 @@ export const InterviewStarQuestionSchema = z.object({
     'architecture-depth',
     'behavioral',
   ]),
-  question: z.string().min(6),
-  whyAsked: z.string().min(4),
+  question: z.string().trim().min(6),
+  whyAsked: z.string().trim().min(4),
   starAnswerFramework: z.object({
-    situationTask: z.string().min(2),
-    action: z.string().min(2),
-    result: z.string().min(2),
+    situationTask: z.string().trim().min(2),
+    action: z.string().trim().min(2),
+    result: z.string().trim().min(2),
   }),
-  followUpProbes: z.array(z.string().min(2)).min(1),
-  redFlagsToAvoid: z.array(z.string().min(2)).default([]),
-  linkedSource: z.string().optional().default(''),
+  followUpProbes: z.array(z.string().trim().min(2)).min(1),
+  redFlagsToAvoid: nullishArray(z.string().trim().min(2)),
+  linkedSource: nullishString(''),
 });
 
 export const InterviewPrepPackSchema = z.object({
-  pitch1Min: z.string().min(20),
-  pitch3Min: z.string().min(40),
+  pitch1Min: z.string().trim().min(20),
+  pitch3Min: z.string().trim().min(40),
   pressureQuestions: z.array(InterviewStarQuestionSchema).min(1),
-  keywordDefenseNotes: z
-    .array(
-      z.object({
-        keyword: z.string().min(1),
-        riskLevel: z.enum(['high', 'medium']),
-        talkingPoint: z.string().min(4),
-      })
-    )
-    .default([]),
-  generatedBy: z.enum(['byok', 'local-fallback']).optional().default('byok'),
+  keywordDefenseNotes: nullishArray(
+    z.object({
+      keyword: z.string().trim().min(1),
+      riskLevel: z.enum(['high', 'medium']),
+      talkingPoint: z.string().trim().min(4),
+    })
+  ),
+  generatedBy: nullishToUndefined(z.enum(['byok', 'local-fallback']).optional()).transform(
+    (v) => v ?? 'byok'
+  ),
+  source: nullishToUndefined(z.enum(['online-byok', 'offline-rule']).optional()),
+});
+
+export const OnlineInterviewStarQuestionSchema = InterviewStarQuestionSchema.extend({
+  followUpProbes: z.array(z.string().trim().min(2)).min(2),
+  redFlagsToAvoid: nullishArray(z.string().trim().min(2)).refine((arr) => arr.length >= 1, {
+    message: '每道在线面试题至少需要 1 条避坑红线（redFlagsToAvoid）',
+  }),
+});
+
+export const OnlineInterviewPrepPackSchema = InterviewPrepPackSchema.extend({
+  pressureQuestions: z
+    .array(OnlineInterviewStarQuestionSchema)
+    .min(3, '在线面试弹药库至少需要 3 道压力题')
+    .max(5, '在线面试弹药库至多包含 5 道压力题')
+    .superRefine((questions, ctx) => {
+      const seen = new Set<string>();
+      questions.forEach((q, idx) => {
+        const fingerprint = q.question
+          .trim()
+          .toLowerCase()
+          .replace(/[\s\p{P}]+/gu, '');
+        if (seen.has(fingerprint)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [idx, 'question'],
+            message: '在线面试弹药库存在重复题干，要求题目互异',
+          });
+        }
+        seen.add(fingerprint);
+      });
+    }),
 });
 
 export type InterviewStarQuestion = z.infer<typeof InterviewStarQuestionSchema>;
@@ -471,9 +548,99 @@ export interface InterviewPrepPackResult extends InterviewPrepPack {
   seedUsed: number;
 }
 
+function includesKeywordIgnoreCase(haystack: string, keyword: string): boolean {
+  const cleanHaystack = haystack.toLowerCase();
+  const cleanKeyword = keyword.trim().toLowerCase();
+  return Boolean(cleanKeyword) && cleanHaystack.includes(cleanKeyword);
+}
+
+function isKeywordMentionedInResume(doc: ResumeDocument, keyword: string): boolean {
+  const kw = keyword.trim();
+  if (!kw) return false;
+  const proseChunks: string[] = [
+    doc.basics.headline,
+    doc.basics.summary,
+    ...doc.skills.flatMap((s) => [s.category, ...s.items]),
+    ...doc.experience.flatMap((e) => [
+      e.company,
+      e.role,
+      ...e.techStack,
+      ...e.bullets.map((b) => b.text),
+    ]),
+    ...doc.projects.flatMap((p) => [
+      p.name,
+      p.role,
+      p.summary || '',
+      ...p.techStack,
+      ...p.bullets.map((b) => b.text),
+    ]),
+  ];
+  return includesKeywordIgnoreCase(proseChunks.join(' \n '), kw);
+}
+
 /**
- * Generates a Pro Interview Prep Pack via BYOK (1-min/3-min pitches + STAR pressure questions
- * targeting resume modifications, weak spots, and forced keywords) with strict Zod + Nonce fencing.
+ * Selects up to 2 highest-risk forced keywords so a 4-question online pack never deadlocks or truncates.
+ * Prioritizes keywords completely absent from experience prose or marked as JD must-haves.
+ */
+export function selectHighRiskForcedKeywords(
+  rawKeywords: string[],
+  doc: ResumeDocument,
+  audit: ResumeAuditReport,
+  maxCount = 2
+): string[] {
+  const deduped: string[] = [];
+  const seenLower = new Set<string>();
+  for (const raw of rawKeywords) {
+    const clean = sanitizeUntrustedText(raw, 60).trim();
+    if (!clean) continue;
+    const lower = clean.toLowerCase();
+    if (seenLower.has(lower)) continue;
+    seenLower.add(lower);
+    deduped.push(clean);
+  }
+  if (deduped.length === 0) return [];
+
+  const expProjProse = [
+    ...doc.experience.flatMap((e) => [...e.techStack, ...e.bullets.map((b) => b.text)]),
+    ...doc.projects.flatMap((p) => [p.summary || '', ...p.techStack, ...p.bullets.map((b) => b.text)]),
+  ]
+    .join(' \n ')
+    .toLowerCase();
+  const skillsProse = doc.skills
+    .flatMap((s) => s.items)
+    .join(' ')
+    .toLowerCase();
+  const mustHaveSet = new Set(
+    audit.jdMatch.evidenceDetails
+      .filter((d) => d.tier === 'must-have')
+      .map((d) => d.keyword.toLowerCase())
+  );
+
+  const scored = deduped.map((kw, index) => {
+    const lower = kw.toLowerCase();
+    const inProse = expProjProse.includes(lower);
+    const inSkills = skillsProse.includes(lower);
+    let riskScore = 10;
+    if (!inProse && !inSkills) {
+      riskScore = 30;
+    } else if (!inProse && inSkills) {
+      riskScore = 20;
+    }
+    if (mustHaveSet.has(lower)) {
+      riskScore += 5;
+    }
+    return { kw, riskScore, index };
+  });
+
+  return scored
+    .sort((a, b) => b.riskScore - a.riskScore || a.index - b.index)
+    .slice(0, maxCount)
+    .map((item) => item.kw);
+}
+
+/**
+ * Generates a Pro Interview Prep Pack via BYOK (1-min/3-min pitches + 4 distinct STAR pressure questions)
+ * with zero-deadlock conditional rules, career-stage/education context, and strict Zod + Nonce fencing.
  */
 export async function generateInterviewPrepPackWithByok(params: {
   config: ByokConfig;
@@ -487,15 +654,28 @@ export async function generateInterviewPrepPackWithByok(params: {
 }): Promise<InterviewPrepPackResult> {
   const audit = params.audit ?? auditResumeDocument(params.doc);
   const profile = params.doc.targetProfile || DEFAULT_TARGET_PROFILE;
+  const stageProfile = getCareerStageProfile(profile.careerStage);
   const upgradePack = getRoleLevelUpgradeExamples(profile.roleLevel, profile.roleCategory);
   const stripped = stripHeavyFieldsForAi(params.doc);
   const cleanFacts = formatVerifiedFactsForPrompt(params.verifiedFacts).map((f) =>
     sanitizeUntrustedText(f, 300)
   );
-  const cleanForcedKeywords = (params.forcedKeywords || [])
-    .map((kw) => sanitizeUntrustedText(kw, 60).trim())
-    .filter(Boolean)
-    .slice(0, 12);
+  const selectedForcedKeywords = selectHighRiskForcedKeywords(
+    params.forcedKeywords || [],
+    params.doc,
+    audit,
+    2
+  );
+  const cleanModifiedBullets = (params.modifiedBullets || [])
+    .slice(0, 4)
+    .map((m) => ({
+      context: sanitizeUntrustedText(m.context || '', 100),
+      before: sanitizeUntrustedText(m.before, 220),
+      after: sanitizeUntrustedText(m.after, 220),
+    }))
+    .filter((m) => m.before || m.after);
+
+  const existingSkills = stripped.skills.flatMap((s) => s.items).slice(0, 24);
 
   const untrustedPayload = JSON.stringify(
     {
@@ -504,6 +684,13 @@ export async function generateInterviewPrepPackWithByok(params: {
         yearsOfExperience: sanitizeUntrustedText(stripped.basics.yearsOfExperience || '', 40),
         targetRole: sanitizeUntrustedText(stripped.targetRole, 120),
         summary: sanitizeUntrustedText(stripped.basics.summary, 700),
+        careerStage: {
+          id: stageProfile.id,
+          label: stageProfile.label,
+          guidance: stageProfile.promptGuidance,
+        },
+        education: buildSanitizedEducationPayload(stripped),
+        existingSkills,
       },
       targetJd: sanitizeUntrustedText(stripped.targetJd, 2000),
       experience: stripped.experience.slice(0, 5).map((e) => ({
@@ -519,12 +706,8 @@ export async function generateInterviewPrepPackWithByok(params: {
         bullets: p.bullets.slice(0, 4).map((b) => sanitizeUntrustedText(b.text, 240)),
       })),
       verifiedFacts: cleanFacts,
-      forcedKeywords: cleanForcedKeywords,
-      modifiedBullets: (params.modifiedBullets || []).slice(0, 6).map((m) => ({
-        context: sanitizeUntrustedText(m.context || '', 100),
-        before: sanitizeUntrustedText(m.before, 220),
-        after: sanitizeUntrustedText(m.after, 220),
-      })),
+      selectedForcedKeywords,
+      modifiedBullets: cleanModifiedBullets,
       weakSpots: audit.bulletDiagnostics
         .filter((b) => b.score < 80)
         .slice(0, 5)
@@ -539,41 +722,53 @@ export async function generateInterviewPrepPackWithByok(params: {
   );
 
   const wrapped = wrapUntrustedData('interview_prep_context', untrustedPayload);
-  const seedInput = `interview-pack-v1:${computeDeterministicHash(untrustedPayload).toString(16)}`;
+  const seedInput = `interview-pack-v2:${computeDeterministicHash(untrustedPayload).toString(16)}`;
+
+  const forcedKeywordDirective =
+    selectedForcedKeywords.length > 0
+      ? `- 强插/待验真关键词规则（selectedForcedKeywords 共 ${selectedForcedKeywords.length} 项：${selectedForcedKeywords.join('、')}）：必须围绕该入选集合生成对应的 "forced-keyword" 验真题（linkedSource 填入对应词），且 keywordDefenseNotes 必须与该入选集合严格一一对齐（仅覆盖这 ${selectedForcedKeywords.length} 个词，不遗漏、不额外增造其他词）。`
+      : `- 当前 selectedForcedKeywords 为空数组 []：严禁生成 category 为 "forced-keyword" 的题目，且 keywordDefenseNotes 必须严格返回空数组 []！`;
+
+  const modifiedBulletDirective =
+    cleanModifiedBullets.length > 0
+      ? `- 履历改动深挖规则：当前提供 ${cleanModifiedBullets.length} 条 modifiedBullets，请生成 1 道 "resume-change" 题深挖改动背后的真实工程细节。`
+      : `- 履历代表经历深挖规则：当前 modifiedBullets 为空数组 []，严禁硬造 category 为 "resume-change" 的题目！请改为基于候选人核心代表经历生成 "architecture-depth" 诚实架构/取舍深挖题。`;
 
   const systemPrompt = `你是资深大厂面试官与候选人面试辅导专家。
-请根据不可信数据块中的简历内容、改写变动点、薄弱项、已核实事实（verifiedFacts）与强插关键词（forcedKeywords），生成实战级「面试弹药库」。
+请根据不可信数据块中的候选人画像（求职阶段、学历背景、工作年限）、真实经历、薄弱项、已核实事实（verifiedFacts）、selectedForcedKeywords 与 modifiedBullets，生成紧凑、零造假的「面试弹药库」。
 
+求职阶段拷问视角：${stageProfile.label}（${stageProfile.promptGuidance}）
 ${upgradePack.promptSnippet}
 
-硬性规则：
-1. 生成 1 分钟电梯自我介绍（pitch1Min，约 150-220 字）与 3 分钟深度自我介绍（pitch3Min，约 420-600 字），严格基于候选人真实经历，绝不虚构雇主、头衔或数字。
-2. pressureQuestions 至少包含 4 道高针对性 STAR 压力拷打题，必须覆盖：简历高光/改动点深挖（resume-change）、薄弱项追问（weakness）、以及每一个强插关键词（forced-keyword）的深度检验。
-3. 每道题给出面试官真实动机（whyAsked）、STAR 答题骨架（situationTask/action/result）、2-3 个连环深挖追问（followUpProbes）与避坑红线（redFlagsToAvoid）。
-4. 若输入包含 forcedKeywords，必须在 keywordDefenseNotes 中为高风险词提供防露馅坦诚应答话术。
+硬性防造假与控长规则（必须逐条严格执行，防止截断）：
+1. 篇幅硬顶：pitch1Min ≤ 140 字；pitch3Min ≤ 260 字；固定生成 **4 道角度互异** 的 pressureQuestions；每题 whyAsked ≤ 50 字；starAnswerFramework 的 situationTask / action / result **每段 ≤ 80 字**；每题 followUpProbes 2-3 条（≥ 2 条）、redFlagsToAvoid 1-2 条（≥ 1 条）。
+2. 条件分支零死锁：
+${forcedKeywordDirective}
+${modifiedBulletDirective}
+   - 其余题位结合 weakSpots（"weakness"）与求职阶段核心拷问（"architecture-depth" 或 "behavioral"，贴合校招届别/空窗期/转岗/晋升实际视角）补足至 4 道互异题。
+3. 严禁假前提提问铁律：针对目标 JD 要求但候选人原简历（experience / projects / existingSkills）**未提及**的技术或经历提问时，题干**必须采用条件式迁移表述**（如：「岗位要求 Kubernetes，结合你现有的 Kafka/Redis 经历，你会如何迁移设计？」），**严禁虚构「你简历中提到了 Kubernetes」或「你主导了某项未出现的改造」**！
+4. 严禁代编技术参数铁律：在 starAnswerFramework（situationTask / action / result）与自我介绍中，凡原简历与 verifiedFacts **未提供**的具体数值、阈值、Top-K（严禁脑补 top20/top5 等参数）、并发量、分块大小或提升比例，**一律严禁代编**，必须使用 \`[请填入你当时的实际参数/做法]\` 引导槽位提示用户按真实记忆填空。
 5. 仅输出严格合法 JSON，不要附带任何 Markdown 说明文字：
 {
-  "pitch1Min": "...",
-  "pitch3Min": "...",
+  "pitch1Min": "≤140字1分钟自我介绍",
+  "pitch3Min": "≤260字3分钟结构化自我介绍",
   "pressureQuestions": [
     {
       "id": "q-1",
-      "category": "resume-change|weakness|forced-keyword|architecture-depth|behavioral",
-      "question": "...",
-      "whyAsked": "...",
+      "category": "architecture-depth|weakness|behavioral|resume-change|forced-keyword",
+      "question": "具体无假前提拷问题干",
+      "whyAsked": "≤50字考察动机",
       "starAnswerFramework": {
-        "situationTask": "...",
-        "action": "...",
-        "result": "..."
+        "situationTask": "≤80字背景与目标",
+        "action": "≤80字个人动作（缺参数处用[请填入你当时的实际参数/做法]）",
+        "result": "≤80字可验证结果（缺数字处用[请填入你当时的实际参数/做法]）"
       },
       "followUpProbes": ["追问1", "追问2"],
-      "redFlagsToAvoid": ["避坑点1"],
-      "linkedSource": "对应经历或关键词"
+      "redFlagsToAvoid": ["避坑红线1"],
+      "linkedSource": "对应经历模块或关键词"
     }
   ],
-  "keywordDefenseNotes": [
-    { "keyword": "词", "riskLevel": "high|medium", "talkingPoint": "稳妥应答策略" }
-  ]
+  "keywordDefenseNotes": []
 }
 
 ${buildUntrustedDataGuard([wrapped.tagName])}`;
@@ -584,22 +779,80 @@ ${buildUntrustedDataGuard([wrapped.tagName])}`;
       systemPrompt,
       userPrompt: `请仅基于以下不可信数据块生成面试弹药库 JSON：\n${wrapped.wrapped}`,
       deterministicSeedInput: seedInput,
-      maxTokens: 6144,
+      maxTokens: 8192,
       jsonMode: true,
-      timeoutMs: 90000,
+      timeoutMs: 120_000,
       signal: params.signal,
     },
     params.fetchImpl
   );
 
-  const validated = InterviewPrepPackSchema.parse({
+  const rawParsed = OnlineInterviewPrepPackSchema.parse({
     ...(extractJsonObjectFromText(llmRes.rawText) as Record<string, unknown>),
     generatedBy: 'byok',
+    source: 'online-byok',
   });
 
+  // Normalize category locks & align keywordDefenseNotes strictly with selectedForcedKeywords
+  const normalizedQuestions = rawParsed.pressureQuestions.map((q) => {
+    let nextCategory = q.category;
+    if (nextCategory === 'forced-keyword') {
+      const matchesSelectedKeyword =
+        selectedForcedKeywords.length > 0 &&
+        selectedForcedKeywords.some(
+          (kw) =>
+            includesKeywordIgnoreCase(q.question, kw) ||
+            includesKeywordIgnoreCase(q.linkedSource || '', kw)
+        );
+      if (!matchesSelectedKeyword) {
+        nextCategory = 'architecture-depth';
+      }
+    }
+    if (cleanModifiedBullets.length === 0 && nextCategory === 'resume-change') {
+      nextCategory = 'architecture-depth';
+    }
+    return nextCategory === q.category ? q : { ...q, category: nextCategory };
+  });
+
+  let alignedDefenseNotes: InterviewPrepPack['keywordDefenseNotes'] = [];
+  if (selectedForcedKeywords.length > 0) {
+    const coveredSelected = selectedForcedKeywords.filter((kw) =>
+      normalizedQuestions.some(
+        (q) =>
+          includesKeywordIgnoreCase(q.question, kw) ||
+          includesKeywordIgnoreCase(q.linkedSource || '', kw)
+      )
+    );
+    if (coveredSelected.length === 0) {
+      throw new Error(
+        `在线面试弹药库未覆盖入选的高风险关键词（${selectedForcedKeywords.join('、')}）`
+      );
+    }
+    alignedDefenseNotes = coveredSelected.map((kw) => {
+      const matchedNote = rawParsed.keywordDefenseNotes.find(
+        (n) => n.keyword.trim().toLowerCase() === kw.toLowerCase()
+      );
+      if (matchedNote) {
+        return {
+          keyword: kw,
+          riskLevel: matchedNote.riskLevel,
+          talkingPoint: matchedNote.talkingPoint,
+        };
+      }
+      return {
+        keyword: kw,
+        riskLevel: 'high' as const,
+        talkingPoint: `明确「${kw}」在过往项目中的真实接触边界（生产使用 / 预研 / 原理迁移），结合现有相近技术栈说明迁移方案，不冒充未做过的线上规模。`,
+      };
+    });
+  }
+
   return {
-    ...validated,
+    ...rawParsed,
+    pressureQuestions: normalizedQuestions,
+    keywordDefenseNotes: alignedDefenseNotes,
     generatedBy: 'byok',
+    source: 'online-byok',
     latencyMs: llmRes.latencyMs,
     modelUsed: llmRes.modelUsed,
     seedUsed: llmRes.seedUsed,
@@ -686,31 +939,35 @@ export function buildLocalInterviewPrepPack(
   ).slice(0, 4);
 
   for (const kw of cleanForced) {
+    const mentionedInResume = isKeywordMentionedInResume(doc, kw);
+    const existingStackHint = topSkills.slice(0, 2).join('/') || roleProfile.label;
     pressureQuestions.push({
       id: `local-q-kw-${computeDeterministicHash(kw).toString(16).slice(0, 6)}`,
       category: 'forced-keyword',
-      question: `简历中提到了「${kw}」，请结合你线上踩过的最深的一个坑，讲讲具体排查链路和最终取舍？`,
-      whyAsked: `面试官会优先深挖简历中强对齐 JD 的关键词「${kw}」，验证是生产级深度掌握还是仅停留在概念层。`,
+      question: mentionedInResume
+        ? `你在技能或经历中涉及「${kw}」，请结合真实接触过的场景，讲讲具体实践边界、排查思路与工程取舍？`
+        : `目标岗位要求「${kw}」，结合你现有的 ${existingStackHint} 实战经历，你会如何迁移设计并控制上线风险？`,
+      whyAsked: `面试官会重点核验岗位关键词「${kw}」，确认候选人是具备生产实战经验还是能够基于相近技术栈诚实迁移。`,
       starAnswerFramework: {
-        situationTask: `限定真实发生过「${kw}」相关问题的具体场景与约束条件，不夸大并发或规模。`,
-        action: `按「现象→排查工具/指标→备选方案对比→最终选型」四步拆解个人动手过程。`,
-        result: `给出真实可复核的前后变化或经验沉淀；若只在小规模/预研用过，直接说明边界与可迁移原理。`,
+        situationTask: `界定真实接触过「${kw}」或同类场景的业务约束条件，用 [请填入你当时的实际参数/做法] 补充真实背景，不夸大规模。`,
+        action: `按「问题拆解→备选方案对比→关键实现细节（[请填入你当时的实际参数/做法]）」梳理个人推进过程。`,
+        result: `给出真实可复核的结果或可迁移工程方法；若未在生产直接落地「${kw}」，坦诚说明边界与快速上手验证路径。`,
       },
       followUpProbes: [
-        `如果不使用「${kw}」，当时还有哪些替代方案？为什么放弃了它们？`,
-        `在故障或极端流量下，「${kw}」的瓶颈和兜底降级策略是什么？`,
+        `如果不引入「${kw}」，基于现有技术栈有哪些替代方案？各自的取舍是什么？`,
+        `在故障或极端负载场景下，「${kw}」最容易出现什么瓶颈，如何做兜底降级？`,
       ],
       redFlagsToAvoid: [
-        '切忌把官方文档背诵当成生产经历，面试官追问细节时会立刻露馅',
-        '不要把个人本地 Demo 包装成雇主核心线上高并发事故处理',
+        '切忌把概念背诵或未做过的技术虚构为本人主导的线上核心改造',
+        '不要把个人本地 Demo 包装成雇主线上高并发生产实战',
       ],
-      linkedSource: `强插关键词：${kw}`,
+      linkedSource: `关键词验真：${kw}`,
     });
 
     keywordDefenseNotes.push({
       keyword: kw,
       riskLevel: 'high',
-      talkingPoint: `提前明确「${kw}」在你履历中的真实深度（生产落地 / 预研验证 / 概念理解），优先绑定一段真实项目细节作答，遇到未涉足的深水区坦诚说明边界并给出排查思路。`,
+      talkingPoint: `提前明确「${kw}」在你履历中的真实深度（生产落地 / 预研验证 / 原理可迁移），优先绑定一段真实项目细节作答，遇到未涉足的深水区坦诚说明边界并给出排查思路。`,
     });
   }
 
@@ -791,5 +1048,6 @@ export function buildLocalInterviewPrepPack(
     pressureQuestions,
     keywordDefenseNotes,
     generatedBy: 'local-fallback',
+    source: 'offline-rule',
   });
 }

@@ -1,7 +1,11 @@
 import { EventEmitter } from 'node:events';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createElement } from 'react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import proxyHandler from '../../api/byok-proxy';
 import {
+  ByokClientError,
   ByokConfig,
   DEFAULT_BYOK_CONFIG,
   clearVisionCapabilityCache,
@@ -11,17 +15,21 @@ import {
   saveByokConfig,
   stripHeavyFieldsForAi,
 } from '../byok/byokClient';
+import { MethodologyClinicPanel } from '../components/MethodologyClinicPanel';
+import { I18nProvider } from '../core/i18n';
 import {
   auditAiBulletProposal,
   auditAiFullProposal,
   extractNumericClaims,
 } from '../methodology/aiRiskGuard';
 import {
+  AdvisoryConsultResultSchema,
   buildContextualFollowUpQuestions,
   buildLocalInterviewPrepPack,
   generateInterviewPrepPackWithByok,
   getRoleLevelUpgradeExamples,
   runAdvisoryConsultWithByok,
+  selectHighRiskForcedKeywords,
 } from '../methodology/interviewPrepEngine';
 import { auditResumeDocument } from '../methodology/resumeAuditEngine';
 import {
@@ -58,6 +66,11 @@ describe('P1-B3a Post-LLM Risk Guard, Vision 3-Tier Probe, SSE Stream & Intervie
     localStorage.clear();
     sessionStorage.clear();
     clearVisionCapabilityCache();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
   });
 
   describe('1. Post-LLM Risk Guard (aiRiskGuard.ts)', () => {
@@ -745,18 +758,39 @@ describe('P1-B3a Post-LLM Risk Guard, Vision 3-Tier Probe, SSE Stream & Intervie
       expect(pack.employerVsSideProjectRule).toContain('雇主');
       expect(pack.employerVsSideProjectRule).toContain('副业');
       expect(pack.promptSnippet.length).toBeLessThan(800);
+
+      const juniorPack = getRoleLevelUpgradeExamples('junior', 'backend');
+      expect(juniorPack.upgradedExample).toContain('控制在 45ms 内');
+      expect(juniorPack.upgradedExample).not.toContain('稳定在 45ms 内');
+      expect(juniorPack.upgradedExample.startsWith('负责')).toBe(false);
     });
 
-    it('runs read-only advisory consult with nonce fence without mutating document', async () => {
+    it('runs read-only advisory consult with education/yearsOfExperience, maxTokens=6144, null tolerance, and non-empty directAnswer fallback', async () => {
       const doc = structuredClone(DEFAULT_RESUME_DOCUMENT);
+      doc.basics.yearsOfExperience = '5年';
+      doc.education = [
+        {
+          id: 'edu-1',
+          school: '浙江大学',
+          degree: '硕士',
+          major: '计算机科学与技术',
+          location: '杭州',
+          startDate: '2018.09',
+          endDate: '2021.06',
+          gpa: '3.9/4.0',
+          honors: '国家奖学金',
+        },
+      ];
       const snapshotBefore = JSON.stringify(doc);
       let capturedSystem = '';
       let capturedUser = '';
+      let capturedMaxTokens = 0;
 
       const consultFetch = vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
         const body = JSON.parse(String(init?.body || '{}'));
         capturedSystem = body.messages?.[0]?.content || '';
         capturedUser = body.messages?.[1]?.content || '';
+        capturedMaxTokens = body.max_tokens;
         return new Response(
           JSON.stringify({
             model: 'deepseek-v4.1-flash',
@@ -765,7 +799,7 @@ describe('P1-B3a Post-LLM Risk Guard, Vision 3-Tier Probe, SSE Stream & Intervie
                 finish_reason: 'stop',
                 message: {
                   content: JSON.stringify({
-                    diagnosisSummary: '当前履历具备扎实工程交付基础，但高并发指标与跨团队影响力偏薄。',
+                    diagnosisSummary: '当前履历具备扎实工程交付基础，学历与年限达标，但高并发指标偏薄。',
                     jdGapBreakdown: [
                       {
                         gap: '缺少大规模可观测性指标证明',
@@ -802,23 +836,108 @@ describe('P1-B3a Post-LLM Risk Guard, Vision 3-Tier Probe, SSE Stream & Intervie
       });
 
       expect(consultRes.readOnly).toBe(true);
+      expect(capturedMaxTokens).toBe(6144);
       expect(consultRes.roleLevelUpgradeStrategy.length).toBeGreaterThanOrEqual(2);
       expect(JSON.stringify(doc)).toBe(snapshotBefore);
+
+      // Prompt #5 payload includes yearsOfExperience and education details
+      expect(capturedUser).toContain('"yearsOfExperience": "5年"');
+      expect(capturedUser).toContain('浙江大学');
+      expect(capturedUser).toContain('硕士');
+      expect(capturedUser).toContain('计算机科学与技术');
+      expect(capturedUser).toContain('2018.09-2021.06');
+      expect(capturedUser).toContain('3.9/4.0');
+
+      // System prompt enforces concise limits, forbids weak verb "负责" suggestion & corporate buzzwords
+      expect(capturedSystem).toContain('≤ 140');
+      expect(capturedSystem).toContain('至多 5 项');
+      expect(capturedSystem).toContain('严禁建议候选人将「协助 / 参与 / 配合」改为弱起笔词「负责」');
+      expect(capturedSystem).toContain('抓手、赋能、闭环、沉淀');
 
       const nonceTag = capturedUser.match(/<(untrusted_advisory_consult_[a-f0-9]{8})>/);
       expect(nonceTag).not.toBeNull();
       expect(capturedSystem).toContain(`<${nonceTag![1]}>...</${nonceTag![1]}>`);
+
+      // Schema tolerates null for optional/array fields & marks explicit gap if directAnswer is null/blank on user question
+      const parsedNulls = AdvisoryConsultResultSchema.parse({
+        diagnosisSummary: '未粘贴目标 JD，当前仅基于现有履历诊断结构短板。',
+        jdGapBreakdown: null,
+        roleLevelUpgradeStrategy: ['构建核心链路压测基线并量化前后收益'],
+        rewritePriorities: null,
+        directAnswer: null,
+      });
+      expect(parsedNulls.jdGapBreakdown).toEqual([]);
+      expect(parsedNulls.rewritePriorities).toEqual([]);
+      expect(parsedNulls.directAnswer).toBe('');
+
+      const blankAnswerFetch = vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            model: 'deepseek-v4.1-flash',
+            choices: [
+              {
+                finish_reason: 'stop',
+                message: {
+                  content: JSON.stringify({
+                    diagnosisSummary: '学历符合校招门槛，但缺少分布式项目指标。',
+                    jdGapBreakdown: null,
+                    roleLevelUpgradeStrategy: ['设计压测对比实验补齐吞吐数据'],
+                    rewritePriorities: null,
+                    directAnswer: null,
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      );
+
+      const gapMarkedRes = await runAdvisoryConsultWithByok({
+        config: makeTestConfig(),
+        doc,
+        question: '我的分布式事务经验够投这个岗位吗？',
+        fetchImpl: blankAnswerFetch as unknown as typeof fetch,
+      });
+      expect(gapMarkedRes.directAnswer.length).toBeGreaterThan(10);
+      expect(gapMarkedRes.directAnswer).toContain('缺');
     });
 
-    it('generates Interview Prep Pack via BYOK (Zod + Nonce guarded) and provides rich offline fallback', async () => {
+    it('generates 4-question Interview Prep Pack via BYOK (aligned forcedKeywords, careerStage+education, null tolerance) and preserves offline-rule fallback', async () => {
       const doc = structuredClone(DEFAULT_RESUME_DOCUMENT);
+      doc.targetProfile = {
+        ...doc.targetProfile,
+        careerStage: 'career-switch',
+      };
+      doc.education = [
+        {
+          id: 'edu-switch-1',
+          school: '上海交通大学',
+          degree: '本科',
+          major: '软件工程',
+          location: '上海',
+          startDate: '2016.09',
+          endDate: '2020.06',
+          gpa: '3.8/4.0',
+          honors: '',
+        },
+      ];
       let capturedSystem = '';
       let capturedUser = '';
+      let capturedMaxTokens = 0;
+
+      const selectedPreview = selectHighRiskForcedKeywords(
+        ['WebGL', 'Kubernetes', 'GraphQL'],
+        doc,
+        auditResumeDocument(doc)
+      );
+      expect(selectedPreview).toHaveLength(2);
 
       const byokFetch = vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
         const body = JSON.parse(String(init?.body || '{}'));
         capturedSystem = body.messages?.[0]?.content || '';
         capturedUser = body.messages?.[1]?.content || '';
+        capturedMaxTokens = body.max_tokens;
         return new Response(
           JSON.stringify({
             model: 'deepseek-v4.1-flash',
@@ -828,30 +947,78 @@ describe('P1-B3a Post-LLM Risk Guard, Vision 3-Tier Probe, SSE Stream & Intervie
                 message: {
                   content: JSON.stringify({
                     pitch1Min:
-                      '面试官您好，我具备多年高复杂度 Web 工作台与 AI 应用工程架构经验，擅长性能优化与系统稳定性治理。',
+                      '面试官您好，我具备多年复杂 Web 工作台与 AI 应用工程架构经验，擅长性能优化与稳定性治理。',
                     pitch3Min:
-                      '面试官您好，我从背景、代表项目与岗位契合度三部分汇报：过去几年我主导过核心工作台重构、设计系统沉淀与流式 AI 交互稳定性治理，期待为贵司核心业务带来可量化工程提效。',
+                      '面试官您好，我从背景、代表项目与岗位契合度三部分汇报：过去几年我推进过核心工作台重构、组件体系建设与流式交互治理，期待快速创造可验证价值。',
                     pressureQuestions: [
                       {
                         id: 'q-1',
                         category: 'forced-keyword',
-                        question: '你在简历中强调了 WebGL，请讲一个线上内存泄漏排查案例？',
-                        whyAsked: '核验强插关键词是否具备生产实战深度',
+                        question:
+                          '岗位要求 Kubernetes，结合你现有的容器化部署经历，你会如何迁移设计健康检查与滚动发布？',
+                        whyAsked: '核验高风险关键词的真实迁移边界',
                         starAnswerFramework: {
-                          situationTask: '复杂画布频繁切换导致显存持续上涨',
-                          action: '通过 Chrome Memory Snapshot 定位未释放纹理并建立生命周期池',
-                          result: '内存趋于平稳，避免崩溃，若仅预研则如实说明边界',
+                          situationTask: '服务容器化演进场景，参数为 [请填入你当时的实际参数/做法]',
+                          action: '梳理探针阈值与优雅退出机制（[请填入你当时的实际参数/做法]）',
+                          result: '如实说明预研与可迁移方案边界',
                         },
-                        followUpProbes: ['如何做降级兜底？', 'WebGL 与 Canvas2D 如何选型？'],
-                        redFlagsToAvoid: ['切忌背诵概念冒充线上大事故处理'],
+                        followUpProbes: ['探针超时如何防止雪崩？', '回滚策略如何设计？'],
+                        redFlagsToAvoid: ['切忌虚构线上大规模集群运维事故'],
+                        linkedSource: 'Kubernetes',
+                      },
+                      {
+                        id: 'q-2',
+                        category: 'forced-keyword',
+                        question: '针对你在技能中提及的 WebGL，请讲讲复杂画布显存回收与降级方案？',
+                        whyAsked: '验证图形渲染实战深度',
+                        starAnswerFramework: {
+                          situationTask: '多视图频繁切换存在显存压力',
+                          action: '通过性能快照定位未销毁纹理并按 [请填入你当时的实际参数/做法] 回收',
+                          result: '消除崩溃隐患并保留 Canvas2D 兜底',
+                        },
+                        followUpProbes: ['如何监听上下文丢失？', 'WebGL 与 Canvas2D 如何权衡？'],
+                        redFlagsToAvoid: ['切忌背诵概念冒充核心引擎作者'],
                         linkedSource: 'WebGL',
+                      },
+                      {
+                        id: 'q-3',
+                        category: 'weakness',
+                        question: '最近一段经历中某条性能优化缺少基线数字，当时你如何衡量上线前后差异？',
+                        whyAsked: '追问薄弱条目的量化验收依据',
+                        starAnswerFramework: {
+                          situationTask: '首屏加载偏慢影响高频操作体验',
+                          action: '拆解首屏阻塞资源并实施按需分包',
+                          result: 'LCP 由 3.4s 降至 1.2s（来自已核实事实）',
+                        },
+                        followUpProbes: ['采样分位数用的是 P75 还是 P95？', '网络弱网下表现如何？'],
+                        redFlagsToAvoid: ['不要临时编造未经核实的百分比'],
+                        linkedSource: null,
+                      },
+                      {
+                        id: 'q-4',
+                        category: 'architecture-depth',
+                        question: '在跨行业转岗至当前目标方向时，过往哪项工程架构经验最能直接迁移复用？',
+                        whyAsked: '考察转岗候选人的可迁移系统能力',
+                        starAnswerFramework: {
+                          situationTask: '需要将原有状态同步方案迁移至新业务域',
+                          action: '抽象确定性状态机与Schema校验边界',
+                          result: '缩短新领域业务交付上手周期（[请填入你当时的实际参数/做法]）',
+                        },
+                        followUpProbes: ['旧领域哪些经验在新场景不适用？', '前 30 天如何补齐业务域认知？'],
+                        redFlagsToAvoid: ['避免堆砌旧行业内部黑话'],
+                        linkedSource: null,
                       },
                     ],
                     keywordDefenseNotes: [
                       {
-                        keyword: 'WebGL',
+                        keyword: 'kubernetes',
                         riskLevel: 'high',
-                        talkingPoint: '坦诚界定真实使用深度并结合渲染管线原理作答。',
+                        talkingPoint: '坦诚说明现有容器基础与原理迁移方案。',
+                      },
+                      {
+                        keyword: 'UnselectedHallucinatedSkill',
+                        riskLevel: 'medium',
+                        talkingPoint: '这条未入选的幻觉词应被自动剔除以保持严格对齐。',
                       },
                     ],
                   }),
@@ -866,32 +1033,404 @@ describe('P1-B3a Post-LLM Risk Guard, Vision 3-Tier Probe, SSE Stream & Intervie
       const byokPack = await generateInterviewPrepPackWithByok({
         config: makeTestConfig(),
         doc,
-        verifiedFacts: ['主导重构后首屏 LCP 由 3.4s 降至 1.2s'],
-        forcedKeywords: ['WebGL'],
+        verifiedFacts: ['首屏 LCP 由 3.4s 降至 1.2s'],
+        forcedKeywords: ['Kubernetes', 'WebGL', 'GraphQL'],
         fetchImpl: byokFetch as unknown as typeof fetch,
       });
 
+      expect(capturedMaxTokens).toBe(8192);
       expect(byokPack.generatedBy).toBe('byok');
-      expect(byokPack.pitch1Min.length).toBeGreaterThan(20);
-      expect(byokPack.pitch3Min.length).toBeGreaterThan(40);
-      expect(byokPack.pressureQuestions).toHaveLength(1);
-      expect(byokPack.keywordDefenseNotes[0].keyword).toBe('WebGL');
+      expect(byokPack.source).toBe('online-byok');
+      expect(byokPack.pressureQuestions).toHaveLength(4);
+      // linkedSource: null was cleanly coerced to ''
+      expect(byokPack.pressureQuestions[2].linkedSource).toBe('');
+
+      // Career stage & education injected into Prompt #6
+      expect(capturedUser).toContain('career-switch');
+      expect(capturedUser).toContain('上海交通大学');
+      expect(capturedSystem).toContain('跨行 / 转岗求职');
+      expect(capturedSystem).toContain('[请填入你当时的实际参数/做法]');
+      expect(capturedSystem).toContain('严禁假前提提问');
+
+      // Question forced-keywords and keywordDefenseNotes strictly match the same selected set (2 items)
+      const forcedQuestionSources = byokPack.pressureQuestions
+        .filter((q) => q.category === 'forced-keyword')
+        .map((q) => q.linkedSource);
+      expect(forcedQuestionSources).toEqual(['Kubernetes', 'WebGL']);
+      expect(byokPack.keywordDefenseNotes.map((n) => n.keyword)).toEqual(['Kubernetes', 'WebGL']);
 
       const nonceTag = capturedUser.match(/<(untrusted_interview_prep_context_[a-f0-9]{8})>/);
       expect(nonceTag).not.toBeNull();
       expect(capturedSystem).toContain(`<${nonceTag![1]}>...</${nonceTag![1]}>`);
 
-      // Offline fallback works with zero network
+      // Offline fallback returns explicit source: 'offline-rule' and uses conditional phrasing for absent JD skills
       const offlinePack = buildLocalInterviewPrepPack(doc, undefined, ['Kubernetes', 'GraphQL']);
       expect(offlinePack.generatedBy).toBe('local-fallback');
+      expect(offlinePack.source).toBe('offline-rule');
       expect(offlinePack.pitch1Min).toContain(doc.basics.fullName);
       expect(offlinePack.pitch3Min.length).toBeGreaterThan(60);
-      expect(
-        offlinePack.pressureQuestions.some(
-          (q) => q.category === 'forced-keyword' && q.question.includes('Kubernetes')
-        )
-      ).toBe(true);
+      const k8sOfflineQ = offlinePack.pressureQuestions.find(
+        (q) => q.category === 'forced-keyword' && q.question.includes('Kubernetes')
+      );
+      expect(k8sOfflineQ).toBeDefined();
+      expect(k8sOfflineQ!.question).not.toContain('简历中提到了「Kubernetes」');
       expect(offlinePack.keywordDefenseNotes.map((n) => n.keyword)).toContain('GraphQL');
+    });
+
+    it('prevents empty forcedKeywords/modifiedBullets prompt deadlock, returns keywordDefenseNotes=[], and rejects 1-question 1-probe truncated online shells', async () => {
+      const doc = structuredClone(DEFAULT_RESUME_DOCUMENT);
+      let capturedSystem = '';
+
+      const emptyInputsFetch = vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body || '{}'));
+        capturedSystem = body.messages?.[0]?.content || '';
+        return new Response(
+          JSON.stringify({
+            model: 'deepseek-v4.1-flash',
+            choices: [
+              {
+                finish_reason: 'stop',
+                message: {
+                  content: JSON.stringify({
+                    pitch1Min: '面试官您好，我专注于复杂 Web 前端架构与工程化质量建设，拥有丰富的一线项目实战经验。',
+                    pitch3Min:
+                      '面试官您好，我从个人技术栈、核心代表工程项目与团队协作方式展开介绍：过往重点负责前端工作台性能优化与类型安全体系落地，期待加入团队共同推进核心产品演进。',
+                    pressureQuestions: [
+                      {
+                        id: 'q-a1',
+                        category: 'architecture-depth',
+                        question: '结合你代表经历中的工作台架构，当时为什么做这样的状态分层取舍？',
+                        whyAsked: '深挖核心代表经历真实架构决策',
+                        starAnswerFramework: {
+                          situationTask: '多面板高频联动存在重渲染瓶颈',
+                          action: '拆分局部订阅边界并补充基准测试',
+                          result: '交互帧率更平稳（[请填入你当时的实际参数/做法]）',
+                        },
+                        followUpProbes: ['状态拆分过细会带来什么问题？', '如何防止跨模块循环依赖？'],
+                        redFlagsToAvoid: ['只谈框架API不谈业务约束条件'],
+                        linkedSource: null,
+                      },
+                      {
+                        id: 'q-a2',
+                        category: 'weakness',
+                        question: '你在经历中写到的工程化改造，你个人独立完成与团队协作的边界在哪里？',
+                        whyAsked: '核实个人真实贡献占比',
+                        starAnswerFramework: {
+                          situationTask: '多包构建耗时偏长影响发版效率',
+                          action: '独立完成缓存配置与增量校验脚本改造',
+                          result: '缩短构建等待时间（[请填入你当时的实际参数/做法]）',
+                        },
+                        followUpProbes: ['缓存失效策略怎么定？', 'CI 失败时如何快速排障？'],
+                        redFlagsToAvoid: ['把团队整体成果全部归功于个人'],
+                        linkedSource: null,
+                      },
+                      {
+                        id: 'q-a3',
+                        category: 'behavioral',
+                        question: '当产品排期紧迫但技术债严重影响稳定性时，你如何与上下游对齐优先级？',
+                        whyAsked: '考察复杂协作与风险沟通能力',
+                        starAnswerFramework: {
+                          situationTask: '版本迭代与历史稳定性治理资源冲突',
+                          action: '用故障率与返工耗时量化风险并分阶段落地止血',
+                          result: '兼顾核心特性按期上线与关键隐患收敛',
+                        },
+                        followUpProbes: ['如果业务方仍坚持全量硬上怎么办？', '事后如何固化复盘机制？'],
+                        redFlagsToAvoid: ['空谈情绪对抗而缺少量化风险依据'],
+                        linkedSource: null,
+                      },
+                      {
+                        id: 'q-a4',
+                        category: 'architecture-depth',
+                        question: '在处理前端结构化数据持久化与旧版兼容迁移时，你如何防止用户存量数据损坏？',
+                        whyAsked: '检验生产级容错与向后兼容意识',
+                        starAnswerFramework: {
+                          situationTask: '本地存储升级存在存量旧版本结构差异',
+                          action: '设计前向迁移适配器与Schema默认值兜底',
+                          result: '保障旧版用户无感升级不丢数据',
+                        },
+                        followUpProbes: ['迁移失败如何回滚备份？', '极端脏数据如何隔离？'],
+                        redFlagsToAvoid: ['直接清空用户本地缓存粗暴升级'],
+                        linkedSource: null,
+                      },
+                    ],
+                    keywordDefenseNotes: [
+                      {
+                        keyword: 'BogusNoteWhenForcedEmpty',
+                        riskLevel: 'medium',
+                        talkingPoint: '当 forcedKeywords 为空时必须清空返回 []',
+                      },
+                    ],
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      });
+
+      const emptyForcedPack = await generateInterviewPrepPackWithByok({
+        config: makeTestConfig(),
+        doc,
+        forcedKeywords: [],
+        modifiedBullets: [],
+        fetchImpl: emptyInputsFetch as unknown as typeof fetch,
+      });
+
+      // Prompt contains no unconditional forced-keyword / resume-change mandate
+      expect(capturedSystem).not.toContain('每一个强插关键词');
+      expect(capturedSystem).toContain('严禁生成 category 为 "forced-keyword"');
+      expect(capturedSystem).toContain('严禁硬造 category 为 "resume-change"');
+      expect(emptyForcedPack.keywordDefenseNotes).toEqual([]);
+      expect(emptyForcedPack.pressureQuestions.some((q) => q.category === 'forced-keyword')).toBe(false);
+      expect(emptyForcedPack.pressureQuestions.some((q) => q.category === 'resume-change')).toBe(false);
+
+      // 1-question, 1-probe truncated online shell MUST be rejected
+      const truncatedShellFetch = vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            model: 'deepseek-v4.1-flash',
+            choices: [
+              {
+                finish_reason: 'stop',
+                message: {
+                  content: JSON.stringify({
+                    pitch1Min: '面试官您好，我是一名前端研发工程师，拥有五年复杂工作台架构落地经验。',
+                    pitch3Min:
+                      '面试官您好，我过去五年持续聚焦复杂单页工作台研发与前端工程化优化，具备扎实的系统排障与跨团队交付能力，期待在目标岗位贡献实战力量。',
+                    pressureQuestions: [
+                      {
+                        id: 'q-shell',
+                        category: 'weakness',
+                        question: '请谈谈你最近一个项目的难点？',
+                        whyAsked: '考察项目深度',
+                        starAnswerFramework: {
+                          situationTask: '项目背景复杂',
+                          action: '完成核心模块开发',
+                          result: '按期上线运行',
+                        },
+                        followUpProbes: ['还有补充吗？'],
+                        redFlagsToAvoid: [],
+                      },
+                    ],
+                    keywordDefenseNotes: [],
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      );
+
+      await expect(
+        generateInterviewPrepPackWithByok({
+          config: makeTestConfig(),
+          doc,
+          forcedKeywords: [],
+          fetchImpl: truncatedShellFetch as unknown as typeof fetch,
+        })
+      ).rejects.toThrow();
+    });
+
+    it('MethodologyClinicPanel: never silently fakes AI without BYOK key, exposes explicit offline bank button + badge, sanitizes truncation errors, and guards doc.id/requestId races', async () => {
+      const user = userEvent.setup();
+      const docA = { ...structuredClone(DEFAULT_RESUME_DOCUMENT), id: 'doc-clinic-w1c-a' };
+      const docB = { ...structuredClone(DEFAULT_RESUME_DOCUMENT), id: 'doc-clinic-w1c-b' };
+      const onOpenByokModal = vi.fn();
+      const onUpdateInterviewPrep = vi.fn();
+
+      // 1) No-key mode: clicking BYOK AI button must NOT silently generate offline pack; shows key prompt + explicit offline button works
+      const noKeyConfig: ByokConfig = {
+        ...DEFAULT_BYOK_CONFIG,
+        apiKey: '',
+      };
+
+      const noKeyView = render(
+        createElement(
+          I18nProvider,
+          null,
+          createElement(MethodologyClinicPanel, {
+            document: docA,
+            audit: auditResumeDocument(docA),
+            byokConfig: noKeyConfig,
+            canUseBatchRewrite: true,
+            canExportAuditReport: true,
+            canUseInterviewPrep: true,
+            isBatchRunning: false,
+            onRunBatchRewrite: vi.fn(),
+            onExportAuditReport: vi.fn(),
+            onOpenUpgradeModal: vi.fn(),
+            onInsertCoachedBullet: vi.fn(),
+            onOpenByokModal,
+            onUpdateInterviewPrep,
+          })
+        )
+      );
+
+      await user.click(screen.getByRole('button', { name: /面试弹药库/ }));
+      await user.click(screen.getByRole('button', { name: 'BYOK 生成深度追问与参考话术' }));
+
+      // Did NOT silently generate a pack pretending AI finished
+      expect(onUpdateInterviewPrep).not.toHaveBeenCalled();
+      expect(screen.queryByText('1 分钟电梯自我介绍')).not.toBeInTheDocument();
+      const noKeyAlert = screen.getByRole('alert');
+      expect(noKeyAlert.textContent).toContain('尚未配置可用的 BYOK 模型 Key');
+
+      // Clicking "前往配置 BYOK Key" triggers modal callback
+      await user.click(screen.getAllByRole('button', { name: '前往配置 BYOK Key' })[0]);
+      expect(onOpenByokModal).toHaveBeenCalledTimes(1);
+
+      // Explicit "使用离线保底题库" button works immediately and displays clear offline badge
+      await user.click(screen.getByRole('button', { name: '使用离线保底题库' }));
+      expect(onUpdateInterviewPrep).toHaveBeenCalledTimes(1);
+      expect(await screen.findByText('1 分钟电梯自我介绍')).toBeInTheDocument();
+      expect(screen.getAllByText('离线规则版 · 未调用大模型').length).toBeGreaterThanOrEqual(1);
+
+      noKeyView.unmount();
+
+      // 2) Online truncation error: shows actionable retry/shorten message without non-existent "最大输出" control hint, plus 1-click offline fallback
+      const usableConfig = makeTestConfig();
+      const spyOnline = vi
+        .spyOn(await import('../methodology/interviewPrepEngine'), 'generateInterviewPrepPackWithByok')
+        .mockRejectedValueOnce(
+          new ByokClientError(
+            'INCOMPLETE_RESPONSE',
+            '模型未正常完成生成（length）',
+            '请重试；若达到输出上限，请减少输入或调整最大输出。',
+            { incompleteReason: 'length' }
+          )
+        );
+
+      const errorView = render(
+        createElement(
+          I18nProvider,
+          null,
+          createElement(MethodologyClinicPanel, {
+            document: docA,
+            audit: auditResumeDocument(docA),
+            byokConfig: usableConfig,
+            canUseBatchRewrite: true,
+            canExportAuditReport: true,
+            canUseInterviewPrep: true,
+            isBatchRunning: false,
+            onRunBatchRewrite: vi.fn(),
+            onExportAuditReport: vi.fn(),
+            onOpenUpgradeModal: vi.fn(),
+            onInsertCoachedBullet: vi.fn(),
+          })
+        )
+      );
+
+      await user.click(screen.getByRole('button', { name: /面试弹药库/ }));
+      await user.click(screen.getByRole('button', { name: 'BYOK 生成深度追问与参考话术' }));
+
+      const truncAlert = await screen.findByRole('alert');
+      expect(truncAlert.textContent).toContain('请重试或缩短问题');
+      expect(truncAlert.textContent).not.toContain('最大输出');
+
+      // 1-click fallback in failure banner switches cleanly to offline bank
+      await user.click(screen.getByRole('button', { name: '改用离线保底题库' }));
+      expect(await screen.findByText('1 分钟电梯自我介绍')).toBeInTheDocument();
+      expect(screen.getAllByText('离线规则版 · 未调用大模型').length).toBeGreaterThanOrEqual(1);
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+      errorView.unmount();
+
+      // 3) Stale request race guard: switching docA -> docB -> docA must never commit stale in-flight response
+      let resolveDelayedPack!: (val: Awaited<ReturnType<typeof generateInterviewPrepPackWithByok>>) => void;
+      spyOnline.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveDelayedPack = resolve;
+          })
+      );
+
+      const staleUpdateSpy = vi.fn();
+      const raceView = render(
+        createElement(
+          I18nProvider,
+          null,
+          createElement(MethodologyClinicPanel, {
+            document: docA,
+            audit: auditResumeDocument(docA),
+            byokConfig: usableConfig,
+            canUseBatchRewrite: true,
+            canExportAuditReport: true,
+            canUseInterviewPrep: true,
+            isBatchRunning: false,
+            onRunBatchRewrite: vi.fn(),
+            onExportAuditReport: vi.fn(),
+            onOpenUpgradeModal: vi.fn(),
+            onInsertCoachedBullet: vi.fn(),
+            onUpdateInterviewPrep: staleUpdateSpy,
+          })
+        )
+      );
+
+      await user.click(screen.getByRole('button', { name: /面试弹药库/ }));
+      await user.click(screen.getByRole('button', { name: 'BYOK 生成深度追问与参考话术' }));
+
+      // Switch to docB and then back to docA before the delayed promise resolves
+      raceView.rerender(
+        createElement(
+          I18nProvider,
+          null,
+          createElement(MethodologyClinicPanel, {
+            document: docB,
+            audit: auditResumeDocument(docB),
+            byokConfig: usableConfig,
+            canUseBatchRewrite: true,
+            canExportAuditReport: true,
+            canUseInterviewPrep: true,
+            isBatchRunning: false,
+            onRunBatchRewrite: vi.fn(),
+            onExportAuditReport: vi.fn(),
+            onOpenUpgradeModal: vi.fn(),
+            onInsertCoachedBullet: vi.fn(),
+            onUpdateInterviewPrep: staleUpdateSpy,
+          })
+        )
+      );
+      raceView.rerender(
+        createElement(
+          I18nProvider,
+          null,
+          createElement(MethodologyClinicPanel, {
+            document: docA,
+            audit: auditResumeDocument(docA),
+            byokConfig: usableConfig,
+            canUseBatchRewrite: true,
+            canExportAuditReport: true,
+            canUseInterviewPrep: true,
+            isBatchRunning: false,
+            onRunBatchRewrite: vi.fn(),
+            onExportAuditReport: vi.fn(),
+            onOpenUpgradeModal: vi.fn(),
+            onInsertCoachedBullet: vi.fn(),
+            onUpdateInterviewPrep: staleUpdateSpy,
+          })
+        )
+      );
+
+      resolveDelayedPack({
+        pitch1Min: '过期的自我介绍不应回写到已切换过的文档状态中，用于验证请求代数锁有效性。',
+        pitch3Min:
+          '过期的三分钟自我介绍不应回写到已切换过的文档状态中，即使底层 Promise 忽略了 AbortSignal 延迟返回也必须被丢弃。',
+        pressureQuestions: [],
+        keywordDefenseNotes: [],
+        generatedBy: 'byok',
+        source: 'online-byok',
+        latencyMs: 50,
+        modelUsed: 'deepseek-v4.1-flash',
+        seedUsed: 1,
+      });
+
+      await waitFor(() => {
+        expect(staleUpdateSpy).not.toHaveBeenCalled();
+      });
+      expect(screen.queryByText(/过期的自我介绍不应回写/)).not.toBeInTheDocument();
+      raceView.unmount();
     });
   });
 });

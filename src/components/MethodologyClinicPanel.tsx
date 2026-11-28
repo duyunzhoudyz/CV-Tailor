@@ -130,6 +130,94 @@ function hasUsableByok(config?: ByokConfig): boolean {
   return config ? isByokConfigUsable(config) : false;
 }
 
+interface ClinicFormattedError {
+  message: string;
+  isMissingKey: boolean;
+  canRetryOnline: boolean;
+}
+
+function stripNonExistentMaxTokensHint(text: string): string {
+  return text
+    .replace(/[，,；;。]?\s*(?:若达到输出上限[，,]?\s*)?(?:请)?(?:减少输入或)?调[整大高]\s*(?:最大输出|max[_ ]?tokens)[^。；;！!\n]*/gi, '')
+    .trim();
+}
+
+function formatClinicOnlineError(
+  err: unknown,
+  mode: 'advisory' | 'interview',
+  isEn: boolean,
+): ClinicFormattedError {
+  const retryGuidanceZh = '请重试或缩短问题。';
+  const retryGuidanceEn = 'Please retry or shorten your question.';
+
+  if (err instanceof ByokClientError) {
+    if (err.code === 'MISSING_KEY') {
+      return {
+        message: isEn
+          ? 'No usable BYOK model key configured. Please configure your BYOK key first.'
+          : mode === 'interview'
+            ? '尚未配置可用的 BYOK 模型 Key，请先前往配置 BYOK 模型密钥，或点击「使用离线保底题库」。'
+            : '尚未配置可用的 BYOK 模型 Key，请先打开模型配置后再发起只读咨询。',
+        isMissingKey: true,
+        canRetryOnline: false,
+      };
+    }
+    if (err.code === 'AUTH_FAILED' || err.code === 'HTTPS_REQUIRED') {
+      return {
+        message: `${stripNonExistentMaxTokensHint(err.message)} ${stripNonExistentMaxTokensHint(err.actionableFix)}`.trim(),
+        isMissingKey: false,
+        canRetryOnline: true,
+      };
+    }
+    if (err.code === 'INCOMPLETE_RESPONSE') {
+      const reason = err.details?.incompleteReason || 'length';
+      return {
+        message: isEn
+          ? `Model output was truncated or incomplete (${reason}). ${retryGuidanceEn}`
+          : `${mode === 'interview' ? '面试题库' : '战略咨询'}生成被截断或未完整返回（${reason}）。${retryGuidanceZh}`,
+        isMissingKey: false,
+        canRetryOnline: true,
+      };
+    }
+    if (
+      err.code === 'CORS_OR_NETWORK' ||
+      err.code === 'RATE_LIMIT' ||
+      err.code === 'UPSTREAM_ERROR' ||
+      err.code === 'CONTENT_BLOCKED'
+    ) {
+      const cleanBase = stripNonExistentMaxTokensHint(err.message);
+      return {
+        message: isEn
+          ? `${cleanBase}. ${retryGuidanceEn}`
+          : `${cleanBase}。${retryGuidanceZh}`,
+        isMissingKey: false,
+        canRetryOnline: true,
+      };
+    }
+  }
+
+  const rawMsg = err instanceof Error ? stripNonExistentMaxTokensHint(err.message) : '';
+  if (isEn) {
+    return {
+      message: rawMsg
+        ? `${rawMsg} (${retryGuidanceEn})`
+        : `Request could not be completed. ${retryGuidanceEn}`,
+      isMissingKey: false,
+      canRetryOnline: true,
+    };
+  }
+  const alreadyHasRetryHint = rawMsg.includes('请重试或缩短问题');
+  return {
+    message: rawMsg
+      ? alreadyHasRetryHint
+        ? rawMsg
+        : `${rawMsg}（${retryGuidanceZh}）`
+      : `${mode === 'interview' ? '在线面试弹药库生成未完成' : '只读咨询调用未完成'}，${retryGuidanceZh}`,
+    isMissingKey: false,
+    canRetryOnline: true,
+  };
+}
+
 function resolveFactTargetRef(
   targetRefStr: string | undefined,
   doc: ResumeDocument,
@@ -643,6 +731,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
     () => advisoryResultCache.get(doc.id) ?? null,
   );
   const advisoryAbortRef = useRef<AbortController | null>(null);
+  const advisoryReqSeqRef = useRef(0);
 
   // Tab 4: Interview prep pack state
   const [localInterviewPack, setLocalInterviewPack] = useState<InterviewPrepPack | null>(
@@ -650,8 +739,10 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
   );
   const [interviewLoading, setInterviewLoading] = useState(false);
   const [interviewError, setInterviewError] = useState<string | null>(null);
+  const [interviewErrorMissingKey, setInterviewErrorMissingKey] = useState(false);
   const [interviewSourceTag, setInterviewSourceTag] = useState<'byok' | 'local' | null>(null);
   const interviewAbortRef = useRef<AbortController | null>(null);
+  const interviewReqSeqRef = useRef(0);
   const activeDocIdRef = useRef<string>(doc.id);
   activeDocIdRef.current = doc.id;
 
@@ -661,6 +752,8 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
 
   // Restore doc-specific cached state when switching documents instead of wiping cached consults
   useEffect(() => {
+    advisoryReqSeqRef.current += 1;
+    interviewReqSeqRef.current += 1;
     advisoryAbortRef.current?.abort();
     advisoryAbortRef.current = null;
     interviewAbortRef.current?.abort();
@@ -676,6 +769,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
     setAdvisoryResult(advisoryResultCache.get(doc.id) ?? null);
     setAdvisoryError(null);
     setInterviewError(null);
+    setInterviewErrorMissingKey(false);
     setInterviewSourceTag(null);
     setJdFullCompareExpanded(false);
   }, [doc.id]);
@@ -720,6 +814,8 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      advisoryReqSeqRef.current += 1;
+      interviewReqSeqRef.current += 1;
       advisoryAbortRef.current?.abort();
       interviewAbortRef.current?.abort();
     };
@@ -835,11 +931,12 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
       setAdvisoryError(
         isEn
           ? 'No usable BYOK model key configured. Configure a model key before running read-only advisory.'
-          : '尚未配置可用的 BYOK 模型 Key，请先打开模型配置后再发起只读咨询。',
+          : '尚未配置可用的 BYOK 模型 Key，请先前往配置 BYOK 模型密钥后再发起只读咨询。',
       );
       return;
     }
     advisoryAbortRef.current?.abort();
+    const requestId = ++advisoryReqSeqRef.current;
     const controller = new AbortController();
     advisoryAbortRef.current = controller;
     const startDocId = doc.id;
@@ -853,30 +950,30 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
         question: query || undefined,
         signal: controller.signal,
       });
-      if (controller.signal.aborted || activeDocIdRef.current !== startDocId) {
+      if (
+        controller.signal.aborted ||
+        requestId !== advisoryReqSeqRef.current ||
+        activeDocIdRef.current !== startDocId
+      ) {
         return;
       }
       advisoryResultCache.set(startDocId, result);
       setAdvisoryResult(result);
     } catch (err) {
-      if (activeDocIdRef.current !== startDocId) {
+      if (
+        requestId !== advisoryReqSeqRef.current ||
+        activeDocIdRef.current !== startDocId
+      ) {
         return;
       }
       if (controller.signal.aborted) {
         setAdvisoryError(isEn ? 'Read-only advisory request aborted.' : '已中止本次只读咨询请求。');
-      } else if (err instanceof ByokClientError) {
-        setAdvisoryError(`${err.message} ${err.actionableFix}`);
       } else {
-        setAdvisoryError(
-          err instanceof Error
-            ? err.message
-            : isEn
-              ? 'Read-only advisory request failed. Please try again.'
-              : '只读咨询调用失败，请稍后重试。',
-        );
+        const formatted = formatClinicOnlineError(err, 'advisory', isEn);
+        setAdvisoryError(formatted.message);
       }
     } finally {
-      if (advisoryAbortRef.current === controller) {
+      if (requestId === advisoryReqSeqRef.current && advisoryAbortRef.current === controller) {
         advisoryAbortRef.current = null;
         setAdvisoryLoading(false);
       }
@@ -884,9 +981,11 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
   };
 
   const handleAbortAdvisory = () => {
+    advisoryReqSeqRef.current += 1;
     advisoryAbortRef.current?.abort();
     advisoryAbortRef.current = null;
     setAdvisoryLoading(false);
+    setAdvisoryError(isEn ? 'Read-only advisory request aborted.' : '已中止本次只读咨询请求。');
   };
 
   const commitInterviewPack = (pack: InterviewPrepPack, source: 'byok' | 'local') => {
@@ -896,7 +995,12 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
   };
 
   const handleGenerateOfflineInterviewPack = () => {
+    interviewReqSeqRef.current += 1;
+    interviewAbortRef.current?.abort();
+    interviewAbortRef.current = null;
+    setInterviewLoading(false);
     setInterviewError(null);
+    setInterviewErrorMissingKey(false);
     const forcedList = Array.from(
       new Set([...adoptedKeywords, ...(jdGapReport?.buriedKeywords.slice(0, 3) || [])]),
     );
@@ -911,15 +1015,22 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
       return;
     }
     if (!hasUsableByok(byokConfig)) {
-      handleGenerateOfflineInterviewPack();
+      setInterviewErrorMissingKey(true);
+      setInterviewError(
+        isEn
+          ? 'No usable BYOK model key configured. Please configure your BYOK key first, or use the offline fallback bank.'
+          : '尚未配置可用的 BYOK 模型 Key，请先前往配置 BYOK 模型密钥后再调用 AI 生成，或点击「使用离线保底题库」。',
+      );
       return;
     }
     interviewAbortRef.current?.abort();
+    const requestId = ++interviewReqSeqRef.current;
     const controller = new AbortController();
     interviewAbortRef.current = controller;
     const startDocId = doc.id;
     setInterviewLoading(true);
     setInterviewError(null);
+    setInterviewErrorMissingKey(false);
     try {
       const forcedList = Array.from(
         new Set([...adoptedKeywords, ...(jdGapReport?.buriedKeywords.slice(0, 4) || [])]),
@@ -932,30 +1043,32 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
         forcedKeywords: forcedList,
         signal: controller.signal,
       });
-      if (controller.signal.aborted || activeDocIdRef.current !== startDocId) {
+      if (
+        controller.signal.aborted ||
+        requestId !== interviewReqSeqRef.current ||
+        activeDocIdRef.current !== startDocId
+      ) {
         return;
       }
       const targetRole = doc.targetRole.trim() || doc.basics.headline.trim() || (isEn ? 'Target Role' : '目标岗位');
       commitInterviewPack(adaptEnginePackToSchemaPack(enginePack, targetRole), 'byok');
     } catch (err) {
-      if (activeDocIdRef.current !== startDocId) {
+      if (
+        requestId !== interviewReqSeqRef.current ||
+        activeDocIdRef.current !== startDocId
+      ) {
         return;
       }
       if (controller.signal.aborted) {
+        setInterviewErrorMissingKey(false);
         setInterviewError(isEn ? 'Interview prep generation aborted.' : '已中止面试弹药库生成请求。');
-      } else if (err instanceof ByokClientError) {
-        setInterviewError(`${err.message} ${err.actionableFix}`);
       } else {
-        setInterviewError(
-          err instanceof Error
-            ? err.message
-            : isEn
-              ? 'Interview prep generation failed. Please try again.'
-              : '面试弹药库生成失败，请稍后重试。',
-        );
+        const formatted = formatClinicOnlineError(err, 'interview', isEn);
+        setInterviewErrorMissingKey(formatted.isMissingKey);
+        setInterviewError(formatted.message);
       }
     } finally {
-      if (interviewAbortRef.current === controller) {
+      if (requestId === interviewReqSeqRef.current && interviewAbortRef.current === controller) {
         interviewAbortRef.current = null;
         setInterviewLoading(false);
       }
@@ -963,9 +1076,12 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
   };
 
   const handleAbortInterview = () => {
+    interviewReqSeqRef.current += 1;
     interviewAbortRef.current?.abort();
     interviewAbortRef.current = null;
     setInterviewLoading(false);
+    setInterviewErrorMissingKey(false);
+    setInterviewError(isEn ? 'Interview prep generation aborted.' : '已中止面试弹药库生成请求。');
   };
 
   const scoreDelta =
@@ -1910,10 +2026,17 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
           {advisoryError ? (
             <div
               role="alert"
-              className="flex items-start gap-2 rounded-xl border border-status-rose-text/30 bg-status-rose-background/40 p-3 text-caption-1-regular text-status-rose-text"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-status-rose-text/30 bg-status-rose-background/40 p-3 text-caption-1-regular text-status-rose-text"
             >
-              <RiAlertLine className="mt-0.5 size-4 shrink-0" aria-hidden />
-              <span>{advisoryError}</span>
+              <div className="flex min-w-0 flex-1 items-start gap-2">
+                <RiAlertLine className="mt-0.5 size-4 shrink-0" aria-hidden />
+                <span>{advisoryError}</span>
+              </div>
+              {!hasUsableByok(byokConfig) && onOpenByokModal ? (
+                <Button variant="secondary" size="xs" onClick={onOpenByokModal}>
+                  {isEn ? 'Configure BYOK Key' : '前往配置 BYOK Key'}
+                </Button>
+              ) : null}
             </div>
           ) : null}
 
@@ -2064,8 +2187,8 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                       ? 'BYOK Deep Script'
                       : 'BYOK 深度定制'
                     : isEn
-                      ? 'Offline Basic Outline'
-                      : '离线基础提纲'}
+                      ? 'Offline Rule-Based · No LLM Called'
+                      : '离线规则版 · 未调用大模型'}
                 </Chip>
               ) : null}
             </div>
@@ -2184,9 +2307,16 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                   </Chip>
                 </div>
               </div>
+              {!hasUsableByok(byokConfig) ? (
+                <p className="text-caption-1-regular text-text-secondary">
+                  {isEn
+                    ? 'No BYOK model key configured yet. Configure your BYOK key to run AI deep probing, or explicitly use the offline fallback bank.'
+                    : '尚未配置可用的 BYOK 模型 Key：请先前往配置 BYOK Key 后生成 AI 深度题库，或点击右侧「使用离线保底题库」。'}
+                </p>
+              ) : null}
               <div className="flex flex-wrap items-center gap-2">
                 <Button
-                  variant="secondary"
+                  variant="primary"
                   size="xs"
                   disabled={interviewLoading}
                   leadingIcon={RiSparkling2Line}
@@ -2196,13 +2326,17 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                     ? isEn
                       ? 'Generating deep script…'
                       : '正在生成深度话术…'
-                    : hasUsableByok(byokConfig)
-                      ? isEn
-                        ? 'Generate BYOK deep prep pack'
-                        : 'BYOK 生成深度追问与参考话术'
-                      : isEn
-                        ? 'Generate offline outline (no key yet)'
-                        : '生成本地提纲（未配 Key 兜底）'}
+                    : isEn
+                      ? 'Generate BYOK deep prep pack'
+                      : 'BYOK 生成深度追问与参考话术'}
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  disabled={interviewLoading}
+                  onClick={handleGenerateOfflineInterviewPack}
+                >
+                  {isEn ? 'Use offline fallback bank' : '使用离线保底题库'}
                 </Button>
                 {interviewLoading ? (
                   <Button
@@ -2216,7 +2350,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                 ) : null}
                 {!hasUsableByok(byokConfig) && onOpenByokModal ? (
                   <Button variant="ghost" size="xs" onClick={onOpenByokModal}>
-                    {isEn ? 'Configure BYOK key' : '配置 BYOK 解锁深度版'}
+                    {isEn ? 'Configure BYOK Key' : '前往配置 BYOK Key'}
                   </Button>
                 ) : null}
               </div>
@@ -2226,15 +2360,48 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
           {interviewError ? (
             <div
               role="alert"
-              className="flex items-start gap-2 rounded-xl border border-status-rose-text/30 bg-status-rose-background/40 p-3 text-caption-1-regular text-status-rose-text"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-status-rose-text/30 bg-status-rose-background/40 p-3 text-caption-1-regular text-status-rose-text"
             >
-              <RiAlertLine className="mt-0.5 size-4 shrink-0" aria-hidden />
-              <span>{interviewError}</span>
+              <div className="flex min-w-0 flex-1 items-start gap-2">
+                <RiAlertLine className="mt-0.5 size-4 shrink-0" aria-hidden />
+                <span>{interviewError}</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {interviewErrorMissingKey && onOpenByokModal ? (
+                  <Button variant="secondary" size="xs" onClick={onOpenByokModal}>
+                    {isEn ? 'Configure BYOK Key' : '前往配置 BYOK Key'}
+                  </Button>
+                ) : null}
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  onClick={handleGenerateOfflineInterviewPack}
+                >
+                  {isEn ? 'Switch to offline fallback bank' : '改用离线保底题库'}
+                </Button>
+              </div>
             </div>
           ) : null}
 
           {activeInterviewPack ? (
-            <div className="space-y-3">
+            <div className="space-y-3 border-t border-separator-border pt-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-caption-1-semibold text-text-tertiary">
+                  {isEn ? 'Generated Interview Prep Pack' : '已生成面试弹药库'}
+                </span>
+                <Chip
+                  color={interviewSourceTag === 'local' ? 'blue' : 'purple'}
+                  variant="caption"
+                >
+                  {interviewSourceTag === 'local'
+                    ? isEn
+                      ? 'Offline Rule-Based · No LLM Called'
+                      : '离线规则版 · 未调用大模型'
+                    : isEn
+                      ? 'BYOK AI Deep Customized'
+                      : 'BYOK 大模型定制版'}
+                </Chip>
+              </div>
               {/* 1-Min & 3-Min Elevator Pitches */}
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 <div className="space-y-1.5 rounded-2xl border border-separator-border bg-background-secondary-default p-3">
