@@ -280,7 +280,15 @@ const JobDeliveryPackModal = lazy(() =>
 type LeftWorkspaceTab = 'editor' | 'clinic' | 'templates' | 'jobs' | 'bilingual' | 'delivery';
 type RightPreviewMode = 'a4-paper' | 'ats-xray' | 'recruiter-skim';
 type PreviewLayoutPatch = Partial<
-  Pick<ResumeDocument['layout'], 'compactLevel' | 'density' | 'fontScale' | 'accentColor' | 'sectionOrder'>
+  Pick<
+    ResumeDocument['layout'],
+    | 'compactLevel'
+    | 'density'
+    | 'fontScale'
+    | 'accentColor'
+    | 'sectionOrder'
+    | 'autoBalanceOnePage'
+  >
 >;
 
 const STORAGE_LICENSE_KEY = 'rmp_license_state_v1';
@@ -1772,7 +1780,8 @@ const AppInner: React.FC = () => {
       ? previewAccentColor || previewLayoutPatch?.accentColor || currentTemplate.defaultAccent
       : resumeDoc.layout.accentColor || currentTemplate.defaultAccent;
   const currentCompactLevel = effectiveRenderDoc.layout.compactLevel ?? 0;
-  const canvasTransitionKey = `${effectiveDisplayTemplateId}|${effectiveDisplayAccent}|${Math.round(currentCompactLevel)}|${effectiveRenderDoc.layout.density}|${effectiveRenderDoc.layout.fontScale}`;
+  const autoBalanceFlag = effectiveRenderDoc.layout.autoBalanceOnePage === false ? '0' : '1';
+  const canvasTransitionKey = `${effectiveDisplayTemplateId}|${effectiveDisplayAccent}|${Math.round(currentCompactLevel)}|${autoBalanceFlag}|${effectiveRenderDoc.layout.density}|${effectiveRenderDoc.layout.fontScale}`;
   const effectiveSectionOrderKey = effectiveRenderDoc.layout.sectionOrder.join(',');
   const metricsVersionKey = useMemo(
     () =>
@@ -1783,6 +1792,7 @@ const AppInner: React.FC = () => {
         effectiveRenderDoc.layout.density,
         effectiveRenderDoc.layout.fontScale,
         effectiveRenderDoc.layout.compactLevel ?? 0,
+        autoBalanceFlag,
         effectiveRenderDoc.layout.headingFont || 'auto',
         effectiveRenderDoc.layout.bodyFont || 'auto',
         effectiveSectionOrderKey,
@@ -1795,6 +1805,7 @@ const AppInner: React.FC = () => {
       effectiveRenderDoc.layout.density,
       effectiveRenderDoc.layout.fontScale,
       effectiveRenderDoc.layout.compactLevel,
+      autoBalanceFlag,
       effectiveRenderDoc.layout.headingFont,
       effectiveRenderDoc.layout.bodyFont,
       effectiveSectionOrderKey,
@@ -4778,7 +4789,8 @@ const AppInner: React.FC = () => {
                         k === 'compactLevel' ||
                         k === 'density' ||
                         k === 'fontScale' ||
-                        k === 'sectionOrder'
+                        k === 'sectionOrder' ||
+                        k === 'autoBalanceOnePage'
                       ) {
                         (sandboxKeys as Record<string, unknown>)[k] = v;
                       } else {
