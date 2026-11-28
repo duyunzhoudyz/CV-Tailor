@@ -8,7 +8,16 @@ import {
   computeRelevanceReorderPlan,
   parseTieredJdRequirements,
 } from '../methodology/jdGapAnalyzer';
-import { evaluateRecruiterSkimReadability } from '../methodology/recruiterSkimEngine';
+import {
+  evaluateRecruiterSkimReadability,
+  getTemplateColumnLengthPolicy,
+} from '../methodology/recruiterSkimEngine';
+import {
+  CAREER_STAGE_PROFILES,
+  ROLE_CATEGORY_PROFILES,
+  inferTargetProfileFromContent,
+} from '../methodology/careerProfiles';
+import { buildSingleBulletPrompts } from '../methodology/resumeOptimizer';
 import { auditResumeDocument } from '../methodology/resumeAuditEngine';
 import { RecruiterSkimInspector } from '../templates/RecruiterSkimInspector';
 import { App } from '../App';
@@ -577,4 +586,138 @@ describe('W2-C: RecruiterSkimInspector UI & Studio Integration', () => {
       expect(await screen.findByTestId('left-panel-bilingual')).toBeInTheDocument();
     }
   }, 15000);
+});
+
+describe('Wave 2A: Profile Buzzword Purification, Campus roleLevel Inference & Shared Column Ceiling', () => {
+  it('purges corporate buzzwords (抓手/赋能/沉淀/闭环/撬动) from all promptGuidance & extraStrongVerbs and removes ownership-baiting diagnostic phrasing', () => {
+    const bannedBuzzwords = /抓手|赋能|沉淀|闭环|撬动/;
+
+    for (const stage of Object.values(CAREER_STAGE_PROFILES)) {
+      expect(stage.promptGuidance, `stage=${stage.id}`).not.toMatch(bannedBuzzwords);
+    }
+    for (const role of Object.values(ROLE_CATEGORY_PROFILES)) {
+      expect(role.promptGuidance, `role=${role.id}`).not.toMatch(bannedBuzzwords);
+      for (const verb of role.extraStrongVerbs) {
+        expect(verb, `role=${role.id} verb=${verb}`).not.toMatch(bannedBuzzwords);
+      }
+    }
+
+    const doc = cloneDoc(DEFAULT_RESUME_DOCUMENT);
+    doc.experience[0].bullets = [{ id: 'b-weak-verb', text: '参与后台订单服务日常联调与接口开发。' }];
+    const audit = auditResumeDocument(doc);
+    const diag = audit.bulletDiagnostics.find((d) => d.bulletId === 'b-weak-verb')!;
+    expect(diag.startsWithWeakVerb).toBe(true);
+    const joinedIssues = diag.issues.join(' ');
+    expect(joinedIssues).not.toContain('削弱个人主导权');
+    expect(joinedIssues).toContain('具体专业执行动词');
+    expect(joinedIssues).toContain('严禁升级为「主导/统筹」');
+  });
+
+  it('infers roleLevel accurately across intern, campus-grad, junior, mid, senior, staff-lead, and director-exec', () => {
+    const intern = inferTargetProfileFromContent({
+      targetRole: '前端开发实习生（暑期实习）',
+      summary: '计算机大三在读，寻找暑期实习机会。',
+      educationEndYear: 2028,
+    });
+    expect(intern.careerStage).toBe('campus-intern');
+    expect(intern.roleLevel).toBe('intern');
+
+    const campusGrad = inferTargetProfileFromContent({
+      targetRole: '后端开发工程师（2026届秋招）',
+      summary: '应届硕士毕业生，熟悉 Go 与分布式存储。',
+      experienceDates: [{ startDate: '2025.06', endDate: '2025.09', role: '后端实习生', employmentType: 'internship' }],
+      educationEndYear: 2026,
+    });
+    expect(campusGrad.careerStage).toBe('campus-grad');
+    expect(campusGrad.roleLevel).toBe('junior');
+
+    const juniorSocial = inferTargetProfileFromContent({
+      headline: '初级前端开发工程师',
+      yearsOfExperience: '1 年',
+    });
+    expect(juniorSocial.roleLevel).toBe('junior');
+
+    const midEngineer = inferTargetProfileFromContent({
+      headline: '后端研发工程师',
+      yearsOfExperience: '3 年经验',
+      experienceDates: [{ startDate: '2023.07', endDate: '至今', role: '后端工程师' }],
+    });
+    expect(midEngineer.roleLevel).toBe('mid');
+
+    const seniorEngineer = inferTargetProfileFromContent({
+      headline: '高级前端工程师',
+      yearsOfExperience: '6 年',
+    });
+    expect(seniorEngineer.roleLevel).toBe('senior');
+
+    const staffArchitect = inferTargetProfileFromContent({
+      headline: '云原生基础架构师 / Tech Lead',
+      yearsOfExperience: '8 年',
+    });
+    expect(staffArchitect.roleLevel).toBe('staff-lead');
+
+    const execDirector = inferTargetProfileFromContent({
+      headline: '研发总监 / VP of Engineering',
+      summary: '负责 60 人产研团队管理与业务线 P&L。',
+    });
+    expect(execDirector.careerStage).toBe('management-upgrade');
+    expect(execDirector.roleLevel).toBe('director-exec');
+  });
+
+  it('shares getTemplateColumnLengthPolicy across recruiterSkimEngine and Prompt #2 ceiling injection (dual 64/32 vs single 84/35, summary 120/65)', () => {
+    const singlePolicy = getTemplateColumnLengthPolicy('ats-standard');
+    expect(singlePolicy).toMatchObject({
+      isMultiColumn: false,
+      bulletMaxZhChars: 84,
+      bulletMaxEnWords: 35,
+      summaryMaxZhChars: 120,
+      summaryMaxEnWords: 65,
+    });
+
+    const dualPolicy = getTemplateColumnLengthPolicy('deedy-modern-pro');
+    expect(dualPolicy).toMatchObject({
+      isMultiColumn: true,
+      bulletMaxZhChars: 64,
+      bulletMaxEnWords: 32,
+      summaryMaxZhChars: 120,
+      summaryMaxEnWords: 65,
+    });
+
+    const zhDualPrompts = buildSingleBulletPrompts({
+      bulletText: '负责前端图表渲染模块优化。',
+      contextTitle: '示例公司 · 前端开发',
+      techStack: ['TypeScript', 'ECharts 5'],
+      targetRole: '前端工程师',
+      targetJd: '',
+      framework: 'XYZ',
+      locale: 'zh-CN',
+      templateId: 'sidebar-ink-pro',
+    });
+    expect(zhDualPrompts.systemPrompt).toContain('双栏中文 ≤ 64 字');
+    expect(zhDualPrompts.systemPrompt).toContain('不设下限');
+
+    const enDualPrompts = buildSingleBulletPrompts({
+      bulletText: 'Worked on chart rendering performance.',
+      contextTitle: 'Acme · Frontend Engineer',
+      techStack: ['TypeScript'],
+      targetRole: 'Frontend Engineer',
+      targetJd: '',
+      framework: 'XYZ',
+      locale: 'en-US',
+      templateId: 'deedy-modern-pro',
+    });
+    expect(enDualPrompts.systemPrompt).toContain('≤ 32 words');
+
+    const zhSinglePrompts = buildSingleBulletPrompts({
+      bulletText: '负责前端图表渲染模块优化。',
+      contextTitle: '示例公司 · 前端开发',
+      techStack: ['TypeScript'],
+      targetRole: '前端工程师',
+      targetJd: '',
+      framework: 'XYZ',
+      locale: 'zh-CN',
+      templateId: 'ats-standard',
+    });
+    expect(zhSinglePrompts.systemPrompt).toContain('单栏中文 ≤ 84 字');
+  });
 });

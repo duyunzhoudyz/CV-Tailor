@@ -711,7 +711,9 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
 
     if (startsWithWeakVerb) {
       bulletScore -= 24;
-      issues.push(`以被动职责词「${weakVerbMatched}」起笔，削弱个人主导权`);
+      issues.push(
+        `以被动弱动词「${weakVerbMatched}」起笔，建议替换为具体专业执行动词（重构、构建、优化、拆解、推进等）；原句无带队证据时严禁升级为「主导/统筹」`
+      );
     } else if (!hasActionVerb) {
       bulletScore -= 12;
       issues.push(

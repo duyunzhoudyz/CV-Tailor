@@ -1,7 +1,8 @@
-import { ResumeSectionKey } from '../core/resumeSchema';
+import { ResumeSectionKey, parseDateToMonthIndex } from '../core/resumeSchema';
 import type {
   CareerStage,
   RoleCategory,
+  RoleLevel,
   StrategyFocus,
 } from '../core/resumeSchema';
 
@@ -295,7 +296,7 @@ export const ROLE_CATEGORY_PROFILES: Record<RoleCategory, RoleCategoryProfile> =
     },
     extraStrongVerbs: ['压测', '扩容', '解耦', '隔离', '熔断', '治理', '重构', '调度'],
     kpiPlaceholderHint: '如 QPS 提升 X%、P99 延迟由 A ms 降至 B ms、SLA 达 99.99% 或节省服务器成本 X%',
-    promptGuidance: '后端/架构岗位重点呈现系统规模约束（并发 QPS、数据量级、实例数）、根因剖析抓手（缓存/索引/锁/异步化）与 P99/SLA/成本量化收益。',
+    promptGuidance: '后端/架构岗位重点呈现系统规模约束（并发 QPS、数据量级、实例数）、根因定位与工程改造手段（缓存/索引/锁/异步化）及 P99/SLA/成本量化收益。',
   },
   frontend: {
     id: 'frontend',
@@ -330,7 +331,7 @@ export const ROLE_CATEGORY_PROFILES: Record<RoleCategory, RoleCategoryProfile> =
       '可访问性': ['无障碍', '可访问性', 'wcag', 'a11y'],
       '流式交互': ['流式交互', 'sse', 'stream', '流式渲染'],
     },
-    extraStrongVerbs: ['沉淀', '封装', '提速', '虚拟化', '重构', '统一', '落地', '保障'],
+    extraStrongVerbs: ['构建', '封装', '提速', '虚拟化', '重构', '统一', '落地', '保障'],
     kpiPlaceholderHint: '如 LCP 由 A s 降至 B s、INP 降至 X ms、包体积减少 X% 或研发交付提速 Y%',
     promptGuidance: '前端/全栈岗位重点突出用户体验指标（LCP/INP/CLS/FPS/崩溃率）、组件复用与工程化提效，以及复杂状态/流式交互的可维护性。',
   },
@@ -398,9 +399,9 @@ export const ROLE_CATEGORY_PROFILES: Record<RoleCategory, RoleCategoryProfile> =
       ndr: ['ndr', 'nrr', '净收入留存'],
       arr: ['arr', 'mrr', '年度经常性收入'],
     },
-    extraStrongVerbs: ['洞察', '孵化', '规划', '操盘', '撬动', '验证', '推进', '定义'],
+    extraStrongVerbs: ['洞察', '孵化', '规划', '操盘', '驱动', '验证', '推进', '定义'],
     kpiPlaceholderHint: '如 ARR 增至 $XM、付费转化率提升 X%、次留/7日留存提升 Y pp 或 NDR 达 Z%',
-    promptGuidance: '产品经理岗位弱化技术实现流水账，重点体现「用户/业务洞察 → 关键产品决策与取舍 → 可验证的商业或留存北极星指标闭环」。',
+    promptGuidance: '产品经理岗位弱化技术实现流水账，重点体现「用户/业务洞察 → 关键产品决策与取舍 → 可验证的商业或留存北极星指标结果」。',
   },
   design: {
     id: 'design',
@@ -430,7 +431,7 @@ export const ROLE_CATEGORY_PROFILES: Record<RoleCategory, RoleCategoryProfile> =
       ux: ['ux', '用户体验', '交互设计'],
       ui: ['ui', '界面设计', '视觉规范'],
     },
-    extraStrongVerbs: ['提炼', '重塑', '定义', '搭建', '梳理', '验证', '统一', '赋能'],
+    extraStrongVerbs: ['提炼', '重塑', '定义', '搭建', '梳理', '验证', '统一', '规范'],
     kpiPlaceholderHint: '如任务完成率提升 X%、操作步数减少 Y 步、组件复用率达 Z% 或改版后点击率提升 W%',
     promptGuidance: '设计岗位避免生硬编造营收数字，重点凸显信息架构重组、设计系统复用率、可用性测试验证、研发还原度与交互效率提升。',
   },
@@ -450,7 +451,7 @@ export const ROLE_CATEGORY_PROFILES: Record<RoleCategory, RoleCategoryProfile> =
     domainKeywordsZh: [
       '拉新裂变', '私域运营', '活动策划', '投放优化', '渠道拓展', '内容矩阵', '转化漏斗',
       '人群分层', '精细化运营', '品牌声量', '复购率', '核销率', '获客成本', '线索转化',
-      '爆款打造', '招商赋能', '用户召回', '留存体系', '商业变现',
+      '爆款打造', '招商拓展', '用户召回', '留存体系', '商业变现',
     ],
     domainKeywordsEn: [
       'GMV', 'ROI', 'ROAS', 'CTR', 'CVR', 'CPA', 'CAC', 'LTV', 'SOP', 'SEO', 'SEM', 'CRM', 'GTM', 'KOL',
@@ -460,9 +461,9 @@ export const ROLE_CATEGORY_PROFILES: Record<RoleCategory, RoleCategoryProfile> =
       '转化率': ['转化率', 'cvr', '付费转化'],
       sop: ['sop', '标准化流程', '作业规范'],
     },
-    extraStrongVerbs: ['操盘', '策划', '裂变', '撬动', '沉淀', '打通', '盘活', '放量'],
+    extraStrongVerbs: ['操盘', '策划', '裂变', '拓展', '构建', '打通', '盘活', '放量'],
     kpiPlaceholderHint: '如 GMV 达成 X 万、ROI 提升至 Y、获客成本下降 Z% 或复购率提升 W%',
-    promptGuidance: '运营/市场岗位强商业结果与渠道效率导向，突出人群分层策略、渠道/内容抓手、可复制 SOP 沉淀以及 GMV/ROI/CAC/复购率等核心结果。',
+    promptGuidance: '运营/市场岗位强商业结果与渠道效率导向，突出人群分层策略、渠道/内容执行方案、可复制 SOP 流程建设以及 GMV/ROI/CAC/复购率等核心结果。',
   },
   management: {
     id: 'management',
@@ -487,7 +488,7 @@ export const ROLE_CATEGORY_PROFILES: Record<RoleCategory, RoleCategoryProfile> =
       '损益管理': ['p&l', '损益', '利润率', '营收'],
       '研发效能': ['研发效能', '交付周期', '人效'],
     },
-    extraStrongVerbs: ['统筹', '主导', '组建', '掌舵', '扭亏', '确立', '重构', '赋能'],
+    extraStrongVerbs: ['统筹', '主导', '组建', '掌舵', '扭亏', '确立', '重构', '驱动'],
     kpiPlaceholderHint: '如统筹 X 人跨职能团队、负责 Y 千万业务盘子、人效提升 Z% 或年度成本节降 W 万',
     promptGuidance: '管理岗位必须呈现管理半径（带队人数/跨线范围）、战略决策取舍、组织梯队建设与最终商业损益（P&L/营收/利润/人效）成果。',
   },
@@ -1814,8 +1815,94 @@ export function getRoleCategoryProfile(category: RoleCategory): RoleCategoryProf
   return ROLE_CATEGORY_PROFILES[category] || ROLE_CATEGORY_PROFILES.frontend;
 }
 
+const ZH_DIGIT_YEARS: Record<string, number> = {
+  一: 1,
+  二: 2,
+  两: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  七: 7,
+  八: 8,
+  九: 9,
+  十: 10,
+};
+
+function parseExplicitYearsOfExperience(yoeRaw: string, combinedText: string): number | null {
+  const cleanedYoe = yoeRaw.trim();
+  if (cleanedYoe) {
+    const bareNum = cleanedYoe.match(/^(\d+(?:\.\d+)?)\+?$/);
+    if (bareNum) {
+      const val = Number.parseFloat(bareNum[1]);
+      if (Number.isFinite(val) && val >= 0 && val < 45) return val;
+    }
+    const yoeNum = cleanedYoe.match(/(?<!\d)(\d+(?:\.\d+)?)\s*\+?\s*(?:年|years?\b|yrs?\b)/i);
+    if (yoeNum) {
+      const val = Number.parseFloat(yoeNum[1]);
+      if (Number.isFinite(val) && val >= 0 && val < 45) return val;
+    }
+    const zhYoe = cleanedYoe.match(/([一二两三四五六七八九十])\s*年/);
+    if (zhYoe && ZH_DIGIT_YEARS[zhYoe[1]] !== undefined) {
+      return ZH_DIGIT_YEARS[zhYoe[1]];
+    }
+  }
+
+  const textNum = combinedText.match(
+    /(?<!\d)(\d{1,2}(?:\.\d+)?)\s*\+?\s*(?:余?年[\u4e00-\u9fa5A-Za-z\s]{0,12}(?:工作|研发|开发|从业|产品|设计|运营|管理|算法|实战)?经验|years?\s+(?:of\s+)?experience)/i
+  );
+  if (textNum) {
+    const val = Number.parseFloat(textNum[1]);
+    if (Number.isFinite(val) && val >= 0 && val < 45) return val;
+  }
+
+  const zhText = combinedText.match(/([一二两三四五六七八九十])\s*余?年[\u4e00-\u9fa5A-Za-z\s]{0,8}经验/);
+  if (zhText && ZH_DIGIT_YEARS[zhText[1]] !== undefined) {
+    return ZH_DIGIT_YEARS[zhText[1]];
+  }
+  return null;
+}
+
+function estimateFullTimeExperienceYears(
+  experienceDates?: Array<{ startDate: string; endDate: string; role?: string; employmentType?: string }>
+): { fullTimeYears: number | null; hasOnlyInternships: boolean } {
+  if (!experienceDates || experienceDates.length === 0) {
+    return { fullTimeYears: null, hasOnlyInternships: false };
+  }
+  let totalFullTimeMonths = 0;
+  let parsedFullTimeCount = 0;
+  let internCount = 0;
+
+  for (const item of experienceDates) {
+    const isIntern =
+      item.employmentType === 'internship' ||
+      /(?:实习|\bintern(?:ship)?\b)/i.test(item.role || '');
+    if (isIntern) {
+      internCount += 1;
+      continue;
+    }
+    const startIdx = parseDateToMonthIndex(item.startDate || '');
+    const endIdx = parseDateToMonthIndex(item.endDate || '');
+    if (startIdx !== null && endIdx !== null && endIdx >= startIdx) {
+      totalFullTimeMonths += Math.max(1, endIdx - startIdx + 1);
+      parsedFullTimeCount += 1;
+    }
+  }
+
+  if (parsedFullTimeCount === 0) {
+    return {
+      fullTimeYears: null,
+      hasOnlyInternships: internCount > 0 && internCount === experienceDates.length,
+    };
+  }
+  return {
+    fullTimeYears: totalFullTimeMonths / 12,
+    hasOnlyInternships: false,
+  };
+}
+
 /**
- * Infers an initial CareerStage + RoleCategory from imported text or JSON Resume fields
+ * Infers an initial CareerStage + RoleCategory + RoleLevel from imported text or JSON Resume fields
  * so old resumes immediately receive tailored auditing instead of generic defaults.
  */
 export function inferTargetProfileFromContent(input: {
@@ -1823,14 +1910,16 @@ export function inferTargetProfileFromContent(input: {
   targetRole?: string;
   summary?: string;
   yearsOfExperience?: string;
-  experienceDates?: Array<{ startDate: string; endDate: string; role?: string }>;
+  experienceDates?: Array<{ startDate: string; endDate: string; role?: string; employmentType?: string }>;
   educationEndYear?: number | null;
 }): {
   careerStage: CareerStage;
   roleCategory: RoleCategory;
   roleSubcategory: string;
+  roleLevel: RoleLevel;
 } {
   const combined = `${input.targetRole || ''} ${input.headline || ''} ${input.summary || ''}`.toLowerCase();
+  const roleLead = `${input.targetRole || ''} ${input.headline || ''}`.toLowerCase();
 
   let roleCategory: RoleCategory = 'frontend';
   let roleSubcategory = '';
@@ -1863,16 +1952,29 @@ export function inferTargetProfileFromContent(input: {
 
   let careerStage: CareerStage = 'employed-active';
   const yoe = (input.yearsOfExperience || '').toLowerCase();
+  const stageCorpus = `${combined} ${yoe}`;
   const currentYear = new Date().getFullYear();
 
-  if (/(实习|大三|研一|研二|intern)/i.test(`${combined} ${yoe}`)) {
+  const explicitGradMatch = /(应届|校招|秋招|春招|管培生|202\d\s*届|203\d\s*届|\bfresh\s*grad|\bnew\s*grad|\bgraduate\b)/i.test(
+    stageCorpus
+  );
+  const explicitInternMatch =
+    /(找实习|暑期实习|日常实习|实习生|在读|大二|大三|研一|研二|博一|博二|\bintern(?:ship)?\b)/i.test(
+      stageCorpus
+    ) && !explicitGradMatch;
+
+  const { fullTimeYears, hasOnlyInternships } = estimateFullTimeExperienceYears(input.experienceDates);
+  const explicitYears = parseExplicitYearsOfExperience(input.yearsOfExperience || '', combined);
+  const effectiveYears = explicitYears ?? fullTimeYears;
+
+  if (explicitInternMatch || (input.educationEndYear && input.educationEndYear > currentYear && !explicitGradMatch && (effectiveYears === null || effectiveYears < 1))) {
     careerStage = 'campus-intern';
   } else if (
-    /(应届|校招|202[5-9]届|graduate)/i.test(`${combined} ${yoe}`) ||
-    (input.educationEndYear && input.educationEndYear >= currentYear)
+    explicitGradMatch ||
+    (input.educationEndYear && input.educationEndYear >= currentYear && (effectiveYears === null || effectiveYears < 1.5))
   ) {
     careerStage = 'campus-grad';
-  } else if (/(总监|vp|cto|gm|带队|管理半径|p&l)/i.test(combined)) {
+  } else if (/(总监|\bvp\b|\bsvp\b|\bcto\b|\bgm\b|带队|管理半径|p&l)/i.test(combined)) {
     careerStage = 'management-upgrade';
   } else if (/(转岗|跨行|转行)/i.test(combined)) {
     careerStage = 'career-switch';
@@ -1883,5 +1985,38 @@ export function inferTargetProfileFromContent(input: {
     }
   }
 
-  return { careerStage, roleCategory, roleSubcategory };
+  let roleLevel: RoleLevel = 'mid';
+  if (careerStage === 'campus-intern') {
+    roleLevel = 'intern';
+  } else if (careerStage === 'campus-grad') {
+    roleLevel = 'junior';
+  } else if (
+    /(总监|副总裁|\bvp\b|\bsvp\b|\bcto\b|\bceo\b|\bcpo\b|\bgm\b|总经理|事业部负责人|业务线负责人|\bdirector\b|head\s+of|p&l)/i.test(
+      combined
+    )
+  ) {
+    roleLevel = 'director-exec';
+  } else if (
+    /(首席|架构师|tech\s*lead|team\s*lead|\bstaff\b|\bprincipal\b|技术负责人|研发负责人|产研负责人|团队负责人|主管|engineering\s*manager|(?<!产品|客户|项目|运营|商务|公关|渠道|销售|招聘|财务|人事|行政)经理)/i.test(
+      roleLead || combined
+    )
+  ) {
+    roleLevel = 'staff-lead';
+  } else if (/(高级|资深|专家|\bsenior\b|\bsr\.?\b)/i.test(roleLead) || (effectiveYears !== null && effectiveYears >= 5)) {
+    roleLevel = 'senior';
+  } else if (
+    /(初级|助理|\bjunior\b|\bjr\.?\b|entry[- ]level)/i.test(roleLead) ||
+    hasOnlyInternships ||
+    (effectiveYears !== null && effectiveYears < 2)
+  ) {
+    roleLevel = 'junior';
+  } else if (effectiveYears !== null && effectiveYears >= 2 && effectiveYears < 5) {
+    roleLevel = 'mid';
+  } else if (/(高级|资深|专家|\bsenior\b)/i.test(combined)) {
+    roleLevel = 'senior';
+  } else {
+    roleLevel = 'mid';
+  }
+
+  return { careerStage, roleCategory, roleSubcategory, roleLevel };
 }
