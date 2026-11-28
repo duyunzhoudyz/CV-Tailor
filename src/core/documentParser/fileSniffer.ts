@@ -1,6 +1,13 @@
 export type SniffedFileKind = 'pdf' | 'docx' | 'legacy-doc' | 'json' | 'text' | 'unknown';
 
 export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
+const MAX_DOCX_ENTRIES = 1024;
+const MAX_DOCX_UNCOMPRESSED_MIB = 18;
+export const MAX_DOCX_UNCOMPRESSED_BYTES = MAX_DOCX_UNCOMPRESSED_MIB * 1024 * 1024;
+export const DOCX_UNCOMPRESSED_LIMIT_MESSAGE =
+  `DOCX 累计解压体积超过 ${MAX_DOCX_UNCOMPRESSED_MIB} MiB 限制，已中止解析。请删减文档内容或粘贴简历全文。`;
+export const INVALID_DOCX_ZIP_MESSAGE =
+  '文件压缩结构已损坏，无法作为 Word (.docx) 解析，请确认文件完整或改用粘贴全文。';
 
 export interface FileSniffResult {
   kind: SniffedFileKind;
@@ -9,16 +16,69 @@ export interface FileSniffResult {
   error?: string;
 }
 
-async function readBlobHeadBytes(blob: Blob): Promise<Uint8Array> {
-  if (typeof blob.arrayBuffer === 'function') {
-    return new Uint8Array(await blob.arrayBuffer());
-  }
-  return new Promise<Uint8Array>((resolve, reject) => {
+export async function readResumeBlob(blob: Blob): Promise<ArrayBuffer> {
+  if (typeof blob.arrayBuffer === 'function') return blob.arrayBuffer();
+  return new Promise<ArrayBuffer>((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer));
-    reader.onerror = () => reject(reader.error || new Error('读取文件头部字节失败'));
+    reader.onload = () => resolve(reader.result as ArrayBuffer);
+    reader.onerror = () => reject(reader.error || new Error('读取文件字节失败'));
     reader.readAsArrayBuffer(blob);
   });
+}
+
+export function getResumeFileSizeError(size: number): string | undefined {
+  if (size === 0) return '上传的文件为空，请重新选择有效的简历文件。';
+  if (size > MAX_UPLOAD_BYTES) {
+    return `文件体积 (${(size / 1024 / 1024).toFixed(1)} MB) 超过 10 MB 限制，请压缩图片或直接粘贴文本。`;
+  }
+}
+
+/** Check the central directory before JSZip loads it or any entry is inflated. */
+export function assertDocxArchiveLimits(buffer: ArrayBuffer): void {
+  const zip = new DataView(buffer);
+  const endRecordSize = 22;
+  const fileHeaderSize = 46;
+  const earliestEnd = Math.max(0, zip.byteLength - endRecordSize - 0xffff);
+  let end = zip.byteLength - 4;
+  while (end >= earliestEnd && zip.getUint32(end, true) !== 0x06054b50) end--;
+  if (
+    end < earliestEnd ||
+    end + endRecordSize > zip.byteLength ||
+    end + endRecordSize + zip.getUint16(end + 20, true) !== zip.byteLength
+  ) {
+    throw new Error(INVALID_DOCX_ZIP_MESSAGE);
+  }
+
+  const declaredEntries = zip.getUint16(end + 10, true);
+  const entryLimitMessage = `DOCX 压缩包条目数超过 ${MAX_DOCX_ENTRIES} 项限制，已中止解析。请重新保存文档或粘贴简历全文。`;
+  if (declaredEntries > MAX_DOCX_ENTRIES) throw new Error(entryLimitMessage);
+
+  const directoryStart = end - zip.getUint32(end + 12, true);
+  if (
+    zip.getUint32(end + 4, true) !== 0 ||
+    zip.getUint16(end + 8, true) !== declaredEntries ||
+    directoryStart < zip.getUint32(end + 16, true)
+  ) {
+    throw new Error(INVALID_DOCX_ZIP_MESSAGE);
+  }
+
+  // Count raw records, including duplicate names that JSZip would collapse.
+  let entries = 0;
+  let uncompressedBytes = 0;
+  let offset = directoryStart;
+  while (offset < end) {
+    if (++entries > MAX_DOCX_ENTRIES) throw new Error(entryLimitMessage);
+    if (offset + fileHeaderSize > end || zip.getUint32(offset, true) !== 0x02014b50) {
+      throw new Error(INVALID_DOCX_ZIP_MESSAGE);
+    }
+    uncompressedBytes += zip.getUint32(offset + 24, true);
+    if (uncompressedBytes > MAX_DOCX_UNCOMPRESSED_BYTES) {
+      throw new Error(DOCX_UNCOMPRESSED_LIMIT_MESSAGE);
+    }
+    const variableSize = zip.getUint16(offset + 28, true) + zip.getUint16(offset + 30, true) + zip.getUint16(offset + 32, true);
+    offset += fileHeaderSize + variableSize;
+  }
+  if (offset !== end || entries !== declaredEntries) throw new Error(INVALID_DOCX_ZIP_MESSAGE);
 }
 
 /**
@@ -32,17 +92,10 @@ export async function sniffResumeFile(file: File): Promise<FileSniffResult> {
     sizeBytes: file.size,
   };
 
-  if (file.size === 0) {
-    return { ...base, error: '上传的文件为空，请重新选择有效的简历文件。' };
-  }
-  if (file.size > MAX_UPLOAD_BYTES) {
-    return {
-      ...base,
-      error: `文件体积 (${(file.size / 1024 / 1024).toFixed(1)} MB) 超过 10 MB 限制，请压缩图片或直接粘贴文本。`,
-    };
-  }
+  const sizeError = getResumeFileSizeError(file.size);
+  if (sizeError) return { ...base, error: sizeError };
 
-  const bytes = await readBlobHeadBytes(file.slice(0, 16));
+  const bytes = new Uint8Array(await readResumeBlob(file.slice(0, 16)));
   const ext = file.name.split('.').pop()?.toLowerCase() || '';
 
   // %PDF- (25 50 44 46 2D)
@@ -66,7 +119,12 @@ export async function sniffResumeFile(file: File): Promise<FileSniffResult> {
     bytes[3] === 0x04
   ) {
     if (ext === 'docx' || ext === 'doc' || ext === '') {
-      return { ...base, kind: 'docx' };
+      try {
+        assertDocxArchiveLimits(await readResumeBlob(file));
+        return { ...base, kind: 'docx' };
+      } catch (err) {
+        return { ...base, error: err instanceof Error ? err.message : INVALID_DOCX_ZIP_MESSAGE };
+      }
     }
     return {
       ...base,

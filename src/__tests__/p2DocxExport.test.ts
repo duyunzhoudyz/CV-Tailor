@@ -1,5 +1,8 @@
 import JSZip from 'jszip';
-import { describe, expect, it } from 'vitest';
+import mammoth from 'mammoth';
+import { describe, expect, it, vi } from 'vitest';
+import { extractDocxResume } from '../core/documentParser/docxExtractor';
+import { MAX_UPLOAD_BYTES, sniffResumeFile } from '../core/documentParser/fileSniffer';
 import {
   exportToDocxBlob,
   maskDocumentForPrivacy,
@@ -422,5 +425,135 @@ describe('P2-1 Native OOXML Three-Skeleton DOCX Export', () => {
     expect(parsed).not.toBeNull();
     expect(parsed?.width).toBe(320);
     expect(parsed?.height).toBe(240);
+  });
+});
+
+const WORD_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+const REL_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+const CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
+
+async function importDocxFile(zip: JSZip): Promise<File> {
+  const buffer = await zip.generateAsync({ type: 'arraybuffer', compression: 'DEFLATE' });
+  return new File([buffer], 'import.docx');
+}
+
+function importRuns(label: string): string {
+  return `<w:r><w:t>${label}</w:t><w:tab/><w:tab /></w:r>
+    <w:r><w:t>&amp;lt; 120ms</w:t><w:br/><w:br/></w:r>
+    <w:r><w:t xml:space="preserve">&lt; 120ms &amp;#60; &#60; &#x1f680;</w:t></w:r>`;
+}
+
+async function buildDocxImportFixture(): Promise<JSZip> {
+  const { zip, contentTypesXml, documentRelsXml } = await unpackDocx(await exportToDocxBlob(cloneDoc()));
+  zip.file('word/document.xml', `<w:document xmlns:w="${WORD_NS}" xmlns:r="${REL_NS}"
+    xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+    xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+    xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+    <w:body>
+      <w:p>${importRuns('正文')}</w:p>
+      <w:p><w:r><w:drawing><wp:inline>
+        <wp:extent cx="914400" cy="457200"/><wp:docPr id="1" name="Text box"/>
+        <a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+          <wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr/>
+            <wps:txbx><w:txbxContent><w:p>${importRuns('文本框')}</w:p></w:txbxContent></wps:txbx>
+            <wps:bodyPr/>
+          </wps:wsp>
+        </a:graphicData></a:graphic>
+      </wp:inline></w:drawing></w:r></w:p>
+      <w:sectPr><w:headerReference w:type="default" r:id="rIdHeader"/>
+        <w:footerReference w:type="default" r:id="rIdFooter"/></w:sectPr>
+    </w:body>
+  </w:document>`);
+  zip.file('word/header1.xml', `<w:hdr xmlns:w="${WORD_NS}">
+    <!-- <w:p><w:r><w:t>不应读取注释</w:t></w:r></w:p> -->
+    <w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="6000"/></w:tblGrid><w:tr><w:tc>
+      <w:p><w:pPr><w:tabs><w:tab w:val="right" w:pos="720"/></w:tabs></w:pPr>
+        <w:r><w:t xml:space="preserve"/></w:r>${importRuns('页眉')}</w:p>
+    </w:tc></w:tr></w:tbl>
+    <w:p><w:r><w:t>第二段</w:t><w:cr/><w:t>手动换行</w:t></w:r></w:p>
+  </w:hdr>`);
+  zip.file('word/footer1.xml', `<w:ftr xmlns:w="${WORD_NS}"><w:p>${importRuns('页脚')}</w:p></w:ftr>`);
+  zip.file('[Content_Types].xml', contentTypesXml.replace('</Types>', `
+    <Override PartName="/word/header1.xml" ContentType="${CONTENT_TYPE}.header+xml"/>
+    <Override PartName="/word/footer1.xml" ContentType="${CONTENT_TYPE}.footer+xml"/>
+    </Types>`));
+  zip.file('word/_rels/document.xml.rels', documentRelsXml.replace('</Relationships>', `
+    <Relationship Id="rIdHeader" Type="${REL_NS}/header" Target="header1.xml"/>
+    <Relationship Id="rIdFooter" Type="${REL_NS}/footer" Target="footer1.xml"/>
+    </Relationships>`));
+  return zip;
+}
+
+describe('P2-02 DOCX import hardening', () => {
+  it('preserves node order, tabs, breaks and literal entities in a real DOCX', async () => {
+    const file = await importDocxFile(await buildDocxImportFixture());
+    expect(await sniffResumeFile(file)).toMatchObject({ kind: 'docx' });
+    const result = await extractDocxResume(file);
+    const expectedBlock = (label: string) => `${label}\t\t&lt; 120ms\n\n< 120ms &#60; < 🚀`;
+    expect(result.rawText).toBe([
+      expectedBlock('页眉'),
+      '第二段\n手动换行',
+      expectedBlock('正文'),
+      expectedBlock('文本框'),
+      expectedBlock('页脚'),
+    ].join('\n'));
+    expect(result.hadTextBoxes).toBe(true);
+  });
+
+  it('keeps the body and other supplemental parts when a header has incomplete XML', async () => {
+    const zip = await buildDocxImportFixture();
+    zip.file('word/header1.xml', `<w:hdr xmlns:w="${WORD_NS}"><w:p><w:r><w:t>坏页眉</w:t></w:r></w:hdr>`);
+    const result = await extractDocxResume(await importDocxFile(zip));
+    expect(result.rawText).toContain('正文');
+    expect(result.rawText).toContain('页脚');
+    expect(result.rawText).not.toContain('坏页眉');
+    expect(result.warnings).toEqual(expect.arrayContaining([expect.stringMatching(/header1\.xml.*补充解析失败/)]));
+  });
+
+  it.each([
+    ['累计声明解压体积', /解压体积超过 18 MiB/, (zip: JSZip) => {
+      const content = '界'.repeat(3 * 1024 * 1024);
+      zip.file('word/header1.xml', `<w:hdr xmlns:w="${WORD_NS}"><!--${content}--></w:hdr>`);
+      zip.file('word/footer1.xml', `<w:ftr xmlns:w="${WORD_NS}"><!--${content}--></w:ftr>`);
+    }],
+    ['压缩包条目数', /条目数超过 1024 项/, (zip: JSZip) => {
+      for (let index = 0; index < 1024; index++) zip.file(`word/media/${index}.png`, '');
+    }],
+  ] as const)('rejects a DOCX above the %s limit before opening the ZIP', async (_, message, exceedLimit) => {
+    const zip = await buildDocxImportFixture();
+    exceedLimit(zip);
+    const file = await importDocxFile(zip);
+    expect(file.size).toBeLessThan(MAX_UPLOAD_BYTES);
+    expect((await sniffResumeFile(file)).error).toMatch(message);
+
+    const loadZip = vi.spyOn(JSZip, 'loadAsync');
+    try {
+      await expect(extractDocxResume(file)).rejects.toThrow(message);
+      expect(loadZip).not.toHaveBeenCalled();
+    } finally {
+      loadZip.mockRestore();
+    }
+  });
+
+  it('aborts before Mammoth when streamed bytes exceed the archive declaration and cumulative limit', async () => {
+    const zip = await buildDocxImportFixture();
+    const file = await importDocxFile(zip);
+    expect(await sniffResumeFile(file)).toMatchObject({ kind: 'docx' });
+
+    // Keep declarations small at preflight and use real compressed entries for the stream check.
+    const content = '界'.repeat(3 * 1024 * 1024);
+    zip.file('word/header1.xml', `<w:hdr xmlns:w="${WORD_NS}"><!--${content}--></w:hdr>`);
+    zip.file('word/footer1.xml', `<w:ftr xmlns:w="${WORD_NS}"><!--${content}--></w:ftr>`);
+    const oversizedZip = await JSZip.loadAsync(await blobToArrayBuffer(await importDocxFile(zip)));
+    const loadZip = vi.spyOn(JSZip, 'loadAsync').mockResolvedValue(oversizedZip);
+    const convert = vi.spyOn(mammoth, 'convertToHtml');
+    try {
+      await expect(extractDocxResume(file)).rejects.toThrow(/解压体积超过 18 MiB.*中止/);
+      expect(loadZip).toHaveBeenCalledOnce();
+      expect(convert).not.toHaveBeenCalled();
+    } finally {
+      loadZip.mockRestore();
+      convert.mockRestore();
+    }
   });
 });
