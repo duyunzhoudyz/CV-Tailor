@@ -66,6 +66,7 @@ export interface ConvergeSheetResult {
   metrics: PhysicalPageMetrics;
   clampedSparseDraft: boolean;
   balancedDualColumn: boolean;
+  unmeasured?: boolean;
 }
 
 export function applyElasticVarsToSheet(sheetEl: HTMLElement, vars: Record<string, string>): void {
@@ -298,11 +299,16 @@ export function convergeSheetElasticAndPagination(
     applyElasticVarsToSheet(sheetEl, buildTemplateCssVars(ctx.manifest, ctx.layout, ctx.accentColor, 0));
     sheetEl.setAttribute('data-elastic-expand-level', '0');
     const metrics = applyDomPaginationPass(sheetEl, pageHeightPx, scale);
+    const unmeasured =
+      metrics.measured === false ||
+      !Number.isFinite(metrics.contentHeightPx) ||
+      metrics.contentHeightPx <= 10;
     return {
       expandLevel: 0,
       metrics,
       clampedSparseDraft: false,
       balancedDualColumn: false,
+      ...(unmeasured ? { unmeasured: true } : {}),
     };
   }
 
@@ -318,6 +324,7 @@ export function convergeSheetElasticAndPagination(
       metrics,
       clampedSparseDraft: false,
       balancedDualColumn: false,
+      unmeasured: true,
     };
   }
 
@@ -328,6 +335,7 @@ export function convergeSheetElasticAndPagination(
   let bestLevel = 0;
   let clampedSparseDraft = false;
   let balancedDualColumn = false;
+  let unmeasured = false;
   let nextMetrics: PhysicalPageMetrics;
 
   try {
@@ -344,15 +352,24 @@ export function convergeSheetElasticAndPagination(
     });
     bestLevel = solved.expandLevel;
     clampedSparseDraft = solved.clampedSparseDraft;
+    unmeasured = Boolean(solved.unmeasured);
 
     const finalVars = buildTemplateCssVars(ctx.manifest, ctx.layout, ctx.accentColor, bestLevel);
     applyElasticVarsToSheet(sheetEl, finalVars);
     sheetEl.setAttribute('data-elastic-expand-level', String(bestLevel));
     void sheetEl.offsetHeight;
     nextMetrics = applyDomPaginationPass(sheetEl, pageHeightPx, scale);
+    if (
+      nextMetrics.measured === false ||
+      !Number.isFinite(nextMetrics.contentHeightPx) ||
+      nextMetrics.contentHeightPx <= 10
+    ) {
+      unmeasured = true;
+    }
 
     // P2-01 + P1-03: 极短稿跳过双栏配平；双栏配平后若分页引擎推挤出溢出或第 2 页立即回滚
     if (
+      !unmeasured &&
       bestLevel > 0 &&
       !clampedSparseDraft &&
       nextMetrics.actualPageCount === 1 &&
@@ -375,7 +392,7 @@ export function convergeSheetElasticAndPagination(
     }
 
     // 极端兜底：若仍溢出第 2 页，逐步回退 expandLevel 直至回到安全 1 页（最多到 0）
-    if (bestLevel > 0 && (nextMetrics.actualPageCount > 1 || nextMetrics.overflowMm > 0.1)) {
+    if (!unmeasured && bestLevel > 0 && (nextMetrics.actualPageCount > 1 || nextMetrics.overflowMm > 0.1)) {
       clearDualColumnBalance(sheetEl);
       balancedDualColumn = false;
       let safeLevel = bestLevel;
@@ -403,6 +420,7 @@ export function convergeSheetElasticAndPagination(
     metrics: nextMetrics,
     clampedSparseDraft,
     balancedDualColumn,
+    ...(unmeasured ? { unmeasured: true } : {}),
   };
 }
 
@@ -644,6 +662,7 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
       ].join('|');
 
       let nextMetrics: PhysicalPageMetrics;
+      let passUnmeasured = false;
 
       if (!autoBalanceEnabled) {
         if (
@@ -663,9 +682,19 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
           sheetEl.setAttribute('data-elastic-expand-level', '0');
         }
         nextMetrics = applyDomPaginationPass(sheetEl, pageHeightPx, scale);
+        if (
+          nextMetrics.measured === false ||
+          !Number.isFinite(nextMetrics.contentHeightPx) ||
+          nextMetrics.contentHeightPx <= 10
+        ) {
+          passUnmeasured = true;
+          lastSolvedSignatureRef.current = '';
+          lastStructuralSignatureRef.current = '';
+        }
       } else if (!hasRealDomLayout) {
         // P1-05: 隐藏/不可测态（如移动端 390px 切回编辑面板）必须同步清空签名与栏级覆盖并归零弹性变量，
         // 确保恢复可见时干净重求解恰好 1 次，绝不残留旧栏变量
+        passUnmeasured = true;
         lastSolvedSignatureRef.current = '';
         lastStructuralSignatureRef.current = '';
         clearDualColumnBalance(sheetEl);
@@ -694,6 +723,14 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
           // 仅做 1 次轻量分页；若新增内容把已舒展页顶成 2 页则立刻安全归零防闪烁，再交给防抖队列收敛
           nextMetrics = applyDomPaginationPass(sheetEl, pageHeightPx, scale);
           if (
+            nextMetrics.measured === false ||
+            !Number.isFinite(nextMetrics.contentHeightPx) ||
+            nextMetrics.contentHeightPx <= 10
+          ) {
+            passUnmeasured = true;
+            lastSolvedSignatureRef.current = '';
+            lastStructuralSignatureRef.current = '';
+          } else if (
             solvedExpandLevelRef.current > 0 &&
             (nextMetrics.actualPageCount > 1 || nextMetrics.overflowMm > 0.1)
           ) {
@@ -721,14 +758,33 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
             isSolvingElasticRef.current = false;
           }
           nextMetrics = converged.metrics;
-          lastSolvedSignatureRef.current = solveSignature;
-          lastStructuralSignatureRef.current = structuralSignature;
+          passUnmeasured =
+            Boolean(converged.unmeasured) ||
+            nextMetrics.measured === false ||
+            !Number.isFinite(nextMetrics.contentHeightPx) ||
+            nextMetrics.contentHeightPx <= 10;
+          if (passUnmeasured) {
+            lastSolvedSignatureRef.current = '';
+            lastStructuralSignatureRef.current = '';
+          } else {
+            lastSolvedSignatureRef.current = solveSignature;
+            lastStructuralSignatureRef.current = structuralSignature;
+          }
           if (solvedExpandLevelRef.current !== converged.expandLevel) {
             solvedExpandLevelRef.current = converged.expandLevel;
             setSolvedExpandLevel(converged.expandLevel);
           }
         } else {
           nextMetrics = applyDomPaginationPass(sheetEl, pageHeightPx, scale);
+          if (
+            nextMetrics.measured === false ||
+            !Number.isFinite(nextMetrics.contentHeightPx) ||
+            nextMetrics.contentHeightPx <= 10
+          ) {
+            passUnmeasured = true;
+            lastSolvedSignatureRef.current = '';
+            lastStructuralSignatureRef.current = '';
+          }
         }
       }
 
@@ -739,7 +795,7 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
         if (metricsChanged) {
           setMetrics(nextMetrics);
         }
-        if (nextMetrics.measured !== false && nextMetrics.contentHeightPx > 0) {
+        if (!passUnmeasured && nextMetrics.measured !== false && nextMetrics.contentHeightPx > 10) {
           lastReportedMetricsKeyRef.current = metricsReportKey;
         } else {
           lastReportedMetricsKeyRef.current = '';

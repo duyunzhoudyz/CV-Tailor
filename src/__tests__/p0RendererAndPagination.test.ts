@@ -563,6 +563,119 @@ describe('P0-3 Four-Layer Renderer, Pagination Engine & Print Hardening', () => 
     }
   });
 
+  it('[Zero-B P1-2] pushes side-by-side grid-cols-2 cards synchronously with identical rowDelta and increments cumulativeShift/totalAdded once per row', () => {
+    const pageH = 1000;
+    const pxPerMm = pageH / A4_HEIGHT_MM;
+    const expectedMarginTopPx = Math.round(10 * pxPerMm); // 34
+    const nextPageContentTop = pageH + expectedMarginTopPx; // 1034
+
+    const mockRect = (top: number, height: number, left = 0, width = 794): DOMRect =>
+      ({
+        top,
+        bottom: top + height,
+        left,
+        right: left + width,
+        width,
+        height,
+        x: left,
+        y: top,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    const getMt = (el: HTMLElement) => parseFloat(el.style.marginTop || '0') || 0;
+
+    // Case 1: Cross-page break on a 2-column matrix row (right card taller crosses page 1 bottom, left card alone does not)
+    {
+      const sheet = document.createElement('div');
+      sheet.setAttribute('data-resume-sheet', 'true');
+      const col = document.createElement('div');
+      col.setAttribute('data-resume-flow-column', 'main');
+      const grid = document.createElement('div');
+      grid.className = 'grid grid-cols-2';
+
+      const leftCard = document.createElement('div');
+      leftCard.setAttribute('data-resume-item', 'avoid');
+      const rightCard = document.createElement('div');
+      rightCard.setAttribute('data-resume-item', 'avoid');
+      const row2Left = document.createElement('div');
+      row2Left.setAttribute('data-resume-item', 'avoid');
+      const row2Right = document.createElement('div');
+      row2Right.setAttribute('data-resume-item', 'avoid');
+      grid.append(leftCard, rightCard, row2Left, row2Right);
+
+      // Following single-column block sits near page 2 bottom ONLY if cumulativeShift were wrongly doubled (188 instead of 94)
+      const afterBlock = document.createElement('article');
+      afterBlock.setAttribute('data-resume-item', 'avoid');
+      col.append(grid, afterBlock);
+      sheet.append(col);
+      document.body.append(sheet);
+
+      const row1Shift = () => Math.max(getMt(leftCard), getMt(rightCard));
+      const row2Shift = () => row1Shift() + Math.max(getMt(row2Left), getMt(row2Right));
+
+      sheet.getBoundingClientRect = () => mockRect(0, 2000);
+      leftCard.getBoundingClientRect = () => mockRect(940 + getMt(leftCard), 35, 24, 356); // bottom 975 <= 980
+      rightCard.getBoundingClientRect = () => mockRect(940.5 + getMt(rightCard), 75, 396, 356); // bottom 1015.5 > 980
+      row2Left.getBoundingClientRect = () => mockRect(1025 + row1Shift() + getMt(row2Left), 60, 24, 356);
+      row2Right.getBoundingClientRect = () => mockRect(1025 + row1Shift() + getMt(row2Right), 60, 396, 356);
+      afterBlock.getBoundingClientRect = () => mockRect(1860 + row2Shift() + getMt(afterBlock), 25, 24, 728);
+
+      const expectedRowDelta = nextPageContentTop - 940; // 94
+      const first = applyDomPaginationPass(sheet, pageH, 1);
+
+      expect(Number(leftCard.getAttribute('data-page-push-px'))).toBe(expectedRowDelta);
+      expect(Number(rightCard.getAttribute('data-page-push-px'))).toBe(expectedRowDelta);
+      expect(leftCard.style.marginTop).toBe(`${expectedRowDelta}px`);
+      expect(rightCard.style.marginTop).toBe(`${expectedRowDelta}px`);
+
+      // Row 2 and afterBlock stay cleanly on page 2 -> proves cumulativeShift was incremented ONCE (+94, NOT +188)
+      expect(row2Left.getAttribute('data-page-push-px')).toBeNull();
+      expect(row2Right.getAttribute('data-page-push-px')).toBeNull();
+      expect(afterBlock.getAttribute('data-page-push-px')).toBeNull();
+
+      // Strictly idempotent across a second pass
+      const second = applyDomPaginationPass(sheet, pageH, 1);
+      expect(second).toEqual(first);
+      expect(leftCard.style.marginTop).toBe(`${expectedRowDelta}px`);
+      expect(rightCard.style.marginTop).toBe(`${expectedRowDelta}px`);
+
+      sheet.remove();
+    }
+
+    // Case 2: Side-by-side grid-cols-2 row landing in page 2 top-margin forbidden zone [1000, 1034)
+    {
+      const sheet = document.createElement('div');
+      sheet.setAttribute('data-resume-sheet', 'true');
+      const col = document.createElement('div');
+      col.setAttribute('data-resume-flow-column', 'main');
+      const grid = document.createElement('div');
+      grid.className = 'grid grid-cols-2';
+
+      const leftCard = document.createElement('div');
+      leftCard.setAttribute('data-resume-item', 'avoid');
+      const rightCard = document.createElement('div');
+      rightCard.setAttribute('data-resume-item', 'avoid');
+      grid.append(leftCard, rightCard);
+      col.append(grid);
+      sheet.append(col);
+      document.body.append(sheet);
+
+      sheet.getBoundingClientRect = () => mockRect(0, 1200);
+      leftCard.getBoundingClientRect = () => mockRect(1004 + getMt(leftCard), 55, 24, 356);
+      rightCard.getBoundingClientRect = () => mockRect(1005 + getMt(rightCard), 45, 396, 356);
+
+      const expectedTopDelta = nextPageContentTop - 1004; // 30
+      applyDomPaginationPass(sheet, pageH, 1);
+
+      expect(Number(leftCard.getAttribute('data-page-push-px'))).toBe(expectedTopDelta);
+      expect(Number(rightCard.getAttribute('data-page-push-px'))).toBe(expectedTopDelta);
+      expect(leftCard.style.marginTop).toBe(`${expectedTopDelta}px`);
+      expect(rightCard.style.marginTop).toBe(`${expectedTopDelta}px`);
+
+      sheet.remove();
+    }
+  });
+
   it('removes external Google Fonts from index.html and defines offline system font stacks + exact @page rules in src/index.css', () => {
     const indexHtml = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf-8');
     expect(indexHtml).not.toContain('fonts.googleapis.com');

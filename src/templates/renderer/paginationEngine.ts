@@ -179,6 +179,105 @@ export function resetPreviousPaginationOffsets(sheetEl: HTMLElement): void {
   });
 }
 
+interface HorizontalRange {
+  left: number;
+  right: number;
+}
+
+interface MeasuredBlockGroup {
+  id: string;
+  block: PageBlockRect;
+  elements: HTMLElement[];
+  parent: HTMLElement | null;
+  rowAnchorTop: number;
+  horizRanges: HorizontalRange[];
+  canMergeSideBySide: boolean;
+}
+
+const SIDE_BY_SIDE_ROW_TOP_TOLERANCE_PX = 2;
+
+function getFiniteHorizontalRange(rect: DOMRect, scale: number): HorizontalRange | null {
+  const left = rect.left / scale;
+  const right = rect.right / scale;
+  if (!Number.isFinite(left) || !Number.isFinite(right) || right - left <= 0.5) {
+    return null;
+  }
+  return { left, right };
+}
+
+function areHorizontalRangesDisjoint(
+  existingRanges: HorizontalRange[],
+  candidate: HorizontalRange | null
+): boolean {
+  if (!candidate || existingRanges.length === 0) return false;
+  return existingRanges.every(
+    (range) => candidate.right <= range.left + 1 || range.right <= candidate.left + 1
+  );
+}
+
+function collectBoundFirstRowItems(
+  sectionRow: HTMLElement,
+  flowRoot: HTMLElement,
+  sheetTop: number,
+  scale: number
+): { items: HTMLElement[]; nextFirstLineBottom?: number } {
+  const firstChildItem = sectionRow.querySelector<HTMLElement>('[data-resume-item]');
+  if (!firstChildItem || !flowRoot.contains(firstChildItem)) {
+    return { items: [] };
+  }
+
+  const items: HTMLElement[] = [firstChildItem];
+  const firstRect = firstChildItem.getBoundingClientRect();
+  const firstHeight = firstRect.height / scale;
+  let nextFirstLineBottom: number | undefined;
+  let firstTop = (firstRect.top - sheetTop) / scale;
+  const firstRange = getFiniteHorizontalRange(firstRect, scale);
+  const ranges: HorizontalRange[] = firstRange ? [firstRange] : [];
+
+  if (firstHeight > 0.5) {
+    const firstAllowSplit = firstChildItem.getAttribute('data-resume-item') === 'split';
+    nextFirstLineBottom = firstAllowSplit
+      ? firstTop + Math.min(firstHeight, 24)
+      : firstTop + firstHeight;
+  }
+
+  const parent = firstChildItem.parentElement;
+  if (parent && firstHeight > 0.5 && ranges.length > 0) {
+    let sibling = firstChildItem.nextElementSibling as HTMLElement | null;
+    while (sibling) {
+      if (sibling.hasAttribute('data-resume-item') && flowRoot.contains(sibling)) {
+        const sibRect = sibling.getBoundingClientRect();
+        const sibHeight = sibRect.height / scale;
+        if (sibHeight > 0.5) {
+          const sibTop = (sibRect.top - sheetTop) / scale;
+          const sibRange = getFiniteHorizontalRange(sibRect, scale);
+          if (
+            Math.abs(sibTop - firstTop) <= SIDE_BY_SIDE_ROW_TOP_TOLERANCE_PX &&
+            areHorizontalRangesDisjoint(ranges, sibRange)
+          ) {
+            items.push(sibling);
+            if (sibRange) ranges.push(sibRange);
+            firstTop = Math.min(firstTop, sibTop);
+            const sibAllowSplit = sibling.getAttribute('data-resume-item') === 'split';
+            const sibBottom = sibAllowSplit
+              ? sibTop + Math.min(sibHeight, 24)
+              : sibTop + sibHeight;
+            nextFirstLineBottom =
+              nextFirstLineBottom === undefined
+                ? sibBottom
+                : Math.max(nextFirstLineBottom, sibBottom);
+          } else {
+            break;
+          }
+        }
+      }
+      sibling = sibling.nextElementSibling as HTMLElement | null;
+    }
+  }
+
+  return { items, nextFirstLineBottom };
+}
+
 function measureFlowColumnAndApply(
   flowRoot: HTMLElement,
   sheetTop: number,
@@ -194,16 +293,18 @@ function measureFlowColumnAndApply(
   );
   if (rawTargets.length === 0) return 0;
 
-  // 收集多条目网格行（未整行避断页）的第一个子条目，与所属 <section> 同组绑定，杜绝左列标题与右列首条错行
+  // 收集多条目网格行（未整行避断页）的首排子条目，与所属 <section> 同组绑定，杜绝左列标题与右列首排错行
   const boundFirstChildItems = new Set<HTMLElement>();
+  const sectionRowNextBottomByEl = new Map<HTMLElement, number | undefined>();
   for (const el of rawTargets) {
     if (el.getAttribute('data-resume-section-row') !== 'true') continue;
     const rowItemMode = el.getAttribute('data-resume-item');
     if (rowItemMode === 'avoid' || rowItemMode === 'true') continue;
-    const firstChildItem = el.querySelector<HTMLElement>('[data-resume-item]');
-    if (firstChildItem && flowRoot.contains(firstChildItem)) {
-      boundFirstChildItems.add(firstChildItem);
+    const bound = collectBoundFirstRowItems(el, flowRoot, sheetTop, scale);
+    for (const item of bound.items) {
+      boundFirstChildItems.add(item);
     }
+    sectionRowNextBottomByEl.set(el, bound.nextFirstLineBottom);
   }
 
   // 网格行容器（如 swiss-grid / editorial-monograph / atelier-swiss）的分页偏移只作用于整行容器或后续独立条目，绝不单独推网格左子列或首条
@@ -219,8 +320,7 @@ function measureFlowColumnAndApply(
     return true;
   });
 
-  const blocks: PageBlockRect[] = [];
-  const elementById = new Map<string, HTMLElement>();
+  const groups: MeasuredBlockGroup[] = [];
   let maxBottom = 0;
 
   for (let idx = 0; idx < targets.length; idx += 1) {
@@ -241,34 +341,28 @@ function measureFlowColumnAndApply(
 
     // 多条目网格行（未整行避断页）：按行首与首个内容块联动判定，跨页时整体推挤 <section> 杜绝左右列错行
     if (isSectionRow && itemAttr !== 'avoid' && itemAttr !== 'true') {
-      const firstChildItem = el.querySelector<HTMLElement>('[data-resume-item]');
-      let nextFirstLineBottom: number | undefined;
-      if (firstChildItem) {
-        const firstRect = firstChildItem.getBoundingClientRect();
-        const firstHeight = firstRect.height / scale;
-        if (firstHeight > 0.5) {
-          const firstTop = (firstRect.top - sheetTop) / scale;
-          const firstAllowSplit = firstChildItem.getAttribute('data-resume-item') === 'split';
-          nextFirstLineBottom = firstAllowSplit
-            ? firstTop + Math.min(firstHeight, 24)
-            : firstTop + firstHeight;
-        }
-      }
-
-      elementById.set(id, el);
-      blocks.push({
+      const nextFirstLineBottom = sectionRowNextBottomByEl.get(el);
+      groups.push({
         id,
-        top,
-        bottom: Math.min(bottom, top + 24),
-        keepWithNext: true,
-        nextFirstLineBottom,
-        allowSplit: false,
+        block: {
+          id,
+          top,
+          bottom: Math.min(bottom, top + 24),
+          keepWithNext: true,
+          nextFirstLineBottom,
+          allowSplit: false,
+        },
+        elements: [el],
+        parent: el.parentElement,
+        rowAnchorTop: top,
+        horizRanges: [],
+        canMergeSideBySide: false,
       });
       continue;
     }
 
-    let nextFirstLineBottom: number | undefined;
     if (isTitle) {
+      let nextFirstLineBottom: number | undefined;
       const nextEl = targets[idx + 1] || (el.nextElementSibling as HTMLElement | null);
       if (nextEl) {
         const nextRect = nextEl.getBoundingClientRect();
@@ -279,36 +373,88 @@ function measureFlowColumnAndApply(
           nextFirstLineBottom = nextTop + Math.min(nextHeight, 24);
         }
       }
+
+      groups.push({
+        id,
+        block: {
+          id,
+          top,
+          bottom,
+          keepWithNext: true,
+          nextFirstLineBottom,
+          allowSplit,
+        },
+        elements: [el],
+        parent: el.parentElement,
+        rowAnchorTop: top,
+        horizRanges: [],
+        canMergeSideBySide: false,
+      });
+      continue;
     }
 
-    elementById.set(id, el);
-    blocks.push({
+    // 识别共享同一父容器、初始 top 齐平（<= 2px）且水平区域不重叠的并列 [data-resume-item]（如 grid-cols-2 技能卡），
+    // 合并为单个行级 PageBlockRect 统一求解并同步施加 rowDelta，避免左卡下推而右卡滞留页缝或上边距禁区。
+    const horizRange = getFiniteHorizontalRange(rect, scale);
+    const prevGroup = groups[groups.length - 1];
+    const isSideBySideSibling =
+      prevGroup !== undefined &&
+      prevGroup.canMergeSideBySide &&
+      el.parentElement !== null &&
+      prevGroup.parent === el.parentElement &&
+      Math.abs(top - prevGroup.rowAnchorTop) <= SIDE_BY_SIDE_ROW_TOP_TOLERANCE_PX &&
+      areHorizontalRangesDisjoint(prevGroup.horizRanges, horizRange);
+
+    if (isSideBySideSibling && horizRange) {
+      prevGroup.elements.push(el);
+      prevGroup.horizRanges.push(horizRange);
+      prevGroup.block.top = Math.min(prevGroup.block.top, top);
+      prevGroup.block.bottom = Math.max(prevGroup.block.bottom, bottom);
+      prevGroup.block.allowSplit = Boolean(prevGroup.block.allowSplit && allowSplit);
+      continue;
+    }
+
+    groups.push({
       id,
-      top,
-      bottom,
-      keepWithNext: isTitle,
-      nextFirstLineBottom,
-      allowSplit,
+      block: {
+        id,
+        top,
+        bottom,
+        keepWithNext: false,
+        allowSplit,
+      },
+      elements: [el],
+      parent: el.parentElement,
+      rowAnchorTop: top,
+      horizRanges: horizRange ? [horizRange] : [],
+      canMergeSideBySide: true,
     });
   }
 
-  if (blocks.length === 0) return 0;
+  if (groups.length === 0) return 0;
+
+  const blocks = groups.map((group) => group.block);
+  const elementsById = new Map<string, HTMLElement[]>(
+    groups.map((group) => [group.id, group.elements])
+  );
 
   const offsets = computePageBreakPushOffsets(blocks, pageHeightPx, marginBottomPx, marginTopPx);
   let totalAdded = 0;
 
   offsets.forEach((delta, id) => {
-    const el = elementById.get(id);
-    if (!el || delta <= 0) return;
+    const els = elementsById.get(id);
+    if (!els || els.length === 0 || delta <= 0) return;
 
-    const inlineMt = el.style.marginTop;
-    const computedMt = parseFloat(el.ownerDocument.defaultView?.getComputedStyle(el).marginTop ?? '') || 0;
+    for (const el of els) {
+      const inlineMt = el.style.marginTop;
+      const computedMt = parseFloat(el.ownerDocument.defaultView?.getComputedStyle(el).marginTop ?? '') || 0;
 
-    el.setAttribute('data-pagination-orig-mt', inlineMt);
-    el.setAttribute('data-pagination-shifted', 'true');
-    el.setAttribute('data-pagination-delta', String(delta));
-    el.setAttribute('data-page-push-px', String(delta));
-    el.style.marginTop = `${computedMt + delta}px`;
+      el.setAttribute('data-pagination-orig-mt', inlineMt);
+      el.setAttribute('data-pagination-shifted', 'true');
+      el.setAttribute('data-pagination-delta', String(delta));
+      el.setAttribute('data-page-push-px', String(delta));
+      el.style.marginTop = `${computedMt + delta}px`;
+    }
     totalAdded += delta;
   });
 

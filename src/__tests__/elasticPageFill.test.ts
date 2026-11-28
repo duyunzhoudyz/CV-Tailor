@@ -1851,4 +1851,148 @@ describe('Adaptive Elastic A4 Page-Fill Engine', () => {
       cleanup();
     }
   }, 15000);
+
+  it('[Zero-B P2-1] propagates unmeasured from solveElasticExpandLevel to ConvergeSheetResult and keeps A4PageCanvas signatures unlatched until ResizeObserver sees real layout', () => {
+    vi.useFakeTimers();
+    const originalRO = globalThis.ResizeObserver;
+    let roCallback: ResizeObserverCallback | null = null;
+
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        roCallback = cb;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+
+    const pageH = 1122.5;
+    const mockRect = (top: number, height: number, width = 794): DOMRect =>
+      ({
+        top,
+        bottom: top + height,
+        left: 0,
+        right: width,
+        width,
+        height,
+        x: 0,
+        y: top,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    try {
+      // 1) Direct ConvergeSheetResult propagation when unmeasured
+      const manifest = getTemplateManifest('ats-standard');
+      const unmeasuredSheet = document.createElement('div');
+      unmeasuredSheet.dataset.resumeSheet = 'true';
+      document.body.append(unmeasuredSheet);
+
+      const noLayoutRes = convergeSheetElasticAndPagination(
+        unmeasuredSheet,
+        {
+          manifest,
+          layout: { ...DEFAULT_RESUME_DOCUMENT.layout, compactLevel: 0, autoBalanceOnePage: true },
+        },
+        { pageHeightPx: pageH, scale: 1, hasRealDomLayout: false }
+      );
+      expect(noLayoutRes.unmeasured).toBe(true);
+
+      // Even when caller asserts hasRealDomLayout=true, zero-size DOM during probes propagates solveElasticExpandLevel.unmeasured=true
+      unmeasuredSheet.getBoundingClientRect = () => mockRect(0, 0, 0);
+      const zeroProbeRes = convergeSheetElasticAndPagination(
+        unmeasuredSheet,
+        {
+          manifest,
+          layout: { ...DEFAULT_RESUME_DOCUMENT.layout, compactLevel: 0, autoBalanceOnePage: true },
+        },
+        { pageHeightPx: pageH, scale: 1, hasRealDomLayout: true }
+      );
+      expect(zeroProbeRes.unmeasured).toBe(true);
+      expect(zeroProbeRes.expandLevel).toBe(0);
+      unmeasuredSheet.remove();
+
+      // 2) Mounted A4PageCanvas: an unmeasured pass must NOT latch lastSolvedSignatureRef / lastStructuralSignatureRef,
+      //    so a subsequent non-forced ResizeObserver callback re-converges automatically once measurable.
+      const sheetRef = React.createRef<HTMLDivElement>();
+      let layoutMeasurable = false;
+      let transientProbeFail = true;
+
+      render(
+        React.createElement(A4PageCanvas, {
+          manifest,
+          docId: 'zero-b-unmeasured-doc',
+          layout: {
+            ...DEFAULT_RESUME_DOCUMENT.layout,
+            compactLevel: 0,
+            autoBalanceOnePage: true,
+          },
+          contentKey: 'stable-c',
+          structuralKey: 'stable-s',
+          sheetRef,
+          children: React.createElement(
+            'div',
+            { 'data-resume-flow-column': 'main' },
+            React.createElement('div', { 'data-resume-item': 'avoid' }, 'Sample block')
+          ),
+        })
+      );
+
+      const sheetEl = sheetRef.current!;
+      const rulerEl = sheetEl.querySelector<HTMLElement>('.a4-mm-ruler')!;
+      const itemEl = sheetEl.querySelector<HTMLElement>('[data-resume-item]')!;
+
+      const dynamicBottom = () => {
+        const lvl = parseFloat(sheetEl.style.getPropertyValue('--rs-expand-level') || '0') || 0;
+        return 680 + lvl * 3.6;
+      };
+
+      let sheetRectCallsInPass = 0;
+      Object.defineProperty(rulerEl, 'offsetHeight', { configurable: true, get: () => pageH });
+      Object.defineProperty(rulerEl, 'offsetWidth', { configurable: true, get: () => 794 });
+      rulerEl.getBoundingClientRect = () => mockRect(0, pageH);
+      sheetEl.getBoundingClientRect = () => {
+        if (!layoutMeasurable) {
+          sheetRectCallsInPass += 1;
+          // 1st call (measureSheetPageGeometry) reports measurable shell, while subsequent probe calls inside
+          // solveElasticExpandLevel return 0x0 -> converged.unmeasured === true!
+          if (transientProbeFail && sheetRectCallsInPass === 1) {
+            return mockRect(0, pageH);
+          }
+          return mockRect(0, 0, 0);
+        }
+        return mockRect(0, Math.max(pageH, dynamicBottom()));
+      };
+      Object.defineProperty(sheetEl, 'scrollHeight', {
+        configurable: true,
+        get: () => (layoutMeasurable ? Math.max(pageH, dynamicBottom()) : 0),
+      });
+      itemEl.getBoundingClientRect = () =>
+        layoutMeasurable ? mockRect(40, dynamicBottom() - 40) : mockRect(0, 0, 0);
+
+      // Trigger first ResizeObserver while probes are transiently unmeasurable -> converged.unmeasured=true -> must NOT latch signature
+      sheetRectCallsInPass = 0;
+      act(() => {
+        roCallback?.([], {} as ResizeObserver);
+        vi.advanceTimersByTime(160);
+      });
+      expect(Number(sheetEl.getAttribute('data-elastic-expand-level'))).toBe(0);
+
+      // Now DOM becomes genuinely measurable (64% base fill) and ResizeObserver fires WITHOUT forceResolveElastic
+      layoutMeasurable = true;
+      transientProbeFail = false;
+      act(() => {
+        roCallback?.([], {} as ResizeObserver);
+        vi.advanceTimersByTime(160);
+      });
+
+      // Because signatures were NOT latched during the unmeasured pass, A4PageCanvas automatically converges now!
+      expect(Number(sheetEl.getAttribute('data-elastic-expand-level'))).toBeGreaterThan(20);
+    } finally {
+      vi.useRealTimers();
+      globalThis.ResizeObserver = originalRO;
+      cleanup();
+    }
+  });
 });

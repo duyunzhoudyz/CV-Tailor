@@ -1866,29 +1866,23 @@ describe('Wave 1D: BulletEditorRow guards, BatchReviewModal receipts, and App st
     });
     expect(errorToastSpy).toHaveBeenLastCalledWith('已写入 2 项（1 项因风险未勾选）');
 
-    // Second call: user edits b-clean-1 while batch request is in flight -> both b-clean-1 and summary become stale!
-    let resolveStaleBatch!: (res: BatchPolishResult) => void;
+    // Second call: batch arrives cleanly while doc is unchanged, then user triggers Ctrl+Z while modal is open ->
+    // summary & b-clean-1 revert and become live-stale inside the already-open BatchReviewModal!
+    let resolveSecondBatch!: (res: BatchPolishResult) => void;
     batchSpy.mockImplementationOnce(
       () =>
         new Promise<BatchPolishResult>((resolve) => {
-          resolveStaleBatch = resolve;
+          resolveSecondBatch = resolve;
         }),
     );
 
     errorToastSpy.mockClear();
     await user.click(screen.getByRole('button', { name: '试修 3 条' }));
 
-    // Switch back to editor and edit bullet 1 while batch polish is running
-    await user.click(screen.getByRole('radio', { name: /内容与改写/ }));
-    const bulletTextareas = await screen.findAllByLabelText('编辑履历要点：云杉科技 · 后端工程师');
-    fireEvent.change(bulletTextareas[0], {
-      target: { value: '参与订单查询缓存优化，补充了本地二级缓存与降级预案。' },
-    });
-
     await act(async () => {
-      resolveStaleBatch({
+      resolveSecondBatch({
         polishedSummary: '5 年后端研发经验，擅长订单系统缓存与架构维护。',
-        summaryRationale: '基于旧正文生成',
+        summaryRationale: '基于当前正文生成',
         originalSummary: cleanSummary,
         summaryDiffTokens: computeReadableDiff(
           cleanSummary,
@@ -1902,7 +1896,7 @@ describe('Wave 1D: BulletEditorRow guards, BatchReviewModal receipts, and App st
             bulletId: 'b-clean-1',
             rewrittenText: '参与订单查询缓存优化，稳定支撑核心接口。',
             frameworkApplied: 'XYZ',
-            rationale: '旧版本改写',
+            rationale: '精炼表达',
           },
           {
             bulletId: 'b-keep-3',
@@ -1919,7 +1913,7 @@ describe('Wave 1D: BulletEditorRow guards, BatchReviewModal receipts, and App st
             originalText: cleanBullet1,
             rewrittenText: '参与订单查询缓存优化，稳定支撑核心接口。',
             frameworkApplied: 'XYZ',
-            rationale: '旧版本改写',
+            rationale: '精炼表达',
             diffTokens: computeReadableDiff(
               cleanBullet1,
               '参与订单查询缓存优化，稳定支撑核心接口。',
@@ -1951,6 +1945,10 @@ describe('Wave 1D: BulletEditorRow guards, BatchReviewModal receipts, and App st
     });
 
     const staleDialog = await screen.findByRole('dialog');
+    // Undo the first batch's write while modal is open -> summary and b-clean-1 diverge from batch snapshot while b-keep-3 stays valid
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true }));
+    });
     expect(within(staleDialog).getAllByText('原文已变更 · 已跳过').length).toBe(2);
     await user.click(within(staleDialog).getByRole('button', { name: '就地修正数字/措辞' }));
     const riskDraft = '参与风控接口日常维护，拦截率提升 95%。';
@@ -1972,15 +1970,13 @@ describe('Wave 1D: BulletEditorRow guards, BatchReviewModal receipts, and App st
     });
     expect(errorToastSpy).toHaveBeenLastCalledWith('已写入 1 项（1 项因风险未勾选，2 项因原文已变更已跳过）');
 
-    // Verify user's new edit on bullet 1 was preserved and stale summary was skipped
+    // Verify undone bullet 1 & summary were preserved while clean b-keep-3 was applied
     act(() => {
       window.dispatchEvent(new Event('pagehide'));
     });
     const persisted = storageRepository.loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc;
-    expect(persisted.experience[0].bullets[0].text).toBe(
-      '参与订单查询缓存优化，补充了本地二级缓存与降级预案。',
-    );
-    expect(persisted.basics.summary).toBe(cleanSummary);
+    expect(persisted.experience[0].bullets[0].text).toBe(doc.experience[0].bullets[0].text);
+    expect(persisted.basics.summary).toBe(doc.basics.summary);
     expect(persisted.experience[0].bullets[2].text).toBe(cleanBullet3);
   }, 25000);
 
@@ -2253,4 +2249,146 @@ describe('Wave 1D: BulletEditorRow guards, BatchReviewModal receipts, and App st
     expect(persisted.experience[0].bullets[1].text).toBe(doc.experience[0].bullets[1].text);
     expect(batchSpy).toHaveBeenCalledTimes(1);
   }, 20000);
+
+  it('[Zero-B Codex P2-1 & P2-2] discards stale in-flight batch review after same-doc edit and reports exact bullet count or summary-only toast for local offline trial', async () => {
+    const user = userEvent.setup();
+    const doc = structuredClone(DEFAULT_RESUME_DOCUMENT);
+    doc.id = 'zero-b-codex-p2-doc';
+    doc.basics.summary = '性格开朗，5 年后端研发经验，专注高并发订单与库存服务性能优化。';
+    doc.experience = [
+      {
+        ...doc.experience[0],
+        id: 'exp-zb-1',
+        company: '云杉科技',
+        role: '后端工程师',
+        techStack: ['Go', 'Redis'],
+        bullets: [
+          { id: 'b-zb-1', text: '重构订单查询二级缓存架构，将核心接口 P99 延迟由 320ms 降至 45ms。' },
+        ],
+      },
+    ];
+    doc.projects = [];
+    storageRepository.ensureDefaultMasterIndex(doc);
+    storageRepository.saveActiveResume(doc);
+    saveByokConfig(usableByok);
+
+    // Part 1 (Codex P2-2): 0-bullet local offline trial with summary suggestion must NOT claim "3 条"
+    const infoSpy = vi.spyOn(toast, 'info').mockImplementation(() => 'info-id');
+    const errorSpy = vi.spyOn(toast, 'error').mockImplementation(() => 'err-id');
+
+    const firstView = render(<App />);
+    await user.click(await screen.findByRole('button', { name: '0 秒离线试修 3 条' }));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(infoSpy).toHaveBeenCalledWith('已生成纯本地摘要优化预览（当前经历要点暂无待改项）');
+    expect(String(infoSpy.mock.calls[0]?.[0] ?? '')).not.toContain('3 条');
+    await user.click(screen.getByRole('button', { name: '关闭批改审阅弹窗' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    // Part 1b: 1-bullet offline trial reports exact count "1 条" (not "3 条")
+    infoSpy.mockClear();
+    const bulletBox = await screen.findByLabelText('编辑履历要点：云杉科技 · 后端工程师');
+    fireEvent.change(bulletBox, {
+      target: { value: '负责公司订单系统的日常开发和维护工作，配合测试完成上线。' },
+    });
+    await user.click(screen.getByRole('button', { name: '0 秒离线试修 3 条' }));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(infoSpy).toHaveBeenCalledWith(
+      '已生成纯本地 1 条离线试修 Diff 预览（零联网，未发送至任何模型）',
+    );
+    await user.click(screen.getByRole('button', { name: '关闭批改审阅弹窗' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    // Part 2 (Codex P2-1): Editing same document while batch optimization is in flight discards entire batch & never opens review modal
+    let resolveInFlight!: (res: BatchPolishResult) => void;
+    const batchSpy = vi.spyOn(resumeOptimizer, 'optimizeFullResumeBatchWithByok').mockImplementationOnce(
+      () =>
+        new Promise<BatchPolishResult>((resolve) => {
+          resolveInFlight = resolve;
+        }),
+    );
+
+    errorSpy.mockClear();
+    await user.click(screen.getByRole('radio', { name: /方法论体检/ }));
+    await user.click(await screen.findByRole('button', { name: '试修 3 条' }));
+    expect(batchSpy).toHaveBeenCalledTimes(1);
+
+    // Edit bullet in the SAME document while batch polish is in flight
+    await user.click(screen.getByRole('radio', { name: /内容与改写/ }));
+    const liveBulletBox = await screen.findByLabelText('编辑履历要点：云杉科技 · 后端工程师');
+    const inFlightEdit = '主导订单查询缓存重构，引入本地二级缓存与降级预案，P99 降至 38ms。';
+    fireEvent.change(liveBulletBox, { target: { value: inFlightEdit } });
+
+    await act(async () => {
+      resolveInFlight({
+        polishedSummary: '5 年后端研发经验，专注订单系统架构稳定性建设。',
+        summaryRationale: '基于旧版正文生成',
+        originalSummary: doc.basics.summary,
+        summaryDiffTokens: computeReadableDiff(
+          doc.basics.summary,
+          '5 年后端研发经验，专注订单系统架构稳定性建设。',
+        ),
+        summaryDefaultChecked: true,
+        summaryRiskWarnings: [],
+        summaryUnverifiedNumbers: [],
+        bulletUpdates: [
+          {
+            bulletId: 'b-zb-1',
+            rewrittenText: '参与订单系统核心模块开发与稳定性维护。',
+            frameworkApplied: 'XYZ',
+            rationale: '旧建议',
+          },
+        ],
+        detailedUpdates: [
+          {
+            bulletId: 'b-zb-1',
+            contextTitle: '云杉科技 · 后端工程师',
+            originalText: '负责公司订单系统的日常开发和维护工作，配合测试完成上线。',
+            rewrittenText: '参与订单系统核心模块开发与稳定性维护。',
+            frameworkApplied: 'XYZ',
+            rationale: '旧建议',
+            diffTokens: computeReadableDiff(
+              '负责公司订单系统的日常开发和维护工作，配合测试完成上线。',
+              '参与订单系统核心模块开发与稳定性维护。',
+            ),
+            defaultChecked: true,
+            riskWarnings: [],
+            unverifiedNumbers: [],
+          },
+        ],
+        reproducibilityHash: 'hash-zb-stale-discard',
+        fromDeterministicCache: false,
+        seedUsed: 7,
+        latencyMs: 25,
+      });
+      await Promise.resolve();
+    });
+
+    // Review modal MUST NOT open and discard notice MUST fire
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(errorSpy).toHaveBeenCalledWith(
+      '简历正文在生成期间已修改，本次批量建议已作废，请重新生成',
+    );
+    expect(liveBulletBox).toHaveValue(inFlightEdit);
+    firstView.unmount();
+
+    // Part 3: Verify en-US localization for both offline 0-bullet trial and stale in-flight batch discard (0 Chinese)
+    infoSpy.mockClear();
+    errorSpy.mockClear();
+    localStorage.setItem(UI_LOCALE_STORAGE_KEY, 'en-US');
+    const cleanDocEn = structuredClone(doc);
+    storageRepository.saveActiveResume(cleanDocEn);
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '0s Offline Try 3' }));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(infoSpy).toHaveBeenCalledWith(
+      'Generated local summary optimization preview (no experience bullets needed offline edits)',
+    );
+    expect(/[\u4e00-\u9fa5]/.test(String(infoSpy.mock.calls[0]?.[0] ?? ''))).toBe(false);
+    expect(String(infoSpy.mock.calls[0]?.[0] ?? '')).not.toContain('3-bullet');
+  }, 25000);
 });
