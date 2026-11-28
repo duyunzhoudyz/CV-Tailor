@@ -1,5 +1,6 @@
 import { ResumeDocument, computeDeterministicHash } from '../core/resumeSchema';
-import { buildModelPayload, getModelReply, type ProviderReply } from './byokProtocols';
+import { buildModelPayload, getModelReply, hasVisionProbeStop, type ProviderReply } from './byokProtocols';
+import { extractBalancedJsonObject } from './jsonExtractor';
 
 export const BYOK_PROTOCOL_METADATA = {
   'openai-chat-completions': { name: 'OpenAI Chat Completions', endpoint: '/chat/completions', auth: 'Authorization: Bearer' },
@@ -22,6 +23,10 @@ export function normalizeByokProtocol(raw: unknown, fallback: CanonicalByokProto
     ? raw as CanonicalByokProtocol : fallback;
 }
 
+const DEEPSEEK_ORIGIN = 'https://api.deepseek.com';
+const DEEPSEEK_BASE = `${DEEPSEEK_ORIGIN}/v1`;
+const LEGACY_DEEPSEEK_FLASH_MODEL = 'deepseek-v4.1-flash';
+const DEEPSEEK_FLASH_MODEL = 'deepseek-flash';
 const OPENAI_BASE = 'https://api.openai.com/v1';
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const CLAUDE_MODELS = ['claude-sonnet-4-6', 'claude-opus-4-6', 'claude-haiku-4-5'];
@@ -51,6 +56,7 @@ export interface ByokConfig {
   persistenceMode: StoragePersistenceMode;
   visionOverride?: VisionOverrideMode;
   allowCloudProxyFallback?: boolean;
+  deepSeekModelMigrated?: true;
 }
 
 export const PROVIDER_PRESETS: ProviderPreset[] = [
@@ -59,11 +65,11 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     name: 'DeepSeek 深度求索',
     vendorGroup: 'domestic',
     protocol: 'openai-chat-completions',
-    baseUrl: 'https://api.deepseek.com/v1',
-    defaultModel: 'deepseek-v4.1-flash',
-    modelSuggestions: ['deepseek-v4.1-flash', 'deepseek-chat', 'deepseek-reasoner', 'deepseek-v4-pro'],
+    baseUrl: DEEPSEEK_BASE,
+    defaultModel: DEEPSEEK_FLASH_MODEL,
+    modelSuggestions: [DEEPSEEK_FLASH_MODEL, 'deepseek-v4-pro'],
     keyPlaceholder: 'sk-…',
-    docsHint: 'DeepSeek V4.1 Flash / V4 Pro，支持视觉直读与 1M 上下文。',
+    docsHint: 'deepseek-flash 支持图片输入。deepseek-v4-pro 支持文本输入。',
   },
   {
     id: 'qwen',
@@ -195,9 +201,9 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
 export const DEFAULT_BYOK_CONFIG: ByokConfig = {
   presetId: 'deepseek',
   protocol: 'openai-chat-completions',
-  baseUrl: 'https://api.deepseek.com/v1',
+  baseUrl: DEEPSEEK_BASE,
   apiKey: '',
-  model: 'deepseek-v4.1-flash',
+  model: DEEPSEEK_FLASH_MODEL,
   persistenceMode: 'session-only',
   visionOverride: 'auto',
   allowCloudProxyFallback: false,
@@ -205,10 +211,21 @@ export const DEFAULT_BYOK_CONFIG: ByokConfig = {
 
 const STORAGE_KEY_META = 'rmp_byok_meta_v1';
 const STORAGE_KEY_SECRET = 'rmp_byok_secret_v1';
-const STORAGE_KEY_VISION_CACHE = 'rmp_byok_vision_probe_v2';
+const STORAGE_KEY_VISION_CACHE = 'rmp_byok_vision_probe_v3';
 const VISION_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const TINY_TRANSPARENT_PNG_BASE64 =
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+// Each 64×64 PNG contains two solid halves and carries no descriptive metadata.
+const VISION_PROBE_CASES = [
+  {
+    left: 'red', right: 'blue',
+    base64: 'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAT0lEQVR42u3PsQkAAAzDsPz/dHpCp2wCzwalybTxvgEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA+Dq47PDiz8p6GQAAAABJRU5ErkJggg==',
+  },
+  {
+    left: 'blue', right: 'red',
+    base64: 'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAUElEQVR42u3PsQ0AAAzCMP5/mp7Qic1S9shJOq3jQQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPsABuOzw4gfKfHgAAAAASUVORK5CYII=',
+  },
+  { left: 'unknown', right: 'unknown', base64: undefined },
+];
+const VISION_PROBE_PROMPT = 'Inspect the attached image. Return only a JSON object with keys "left" and "right". Use a lowercase English color name for each half. If there is no image or a color cannot be determined, use "unknown" for that half.';
 
 function normalizeVisionOverride(raw: unknown): VisionOverrideMode {
   if (raw === 'supported' || raw === 'text-only') return raw;
@@ -228,6 +245,17 @@ function parseByokBaseUrl(baseUrl: string): URL | null {
 
 function normalizeByokBasePath(pathname: string): string {
   return pathname.replace(/\/+/g, '/').replace(/\/$/, '');
+}
+
+export function isOfficialDeepSeekEndpoint(baseUrl: string): boolean {
+  const url = parseByokBaseUrl(baseUrl);
+  if (!url || url.origin !== DEEPSEEK_ORIGIN) return false;
+  const path = normalizeByokBasePath(url.pathname);
+  return path === '' || path === '/v1';
+}
+
+export function resolveDeepSeekModel(baseUrl: string, model: string): string {
+  return model === LEGACY_DEEPSEEK_FLASH_MODEL && isOfficialDeepSeekEndpoint(baseUrl) ? DEEPSEEK_FLASH_MODEL : model;
 }
 
 export function buildByokTargetIdentity(protocol: ProviderProtocol, baseUrl: string): string {
@@ -267,15 +295,24 @@ export function loadByokConfig(): ByokConfig {
     const protocol = normalizeByokProtocol(meta.protocol, preset.protocol);
     const baseUrl = typeof meta.baseUrl === 'string' ? meta.baseUrl : preset.baseUrl;
     const currentTarget = buildByokTargetIdentity(protocol, baseUrl);
+    const storedModel = (typeof meta.model === 'string' && meta.model.trim()) || preset.defaultModel;
+    const model = resolveDeepSeekModel(baseUrl, storedModel);
+    const apiKey = readBoundApiKey(storage.getItem(STORAGE_KEY_SECRET), currentTarget);
+    const migrated = storedModel !== model;
+    if (migrated) {
+      try { localStorage.setItem(STORAGE_KEY_META, JSON.stringify({ ...meta, model })); }
+      catch { /* The migrated value is still usable when storage is read-only. */ }
+    }
     return {
       presetId: preset.id,
       protocol,
       baseUrl,
-      model: typeof meta.model === 'string' && meta.model.trim() ? meta.model.trim() : preset.defaultModel,
+      model,
+      ...(migrated ? { deepSeekModelMigrated: true } : {}),
       persistenceMode: mode,
       visionOverride: normalizeVisionOverride(meta.visionOverride),
       allowCloudProxyFallback: Boolean(currentTarget && meta.allowCloudProxyFallback === true && meta.cloudProxyFallbackTarget === currentTarget),
-      apiKey: readBoundApiKey(storage.getItem(STORAGE_KEY_SECRET), currentTarget),
+      apiKey,
     };
   } catch {
     return DEFAULT_BYOK_CONFIG;
@@ -283,7 +320,7 @@ export function loadByokConfig(): ByokConfig {
 }
 
 export function saveByokConfig(config: ByokConfig): void {
-  const { apiKey, ...restMeta } = config;
+  const { apiKey, deepSeekModelMigrated: _migrationNotice, ...restMeta } = config;
   const meta = {
     ...restMeta,
     protocol: normalizeByokProtocol(restMeta.protocol),
@@ -329,6 +366,7 @@ export interface StructuredLlmRequest {
   deterministicSeedInput: string;
   maxTokens?: number;
   jsonMode?: boolean;
+  disableThinking?: boolean;
   timeoutMs?: number;
   images?: MultimodalImagePart[];
   signal?: AbortSignal;
@@ -342,13 +380,13 @@ export interface StructuredLlmResponse {
 }
 
 export function isLikelyVisionModel(config: ByokConfig): boolean {
-  const model = config.model.toLowerCase();
-  return /(qwen.*vl|vl|vision|qvq|glm-4v|glm-4\.5v|glm-5v|kimi-k2\.5|gpt-4o|gpt-4\.1|claude-3|claude-4|gemini|deepseek-v4\.1)/i.test(
-    model
-  );
+  const model = config.model.trim().toLowerCase();
+  if (model === 'deepseek-v4-pro') return false;
+  return model === DEEPSEEK_FLASH_MODEL ||
+    /(qwen.*vl|vl|vision|qvq|glm-4v|glm-4\.5v|glm-5v|kimi-k2\.5|gpt-4o|gpt-4\.1|claude-3|claude-4|gemini|deepseek-v4\.1)/.test(model);
 }
 
-export type VisionProbeSource = 'user-override' | 'cache' | 'live-probe' | 'heuristic-fallback';
+export type VisionProbeSource = 'user-override' | 'provider-capability' | 'cache' | 'live-probe' | 'pending';
 
 export interface VisionCapabilityResult {
   supported: boolean;
@@ -418,15 +456,8 @@ export function clearVisionCapabilityCache(): void {
 }
 
 const VISION_UNSUPPORTED_ERROR_PATTERN =
-  /(image_url|image\s+input|vision|multimodal|does\s+not\s+support\s+image|unsupported\s+(?:content|media|image)|invalid\s+(?:image|content\s+type)|not\s+a\s+multimodal|expected\s+a\s+string|content.*must\s+be\s+a\s+string|不支持(?:图片|图像|视觉|多模态))/i;
+  /(?:image(?:_url| input|s)?|vision|multimodal).{0,80}(?:unsupported|not (?:support|allowed))|(?:unsupported|invalid|does not support).{0,40}(?:image|vision|multimodal)|content.{0,48}(?:expected a string|must be a string)|不支持(?:图片|图像|视觉|多模态)/i;
 
-/**
- * Three-tier vision capability probe:
- * 1) Explicit user override (`visionOverride`: supported / text-only)
- * 2) 7-day local cache keyed by `baseUrl + model`
- * 3) Live probe with a 1x1 transparent PNG and `max_tokens: 1` (never negative-caches 429/5xx/network errors)
- * Falls back to `isLikelyVisionModel` regex heuristic when probe is inconclusive or offline.
- */
 export async function probeVisionCapability(
   config: ByokConfig,
   fetchImpl: typeof fetch = fetch,
@@ -434,108 +465,70 @@ export async function probeVisionCapability(
 ): Promise<VisionCapabilityResult> {
   const nowMs = options?.nowMs ?? Date.now();
   const override = normalizeVisionOverride(config.visionOverride);
-
-  if (override === 'supported') {
+  if (override !== 'auto') {
     return {
-      supported: true,
-      source: 'user-override',
-      checkedAt: nowMs,
-      cached: false,
-      reason: '已按用户手动覆盖设为支持视觉多模态',
+      supported: override === 'supported', source: 'user-override', checkedAt: nowMs, cached: false,
+      reason: override === 'supported' ? '已按用户手动覆盖设为支持视觉多模态' : '已按用户手动覆盖设为纯文本模式',
     };
   }
-  if (override === 'text-only') {
+  if (config.model.trim() === 'deepseek-v4-pro' && isOfficialDeepSeekEndpoint(config.baseUrl)) {
     return {
-      supported: false,
-      source: 'user-override',
-      checkedAt: nowMs,
-      cached: false,
-      reason: '已按用户手动覆盖设为纯文本模式',
+      supported: false, source: 'provider-capability', checkedAt: nowMs, cached: false,
+      reason: 'DeepSeek 官方模型能力表将 deepseek-v4-pro 列为纯文本模型。',
     };
   }
 
   const cacheKey = buildVisionCacheKey(config);
-  if (cacheKey && !options?.bypassCache) {
-    const cached = readVisionCacheEntry(cacheKey, nowMs);
-    if (cached) {
-      return {
-        supported: cached.supported,
-        source: 'cache',
-        checkedAt: cached.checkedAt,
-        cached: true,
-        reason: cached.reason,
-      };
-    }
-  }
+  const cached = cacheKey && !options?.bypassCache ? readVisionCacheEntry(cacheKey, nowMs) : null;
+  if (cached) return { ...cached, source: 'cache', cached: true };
+
+  const pending = (reason: string, httpStatus?: number): VisionCapabilityResult => ({
+    supported: false, source: 'pending', checkedAt: nowMs, cached: false, reason, httpStatus,
+  });
+  const record = (supported: boolean, reason: string, httpStatus?: number): VisionCapabilityResult => {
+    if (cacheKey) writeVisionCacheEntry(cacheKey, { supported, checkedAt: nowMs, reason });
+    return { supported, reason, checkedAt: nowMs, source: 'live-probe', cached: Boolean(cacheKey), httpStatus };
+  };
 
   try {
     const target = prepareTarget(config);
-    const probe = {
-      systemPrompt: '', userPrompt: 'ok', deterministicSeedInput: 'vision-probe', maxTokens: 1,
-      images: [{ mimeType: 'image/png' as const, base64: TINY_TRANSPARENT_PNG_BASE64 }],
-    };
     const signal = makeRequestSignal(AbortSignal.timeout(15_000), options?.signal);
-    const response = await requestModel(target, config.model, probe, 0, false, signal, fetchImpl, false);
-
-    if (response.ok) {
-      const reason = '实测 1x1 PNG 探测通过，模型支持视觉多模态';
-      if (cacheKey) writeVisionCacheEntry(cacheKey, { supported: true, checkedAt: nowMs, reason });
-      return {
-        supported: true,
-        source: 'live-probe',
-        checkedAt: nowMs,
-        cached: Boolean(cacheKey),
-        reason,
+    let matched = true;
+    for (const { left, right, base64 } of VISION_PROBE_CASES) {
+      const probe: StructuredLlmRequest = {
+        systemPrompt: '', userPrompt: VISION_PROBE_PROMPT,
+        deterministicSeedInput: 'vision-probe', maxTokens: 96, jsonMode: true,
+        images: base64 ? [{ mimeType: 'image/png', base64 }] : undefined,
       };
-    }
-
-    if (response.status === 400 || response.status === 422) {
-      let detail = '';
-      try {
-        detail = (await response.text()).slice(0, 600);
-      } catch {
-        detail = '';
+      const response = await requestModel(target, config.model, probe, 0, false, signal, fetchImpl, false);
+      if (response.status !== 200) {
+        if (base64 && (response.status === 400 || response.status === 422)) {
+          const detail = await readErrorPrefix(response, signal);
+          if (VISION_UNSUPPORTED_ERROR_PATTERN.test(detail)) {
+            return record(false, `实测返回 HTTP ${response.status}，服务商拒绝图片输入。`, response.status);
+          }
+        } else {
+          discardResponseBody(response);
+        }
+        return pending(`视觉探测返回 HTTP ${response.status}，可稍后重试。`, response.status);
       }
+      const data = await response.json() as ProviderReply | null;
       signal.throwIfAborted();
-      if (VISION_UNSUPPORTED_ERROR_PATTERN.test(detail)) {
-        const reason = `实测返回 HTTP ${response.status} 且提示不支持图片/多模态输入`;
-        if (cacheKey) writeVisionCacheEntry(cacheKey, { supported: false, checkedAt: nowMs, reason });
-        return {
-          supported: false,
-          source: 'live-probe',
-          checkedAt: nowMs,
-          cached: Boolean(cacheKey),
-          reason,
-          httpStatus: response.status,
-        };
+      if (!data || !hasVisionProbeStop(target.protocol, data)) {
+        return pending('模型未正常完成视觉探测，可稍后重试。');
       }
-      return {
-        supported: isLikelyVisionModel(config),
-        source: 'heuristic-fallback',
-        checkedAt: nowMs,
-        cached: false,
-        reason: `实测返回 HTTP ${response.status} 但未明确指向多模态限制，不写入负缓存`,
-        httpStatus: response.status,
-      };
+      const reply = getModelReply(target.protocol, data);
+      if (reply.failed) return pending('模型未正常完成视觉探测，可稍后重试。');
+      const answer = extractBalancedJsonObject(reply.text, {
+        allowDeepSeekControlTokenStrip: isOfficialDeepSeekEndpoint(target.baseUrl),
+      });
+      matched &&= answer?.left === left && answer.right === right && Object.keys(answer).length === 2;
     }
-
-    // 429 / 5xx / 401 / 403 must never poison the 7-day cache
-    return {
-      supported: isLikelyVisionModel(config),
-      source: 'heuristic-fallback',
-      checkedAt: nowMs,
-      cached: false,
-      reason: `实测遇临时状态 HTTP ${response.status}，不写入负缓存，按默认启发式提示`,
-      httpStatus: response.status,
-    };
+    return matched
+      ? record(true, '模型正确识别两张交换颜色的图片，并在无图时返回未知。')
+      : record(false, '模型未通过双色图与无图对照测试。');
   } catch {
-    return {
-      supported: isLikelyVisionModel(config),
-      source: 'heuristic-fallback',
-      checkedAt: nowMs,
-      cached: false,
-      reason: '网络或超时导致视觉探测未完成，不写入负缓存，按默认启发式提示',
-    };
+    return pending('视觉探测未完成，可稍后重试。');
   }
 }
 
@@ -587,10 +580,11 @@ export function stripHeavyFieldsForAi(doc: ResumeDocument): StrippedResumeForAi 
 export class ByokClientError extends Error {
   constructor(
     public readonly code: 'MISSING_KEY' | 'AUTH_FAILED' | 'CORS_OR_NETWORK' | 'RATE_LIMIT' | 'UPSTREAM_ERROR' |
-      'HTTPS_REQUIRED' | 'INCOMPLETE_RESPONSE' | 'CONTENT_BLOCKED',
+      'HTTPS_REQUIRED' | 'INCOMPLETE_RESPONSE' | 'CONTENT_BLOCKED' | 'TIMEOUT' | 'CANCELLED' |
+      'MODEL_INVALID' | 'OUTPUT_TRUNCATED' | 'EMPTY_RESPONSE' | 'INVALID_JSON',
     message: string,
     public readonly actionableFix: string,
-    public readonly details?: { incompleteReason?: string; blockedReason?: string },
+    public readonly details?: { incompleteReason?: string; blockedReason?: string; upstreamMessage?: string },
   ) {
     super(message);
     this.name = 'ByokClientError';
@@ -602,6 +596,7 @@ interface ByokTarget {
   baseUrl: string;
   directOnly: boolean;
   canUseCloudProxyFallback: () => boolean;
+  apiKey: string;
   auth: Record<string, string>;
 }
 
@@ -640,13 +635,13 @@ function prepareTarget(config: ByokConnectionConfig): ByokTarget {
   if (!url) {
     throw new ByokClientError('CORS_OR_NETWORK', 'API Base URL 无效', '请填写不带凭据、查询参数或锚点的 HTTP(S) 地址。');
   }
-  const directOnly = protocol === 'ollama-chat' || isLocalOrPrivateUrl(url.href);
+  const directOnly = isLocalOrPrivateUrl(url.href);
   const key = config.apiKey.trim();
-  if (!key && !directOnly) {
+  if (!key && !directOnly && protocol !== 'ollama-chat') {
     throw new ByokClientError('MISSING_KEY', '尚未填写模型 API Key', '请在模型配置中填入 API Key，或选择本地 Ollama。');
   }
-  const officialPreset = isVerifiedOfficialPublicPresetEndpoint(protocol, raw);
   const optedIn = config.allowCloudProxyFallback === true;
+  const consentTarget = buildByokTargetIdentity(protocol, raw);
   let baseUrl = `${url.origin}${normalizeByokBasePath(url.pathname)}`;
   if (protocol === 'ollama-chat') baseUrl = baseUrl.replace(/\/v1$/, '');
   if (protocol === 'gemini-generate-content') baseUrl = baseUrl.replace(/\/v1beta$/, '');
@@ -660,9 +655,9 @@ function prepareTarget(config: ByokConnectionConfig): ByokTarget {
   } else if (key) {
     auth.authorization = `Bearer ${key}`;
   }
-  const canUseCloudProxyFallback = () => !directOnly &&
-    (officialPreset || (optedIn && config.allowCloudProxyFallback === true));
-  return { protocol, baseUrl, directOnly, canUseCloudProxyFallback, auth };
+  const canUseCloudProxyFallback = () => !directOnly && optedIn && config.allowCloudProxyFallback === true &&
+    consentTarget === buildByokTargetIdentity(config.protocol, config.baseUrl.trim() || (protocol === 'gemini-generate-content' ? GEMINI_BASE : ''));
+  return { protocol, baseUrl, directOnly, canUseCloudProxyFallback, apiKey: key, auth };
 }
 
 async function fetchWithCorsProxyFallback(
@@ -686,15 +681,15 @@ async function fetchWithCorsProxyFallback(
     signal?.throwIfAborted();
     if (direct.type !== 'opaque' && direct.status !== 0) return direct;
   } catch (err) {
-    if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) throw err;
+    if (signal?.aborted || isAbortError(err)) throw err;
   }
   signal?.throwIfAborted();
   if (target.directOnly) throw networkError(target);
-  if (target.baseUrl.startsWith('http:')) throw httpsRequiredError();
   if (!target.canUseCloudProxyFallback()) {
-    throw new ByokClientError('CORS_OR_NETWORK', '无法直连自定义端点，云中继未启用。',
-      '请检查 Base URL、网络及跨域设置；确认信任该端点后，可显式开启云中继。');
+    throw new ByokClientError('CORS_OR_NETWORK', '无法直连模型端点，云中继未启用。',
+      '请检查 Base URL、网络及跨域设置。确认信任该 HTTPS 端点后，可显式开启云中继。');
   }
+  if (target.baseUrl.startsWith('http:')) throw httpsRequiredError();
   const relayed = await fetchImpl('/api/byok-proxy', {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...accept }, signal,
     body: JSON.stringify({ baseUrl: target.baseUrl, path, method, headers: target.auth, payload, stream }),
@@ -707,39 +702,158 @@ function makeRequestSignal(timeout: AbortSignal, signal?: AbortSignal): AbortSig
   return signal ? AbortSignal.any([timeout, signal]) : timeout;
 }
 
-function networkError(target: ByokTarget, cancelled = false): ByokClientError {
+function errorName(error: unknown): unknown {
+  return error && typeof error === 'object' && 'name' in error ? error.name : undefined;
+}
+
+function isAbortError(error: unknown): boolean {
+  const name = errorName(error);
+  return name === 'AbortError' || name === 'TimeoutError';
+}
+
+function networkError(target: ByokTarget, signal?: AbortSignal, cause?: unknown): ByokClientError {
+  const interruption = signal?.aborted ? signal.reason as unknown : cause;
+  if (errorName(interruption) === 'TimeoutError') {
+    return new ByokClientError('TIMEOUT', '模型请求超时', '请稍后重试，或缩短输入内容。');
+  }
+  if (signal?.aborted || isAbortError(interruption)) {
+    return new ByokClientError('CANCELLED', '模型请求已取消', '如需继续，请重新发起请求。');
+  }
   const localHint = target.protocol === 'ollama-chat'
     ? '请确认 Ollama 地址和端口、服务已启动，并配置 OLLAMA_ORIGINS=*（建议仅允许本站来源）。'
     : '请检查本地地址、端口和跨域（CORS）配置。';
   return new ByokClientError(
     'CORS_OR_NETWORK',
-    cancelled ? '模型请求超时或已取消' : target.directOnly ? `无法直连模型，不会回退云中继。${localHint}` : '未能完成模型请求',
+    target.directOnly ? `无法直连模型。${localHint}` : '未能完成模型请求',
     target.directOnly ? localHint : '请检查 Base URL、网络连通性及服务商的跨域设置。',
   );
 }
 
 function httpsRequiredError(): ByokClientError {
-  return new ByokClientError('HTTPS_REQUIRED', '云中继仅允许 HTTPS 上游', '请填写可信的 HTTPS Base URL；本地 Ollama 请使用浏览器直连。');
+  return new ByokClientError('HTTPS_REQUIRED', '云中继仅允许 HTTPS 上游', '请填写可信的 HTTPS Base URL。本地 Ollama 请使用浏览器直连。');
 }
 
-async function rejectPlaintextRelay(response: Response): Promise<void> {
-  if (response.status === 400 && response.headers?.get?.('content-type')?.includes('application/json')) {
-    const error = await response.json().catch(() => null) as { code?: string } | null;
-    if (error?.code === 'HTTPS_REQUIRED') throw httpsRequiredError();
-  }
+function discardResponseBody(response: Response): void {
+  void response.body?.cancel?.().catch(() => {});
 }
 
-async function throwMappedHttpError(response: Response, target: ByokTarget): Promise<never> {
-  await rejectPlaintextRelay(response);
-  await response.body?.cancel?.().catch(() => {});
-  if (response.status === 403 && target.directOnly) throw networkError(target);
-  if (response.status === 401 || response.status === 403) {
-    throw new ByokClientError('AUTH_FAILED', `模型鉴权失败 (HTTP ${response.status})`, '请检查 API Key、额度与协议。');
+async function readErrorPrefix(response: Response, signal: AbortSignal): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) return '';
+  const bytes = new Uint8Array(600);
+  let size = 0;
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    while (size < bytes.length) {
+      signal.throwIfAborted();
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = value.subarray(0, bytes.length - size);
+      bytes.set(chunk, size);
+      size += chunk.length;
+    }
+  } catch {
+    signal.throwIfAborted();
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    cancel();
+    reader.releaseLock();
   }
-  if (response.status === 429) {
+  signal.throwIfAborted();
+  return new TextDecoder().decode(bytes.subarray(0, size));
+}
+
+interface UpstreamDiagnostic { message: string; code?: string; param?: string }
+
+function sanitizeUpstreamMessage(message: string, apiKey: string): string {
+  const plain = message.replace(/[\p{Cf}]/gu, '');
+  const text = apiKey ? plain.replaceAll(apiKey, '[已隐藏]') : plain;
+  return text
+    .replace(/["']?\brequest[ _-]*id\b["']?\s*[:=]?\s*(?:"[^"]*"|'[^']*'|[\w.:-]+)/gi, '')
+    .replace(/\bBearer\s+[^\s,;"']+/gi, 'Bearer [已隐藏]')
+    .replace(/\b(?:sk[-_]|gsk_|xai-|AIza)[\w.*…•=-]+/gi, '[已隐藏]')
+    .replace(/\b(?:api[ _-]?key|access[ _-]?token|authorization)["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;)]+)/gi, '[凭据已隐藏]')
+    .replace(/<[^<>]*>/g, '')
+    .replace(/[\p{Cc}]/gu, ' ')
+    .replace(/\(\s*\)|\[\s*\]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 400);
+}
+
+async function readUpstreamDiagnostic(response: Response, target: ByokTarget, signal: AbortSignal): Promise<UpstreamDiagnostic> {
+  const prefix = await readErrorPrefix(response, signal);
+  type ErrorEnvelope = { code?: unknown; error?: { message?: unknown; code?: unknown; param?: unknown } | string };
+  let envelope: ErrorEnvelope | null = null;
+  try { envelope = JSON.parse(prefix) as ErrorEnvelope | null; }
+  catch { /* A bounded read can stop after the message but before the enclosing object. */ }
+  const error = typeof envelope?.error === 'object' ? envelope.error : undefined;
+  const code = error?.code ?? envelope?.code;
+  let message: unknown = error?.message ?? (typeof envelope?.error === 'string' ? envelope.error : undefined);
+  if (!envelope) {
+    const completeMessage = /"error"\s*:\s*\{\s*"message"\s*:\s*("(?:[^"\\]|\\.)*")/.exec(prefix)?.[1];
+    if (completeMessage) {
+      try { message = JSON.parse(completeMessage) as unknown; } catch { /* malformed JSON string */ }
+    }
+  }
+  return {
+    message: typeof message === 'string' ? sanitizeUpstreamMessage(message, target.apiKey) : '',
+    code: typeof code === 'string' ? code : undefined,
+    param: typeof error?.param === 'string' ? error.param : undefined,
+  };
+}
+
+function isModelRejection(diagnostic: UpstreamDiagnostic): boolean {
+  return diagnostic.param === 'model' || /^(?:model_not_(?:found|exist|supported)|invalid_model|unsupported_model)$/i.test(diagnostic.code ?? '') ||
+    /\b(?:invalid|unknown|unsupported) model\b|\bmodel\b(?:\s+(?:id|name))?(?:\s+(?:["'`][^"'`]+["'`]|[\w./:-]+))?\s+(?:is\s+)?(?:invalid|not (?:found|supported|available|exist)|does not exist)\b|模型.{0,36}(?:无效|不存在)|不支持该?模型/i.test(diagnostic.message);
+}
+
+const OPTIONAL_FIELDS = ['response_format', 'seed', 'thinking'] as const;
+
+function rejectedOptionalField(diagnostic: UpstreamDiagnostic, protocol: CanonicalByokProtocol): (typeof OPTIONAL_FIELDS)[number] | undefined {
+  if (diagnostic.code === 'HTTPS_REQUIRED' || isModelRejection(diagnostic)) return;
+  const rejected = 'unsupported|unknown|unrecognized|unexpected|invalid|not (?:supported|allowed|recognized|accepted|permitted)|extra inputs|不支持|不允许|无效|无法识别';
+  const fields = OPTIONAL_FIELDS.filter((field) => {
+    const name = field === 'response_format' ? '\\b(?:response_format|json_object)\\b' : `\\b${field}\\b`;
+    if (diagnostic.param) {
+      const responsesFormat = protocol === 'openai-responses' && field === 'response_format' && /^text\.format(?:\.|$)/i.test(diagnostic.param);
+      return (responsesFormat || new RegExp(name, 'i').test(diagnostic.param)) &&
+        new RegExp(rejected, 'i').test(`${diagnostic.message} ${diagnostic.code ?? ''}`.replace(/_/g, ' '));
+    }
+    const label = '(?:parameter|argument|field|option|value|type)';
+    const before = `(?:${rejected}|does not support)\\s+(?:(?:the|this|of)\\s+)?(?:${label}\\s*[:=]?\\s*)?["'\x60]?${name}`;
+    const after = `${name}(?:\\.\\w+)?["'\x60]?(?:\\s+${label})?\\s+(?:(?:is|are|was)\\s+)?(?:${rejected})`;
+    return new RegExp(`${before}|${after}`, 'i').test(diagnostic.message);
+  });
+  return fields.length === 1 ? fields[0] : undefined;
+}
+
+async function throwMappedHttpError(
+  response: Response, target: ByokTarget, signal: AbortSignal, knownDiagnostic?: UpstreamDiagnostic,
+): Promise<never> {
+  const { status } = response;
+  const diagnostic = [400, 404, 422].includes(status)
+    ? knownDiagnostic ?? await readUpstreamDiagnostic(response, target, signal)
+    : undefined;
+  if (!diagnostic) discardResponseBody(response);
+  signal.throwIfAborted();
+  if (diagnostic?.code === 'HTTPS_REQUIRED') throw httpsRequiredError();
+  if (status === 403 && target.directOnly) throw networkError(target);
+  if (status === 401 || status === 403) {
+    throw new ByokClientError('AUTH_FAILED', `模型鉴权失败 (HTTP ${status})`, '请检查 API Key、额度与协议。');
+  }
+  if (status === 429) {
     throw new ByokClientError('RATE_LIMIT', '模型调用触发速率或配额限制 (HTTP 429)', '请稍候片刻重试。');
   }
-  throw new ByokClientError('UPSTREAM_ERROR', `上游模型服务返回异常 (HTTP ${response.status})`, '请核对协议、模型 ID 和服务商设置。');
+  const upstreamMessage = diagnostic?.message;
+  const details = upstreamMessage ? { upstreamMessage } : undefined;
+  if (diagnostic && isModelRejection(diagnostic)) {
+    throw new ByokClientError('MODEL_INVALID', `模型 ID 无效或不受支持 (HTTP ${status})`,
+      upstreamMessage || '请拉取可用模型列表并核对模型 ID。', details);
+  }
+  throw new ByokClientError('UPSTREAM_ERROR', `上游模型服务返回异常 (HTTP ${status})`,
+    upstreamMessage || '请核对协议、模型 ID 和服务商设置。', details);
 }
 
 export async function fetchAvailableByokModels(
@@ -759,7 +873,7 @@ export async function fetchAvailableByokModels(
         await response.body?.cancel?.().catch(() => {});
         return [...CLAUDE_MODELS];
       }
-      await throwMappedHttpError(response, target);
+      await throwMappedHttpError(response, target, signal);
     }
     const json = await response.json() as {
       data?: Array<{ id?: string }>;
@@ -779,8 +893,10 @@ export async function fetchAvailableByokModels(
       protocol === 'ollama-chat' ? '请先使用 ollama pull 下载模型后再刷新列表。' : '请确认服务商返回了可用模型，或手动填入模型 ID。',
     );
   } catch (err) {
+    if (signal.aborted) throw networkError(target, signal, err);
     if (err instanceof ByokClientError) throw err;
-    throw networkError(target, signal.aborted);
+    if (errorName(err) === 'SyntaxError') throw invalidJsonError();
+    throw networkError(target, signal, err);
   }
 }
 
@@ -794,20 +910,22 @@ async function requestModel(
   if (protocol === 'gemini-generate-content') {
     model = model.replace(/^models\//, '');
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(model)) {
-      throw new ByokClientError('UPSTREAM_ERROR', 'Gemini 模型 ID 无效', '请选择可用模型或填入有效的模型 ID。');
+      throw new ByokClientError('MODEL_INVALID', 'Gemini 模型 ID 无效', '请选择可用模型或填入有效的模型 ID。');
     }
     path = `/v1beta/models/${model}:${stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}`;
   }
-  const payload = buildModelPayload(protocol, model, req, seed, stream);
-  const retryFields = protocol === 'openai-chat-completions' ? ['response_format', 'seed'] : ['text'];
+  const payload = buildModelPayload(protocol, model, req, seed, stream, isOfficialDeepSeekEndpoint(target.baseUrl));
   const send = (body: Record<string, unknown>) => fetchWithCorsProxyFallback(target, path, fetchImpl, { signal, stream, payload: body });
   const response = await send(payload);
-  if (retryBadRequest && response.status === 400 && retryFields.some((key) => Object.hasOwn(payload, key))) {
-    await rejectPlaintextRelay(response);
-    if (!response.bodyUsed) await response.body?.cancel?.().catch(() => {});
-    const fallback = { ...payload };
-    for (const key of retryFields) delete fallback[key];
-    return send(fallback);
+  if (retryBadRequest && response.status === 400) {
+    const diagnostic = await readUpstreamDiagnostic(response, target, signal);
+    const rejected = rejectedOptionalField(diagnostic, protocol);
+    const field = rejected === 'response_format' && protocol === 'openai-responses' ? 'text' : rejected;
+    if (field && Object.hasOwn(payload, field)) {
+      delete payload[field];
+      return send(payload);
+    }
+    await throwMappedHttpError(response, target, signal, diagnostic);
   }
   return response;
 }
@@ -831,6 +949,11 @@ export interface StreamLlmCallbacks {
   onDelta?: (delta: StreamLlmDelta) => void;
 }
 
+function invalidJsonError(incompleteReason?: string): ByokClientError {
+  return new ByokClientError('INVALID_JSON', '模型返回的 JSON 无法解析', '请重试并确认模型支持 JSON 输出。',
+    incompleteReason ? { incompleteReason } : undefined);
+}
+
 function providerStreamError(incompleteReason?: string, blockedReason?: string): ByokClientError {
   const safeReason = (reason: string, fallback: string) => /^[\w.-]{1,64}$/.test(reason) ? reason : fallback;
   if (blockedReason) {
@@ -839,7 +962,14 @@ function providerStreamError(incompleteReason?: string, blockedReason?: string):
   }
   if (incompleteReason) {
     const reason = safeReason(incompleteReason, 'incomplete');
-    return new ByokClientError('INCOMPLETE_RESPONSE', `模型未正常完成生成（${reason}）`, '请重试；若达到输出上限，请减少输入或调整最大输出。', { incompleteReason: reason });
+    const details = { incompleteReason: reason };
+    if (['length', 'max_tokens', 'max_output_tokens', 'MAX_TOKENS'].includes(reason)) {
+      return new ByokClientError('OUTPUT_TRUNCATED', '模型输出超出单次上限', '请重试或缩短输入内容。', details);
+    }
+    if (reason === 'empty_output') {
+      return new ByokClientError('EMPTY_RESPONSE', '模型未返回正文', '请重试并检查模型是否支持当前请求。', details);
+    }
+    return new ByokClientError('INCOMPLETE_RESPONSE', `模型未正常完成生成（${reason}）`, '请重试并检查模型状态。', details);
   }
   return new ByokClientError('UPSTREAM_ERROR', '模型未完成生成', '请检查模型与账户状态后重试。');
 }
@@ -880,7 +1010,7 @@ async function readModelReply(
   };
   const parse = (text: string): ProviderReply => {
     try { return JSON.parse(text) as ProviderReply; }
-    catch { throw providerStreamError('invalid_frame'); }
+    catch { throw invalidJsonError('invalid_frame'); }
   };
 
   let event = '';
@@ -980,13 +1110,15 @@ async function runModel(
   const signal = makeRequestSignal(AbortSignal.timeout(req.timeoutMs ?? (callbacks ? 90_000 : 60_000)), req.signal);
   try {
     const response = await requestModel(target, config.model, req, seed, Boolean(callbacks), signal, fetchImpl);
-    if (!response.ok) await throwMappedHttpError(response, target);
+    if (!response.ok) await throwMappedHttpError(response, target, signal);
     const reply = await readModelReply(response, target.protocol, config.model, signal, callbacks);
     signal.throwIfAborted();
     return { ...reply, seedUsed: seed, latencyMs: Math.round(performance.now() - startedAt) };
   } catch (err) {
+    if (signal.aborted) throw networkError(target, signal, err);
     if (err instanceof ByokClientError) throw err;
-    throw networkError(target, signal.aborted);
+    if (errorName(err) === 'SyntaxError') throw invalidJsonError();
+    throw networkError(target, signal, err);
   }
 }
 
@@ -1010,12 +1142,18 @@ export async function testByokConnection(
       systemPrompt: 'You are a connectivity probe. Reply with exact JSON: {"ok":true}',
       userPrompt: 'Return {"ok":true}',
       deterministicSeedInput: 'connectivity-probe-v1',
+      jsonMode: true,
+      maxTokens: 96,
       signal,
     },
     fetchImpl
   );
+  const payload = extractBalancedJsonObject(res.rawText, {
+    allowDeepSeekControlTokenStrip: isOfficialDeepSeekEndpoint(config.baseUrl),
+  });
+  if (!payload) throw invalidJsonError();
   return {
-    ok: res.rawText.length > 0,
+    ok: payload.ok === true,
     latencyMs: res.latencyMs,
     modelEcho: res.modelUsed,
   };

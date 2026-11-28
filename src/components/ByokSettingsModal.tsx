@@ -12,10 +12,11 @@ import {
   clearStoredApiKey,
   fetchAvailableByokModels,
   isLocalOrPrivateUrl,
-  isVerifiedOfficialPublicPresetEndpoint,
+  isOfficialDeepSeekEndpoint,
   maskApiKey,
   normalizeByokProtocol,
   probeVisionCapability,
+  resolveDeepSeekModel,
   testByokConnection,
 } from '../byok/byokClient';
 import { translateUi, useOptionalI18n } from '@/core/i18n';
@@ -108,7 +109,7 @@ const PRESET_NAMES_EN: Record<string, string> = {
 };
 
 const PRESET_HINTS_EN: Record<string, string> = {
-  deepseek: 'DeepSeek V4.1 Flash / V4 Pro with direct vision and long context.',
+  deepseek: 'deepseek-flash accepts images. deepseek-v4-pro accepts text.',
   qwen: 'DashScope OpenAI-compatible endpoint for Qwen 3.5 / 3.7 models.',
   moonshot: 'Strong long-context JD extraction and bilingual editing.',
   zhipu: 'Zhipu Open Platform OpenAI-compatible API.',
@@ -158,13 +159,36 @@ function resolveModalTargetIdentity(
   return buildByokTargetIdentity(protocol, candidate);
 }
 
+function presetModelReplacement(draft: ByokConfig, models: string[]): string | undefined {
+  const preset = PROVIDER_PRESETS.find(({ id }) => id === draft.presetId);
+  if (!preset || preset.id === 'openai-gateway' || preset.protocol !== normalizeByokProtocol(draft.protocol)) return;
+  const matchesPreset = preset.id === 'deepseek' ? isOfficialDeepSeekEndpoint(draft.baseUrl) :
+    resolveModalTargetIdentity(draft.protocol, draft.baseUrl) === buildByokTargetIdentity(preset.protocol, preset.baseUrl);
+  const model = draft.model.trim();
+  if (!matchesPreset || models.includes(model)) return;
+  const isPresetDefault = model === preset.defaultModel || resolveDeepSeekModel(draft.baseUrl, model) !== model;
+  if (isPresetDefault) return models.includes(preset.defaultModel) ? preset.defaultModel : models[0];
+}
+
+const ENGLISH_DIAGNOSTICS: Partial<Record<ByokClientError['code'], readonly [string, string]>> = {
+  TIMEOUT: ['The request timed out.', 'Try again or shorten the input.'],
+  CANCELLED: ['The request was cancelled.', 'Start a new request to continue.'],
+  MODEL_INVALID: ['The model ID is invalid or unsupported.', 'Fetch the available models and check the model ID.'],
+  OUTPUT_TRUNCATED: ['The model reached its output limit.', 'Try again or shorten the input.'],
+  EMPTY_RESPONSE: ['The model returned no content.', 'Try again and check that the model supports this request.'],
+  INVALID_JSON: ['The model returned invalid JSON.', 'Try again and check that the model supports JSON output.'],
+  INCOMPLETE_RESPONSE: ['The model did not complete its response.', 'Try again and check the model status.'],
+};
+
 function englishVisionReason({ supported, source, httpStatus }: VisionCapabilityResult): string {
-  const key = source === 'user-override' ? (supported ? 'overrideVision' : 'overrideText')
-    : source === 'cache' ? 'cached'
-    : source === 'live-probe' ? (supported ? 'supported' : 'unsupported')
-    : httpStatus === undefined ? 'network'
-    : httpStatus === 400 || httpStatus === 422 ? 'unconfirmed' : 'temporary';
-  return translateUi('en-US', `byok.modal.visionReason.${key}`, { status: httpStatus ?? '' });
+  if (source === 'provider-capability') return 'DeepSeek lists deepseek-v4-pro as a text-only model.';
+  if (source === 'pending') return httpStatus === undefined
+    ? 'The vision test could not finish. Try again.' : `The vision test returned HTTP ${httpStatus}. Try again.`;
+  if (source === 'live-probe') return supported
+    ? 'The model identified both images and returned unknown when no image was attached.'
+    : 'The model did not pass the two-image test and the no-image check.';
+  const key = source === 'cache' ? 'cached' : supported ? 'overrideVision' : 'overrideText';
+  return translateUi('en-US', `byok.modal.visionReason.${key}`);
 }
 
 export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
@@ -182,9 +206,12 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
   );
   const describeDiagnosticError = useCallback((error: unknown, fallback: string) => {
     if (error instanceof ByokClientError) {
-      return uiLocale === 'en-US'
-        ? { message: t(`byok.modal.error.${error.code}`), fixHint: t(`byok.modal.error.${error.code}.hint`) }
-        : { message: error.message, fixHint: error.actionableFix };
+      if (uiLocale === 'zh-CN') return { message: error.message, fixHint: error.actionableFix };
+      const english = ENGLISH_DIAGNOSTICS[error.code];
+      return {
+        message: english?.[0] ?? t(`byok.modal.error.${error.code}`),
+        fixHint: error.details?.upstreamMessage || english?.[1] || t(`byok.modal.error.${error.code}.hint`),
+      };
     }
     return { message: uiLocale === 'zh-CN' && error instanceof Error ? error.message : t(fallback) };
   }, [t, uiLocale]);
@@ -194,6 +221,7 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
   const [testing, setTesting] = useState(false);
   const [fetchingModels, setFetchingModels] = useState(false);
   const [fetchedModels, setFetchedModels] = useState<string[]>([]);
+  const [modelListNotice, setModelListNotice] = useState('');
   const [probeResult, setProbeResult] = useState<{
     status: 'idle' | 'success' | 'error';
     message: string;
@@ -208,7 +236,7 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
   const keyVaultRef = useRef<Map<string, string>>(new Map());
   const proxyFallbackVaultRef = useRef<Map<string, boolean>>(new Map());
   const requestEpochRef = useRef(0);
-  const manualFetchSeqRef = useRef(0);
+  const modelEditedRef = useRef(false);
   const diagnosticSeqRef = useRef(0);
   const autoFetchControllerRef = useRef<AbortController | null>(null);
   const manualFetchControllerRef = useRef<AbortController | null>(null);
@@ -225,8 +253,8 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
 
   const abortAllPendingRequests = useCallback(() => {
     requestEpochRef.current += 1;
-    manualFetchSeqRef.current += 1;
     invalidateDiagnostics();
+    setModelListNotice('');
     autoFetchControllerRef.current?.abort();
     autoFetchControllerRef.current = null;
     manualFetchControllerRef.current?.abort();
@@ -238,6 +266,7 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
     if (isOpen) {
       abortAllPendingRequests();
       const normalized = normalizeDraft(config);
+      modelEditedRef.current = false;
       const vault = new Map<string, string>();
       const proxyVault = new Map<string, boolean>();
       const initialTargetIdentity = resolveModalTargetIdentity(
@@ -286,14 +315,7 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
 
   const trimmedBaseUrl = draft.baseUrl.trim();
   const currentTargetIdentity = resolveModalTargetIdentity(canonicalProtocol, trimmedBaseUrl);
-  const isDirectOnlyEndpoint =
-    canonicalProtocol === 'ollama-chat' || isLocalOrPrivateUrl(trimmedBaseUrl);
-  const isOfficialPublicPreset = isVerifiedOfficialPublicPresetEndpoint(
-    canonicalProtocol,
-    trimmedBaseUrl
-  );
-  const showCloudProxyConsent =
-    Boolean(currentTargetIdentity) && !isDirectOnlyEndpoint && !isOfficialPublicPreset;
+  const showCloudProxyConsent = Boolean(currentTargetIdentity) && !isLocalOrPrivateUrl(trimmedBaseUrl);
 
   const groupedPresets = useMemo(
     () =>
@@ -310,143 +332,97 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
     (nextModel: string) => {
       const prev = draftRef.current;
       if (nextModel === prev.model) return;
+      modelEditedRef.current = true;
       invalidateDiagnostics();
-      const nextDraft: ByokConfig = { ...prev, model: nextModel };
+      setModelListNotice('');
+      const nextDraft: ByokConfig = { ...prev, model: nextModel, deepSeekModelMigrated: undefined };
       draftRef.current = nextDraft;
       setDraft(nextDraft);
     },
     [invalidateDiagnostics]
   );
 
-  const handleFetchModels = useCallback(
-    async (
-      targetConfig: Pick<ByokConfig, 'protocol' | 'baseUrl' | 'apiKey' | 'allowCloudProxyFallback'>
-    ) => {
-      manualFetchControllerRef.current?.abort();
-      const controller = new AbortController();
-      manualFetchControllerRef.current = controller;
-      const myEpoch = requestEpochRef.current;
-      const mySeq = ++manualFetchSeqRef.current;
-      const targetProtocol = normalizeByokProtocol(targetConfig.protocol);
-      const targetIdentity = resolveModalTargetIdentity(targetProtocol, targetConfig.baseUrl);
-
+  const fetchModels = useCallback(async (snapshot: ByokConfig, controller: AbortController, automatic: boolean) => {
+    const epoch = requestEpochRef.current;
+    const target = resolveModalTargetIdentity(snapshot.protocol, snapshot.baseUrl);
+    const apiKey = snapshot.apiKey.trim();
+    const isCurrent = () => {
+      const current = draftRef.current;
+      return !controller.signal.aborted && epoch === requestEpochRef.current &&
+        resolveModalTargetIdentity(current.protocol, current.baseUrl) === target &&
+        current.apiKey.trim() === apiKey && current.presetId === snapshot.presetId &&
+        current.allowCloudProxyFallback === snapshot.allowCloudProxyFallback;
+    };
+    if (!isCurrent()) return;
+    if (!automatic) {
       setFetchingModels(true);
       setProbeResult({ status: 'idle', message: '' });
-      try {
-        const list = await fetchAvailableByokModels(
-          {
-            ...targetConfig,
-            protocol: targetProtocol,
-          },
-          fetch,
-          controller.signal
-        );
-        const currentIdentity = resolveModalTargetIdentity(
-          draftRef.current.protocol,
-          draftRef.current.baseUrl
-        );
-        if (
-          controller.signal.aborted ||
-          myEpoch !== requestEpochRef.current ||
-          mySeq !== manualFetchSeqRef.current ||
-          !targetIdentity ||
-          currentIdentity !== targetIdentity
-        ) {
-          return;
-        }
-        setFetchedModels(list);
-        const prevDraft = draftRef.current;
-        const resolvedModel = list.includes(prevDraft.model)
-          ? prevDraft.model
-          : list[0] || prevDraft.model;
-        if (resolvedModel !== prevDraft.model) {
-          diagnosticSeqRef.current += 1;
-          connectivityControllerRef.current?.abort();
-          connectivityControllerRef.current = null;
-          setTesting(false);
-          setVisionProbe(null);
-          const updatedDraft: ByokConfig = { ...prevDraft, model: resolvedModel };
-          draftRef.current = updatedDraft;
-          setDraft(updatedDraft);
-        }
-        setProbeResult({
-          status: 'success',
-          message: t('byok.modal.fetchedModelsCount', { count: list.length }),
-        });
-      } catch (err) {
-        if (
-          controller.signal.aborted ||
-          myEpoch !== requestEpochRef.current ||
-          mySeq !== manualFetchSeqRef.current
-        ) {
-          return;
-        }
-        setProbeResult({ status: 'error', ...describeDiagnosticError(err, 'byok.modal.fetchModelsFailed') });
-      } finally {
-        if (manualFetchControllerRef.current === controller) {
-          manualFetchControllerRef.current = null;
-          setFetchingModels(false);
-        }
+    }
+    setModelListNotice('');
+    try {
+      const list = await fetchAvailableByokModels(snapshot, fetch, controller.signal);
+      if (!isCurrent()) return;
+      setFetchedModels(list);
+      const current = draftRef.current;
+      const replacement = !modelEditedRef.current && current.model === snapshot.model
+        ? presetModelReplacement(current, list) : undefined;
+      if (replacement) {
+        invalidateDiagnostics();
+        const nextDraft = { ...current, model: replacement, deepSeekModelMigrated: undefined };
+        draftRef.current = nextDraft;
+        setDraft(nextDraft);
+        setModelListNotice(uiLocale === 'en-US'
+          ? `The preset model was unavailable. Switched to ${replacement}.`
+          : `原预设模型已不可用，已切换到 ${replacement}。`);
       }
-    },
-    [describeDiagnosticError, t]
-  );
+      if (!automatic) {
+        setProbeResult({ status: 'success', message: t('byok.modal.fetchedModelsCount', { count: list.length }) });
+      }
+    } catch (err) {
+      if (!isCurrent()) return;
+      if (automatic) {
+        setModelListNotice(uiLocale === 'en-US'
+          ? 'Automatic model listing failed. Select Fetch models to retry.'
+          : '自动拉取模型失败，请点击「拉取模型」重试。');
+      } else {
+        setProbeResult({ status: 'error', ...describeDiagnosticError(err, 'byok.modal.fetchModelsFailed') });
+      }
+    } finally {
+      if (manualFetchControllerRef.current === controller) {
+        manualFetchControllerRef.current = null;
+        setFetchingModels(false);
+      }
+    }
+  }, [describeDiagnosticError, invalidateDiagnostics, t, uiLocale]);
 
-  // Auto-fetch available models shortly after user finishes entering a valid Base URL + API Key (or local Ollama)
+  const handleFetchModels = () => {
+    autoFetchControllerRef.current?.abort();
+    manualFetchControllerRef.current?.abort();
+    const controller = new AbortController();
+    manualFetchControllerRef.current = controller;
+    void fetchModels(draftRef.current, controller, false);
+  };
+
   useEffect(() => {
     if (!isOpen) return;
-    const base = draft.baseUrl.trim();
-    const key = draft.apiKey.trim();
-    const protocol = normalizeByokProtocol(draft.protocol);
-    const myTargetIdentity = resolveModalTargetIdentity(protocol, base);
-    const canAutoFetch =
-      Boolean(myTargetIdentity) &&
-      (key.length >= 12 || protocol === 'ollama-chat' || isLocalOrPrivateUrl(base));
-    if (!canAutoFetch) return;
-    const myEpoch = requestEpochRef.current;
+    const snapshot = draftRef.current;
+    const base = snapshot.baseUrl.trim();
+    if (!resolveModalTargetIdentity(snapshot.protocol, base) ||
+        !(snapshot.apiKey.trim().length >= 12 || normalizeByokProtocol(snapshot.protocol) === 'ollama-chat' || isLocalOrPrivateUrl(base))) return;
     const controller = new AbortController();
     autoFetchControllerRef.current = controller;
-    const timer = setTimeout(() => {
-      void fetchAvailableByokModels(
-        {
-          protocol,
-          baseUrl: base,
-          apiKey: key,
-          allowCloudProxyFallback: Boolean(draft.allowCloudProxyFallback),
-        },
-        fetch,
-        controller.signal
-      )
-        .then((list) => {
-          const currentIdentity = resolveModalTargetIdentity(
-            draftRef.current.protocol,
-            draftRef.current.baseUrl
-          );
-          if (
-            !controller.signal.aborted &&
-            myEpoch === requestEpochRef.current &&
-            currentIdentity === myTargetIdentity &&
-            list.length > 0
-          ) {
-            setFetchedModels(list);
-          }
-        })
-        .catch(() => {
-          // Silent on background auto-probe; manual button surfaces detailed error
-        });
-    }, 650);
+    const timer = setTimeout(() => { void fetchModels(snapshot, controller, true); }, 650);
     return () => {
       clearTimeout(timer);
       controller.abort();
-      if (autoFetchControllerRef.current === controller) {
-        autoFetchControllerRef.current = null;
-      }
+      if (autoFetchControllerRef.current === controller) autoFetchControllerRef.current = null;
     };
-  }, [isOpen, draft.protocol, draft.baseUrl, draft.apiKey, draft.allowCloudProxyFallback]);
+  }, [isOpen, draft.protocol, draft.baseUrl, draft.apiKey, draft.presetId, draft.allowCloudProxyFallback, fetchModels]);
 
   const handlePresetChange = (presetId: string) => {
     const preset = PROVIDER_PRESETS.find((p) => p.id === presetId);
     if (!preset) return;
+    modelEditedRef.current = false;
     abortAllPendingRequests();
     const prev = draftRef.current;
     const prevTargetIdentity = resolveModalTargetIdentity(prev.protocol, prev.baseUrl);
@@ -475,6 +451,7 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
       baseUrl: preset.baseUrl,
       apiKey: nextApiKey,
       model: preset.defaultModel,
+      deepSeekModelMigrated: undefined,
       allowCloudProxyFallback: nextAllowProxy,
     };
     draftRef.current = nextDraft;
@@ -580,11 +557,11 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
     const nextDraft: ByokConfig = { ...prev, apiKey: nextKey };
     draftRef.current = nextDraft;
     setDraft(nextDraft);
+    setFetchedModels([]);
   };
 
   const handleCloudProxyFallbackChange = (allowed: boolean) => {
-    if (allowed) invalidateDiagnostics();
-    else abortAllPendingRequests();
+    abortAllPendingRequests();
     const prev = draftRef.current;
     const targetIdentity = resolveModalTargetIdentity(prev.protocol, prev.baseUrl);
     if (targetIdentity) {
@@ -727,16 +704,13 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
       });
       return;
     }
-    const canOptInProxy =
-      canonicalProtocol !== 'ollama-chat' &&
-      !isLocalOrPrivateUrl(cleanUrl) &&
-      !isVerifiedOfficialPublicPresetEndpoint(canonicalProtocol, cleanUrl);
+    const { deepSeekModelMigrated: _migrationNotice, ...settings } = draft;
     onSave({
-      ...draft,
+      ...settings,
       protocol: canonicalProtocol,
       baseUrl: cleanUrl,
       model: cleanModel,
-      allowCloudProxyFallback: canOptInProxy ? Boolean(draft.allowCloudProxyFallback) : false,
+      allowCloudProxyFallback: !isLocalOrPrivateUrl(cleanUrl) && Boolean(draft.allowCloudProxyFallback),
     });
     onClose();
   };
@@ -787,7 +761,9 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
       <ModalHeader
         icon={RiKey2Line}
         title={t('byok.modal.title')}
-        description={t('byok.modal.description')}
+        description={uiLocale === 'en-US'
+          ? 'Your browser stores the API key. Choose a protocol and endpoint for your model requests.'
+          : 'API Key 保存在浏览器中。请选择模型请求使用的协议和端点。'}
         closeLabel={t('byok.modal.closeLabel')}
       />
 
@@ -916,10 +892,12 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
               isSelected={Boolean(draft.allowCloudProxyFallback)}
               onChange={handleCloudProxyFallbackChange}
             >
-              {t('byok.modal.cloudProxyLabel')}
+              {uiLocale === 'en-US' ? 'Allow this site to relay requests if direct access fails' : '直连受阻时允许经本站中继'}
             </Checkbox>
             <p className="ps-5 text-caption-1-regular text-text-secondary">
-              {t('byok.modal.cloudProxyHint')}
+              {uiLocale === 'en-US'
+                ? 'Off by default. If direct access fails, this site forwards your API key and request data to the HTTPS endpoint above.'
+                : '默认关闭。若直连失败，本站服务器会收到 API Key 和请求内容，并转发到上方填写的 HTTPS 端点。'}
             </p>
           </div>
         ) : null}
@@ -1007,18 +985,19 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
             size="medium"
             disabled={fetchingModels}
             leadingIcon={fetchingModels ? RiLoader4Line : RiRefreshLine}
-            onClick={() =>
-              handleFetchModels({
-                protocol: canonicalProtocol,
-                baseUrl: draft.baseUrl,
-                apiKey: draft.apiKey,
-                allowCloudProxyFallback: Boolean(draft.allowCloudProxyFallback),
-              })
-            }
+            onClick={handleFetchModels}
           >
             {fetchingModels ? t('byok.modal.fetchingModels') : t('byok.modal.fetchModels')}
           </Button>
         </div>
+
+        {modelListNotice ? (
+          <p role="status" className="text-caption-1-regular text-text-secondary">{modelListNotice}</p>
+        ) : draft.deepSeekModelMigrated && isOfficialDeepSeekEndpoint(draft.baseUrl) ? (
+          <p role="status" className="text-caption-1-regular text-text-secondary">
+            {uiLocale === 'en-US' ? 'The saved DeepSeek model was updated to deepseek-flash.' : '已将保存的旧版 DeepSeek 模型更新为 deepseek-flash。'}
+          </p>
+        ) : null}
 
         <div className="space-y-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1044,7 +1023,9 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
           </div>
           <p className="text-caption-1-regular text-text-tertiary">
             {(draft.visionOverride ?? 'auto') === 'auto'
-              ? t('byok.modal.visionHintAuto')
+              ? (uiLocale === 'en-US'
+                ? 'Tests the model with two images and a no-image check. Confirmed results are cached for 7 days.'
+                : '用两张互换颜色的图片与无图对照实测当前模型，已确认的结果缓存 7 天。')
               : draft.visionOverride === 'supported'
                 ? t('byok.modal.visionHintSupported')
                 : t('byok.modal.visionHintTextOnly')}
@@ -1108,7 +1089,9 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
                 <Chip color={visionProbe.supported ? 'lime' : 'neutral'} variant="caption">
                   {visionProbe.supported
                     ? t('byok.modal.visionChipSupported')
-                    : t('byok.modal.visionChipTextOnly')}
+                    : visionProbe.source === 'pending'
+                      ? (uiLocale === 'en-US' ? 'Vision: Unverified' : '视觉多模态：待验证')
+                      : t('byok.modal.visionChipTextOnly')}
                 </Chip>
                 <span className="text-caption-1-regular text-text-secondary">
                   {uiLocale === 'en-US' ? englishVisionReason(visionProbe) : visionProbe.reason}

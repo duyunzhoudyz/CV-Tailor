@@ -4,6 +4,7 @@ const OPENAI_REASONING = /^(?:o[134](?:\b|[-_])|gpt-5(?:\b|[-_]))/i;
 
 export function buildModelPayload(
   protocol: CanonicalByokProtocol, model: string, req: StructuredLlmRequest, seed: number, stream: boolean,
+  officialDeepSeek = false,
 ): Record<string, unknown> {
   const maxTokens = req.maxTokens ?? 4096;
   const images = req.images ?? [];
@@ -64,6 +65,8 @@ export function buildModelPayload(
         ] : user }],
         ...(!reasoning ? { temperature: 0, top_p: 1, seed } : {}),
         ...(!reasoning && req.jsonMode ? { response_format: { type: 'json_object' } } : {}),
+        ...(officialDeepSeek && (model === 'deepseek-flash' || model === 'deepseek-v4-pro')
+          ? { thinking: { type: req.disableThinking === false ? 'enabled' : 'disabled' } } : {}),
       };
   }
 }
@@ -179,4 +182,15 @@ export function getModelReply(protocol: CanonicalByokProtocol, data: ProviderRep
   }
   const failed = Boolean(data.error || data.response?.error || type === 'error' || incompleteReason || blockedReason);
   return { text: typeof text === 'string' ? text : '', reasoning, model, done: !failed && done, failed, incompleteReason, blockedReason };
+}
+
+/** Require each protocol's affirmative stop marker for a vision observation. */
+export function hasVisionProbeStop(protocol: CanonicalByokProtocol, data: ProviderReply): boolean {
+  switch (protocol) {
+    case 'openai-chat-completions': return data.choices?.[0]?.finish_reason === 'stop';
+    case 'openai-responses': return data.status === 'completed';
+    case 'anthropic-messages': return data.stop_reason === 'end_turn';
+    case 'ollama-chat': return data.done === true && data.done_reason === 'stop';
+    case 'gemini-generate-content': return data.candidates?.[0]?.finishReason === 'STOP';
+  }
 }

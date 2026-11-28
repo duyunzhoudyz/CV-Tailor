@@ -1,15 +1,21 @@
+import { inflateSync } from 'node:zlib';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { createElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import proxyHandler, { validateProxyTarget } from '../../api/byok-proxy';
 import {
-  BYOK_PROTOCOL_METADATA, buildByokTargetIdentity, fetchAvailableByokModels, invokeByokModel, invokeByokModelStream,
-  isByokConfigUsable, isLocalOrPrivateUrl, isVerifiedOfficialPublicPresetEndpoint,
-  loadByokConfig, normalizeByokProtocol, probeVisionCapability, saveByokConfig,
+  BYOK_PROTOCOL_METADATA, DEFAULT_BYOK_CONFIG, PROVIDER_PRESETS, buildByokTargetIdentity, fetchAvailableByokModels, invokeByokModel, invokeByokModelStream,
+  isByokConfigUsable, isLikelyVisionModel, isLocalOrPrivateUrl, isVerifiedOfficialPublicPresetEndpoint,
+  loadByokConfig, normalizeByokProtocol, probeVisionCapability, saveByokConfig, testByokConnection,
   type ByokConfig, type CanonicalByokProtocol, type StructuredLlmRequest,
 } from '../byok/byokClient';
+import { extractBalancedJsonObject } from '../byok/jsonExtractor';
+import { ByokSettingsModal } from '../components/ByokSettingsModal';
 
 const relayRoot = 'https://gateway.example';
 const metaKey = 'rmp_byok_meta_v1';
 const secretKey = 'rmp_byok_secret_v1';
+const visionCacheKey = 'rmp_byok_vision_probe_v3';
 const dataUrl = 'data:image/png;base64,YWJj';
 const request: StructuredLlmRequest = {
   systemPrompt: 'system', userPrompt: 'user', deterministicSeedInput: 'fixture', jsonMode: true,
@@ -100,7 +106,27 @@ const configFor = (entry: (typeof protocols)[number]): ByokConfig => ({
   apiKey: entry.protocol === 'ollama-chat' ? '' : 'fixture', model: 'fixture-model', persistenceMode: 'session-only',
 });
 
+const visionAnswers = [{ left: 'red', right: 'blue' }, { left: 'blue', right: 'red' }, { left: 'unknown', right: 'unknown' }];
+
+function visionReply(protocol: CanonicalByokProtocol, answer: unknown): Response {
+  const text = JSON.stringify(answer);
+  switch (protocol) {
+    case 'openai-chat-completions': return Response.json({ choices: [{ message: { content: text }, finish_reason: 'stop' }] });
+    case 'openai-responses': return Response.json({ status: 'completed', output_text: text });
+    case 'anthropic-messages': return Response.json({ stop_reason: 'end_turn', content: [{ type: 'text', text }] });
+    case 'ollama-chat': return Response.json({ done: true, done_reason: 'stop', message: { content: text } });
+    case 'gemini-generate-content': return Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text }] } }] });
+  }
+}
+
+function mockVisionAnswers(fetcher: ReturnType<typeof vi.fn<typeof fetch>>, protocol: CanonicalByokProtocol, answers: unknown[] = visionAnswers) {
+  for (const answer of answers) fetcher.mockResolvedValueOnce(visionReply(protocol, answer));
+  return fetcher;
+}
+
 afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   localStorage.clear();
   sessionStorage.clear();
@@ -144,13 +170,12 @@ describe.each(protocols)('$protocol', (entry) => {
   });
 
   it('lists models at the correct GET endpoint and runs a native vision probe', async () => {
-    const mock = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(entry.modelList))
-      .mockResolvedValueOnce(Response.json(entry.output));
+    const mock = mockVisionAnswers(vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(entry.modelList)), entry.protocol);
     expect(await fetchAvailableByokModels(configFor(entry), mock)).toEqual(['fixture-model']);
     expect(mock.mock.calls[0]).toEqual([entry.modelEndpoint, expect.objectContaining({ method: 'GET' })]);
     const probe = await probeVisionCapability(configFor(entry), mock, { bypassCache: true });
     expect(probe).toMatchObject({ supported: true, source: 'live-probe' });
-    expect(mock.mock.calls[1][0]).toBe(entry.url);
+    expect(mock.mock.calls.slice(1).map(([url]) => url)).toEqual([entry.url, entry.url, entry.url]);
   });
 });
 
@@ -240,12 +265,12 @@ describe('BYOK protocol compatibility edges', () => {
 
   it.each([
     ['openai-chat-completions', { choices: [{ message: { content: 'partial' }, finish_reason: 'content_filter' }] }, 'CONTENT_BLOCKED', 'content_filter'],
-    ['openai-chat-completions', { choices: [{ message: { content: 'partial' }, finish_reason: 'length' }] }, 'INCOMPLETE_RESPONSE', 'length'],
+    ['openai-chat-completions', { choices: [{ message: { content: 'partial' }, finish_reason: 'length' }] }, 'OUTPUT_TRUNCATED', 'length'],
     ['openai-chat-completions', { choices: [{ message: { content: 'partial' }, finish_reason: 'unknown' }] }, 'INCOMPLETE_RESPONSE', 'unknown'],
-    ['openai-responses', { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, output_text: 'partial' }, 'INCOMPLETE_RESPONSE', 'max_output_tokens'],
+    ['openai-responses', { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, output_text: 'partial' }, 'OUTPUT_TRUNCATED', 'max_output_tokens'],
     ['openai-responses', { status: 'failed', output_text: 'partial' }, 'INCOMPLETE_RESPONSE', 'failed'],
     ['openai-responses', { status: 'in_progress', output_text: 'partial' }, 'INCOMPLETE_RESPONSE', 'in_progress'],
-    ['anthropic-messages', { stop_reason: 'max_tokens', content: [{ type: 'text', text: 'partial' }] }, 'INCOMPLETE_RESPONSE', 'max_tokens'],
+    ['anthropic-messages', { stop_reason: 'max_tokens', content: [{ type: 'text', text: 'partial' }] }, 'OUTPUT_TRUNCATED', 'max_tokens'],
     ['anthropic-messages', { stop_reason: 'refusal', content: [{ type: 'text', text: 'partial' }] }, 'CONTENT_BLOCKED', 'refusal'],
     ['gemini-generate-content', { promptFeedback: { blockReason: 'SAFETY' } }, 'CONTENT_BLOCKED', 'SAFETY'],
     ['gemini-generate-content', { candidates: [{ finishReason: 'RECITATION' }] }, 'CONTENT_BLOCKED', 'RECITATION'],
@@ -326,22 +351,22 @@ describe('BYOK protocol compatibility edges', () => {
 
   it('does not reuse a vision result across case-sensitive paths', async () => {
     const config = { ...configFor(protocols[0]), baseUrl: 'https://gateway.example//Case/v1/' };
-    const mock = vi.fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json(protocols[0].output))
+    const mock = mockVisionAnswers(vi.fn<typeof fetch>(), protocols[0].protocol)
       .mockResolvedValueOnce(new Response('image input is unsupported', { status: 400 }));
     await expect(probeVisionCapability(config, mock)).resolves.toMatchObject({ supported: true, source: 'live-probe' });
     await expect(probeVisionCapability(config, mock)).resolves.toMatchObject({ supported: true, source: 'cache' });
     await expect(probeVisionCapability({ ...config, baseUrl: 'https://gateway.example/case/v1' }, mock))
       .resolves.toMatchObject({ supported: false, source: 'live-probe' });
     expect(mock.mock.calls.map(([url]) => url)).toEqual([
-      'https://gateway.example/Case/v1/chat/completions', 'https://gateway.example/case/v1/chat/completions',
+      ...Array(3).fill('https://gateway.example/Case/v1/chat/completions'), 'https://gateway.example/case/v1/chat/completions',
     ]);
   });
 
-  it.each([false, true])('retries Responses 400 without JSON format (stream=%s)', async (stream) => {
+  it.each([false, true])('retries Responses only when the 400 rejects JSON format (stream=%s)', async (stream) => {
     const entry = protocols.find((x) => x.protocol === 'openai-responses')!;
-    const mock = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({}, { status: 400 }))
-      .mockResolvedValueOnce(Response.json({ status: 'completed', output_text: 'compatible response' }));
+    const mock = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({
+      error: { param: 'text.format', message: 'Unsupported value: json_object.' },
+    }, { status: 400 })).mockResolvedValueOnce(Response.json({ status: 'completed', output_text: 'compatible response' }));
     const output = stream
       ? await invokeByokModelStream(configFor(entry), request, { onToken: vi.fn() }, mock)
       : await invokeByokModel(configFor(entry), request, mock);
@@ -371,7 +396,7 @@ describe('BYOK protocol compatibility edges', () => {
 
   it('relays Anthropic only on CORS failure and falls back to recommendations for unsupported /models', async () => {
     const entry = protocols.find((x) => x.protocol === 'anthropic-messages')!;
-    const config = { ...configFor(entry), baseUrl: 'https://api.anthropic.com/v1' };
+    const config = { ...configFor(entry), baseUrl: 'https://api.anthropic.com/v1', allowCloudProxyFallback: true };
     const mock = vi.fn<typeof fetch>().mockRejectedValueOnce(new TypeError('CORS')).mockResolvedValueOnce(Response.json(entry.output));
     expect((await invokeByokModel(config, request, mock)).rawText).toBe('你好世界');
     const [, relayed] = mock.mock.calls;
@@ -466,8 +491,9 @@ describe('BYOK protocol compatibility edges', () => {
       options?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
     }));
     const fetching = fetchAvailableByokModels(configFor(protocols[0]), mock, source === 'caller' ? caller.signal : undefined);
-    const rejected = expect(fetching).rejects.toMatchObject({ code: 'CORS_OR_NETWORK', message: expect.stringContaining('超时或已取消') });
-    (source === 'caller' ? caller : deadline).abort();
+    const rejected = expect(fetching).rejects.toMatchObject({ code: source === 'caller' ? 'CANCELLED' : 'TIMEOUT' });
+    if (source === 'caller') caller.abort();
+    else deadline.abort(new DOMException('Timed out', 'TimeoutError'));
     await rejected;
     expect(timeout).toHaveBeenCalledExactlyOnceWith(15_000);
     expect(mock).toHaveBeenCalledTimes(1);
@@ -515,5 +541,372 @@ describe('BYOK relay protocol boundary', () => {
     expect(headers.get('content-type')).toContain('ndjson');
     expect(res.write.mock.calls[0][0].toString()).toContain('fixture');
     expect(res.end).toHaveBeenCalled();
+  });
+});
+
+const deepSeekConfig = { ...DEFAULT_BYOK_CONFIG, apiKey: 'fixture' };
+const legacyFlash = 'deepseek-v4.1-flash';
+
+describe('DeepSeek preset and structured requests', () => {
+  it('defaults to the two official DeepSeek model IDs with relay disabled', () => {
+    expect(DEFAULT_BYOK_CONFIG).toMatchObject({ model: 'deepseek-flash', allowCloudProxyFallback: false });
+    expect(PROVIDER_PRESETS.find(({ id }) => id === 'deepseek')).toMatchObject({
+      defaultModel: 'deepseek-flash', modelSuggestions: ['deepseek-flash', 'deepseek-v4-pro'],
+    });
+  });
+
+  it.each([
+    ['https://api.deepseek.com', legacyFlash, 'deepseek-flash'],
+    ['https://API.DEEPSEEK.COM:443/v1/', legacyFlash, 'deepseek-flash'],
+    ['https://api.deepseek.com/v1/custom', legacyFlash, legacyFlash],
+    ['https://api.deepseek.com:9443/v1', legacyFlash, legacyFlash],
+    ['http://api.deepseek.com/v1', legacyFlash, legacyFlash],
+    ['https://gateway.example/v1', legacyFlash, legacyFlash],
+    ['https://api.deepseek.com/v1', 'deepseek-reasoner', 'deepseek-reasoner'],
+    ['https://api.deepseek.com/v1', 'deepseek-v4-pro', 'deepseek-v4-pro'],
+  ])('loads model %s / %s as %s without retargeting key or consent', (baseUrl, model, expected) => {
+    saveByokConfig({ ...deepSeekConfig, baseUrl, model, allowCloudProxyFallback: true });
+    const boundSecret = sessionStorage.getItem(secretKey);
+    const config = loadByokConfig();
+    expect(config).toMatchObject({ model: expected, baseUrl, apiKey: deepSeekConfig.apiKey, allowCloudProxyFallback: true });
+    expect(config.deepSeekModelMigrated).toBe(expected !== model ? true : undefined);
+    expect(JSON.parse(localStorage.getItem(metaKey) ?? '')).toMatchObject({ model: expected });
+    expect(sessionStorage.getItem(secretKey)).toBe(boundSecret);
+  });
+
+  it.each(['deepseek-flash', 'deepseek-v4-pro'])('disables thinking for official %s including streamed requests', async (model) => {
+    const entry = protocols[0];
+    const mock = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(entry.output))
+      .mockResolvedValueOnce(new Response(entry.streamBody, { headers: { 'Content-Type': 'text/event-stream' } }));
+    await invokeByokModel({ ...deepSeekConfig, model, baseUrl: 'https://api.deepseek.com' }, request, mock);
+    await invokeByokModelStream({ ...deepSeekConfig, model }, request, { onToken: vi.fn() }, mock);
+    expect(mock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).thinking)).toEqual([
+      { type: 'disabled' }, { type: 'disabled' },
+    ]);
+  });
+
+  it('accepts an explicit opt-in to thinking on the official model', async () => {
+    const mock = vi.fn<typeof fetch>().mockResolvedValue(Response.json(protocols[0].output));
+    await invokeByokModel(deepSeekConfig, { ...request, disableThinking: false }, mock);
+    expect(JSON.parse(String(mock.mock.calls[0][1]?.body)).thinking).toEqual({ type: 'enabled' });
+  });
+
+  it.each([
+    ['https://gateway.example/v1', 'deepseek-flash', 'openai-chat-completions'],
+    ['https://api.deepseek.com.example/v1', 'deepseek-v4-pro', 'openai-chat-completions'],
+    ['https://api.deepseek.com:8443/v1', 'deepseek-flash', 'openai-chat-completions'],
+    ['http://api.deepseek.com/v1', 'deepseek-flash', 'openai-chat-completions'],
+    ['https://api.deepseek.com/v1/custom', 'deepseek-flash', 'openai-chat-completions'],
+    ['https://api.deepseek.com/v1', 'deepseek-reasoner', 'openai-chat-completions'],
+    ['https://api.deepseek.com/v1', 'deepseek-flash-preview', 'openai-chat-completions'],
+    ['https://api.deepseek.com/v1', 'deepseek-flash', 'openai-responses'],
+  ] as const)('omits thinking for %s using %s over %s', async (baseUrl, model, protocol) => {
+    const output = protocols.find((entry) => entry.protocol === protocol)?.output;
+    const mock = vi.fn<typeof fetch>().mockResolvedValue(Response.json(output));
+    await invokeByokModel({ ...deepSeekConfig, baseUrl, model, protocol }, { ...request, disableThinking: true }, mock);
+    expect(JSON.parse(String(mock.mock.calls[0][1]?.body))).not.toHaveProperty('thinking');
+  });
+
+  it('does not retry an invalid model and redacts request IDs and credentials from the diagnostic', async () => {
+    const apiKey = ['mock', 'account', 'credential'].join('-');
+    const keyFragment = 'sk-' + 'mock••5678';
+    const requestId = 'test-trace-001';
+    const mock = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ error: {
+      message: `The model retired-model does not exist. <b>Check model ID.</b> (request_id="${requestId}") API key: ${apiKey}, ${keyFragment}`,
+    } }, { status: 400 }));
+    const error = await invokeByokModel({ ...deepSeekConfig, apiKey }, request, mock).catch((e: unknown) => e);
+    expect(error).toMatchObject({ code: 'MODEL_INVALID', actionableFix: expect.stringContaining('The model retired-model does not exist. Check model ID.') });
+    for (const privateValue of [apiKey, keyFragment, requestId, 'request_id', '<b>']) {
+      expect(JSON.stringify(error)).not.toContain(privateValue);
+    }
+    expect(mock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['Unsupported parameter: seed.', 'seed'],
+    ['The model does not support JSON_OBJECT.', 'response_format'],
+    ['The model does not support response_format of type json_object.', 'response_format'],
+    ['The `thinking` parameter is not accepted.', 'thinking'],
+  ])('only removes the rejected optional field for a 400 containing %s', async (message, removed) => {
+    const mock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ error: { message } }, { status: 400 }))
+      .mockResolvedValueOnce(Response.json(protocols[0].output));
+    await invokeByokModel(deepSeekConfig, request, mock);
+    expect(mock).toHaveBeenCalledTimes(2);
+    const [initial, retried] = mock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+    expect(initial).toHaveProperty(removed);
+    const { [removed]: _rejected, ...retained } = initial;
+    expect(retried).toEqual(retained);
+  });
+
+  it('stops after one selective retry even if another field is rejected', async () => {
+    const mock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ error: { message: 'Unsupported parameter: seed.' } }, { status: 400 }))
+      .mockResolvedValueOnce(Response.json({ error: { message: 'Thinking is not supported.' } }, { status: 400 }));
+    await expect(invokeByokModel(deepSeekConfig, request, mock)).rejects.toMatchObject({ actionableFix: 'Thinking is not supported.' });
+    expect(mock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([400, 404, 422])('surfaces bounded JSON diagnostics for HTTP %s without an unrelated retry', async (status) => {
+    const cancel = vi.fn();
+    const message = 'Invalid credentials. The request included seed.';
+    const stream = new ReadableStream({
+      start: (controller) => controller.enqueue(new TextEncoder().encode(JSON.stringify({
+        error: { message, detail: 'x'.repeat(1_000), lateField: 'never read' },
+      }))),
+      cancel,
+    });
+    const mock = vi.fn<typeof fetch>().mockResolvedValue(new Response(stream, { status }));
+    await expect(invokeByokModel(deepSeekConfig, request, mock)).rejects.toMatchObject({ code: 'UPSTREAM_ERROR', actionableFix: message });
+    expect(mock).toHaveBeenCalledTimes(1);
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('proves connectivity only with a parsed JSON object and an affirmative value', async () => {
+    const reply = (content: string) => Response.json({ model: 'deepseek-flash', choices: [{ message: { content }, finish_reason: 'stop' }] });
+    const mock = vi.fn<typeof fetch>().mockResolvedValueOnce(reply('{"ok":true}<|endoftext|>'))
+      .mockResolvedValueOnce(reply('{"ok":false}')).mockResolvedValueOnce(reply('The endpoint says OK.'))
+      .mockResolvedValueOnce(reply('')).mockResolvedValueOnce(new Response('malformed wire JSON', { status: 200 }));
+    await expect(testByokConnection(deepSeekConfig, mock)).resolves.toMatchObject({ ok: true, modelEcho: 'deepseek-flash' });
+    expect(mock).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(mock.mock.calls[0][1]?.body))).toMatchObject({ max_tokens: 96, response_format: { type: 'json_object' } });
+    await expect(testByokConnection(deepSeekConfig, mock)).resolves.toMatchObject({ ok: false });
+    await expect(testByokConnection(deepSeekConfig, mock)).rejects.toMatchObject({ code: 'INVALID_JSON' });
+    await expect(testByokConnection(deepSeekConfig, mock)).rejects.toMatchObject({ code: 'EMPTY_RESPONSE' });
+    await expect(testByokConnection(deepSeekConfig, mock)).rejects.toMatchObject({ code: 'INVALID_JSON' });
+  });
+});
+
+describe('Vision probe with two images and a no-image control', () => {
+  it('ignores old positive cache entries and only caches the verified three-call result', async () => {
+    const target = buildByokTargetIdentity(deepSeekConfig.protocol, deepSeekConfig.baseUrl);
+    localStorage.setItem('rmp_byok_vision_probe_v2', JSON.stringify({
+      [`${target}::${deepSeekConfig.model}`]: { supported: true, checkedAt: Date.now(), reason: 'old' },
+    }));
+    const mock = mockVisionAnswers(vi.fn<typeof fetch>(), 'openai-chat-completions');
+    await expect(probeVisionCapability(deepSeekConfig, mock)).resolves.toMatchObject({ supported: true, source: 'live-probe' });
+    expect(mock).toHaveBeenCalledTimes(3);
+    const prompts = mock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+    for (const payload of prompts) expect(payload).toMatchObject({ max_tokens: 96, model: 'deepseek-flash', thinking: { type: 'disabled' } });
+    const [first, reversed, control] = prompts.map(({ messages }) => messages.at(-1).content);
+    expect(first[0].text).toBe(control);
+    expect(reversed[0].text).toBe(control);
+    for (const [image, expected] of [[first, [[255, 0, 0], [0, 0, 255]]], [reversed, [[0, 0, 255], [255, 0, 0]]]]) {
+      const url = image[1].image_url.url as string;
+      expect(url).toMatch(/^data:image\/png;base64,[\w+/=]+$/);
+      const png = Buffer.from(url.split(',')[1], 'base64');
+      expect(png.toString('ascii', 37, 41)).toBe('IDAT');
+      const pixels = inflateSync(png.subarray(41, 41 + png.readUInt32BE(33)));
+      const endOfRow = 1 + png.readUInt32BE(16) * 3;
+      expect([Array.from(pixels.subarray(1, 4)), Array.from(pixels.subarray(endOfRow - 3, endOfRow))]).toEqual(expected);
+    }
+    expect(localStorage.getItem(visionCacheKey)).toContain('"supported":true');
+    await expect(probeVisionCapability(deepSeekConfig, mock)).resolves.toMatchObject({ supported: true, source: 'cache' });
+    expect(mock).toHaveBeenCalledTimes(3);
+  });
+
+  it('classifies official Pro as text only in auto mode and still honors explicit override', async () => {
+    const mock = vi.fn<typeof fetch>();
+    const config = { ...deepSeekConfig, model: 'deepseek-v4-pro' };
+    expect(isLikelyVisionModel(config)).toBe(false);
+    expect(isLikelyVisionModel(deepSeekConfig)).toBe(true);
+    await expect(probeVisionCapability(config, mock)).resolves.toMatchObject({ supported: false, source: 'provider-capability' });
+    await expect(probeVisionCapability({ ...config, visionOverride: 'supported' }, mock)).resolves.toMatchObject({ supported: true, source: 'user-override' });
+    expect(mock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['fixed image answer', [visionAnswers[0], visionAnswers[0], visionAnswers[2]]],
+    ['null answer', [null, visionAnswers[1], visionAnswers[2]]],
+    ['unknown colors with an image', [visionAnswers[2], visionAnswers[1], visionAnswers[2]]],
+    ['hallucination in the no-image response', [visionAnswers[0], visionAnswers[1], visionAnswers[0]]],
+  ])('writes a negative result for %s', async (_label, answers) => {
+    const mock = mockVisionAnswers(vi.fn<typeof fetch>(), 'openai-chat-completions', answers as unknown[]);
+    await expect(probeVisionCapability(deepSeekConfig, mock)).resolves.toMatchObject({ supported: false, source: 'live-probe' });
+    await expect(probeVisionCapability(deepSeekConfig, mock)).resolves.toMatchObject({ supported: false, source: 'cache' });
+    expect(mock).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['length', 'tool_calls', null])('cannot confirm vision with finish_reason %s', async (finish_reason) => {
+    const mock = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
+      choices: [{ message: { content: JSON.stringify(visionAnswers[0]) }, finish_reason }],
+    }));
+    await expect(probeVisionCapability(deepSeekConfig, mock)).resolves.toMatchObject({ supported: false, source: 'pending' });
+    expect(localStorage.getItem(visionCacheKey)).toBeNull();
+  });
+
+  it.each(['network', 429, 503])('leaves vision pending and retries live after %s', async (failure) => {
+    const mock = mockVisionAnswers(vi.fn<typeof fetch>(), 'openai-chat-completions', [visionAnswers[0]]);
+    if (typeof failure === 'number') mock.mockResolvedValueOnce(new Response(null, { status: failure }));
+    else mock.mockRejectedValueOnce(new TypeError('Network failure'));
+    mockVisionAnswers(mock, 'openai-chat-completions');
+    await expect(probeVisionCapability(deepSeekConfig, mock)).resolves.toMatchObject({ supported: false, source: 'pending', cached: false });
+    expect(localStorage.getItem(visionCacheKey)).toBeNull();
+    await expect(probeVisionCapability(deepSeekConfig, mock)).resolves.toMatchObject({ supported: true, source: 'live-probe' });
+    expect(mock).toHaveBeenCalledTimes(5);
+  });
+});
+
+describe('Balanced JSON extraction', () => {
+  it('reads JSON, a JSON fence and a unique balanced object with escaped quotes and braces', () => {
+    const object = { value: '{"escaped"}', nested: [{ path: 'a\\b' }] };
+    const json = JSON.stringify(object);
+    const fenced = ['```json', json, '```'].join('\r\n');
+    for (const text of [json, fenced, `Result:\n${json}\nFinished.`]) {
+      expect(extractBalancedJsonObject(text)).toEqual(object);
+    }
+  });
+
+  it('rejects truncated, non-object and ambiguous replies unless validation selects exactly one object', () => {
+    for (const text of ['{"outer":{"ok":true}', '[{"ok":true}]', 'null', '{"ok":true} {"ok":false}']) {
+      expect(extractBalancedJsonObject(text)).toBeNull();
+    }
+    const validate = (value: Record<string, unknown>) => value.ok === true;
+    expect(extractBalancedJsonObject('{"ok":false}\n{"ok":true}', { validate })).toEqual({ ok: true });
+    expect(extractBalancedJsonObject('{"ok":true}\n{"ok":true}', { validate })).toBeNull();
+  });
+
+  it('strips only configured control tokens at boundaries while preserving the same text inside JSON strings', () => {
+    const options = { allowDeepSeekControlTokenStrip: true };
+    const inner = 'quote"<|endoftext|> and <｜end▁of▁sentence｜>';
+    const marked = `<|endoftext|>{"inner":${JSON.stringify(inner)},"status":<|endoftext|>null}<｜end▁of▁sentence｜>`;
+    expect(extractBalancedJsonObject(marked)).toBeNull();
+    expect(extractBalancedJsonObject(marked, options)).toEqual({ inner, status: null });
+    expect(extractBalancedJsonObject(JSON.stringify({ inner }))).toEqual({ inner });
+    for (const text of ['{"n":1<|endoftext|>2}', '{"ok":tr<|endoftext|>ue}', '{"n":<|not-a-control-token|>1}']) {
+      expect(extractBalancedJsonObject(text, options)).toBeNull();
+    }
+  });
+});
+
+describe('Explicit cloud relay consent', () => {
+  it.each([undefined, false, true])('requires opt-in for official DeepSeek (%s)', async (allowCloudProxyFallback) => {
+    const mock = vi.fn<typeof fetch>().mockRejectedValueOnce(new TypeError('CORS'))
+      .mockResolvedValueOnce(Response.json(protocols[0].output));
+    const pending = invokeByokModel({ ...deepSeekConfig, allowCloudProxyFallback }, request, mock);
+    if (allowCloudProxyFallback) {
+      await expect(pending).resolves.toMatchObject({ rawText: '你好世界' });
+      expect(mock).toHaveBeenCalledTimes(2);
+      const [url, init] = mock.mock.calls[1];
+      expect(url).toBe('/api/byok-proxy');
+      expect(JSON.parse(String(init?.body))).toMatchObject({ baseUrl: deepSeekConfig.baseUrl, payload: { thinking: { type: 'disabled' } } });
+    } else {
+      await expect(pending).rejects.toMatchObject({ code: 'CORS_OR_NETWORK' });
+      expect(mock).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('allows an explicitly opted-in public Ollama endpoint to use the relay', async () => {
+    const entry = protocols[3];
+    const config = { ...configFor(entry), baseUrl: 'https://ollama.example', allowCloudProxyFallback: true };
+    const mock = vi.fn<typeof fetch>().mockRejectedValueOnce(new TypeError('CORS')).mockResolvedValueOnce(Response.json(entry.output));
+    await expect(invokeByokModel(config, request, mock)).resolves.toMatchObject({ rawText: '你好世界' });
+    expect(mock.mock.calls.map(([url]) => url)).toEqual(['https://ollama.example/api/chat', '/api/byok-proxy']);
+  });
+
+  it('does not carry consent across an in-flight target change', async () => {
+    const config = { ...deepSeekConfig, allowCloudProxyFallback: true };
+    const mock = vi.fn<typeof fetch>().mockImplementation(async () => {
+      config.baseUrl = 'https://gateway.example/v1';
+      throw new TypeError('CORS');
+    });
+    await expect(invokeByokModel(config, request, mock)).rejects.toMatchObject({ code: 'CORS_OR_NETWORK' });
+    expect(mock).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves the error envelope and request fields through the relay', async () => {
+    const message = { error: { message: 'Model Not Exist', code: 'model_not_found' } };
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(Response.json(message, { status: 400 }));
+    const setHeader = vi.fn();
+    const send = vi.fn();
+    const status = vi.fn(() => ({ send }));
+    const payload = { model: 'deepseek-flash', thinking: { type: 'disabled' }, response_format: { type: 'json_object' } };
+    await proxyHandler({ method: 'POST', headers: { 'sec-fetch-site': 'same-origin' }, body: {
+      baseUrl: deepSeekConfig.baseUrl, path: '/chat/completions', method: 'POST', payload,
+    } }, { setHeader, status }, { fetchImpl, lookupImpl: async () => [{ address: '104.18.2.3', family: 4 }] });
+    expect(JSON.parse(String(fetchImpl.mock.calls[0][1]?.body))).toEqual(payload);
+    expect(status).toHaveBeenCalledExactlyOnceWith(400);
+    expect(JSON.parse(String(send.mock.calls[0][0]))).toEqual(message);
+  });
+});
+
+describe('BYOK settings model listing', () => {
+  const renderSettings = (config: ByokConfig) => {
+    const onSave = vi.fn();
+    render(createElement(ByokSettingsModal, { isOpen: true, config, onSave, onClose: vi.fn() }));
+    return onSave;
+  };
+  const listingConfig = { ...deepSeekConfig, apiKey: ['fixture', 'account', 'credential'].join('-') };
+  const modelList = (...ids: string[]) => Response.json({ data: ids.map((id) => ({ id })) });
+  const selectedModel = () => (screen.getByRole('combobox') as HTMLInputElement).value;
+
+  it.each([
+    [legacyFlash, ['deepseek-alternate', 'deepseek-flash'], 'deepseek-flash'],
+    ['deepseek-flash', ['deepseek-alternate'], 'deepseek-alternate'],
+  ] as const)('swaps the unavailable preset value %s to an available model from %j', async (model, models, expected) => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(modelList(...models));
+    vi.stubGlobal('fetch', fetcher);
+    renderSettings({ ...listingConfig, model });
+    await screen.findByText(`原预设模型已不可用，已切换到 ${expected}。`, {}, { timeout: 2_000 });
+    expect(selectedModel()).toBe(expected);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a model typed after the automatic request began', async () => {
+    let complete: (response: Response) => void = () => {};
+    const fetcher = vi.fn<typeof fetch>(() => new Promise((resolve) => { complete = resolve; }));
+    vi.stubGlobal('fetch', fetcher);
+    renderSettings({ ...listingConfig, model: legacyFlash });
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1), { timeout: 2_000 });
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'manually-picked-model' } });
+    await act(async () => complete(modelList('deepseek-flash')));
+    expect(selectedModel()).toBe('manually-picked-model');
+    expect(screen.queryByText(/原预设模型已不可用/)).toBeNull();
+  });
+
+  it('preserves a custom gateway model and discards a stale official listing after target and key changes', async () => {
+    let resolveOfficial: (response: Response) => void = () => {};
+    const fetcher = vi.fn<typeof fetch>().mockImplementationOnce(() => new Promise((resolve) => { resolveOfficial = resolve; }))
+      .mockResolvedValueOnce(modelList('gateway-alternative'));
+    vi.stubGlobal('fetch', fetcher);
+    renderSettings({ ...listingConfig, model: 'deepseek-v4-pro' });
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1), { timeout: 2_000 });
+    fireEvent.change(screen.getByLabelText(/API Base URL/), { target: { value: 'https://gateway.example/v1' } });
+    const apiKeyInput = screen.getByLabelText('API Key') as HTMLInputElement;
+    expect(apiKeyInput.value).toBe('');
+    expect(fetcher.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    fireEvent.change(apiKeyInput, { target: { value: ['gateway', 'fixture', 'credential'].join('-') } });
+    await act(async () => resolveOfficial(modelList('deepseek-flash')));
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2), { timeout: 2_000 });
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual(['https://api.deepseek.com/v1/models', 'https://gateway.example/v1/models']);
+    expect(selectedModel()).toBe('deepseek-v4-pro');
+    expect(screen.queryByText(/原预设模型已不可用/)).toBeNull();
+  });
+
+  it('keeps a saved user-selected model even when it is missing from the listing', async () => {
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValueOnce(modelList('deepseek-flash')));
+    renderSettings({ ...listingConfig, model: 'deepseek-v4-pro' });
+    await screen.findByRole('combobox', { name: /已拉取|1 个/ }, { timeout: 2_000 });
+    expect(selectedModel()).toBe('deepseek-v4-pro');
+  });
+
+  it('keeps the current model and gives an explicit retry hint after automatic listing fails', async () => {
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockRejectedValueOnce(new TypeError('CORS')));
+    renderSettings(listingConfig);
+    await screen.findByText('自动拉取模型失败，请点击「拉取模型」重试。', {}, { timeout: 2_000 });
+    expect(selectedModel()).toBe('deepseek-flash');
+    expect((screen.getByRole('button', { name: '拉取模型' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('shows the relay option for the official preset and saves explicit consent', async () => {
+    const onSave = renderSettings(DEFAULT_BYOK_CONFIG);
+    const toggle = screen.getByRole('checkbox', { name: '直连受阻时允许经本站中继' }) as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    expect(screen.getByText(/本站服务器会收到 API Key 和请求内容/)).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(toggle);
+      fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    });
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ allowCloudProxyFallback: true }));
   });
 });
