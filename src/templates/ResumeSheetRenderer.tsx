@@ -2570,6 +2570,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
     isOnePageFitting,
     justConvergedOnePage,
     thumbnailMode,
+    privacyMask,
     initialStaticExpandLevel: staticExpandLevel,
   };
 

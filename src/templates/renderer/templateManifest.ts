@@ -793,7 +793,16 @@ function measureWeightedCharUnits(text: string): number {
 export function estimateStaticExpandLevel(
   doc: Pick<
     ResumeDocument,
-    'locale' | 'basics' | 'experience' | 'projects' | 'skills' | 'education' | 'certifications' | 'customSections' | 'layout'
+    | 'locale'
+    | 'basics'
+    | 'experience'
+    | 'projects'
+    | 'skills'
+    | 'education'
+    | 'certifications'
+    | 'customSections'
+    | 'layout'
+    | 'enTranslation'
   >,
   manifest: TemplateRenderManifest
 ): number {
@@ -803,6 +812,20 @@ export function estimateStaticExpandLevel(
   if (doc.locale === 'bilingual') {
     return 0;
   }
+
+  const isEnLocale = doc.locale === 'en-US';
+  const en = isEnLocale ? doc.enTranslation : undefined;
+  const pickText = (zh: string | undefined, enVal: string | undefined): string => {
+    const cleanEn = (enVal || '').trim();
+    if (isEnLocale && cleanEn) return cleanEn;
+    return (zh || '').trim();
+  };
+  const pickItems = (zh: string[] | undefined, enVal: string[] | undefined): string[] => {
+    if (isEnLocale && enVal && enVal.some((item) => item.trim().length > 0)) {
+      return enVal.map((item) => item.trim()).filter(Boolean);
+    }
+    return (zh || []).map((item) => item.trim()).filter(Boolean);
+  };
 
   const expCount = doc.experience.length;
   const projCount = doc.projects.length;
@@ -814,56 +837,109 @@ export function estimateStaticExpandLevel(
   const projBullets = doc.projects.reduce((acc, item) => acc + item.bullets.length, 0);
   const totalBullets = expBullets + projBullets;
 
-  const summaryUnits = measureWeightedCharUnits((doc.basics.summary || '').trim());
-  const bulletUnits =
-    doc.experience.reduce(
-      (acc, item) =>
-        acc + item.bullets.reduce((s, b) => s + measureWeightedCharUnits(b.text.trim()), 0),
-      0
-    ) +
-    doc.projects.reduce(
-      (acc, item) =>
-        acc + item.bullets.reduce((s, b) => s + measureWeightedCharUnits(b.text.trim()), 0),
-      0
+  const isDualColumn = manifest.shell === 'split' || manifest.shell === 'sidebar';
+  // 英文按单词折行且右缘留白更多，有效行宽较中文略保守
+  const charsPerLine = isDualColumn ? (isEnLocale ? 25 : 28) : isEnLocale ? 38 : 42;
+  const sidebarUnitsPerLine = isEnLocale ? 12 : 13.5;
+
+  const summaryUnits = measureWeightedCharUnits(pickText(doc.basics.summary, en?.basics?.summary));
+  const headlineUnits = measureWeightedCharUnits(
+    pickText(doc.basics.headline, en?.basics?.headline)
+  );
+  const headlineExtraLines = Math.max(0, Math.ceil(headlineUnits / (charsPerLine * 1.15)) - 1);
+
+  let bulletUnits = 0;
+  let extraHeaderAndStackLines = 0;
+  for (const item of doc.experience) {
+    const enExp = en?.experience?.[item.id];
+    const headerUnits = measureWeightedCharUnits(
+      [
+        pickText(item.company, enExp?.company),
+        pickText(item.role, enExp?.role),
+        pickText(item.department, enExp?.department),
+        pickText(item.location, enExp?.location),
+      ]
+        .filter(Boolean)
+        .join(' ')
     );
-  const skillUnits = doc.skills.reduce(
-    (acc, group) =>
+    extraHeaderAndStackLines += Math.max(0, Math.ceil(headerUnits / charsPerLine) - 2);
+    const stackItems = pickItems(item.techStack, enExp?.techStack);
+    if (stackItems.length > 0) {
+      const stackUnits = stackItems.reduce((s, t) => s + measureWeightedCharUnits(t) + 1.4, 0);
+      extraHeaderAndStackLines += Math.ceil(stackUnits / (charsPerLine * 1.2)) * 0.7;
+    }
+    for (const b of item.bullets) {
+      bulletUnits += measureWeightedCharUnits(pickText(b.text, enExp?.bullets?.[b.id]));
+    }
+  }
+  for (const item of doc.projects) {
+    const enProj = en?.projects?.[item.id];
+    const headerUnits = measureWeightedCharUnits(
+      [pickText(item.name, enProj?.name), pickText(item.role, enProj?.role)]
+        .filter(Boolean)
+        .join(' ')
+    );
+    extraHeaderAndStackLines += Math.max(0, Math.ceil(headerUnits / charsPerLine) - 2);
+    const projSummaryUnits = measureWeightedCharUnits(pickText(item.summary, enProj?.summary));
+    if (projSummaryUnits > 0) {
+      extraHeaderAndStackLines += Math.ceil(projSummaryUnits / charsPerLine);
+    }
+    const stackItems = pickItems(item.techStack, enProj?.techStack);
+    if (stackItems.length > 0) {
+      const stackUnits = stackItems.reduce((s, t) => s + measureWeightedCharUnits(t) + 1.4, 0);
+      extraHeaderAndStackLines += Math.ceil(stackUnits / (charsPerLine * 1.2)) * 0.7;
+    }
+    for (const b of item.bullets) {
+      bulletUnits += measureWeightedCharUnits(pickText(b.text, enProj?.bullets?.[b.id]));
+    }
+  }
+
+  const skillUnits = doc.skills.reduce((acc, group) => {
+    const enSk = en?.skills?.[group.id];
+    const category = pickText(group.category, enSk?.category);
+    const items = pickItems(group.items, enSk?.items);
+    return (
       acc +
-      measureWeightedCharUnits((group.category || '').trim()) +
-      group.items.reduce((s, item) => s + measureWeightedCharUnits(item.trim()) + 1.1, 0),
-    0
-  );
-  const eduUnits = doc.education.reduce(
-    (acc, edu) =>
+      measureWeightedCharUnits(category) +
+      items.reduce((s, item) => s + measureWeightedCharUnits(item) + 1.1, 0)
+    );
+  }, 0);
+
+  const eduUnits = doc.education.reduce((acc, edu) => {
+    const enEdu = en?.education?.[edu.id];
+    return (
       acc +
-      measureWeightedCharUnits((edu.school || '').trim()) +
-      measureWeightedCharUnits((edu.degree || '').trim()) +
-      measureWeightedCharUnits((edu.major || '').trim()) +
-      measureWeightedCharUnits((edu.gpa || '').trim()) +
-      measureWeightedCharUnits((edu.honors || '').trim()),
-    0
-  );
-  const certUnits = doc.certifications.reduce(
-    (acc, cert) => acc + (typeof cert === 'string' ? measureWeightedCharUnits(cert.trim()) : 0),
-    0
-  );
-  const customUnits = (doc.customSections || []).reduce(
-    (acc, cs) =>
+      measureWeightedCharUnits(pickText(edu.school, enEdu?.school)) +
+      measureWeightedCharUnits(pickText(edu.degree, enEdu?.degree)) +
+      measureWeightedCharUnits(pickText(edu.major, enEdu?.major)) +
+      measureWeightedCharUnits(pickText(edu.gpa, enEdu?.gpa)) +
+      measureWeightedCharUnits(pickText(edu.honors, enEdu?.honors))
+    );
+  }, 0);
+
+  const certUnits = doc.certifications.reduce((acc, cert, idx) => {
+    const rawCert = typeof cert === 'string' ? cert : '';
+    return acc + measureWeightedCharUnits(pickText(rawCert, en?.certifications?.[idx]));
+  }, 0);
+
+  const customUnits = (doc.customSections || []).reduce((acc, cs) => {
+    const enCs = en?.customSections?.[cs.id];
+    return (
       acc +
-      measureWeightedCharUnits((cs.title || '').trim()) +
-      cs.items.reduce((s, item) => s + measureWeightedCharUnits(item.trim()), 0),
-    0
-  );
+      measureWeightedCharUnits(pickText(cs.title, enCs?.title)) +
+      cs.items.reduce(
+        (s, item, idx) => s + measureWeightedCharUnits(pickText(item, enCs?.items?.[idx])),
+        0
+      )
+    );
+  }, 0);
 
   // 估算等效单页内容占比（双栏/侧栏模板独立估算主栏与侧栏高度，任一栏接近饱和或跨页立即返回 0）
-  const isDualColumn = manifest.shell === 'split' || manifest.shell === 'sidebar';
-  const charsPerLine = isDualColumn ? 28 : 42;
-
   let estimatedLines: number;
   if (isDualColumn) {
     const isSplitShell = manifest.shell === 'split';
-    const mainHeaderLines = isSplitShell ? 4 : 0;
-    const sidebarHeaderLines = isSplitShell ? 4 : 7;
+    const mainHeaderLines = (isSplitShell ? 4 : 0) + (isSplitShell ? headlineExtraLines : 0);
+    const sidebarHeaderLines = (isSplitShell ? 4 : 7) + (isSplitShell ? 0 : headlineExtraLines);
     const summaryInMain = isSplitShell || manifest.layoutVariant === 'sidebar-ink';
 
     const mainLines =
@@ -871,12 +947,12 @@ export function estimateStaticExpandLevel(
       (summaryInMain && summaryUnits > 0 ? Math.ceil(summaryUnits / charsPerLine) + 1.5 : 0) +
       expCount * 2.5 +
       projCount * 2.6 +
+      extraHeaderAndStackLines +
       totalBullets * 0.55 +
       bulletUnits / charsPerLine +
       customCount * 1.4 +
       customUnits / charsPerLine;
 
-    const sidebarUnitsPerLine = 13.5;
     const sidebarLines =
       sidebarHeaderLines +
       (!summaryInMain && summaryUnits > 0 ? Math.ceil(summaryUnits / sidebarUnitsPerLine) + 1.5 : 0) +
@@ -894,9 +970,11 @@ export function estimateStaticExpandLevel(
   } else {
     estimatedLines =
       4 + // header
+      headlineExtraLines +
       (summaryUnits > 0 ? Math.ceil(summaryUnits / charsPerLine) + 1.5 : 0) +
       expCount * 2.5 +
       projCount * 2.6 +
+      extraHeaderAndStackLines +
       totalBullets * 0.55 +
       bulletUnits / charsPerLine +
       skillGroupCount * 1.15 +
@@ -915,7 +993,9 @@ export function estimateStaticExpandLevel(
     doc.layout.fontScale === 'sm' ? 0.94 : doc.layout.fontScale === 'lg' ? 1.08 : 1;
   const baseFill = (estimatedLines / 46) * densityScale * fontScaleFactor;
 
-  if (baseFill >= 0.905) return 0;
+  // 英文模式双栏缩略图缺少实时单页 DOM 度量时更保守，接近单页即归零防 2 页舒展成 3 页
+  const singlePageCutoff = isEnLocale && isDualColumn ? 0.84 : 0.905;
+  if (baseFill >= singlePageCutoff) return 0;
   if (baseFill < 0.38) {
     return Math.round(Math.min(35, Math.max(12, baseFill * 80)));
   }

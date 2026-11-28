@@ -1125,9 +1125,13 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
                   className="text-caption-2-regular text-text-tertiary"
                 >
                   {!autoBalanceOnePage
-                    ? isEnUi
-                      ? 'Auto-fill is off; keeping the template’s default spacing.'
-                      : '已关闭自动满版，将保持模板默认原始间距'
+                    ? compactLevel > 0
+                      ? isEnUi
+                        ? 'Adaptive fill is off; your manual compaction setting remains active.'
+                        : '已关闭自动满版，当前仍保持手动压页压缩设置。'
+                      : isEnUi
+                        ? 'Auto-fill is off; keeping the template’s default spacing.'
+                        : '已关闭自动满版，将保持模板默认原始间距'
                     : compactLevel > 0
                       ? isEnUi
                         ? 'Paused while 1-page compression is active; reset compression to resume.'

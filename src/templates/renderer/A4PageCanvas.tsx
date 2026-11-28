@@ -36,6 +36,8 @@ export interface A4PageCanvasProps {
   justConvergedOnePage?: boolean;
   /** Lightweight miniature thumbnail mode: omits #resume-a4-sheet ID and skips ResizeObserver / fonts.ready / DOM pagination passes. */
   thumbnailMode?: boolean;
+  /** Whether the rendered sheet content is currently privacy-redacted (exposed as data-privacy-mask). */
+  privacyMask?: boolean;
   /** Optional deterministic heuristic expandLevel (0..100) applied only in thumbnailMode. */
   initialStaticExpandLevel?: number;
   sheetRef?: React.RefObject<HTMLDivElement | null>;
@@ -436,6 +438,7 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
   isOnePageFitting = false,
   justConvergedOnePage = false,
   thumbnailMode = false,
+  privacyMask = false,
   initialStaticExpandLevel = 0,
   sheetRef,
   convergeRef,
@@ -940,6 +943,7 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
       data-thumbnail-mode={thumbnailMode ? 'true' : undefined}
       data-template-id={manifest.id}
       data-doc-id={docId}
+      data-privacy-mask={privacyMask ? 'true' : 'false'}
       data-layout-shell={manifest.shell}
       data-layout-variant={manifest.layoutVariant}
       data-compact-level={Math.round(layout.compactLevel ?? 0)}

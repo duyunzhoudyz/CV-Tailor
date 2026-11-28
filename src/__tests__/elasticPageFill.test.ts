@@ -1,6 +1,8 @@
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { App } from '../App';
 import { DEFAULT_RESUME_DOCUMENT } from '../core/sampleResumes';
 import {
   migrateResumeDocument,
@@ -1145,15 +1147,28 @@ describe('Adaptive Elastic A4 Page-Fill Engine', () => {
       );
       cleanup();
 
-      // 3) zh-CN disabled + compacting (compactLevel = 35, autoBalanceOnePage = false) -> MUST NOT promise auto-resume
+      // 3) zh-CN disabled + compacting (compactLevel = 35, autoBalanceOnePage = false) -> MUST NOT claim default spacing or auto-resume
       renderGallery('zh-CN', { compactLevel: 35, autoBalanceOnePage: false });
-      const zhOff = screen.getByRole('switch', {
+      const zhOffCompact = screen.getByRole('switch', {
         name: '自适应黄金满版（单页自动平衡留白）',
       });
-      expect(zhOff).not.toBeChecked();
-      const zhOffDesc = document.getElementById('auto-balance-one-page-desc')?.textContent || '';
-      expect(zhOffDesc).toContain('已关闭自动满版，将保持模板默认原始间距');
-      expect(zhOffDesc).not.toContain('自动恢复');
+      expect(zhOffCompact).not.toBeChecked();
+      expect(zhOffCompact).toHaveAttribute('aria-describedby', 'auto-balance-one-page-desc');
+      const zhOffCompactDesc = document.getElementById('auto-balance-one-page-desc')?.textContent || '';
+      expect(zhOffCompactDesc).toBe('已关闭自动满版，当前仍保持手动压页压缩设置。');
+      expect(zhOffCompactDesc).not.toContain('默认原始间距');
+      expect(zhOffCompactDesc).not.toContain('自动恢复');
+      cleanup();
+
+      // 3b) zh-CN disabled + uncompressed (compactLevel = 0, autoBalanceOnePage = false) -> keeps default spacing copy
+      renderGallery('zh-CN', { compactLevel: 0, autoBalanceOnePage: false });
+      const zhOffDefault = screen.getByRole('switch', {
+        name: '自适应黄金满版（单页自动平衡留白）',
+      });
+      expect(zhOffDefault).not.toBeChecked();
+      expect(document.getElementById('auto-balance-one-page-desc')?.textContent).toContain(
+        '已关闭自动满版，将保持模板默认原始间距'
+      );
       cleanup();
 
       // 4) en-US paused while compacting
@@ -1168,15 +1183,30 @@ describe('Adaptive Elastic A4 Page-Fill Engine', () => {
       );
       cleanup();
 
-      // 5) en-US disabled + compacting -> MUST NOT promise auto-resume
+      // 5) en-US disabled + compacting -> MUST NOT claim default spacing or auto-resume
       renderGallery('en-US', { compactLevel: 35, autoBalanceOnePage: false });
-      const enOff = screen.getByRole('switch', {
+      const enOffCompact = screen.getByRole('switch', {
         name: 'Adaptive One-Page Fill',
       });
-      expect(enOff).not.toBeChecked();
-      const enOffDesc = document.getElementById('auto-balance-one-page-desc')?.textContent || '';
-      expect(enOffDesc).toContain('Auto-fill is off');
-      expect(enOffDesc).not.toContain('resume');
+      expect(enOffCompact).not.toBeChecked();
+      expect(enOffCompact).toHaveAttribute('aria-describedby', 'auto-balance-one-page-desc');
+      const enOffCompactDesc = document.getElementById('auto-balance-one-page-desc')?.textContent || '';
+      expect(enOffCompactDesc).toBe(
+        'Adaptive fill is off; your manual compaction setting remains active.'
+      );
+      expect(enOffCompactDesc).not.toContain('default spacing');
+      expect(enOffCompactDesc).not.toContain('resume');
+      cleanup();
+
+      // 5b) en-US disabled + uncompressed (compactLevel = 0, autoBalanceOnePage = false) -> keeps default spacing copy
+      renderGallery('en-US', { compactLevel: 0, autoBalanceOnePage: false });
+      const enOffDefault = screen.getByRole('switch', {
+        name: 'Adaptive One-Page Fill',
+      });
+      expect(enOffDefault).not.toBeChecked();
+      expect(document.getElementById('auto-balance-one-page-desc')?.textContent).toContain(
+        'Auto-fill is off; keeping the template’s default spacing.'
+      );
       cleanup();
 
       // 6) en-US active
@@ -1194,6 +1224,451 @@ describe('Adaptive Elastic A4 Page-Fill Engine', () => {
     } finally {
       localStorage.removeItem(UI_LOCALE_STORAGE_KEY);
       cleanup();
+    }
+  });
+
+  // ================= Round 2 剩余 1 P1 + 4 P2 终极清零回归套件 =================
+
+  it('[P2-03] reads enTranslation overlays in en-US mode and returns 0 for product-growth-pro with 6 short zh bullets + 1,039-char English overlays', () => {
+    const longEnBullet =
+      'Architected a multi-region distributed analytics pipeline handling high-throughput telemetry events across globally replicated clusters, coordinating cross-functional product, infrastructure, and reliability teams to guarantee deterministic schema validation, automated canary rollbacks, zero-downtime blue-green migrations, and real-time anomaly detection dashboards with strict SLO compliance across enterprise tenants while lowering compute expenditure by forty-two percent year over year through adaptive query compilation and tiered storage compaction. '.repeat(
+        2
+      ).slice(0, 1039);
+    expect(longEnBullet.length).toBe(1039);
+
+    const bullets = Array.from({ length: 6 }, (_, i) => ({
+      id: `en-repro-b-${i + 1}`,
+      text: `简短要点 ${i + 1}`,
+      methodologyTag: 'XYZ' as const,
+    }));
+    const enBullets = Object.fromEntries(bullets.map((b) => [b.id, longEnBullet]));
+
+    const enOverlayDoc: ResumeDocument = {
+      ...structuredClone(DEFAULT_RESUME_DOCUMENT),
+      locale: 'en-US',
+      basics: {
+        ...structuredClone(DEFAULT_RESUME_DOCUMENT.basics),
+        summary: '简短摘要',
+      },
+      experience: [
+        {
+          id: 'exp-repro-1',
+          company: '示例科技',
+          role: '高级产品经理',
+          department: '增长部',
+          location: '上海',
+          employmentType: 'full-time',
+          startDate: '2022.01',
+          endDate: '至今',
+          techStack: [],
+          bullets,
+        },
+      ],
+      projects: [],
+      skills: [
+        {
+          id: 'sk-repro-1',
+          category: '核心技能',
+          items: ['SQL', 'Python'],
+        },
+      ],
+      education: [
+        {
+          id: 'edu-repro-1',
+          school: '复旦大学',
+          degree: '本科',
+          major: '经济学',
+          location: '上海',
+          startDate: '2016.09',
+          endDate: '2020.06',
+          gpa: '',
+          honors: '',
+        },
+      ],
+      certifications: [],
+      customSections: [],
+      enTranslation: {
+        basics: {
+          summary: 'Experienced product leader driving global B2B SaaS growth and platform reliability.',
+        },
+        experience: {
+          'exp-repro-1': {
+            company: 'Example Global Technologies',
+            role: 'Senior Product Manager, Growth Platform',
+            bullets: enBullets,
+          },
+        },
+      },
+    };
+
+    const pgManifest = getTemplateManifest('product-growth-pro');
+    expect(estimateStaticExpandLevel(enOverlayDoc, pgManifest)).toBe(0);
+    expect(estimateStaticExpandLevel(enOverlayDoc, getTemplateManifest('sidebar-ink-pro'))).toBe(0);
+    expect(estimateStaticExpandLevel(enOverlayDoc, getTemplateManifest('deedy-modern-pro'))).toBe(0);
+
+    // Same short zh-CN source without using enTranslation still receives positive expansion in zh-CN mode
+    expect(estimateStaticExpandLevel({ ...enOverlayDoc, locale: 'zh-CN' }, pgManifest)).toBeGreaterThan(0);
+
+    // Thumbnail rendering in en-US reflects expandLevel 0
+    const { container } = render(
+      React.createElement(ResumeSheetRenderer, {
+        document: enOverlayDoc,
+        previewTemplateId: 'product-growth-pro',
+        thumbnailMode: true,
+      })
+    );
+    const thumbSheet = container.querySelector<HTMLElement>('[data-resume-sheet="true"]');
+    expect(thumbSheet?.getAttribute('data-elastic-expand-level')).toBe('0');
+    cleanup();
+  });
+
+  it('[P1-N1] locks PDF export privacy state across controlled document.fonts.ready delay and refuses unredacted DOM clones', async () => {
+    // 1) PrintChannel identity guard: rejects initial privacy mismatch before font wait AND falls back to redacted snapshot if DOM flips during font wait
+    const sourceSheet = document.createElement('div');
+    sourceSheet.dataset.resumeSheet = 'true';
+    sourceSheet.dataset.docId = 'doc-privacy-1';
+    sourceSheet.dataset.templateId = 'ats-standard';
+    sourceSheet.dataset.privacyMask = 'false';
+    sourceSheet.textContent = '林知远 zhiyuan.lin@example.com';
+    document.body.append(sourceSheet);
+
+    const originalFonts = Object.getOwnPropertyDescriptor(document, 'fonts');
+    let resolveMainFonts!: () => void;
+    const deferredFontsReady = new Promise<void>((resolve) => {
+      resolveMainFonts = resolve;
+    });
+    const fontsReadyGetter = vi.fn(() => deferredFontsReady);
+    Object.defineProperty(document, 'fonts', {
+      configurable: true,
+      value: {
+        get ready() {
+          return fontsReadyGetter();
+        },
+      },
+    });
+
+    const origCreateElement = document.createElement.bind(document);
+    let printedTextInIframe = '';
+    let printedPrivacyAttr = '';
+    const createSpy = vi.spyOn(document, 'createElement').mockImplementation(((tagName: string) => {
+      const el = origCreateElement(tagName);
+      if (tagName.toLowerCase() === 'iframe') {
+        const fakeDoc = document.implementation.createHTMLDocument('print');
+        Object.defineProperty(fakeDoc, 'fonts', {
+          value: { ready: Promise.resolve() },
+        });
+        Object.defineProperty(el, 'contentDocument', { value: fakeDoc, configurable: true });
+        Object.defineProperty(el, 'contentWindow', {
+          value: {
+            document: fakeDoc,
+            focus: vi.fn(),
+            print: () => {
+              const printedSheet = fakeDoc.querySelector<HTMLElement>('[data-resume-sheet="true"]');
+              printedTextInIframe = printedSheet?.textContent || '';
+              printedPrivacyAttr = printedSheet?.dataset.privacyMask || '';
+            },
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+          },
+          configurable: true,
+        });
+      }
+      return el;
+    }) as typeof document.createElement);
+
+    try {
+      // Mismatch before font wait -> rejects immediately without touching document.fonts.ready
+      const rejectedEarly = await printResumeInIsolatedIframe({
+        sheetElement: sourceSheet,
+        expectedDocId: 'doc-privacy-1',
+        expectedTemplateId: 'ats-standard',
+        expectedPrivacyMask: true,
+      });
+      expect(rejectedEarly).toEqual({ usedIframe: false, fontTimedOut: false });
+      expect(fontsReadyGetter).not.toHaveBeenCalled();
+
+      // Now start redacted export with data-privacy-mask="true"
+      sourceSheet.dataset.privacyMask = 'true';
+      sourceSheet.textContent = '林** zh***@example.com';
+      const printPromise = printResumeInIsolatedIframe({
+        sheetElement: sourceSheet,
+        resolveSheetElement: () => sourceSheet,
+        expectedDocId: 'doc-privacy-1',
+        expectedTemplateId: 'ats-standard',
+        expectedPrivacyMask: true,
+      });
+
+      // Wait one microtask so font wait is active, then flip live DOM to unredacted real name before fonts resolve
+      await Promise.resolve();
+      expect(fontsReadyGetter).toHaveBeenCalledTimes(1);
+      sourceSheet.dataset.privacyMask = 'false';
+      sourceSheet.textContent = '林知远 zhiyuan.lin@example.com';
+
+      resolveMainFonts();
+      const res = await printPromise;
+      expect(res.usedIframe).toBe(true);
+      expect(printedPrivacyAttr).toBe('true');
+      expect(printedTextInIframe).toContain('林**');
+      expect(printedTextInIframe).not.toContain('林知远');
+      expect(printedTextInIframe).not.toContain('zhiyuan.lin@example.com');
+    } finally {
+      window.dispatchEvent(new Event('afterprint'));
+      sourceSheet.remove();
+      createSpy.mockRestore();
+      if (originalFonts) Object.defineProperty(document, 'fonts', originalFonts);
+      else Reflect.deleteProperty(document, 'fonts');
+    }
+
+    // 2) Full App integration: toggle preview privacy mask OFF while normal PDF export awaits document.fonts.ready
+    localStorage.clear();
+    window.location.hash = '#/studio';
+    let resolveAppFonts!: () => void;
+    const appFontsPromise = new Promise<void>((resolve) => {
+      resolveAppFonts = resolve;
+    });
+    const origAppFonts = Object.getOwnPropertyDescriptor(document, 'fonts');
+    Object.defineProperty(document, 'fonts', {
+      configurable: true,
+      value: { ready: appFontsPromise },
+    });
+
+    const nativePrintSpy = vi.spyOn(window, 'print').mockImplementation(() => {});
+    const capturedAppPrint = vi.fn();
+    const origAppendChild = document.body.appendChild.bind(document.body);
+    const appendSpy = vi.spyOn(document.body, 'appendChild').mockImplementation((node) => {
+      const appended = origAppendChild(node);
+      if (node instanceof HTMLIFrameElement && node.hasAttribute('data-resume-print-iframe')) {
+        const frameWin = node.contentWindow!;
+        frameWin.focus = () => {};
+        frameWin.print = () => {
+          const sheet = frameWin.document.querySelector<HTMLElement>('[data-resume-sheet="true"]');
+          capturedAppPrint({
+            title: frameWin.document.title,
+            privacyMask: sheet?.dataset.privacyMask,
+            text: sheet?.textContent || '',
+          });
+          window.dispatchEvent(new Event('afterprint'));
+        };
+      }
+      return appended;
+    });
+
+    try {
+      const user = userEvent.setup();
+      render(React.createElement(App));
+
+      // Turn preview privacy mask ON
+      await user.click(screen.getByRole('button', { name: '脱敏' }));
+      const liveSheetBefore = document.getElementById('resume-a4-sheet');
+      expect(liveSheetBefore).toHaveAttribute('data-privacy-mask', 'true');
+      expect(liveSheetBefore?.textContent || '').not.toContain('zhiyuan.lin@example.com');
+
+      // Start normal PDF export (starts awaiting document.fonts.ready)
+      await user.click(screen.getByRole('button', { name: '导出 PDF' }));
+      expect(capturedAppPrint).not.toHaveBeenCalled();
+
+      // User clicks privacy button to turn mask OFF during font wait
+      await user.click(screen.getByRole('button', { name: '已脱敏' }));
+      // State-level printPrivacyOverride MUST keep rendered sheet locked to redacted while export is in flight
+      expect(document.getElementById('resume-a4-sheet')).toHaveAttribute('data-privacy-mask', 'true');
+      expect(document.getElementById('resume-a4-sheet')?.textContent || '').not.toContain(
+        'zhiyuan.lin@example.com'
+      );
+
+      // Release fonts.ready and verify printed iframe has zero real-name or email leakage
+      await act(async () => {
+        resolveAppFonts();
+        await Promise.resolve();
+      });
+
+      await waitFor(() => {
+        expect(capturedAppPrint).toHaveBeenCalledTimes(1);
+      });
+      const printRecord = capturedAppPrint.mock.calls[0][0] as {
+        title: string;
+        privacyMask: string;
+        text: string;
+      };
+      expect(printRecord.title).toContain('CV-Tailor-Anonymous-Resume');
+      expect(printRecord.privacyMask).toBe('true');
+      expect(printRecord.text).toContain('林**');
+      expect(printRecord.text).not.toContain('林知远');
+      expect(printRecord.text).not.toContain('zhiyuan.lin@example.com');
+      expect(nativePrintSpy).not.toHaveBeenCalled();
+
+      // Once export completes and finally clears override, preview reflects the user's toggled-off privacyMask
+      await waitFor(() => {
+        expect(document.getElementById('resume-a4-sheet')).toHaveAttribute('data-privacy-mask', 'false');
+      });
+    } finally {
+      resolveAppFonts();
+      appendSpy.mockRestore();
+      nativePrintSpy.mockRestore();
+      if (origAppFonts) Object.defineProperty(document, 'fonts', origAppFonts);
+      else Reflect.deleteProperty(document, 'fonts');
+      localStorage.clear();
+      cleanup();
+    }
+  }, 15000);
+
+  it('[P2-N1] skips stale cross-frame one-page compaction callback after switching to sidebar-ink-pro so new template CSS vars stay unpolluted', async () => {
+    localStorage.clear();
+    window.location.hash = '#/studio';
+
+    const pageH = 1122.5;
+    const mockRect = (top: number, height: number, width = 794): DOMRect =>
+      ({
+        top,
+        bottom: top + height,
+        left: 0,
+        right: width,
+        width,
+        height,
+        x: 0,
+        y: top,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    const queuedRafCallbacks: FrameRequestCallback[] = [];
+    let rafIdSeq = 1;
+    let rafSpy: { mockRestore(): void } | null = null;
+    let cancelRafSpy: { mockRestore(): void } | null = null;
+
+    try {
+      const user = userEvent.setup();
+      render(React.createElement(App));
+
+      // Open Template & Typography panel (lazy-loaded)
+      await user.click(screen.getByRole('radio', { name: /模板与精排/ }));
+      const typographyTab = await screen.findByRole('tab', { name: /版式、色板与字体微调/ });
+
+      // Give current ats-standard sheet measurable real layout so one-page fit and syncPaginationBeforePrint would touch CSS vars if unguarded
+      const initialSheet = document.getElementById('resume-a4-sheet')!;
+      expect(initialSheet.dataset.templateId).toBe('ats-standard');
+      const initialRuler = initialSheet.querySelector<HTMLElement>('.a4-mm-ruler')!;
+      Object.defineProperty(initialRuler, 'offsetHeight', { configurable: true, get: () => pageH });
+      Object.defineProperty(initialRuler, 'offsetWidth', { configurable: true, get: () => 794 });
+      initialRuler.getBoundingClientRect = () => mockRect(0, pageH);
+      initialSheet.getBoundingClientRect = () => mockRect(0, pageH + 120);
+      Object.defineProperty(initialSheet, 'scrollHeight', {
+        configurable: true,
+        get: () => pageH + 120,
+      });
+
+      // Switch to Typography sub-tab, intercept rAF, and trigger 一键压缩至一页 -> queues deferred rAF callback
+      await user.click(typographyTab);
+      const fitBtn = await screen.findByRole('button', { name: '一键压缩至一页' });
+      rafSpy = vi
+        .spyOn(window, 'requestAnimationFrame')
+        .mockImplementation((cb: FrameRequestCallback) => {
+          queuedRafCallbacks.push(cb);
+          return rafIdSeq++;
+        });
+      cancelRafSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+
+      await user.click(fitBtn);
+      expect(queuedRafCallbacks.length).toBeGreaterThan(0);
+      const staleAutoFitCallbacks = [...queuedRafCallbacks];
+
+      // Restore rAF for normal UI navigation while holding the stale callback from ats-standard
+      rafSpy?.mockRestore();
+      rafSpy = null;
+      cancelRafSpy?.mockRestore();
+      cancelRafSpy = null;
+
+      // Before releasing the queued rAF callback, switch template to sidebar-ink-pro (48mm sidebar, 11mm pad-x)
+      await user.click(screen.getByRole('tab', { name: /模板画廊/ }));
+      await user.click(
+        await screen.findByRole('button', { name: /试穿预览 Pro 模板「墨韵侧栏 · 深蓝名片版」/ })
+      );
+
+      const newSheet = document.getElementById('resume-a4-sheet')!;
+      expect(newSheet.dataset.templateId).toBe('sidebar-ink-pro');
+      const newRuler = newSheet.querySelector<HTMLElement>('.a4-mm-ruler')!;
+      Object.defineProperty(newRuler, 'offsetHeight', { configurable: true, get: () => pageH });
+      Object.defineProperty(newRuler, 'offsetWidth', { configurable: true, get: () => 794 });
+      newRuler.getBoundingClientRect = () => mockRect(0, pageH);
+      newSheet.getBoundingClientRect = () => mockRect(0, pageH);
+      Object.defineProperty(newSheet, 'scrollHeight', { configurable: true, get: () => pageH });
+
+      expect(newSheet.style.getPropertyValue('--rs-sidebar-w')).toBe('48mm');
+      expect(newSheet.style.getPropertyValue('--rs-pad-x')).toBe('11mm');
+
+      // Now release the stale rAF callbacks captured while ats-standard was active
+      act(() => {
+        for (const cb of staleAutoFitCallbacks) {
+          cb(performance.now());
+        }
+      });
+
+      // sidebar-ink-pro MUST retain its own 48mm sidebar and 11mm pad-x (never overwritten to ats-standard's 0mm / 14mm)
+      expect(newSheet.dataset.templateId).toBe('sidebar-ink-pro');
+      expect(newSheet.style.getPropertyValue('--rs-sidebar-w')).toBe('48mm');
+      expect(newSheet.style.getPropertyValue('--rs-pad-x')).toBe('11mm');
+    } finally {
+      rafSpy?.mockRestore();
+      cancelRafSpy?.mockRestore();
+      localStorage.clear();
+      cleanup();
+    }
+  }, 15000);
+
+  it('[P2-N2] removes hidden print iframe immediately when rebalanceClonedSheet throws synchronously', async () => {
+    const sourceSheet = document.createElement('div');
+    sourceSheet.dataset.resumeSheet = 'true';
+    sourceSheet.dataset.docId = 'doc-boom-1';
+    sourceSheet.dataset.templateId = 'ats-standard';
+    sourceSheet.dataset.privacyMask = 'false';
+    document.body.append(sourceSheet);
+
+    const originalFonts = Object.getOwnPropertyDescriptor(document, 'fonts');
+    Object.defineProperty(document, 'fonts', {
+      configurable: true,
+      value: { ready: Promise.resolve() },
+    });
+
+    const origCreateElement = document.createElement.bind(document);
+    const createSpy = vi.spyOn(document, 'createElement').mockImplementation(((tagName: string) => {
+      const el = origCreateElement(tagName);
+      if (tagName.toLowerCase() === 'iframe') {
+        const fakeDoc = document.implementation.createHTMLDocument('print');
+        Object.defineProperty(fakeDoc, 'fonts', {
+          value: { ready: Promise.resolve() },
+        });
+        Object.defineProperty(el, 'contentDocument', { value: fakeDoc, configurable: true });
+        Object.defineProperty(el, 'contentWindow', {
+          value: {
+            document: fakeDoc,
+            focus: vi.fn(),
+            print: vi.fn(),
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+          },
+          configurable: true,
+        });
+      }
+      return el;
+    }) as typeof document.createElement);
+
+    try {
+      await expect(
+        printResumeInIsolatedIframe({
+          sheetElement: sourceSheet,
+          expectedDocId: 'doc-boom-1',
+          expectedTemplateId: 'ats-standard',
+          expectedPrivacyMask: false,
+          rebalanceClonedSheet: () => {
+            throw new Error('boom');
+          },
+        })
+      ).rejects.toThrow('boom');
+
+      expect(document.querySelector('[data-resume-print-iframe="true"]')).toBeNull();
+    } finally {
+      sourceSheet.remove();
+      createSpy.mockRestore();
+      if (originalFonts) Object.defineProperty(document, 'fonts', originalFonts);
+      else Reflect.deleteProperty(document, 'fonts');
     }
   });
 });

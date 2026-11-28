@@ -988,6 +988,7 @@ const AppInner: React.FC = () => {
   const [isOnePageFitting, setIsOnePageFitting] = useState(false);
   const [justConvergedOnePage, setJustConvergedOnePage] = useState(false);
   const onePageConvergeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoFitRafRef = useRef<number | null>(null);
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   const [avatarReloadTick, setAvatarReloadTick] = useState(0);
 
@@ -1549,6 +1550,10 @@ const AppInner: React.FC = () => {
       translationAbortRef.current = null;
       if (scoreDeltaTimerRef.current !== null) clearTimeout(scoreDeltaTimerRef.current);
       if (onePageConvergeTimerRef.current !== null) clearTimeout(onePageConvergeTimerRef.current);
+      if (autoFitRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(autoFitRafRef.current);
+        autoFitRafRef.current = null;
+      }
       if (peakEndTimerRef.current !== null) clearTimeout(peakEndTimerRef.current);
     };
   }, []);
@@ -1819,6 +1824,8 @@ const AppInner: React.FC = () => {
   );
   const metricsVersionKeyRef = useRef(metricsVersionKey);
   metricsVersionKeyRef.current = metricsVersionKey;
+  const effectiveDisplayTemplateIdRef = useRef(effectiveDisplayTemplateId);
+  effectiveDisplayTemplateIdRef.current = effectiveDisplayTemplateId;
 
   // Pulse "+N" green badge for 2.5s whenever audit score improves on the active document
   useEffect(() => {
@@ -2751,27 +2758,33 @@ const AppInner: React.FC = () => {
     toast.info('已重置一页纸压缩参数');
   }, [activePreviewTemplateId, resumeDoc, updateResumeDoc]);
 
-  const handlePhysicalMetricsChange = useCallback((next: PhysicalPageMetrics | null) => {
-    const versionKey = metricsVersionKeyRef.current;
-    if (
-      !next ||
-      next.measured === false ||
-      next.contentHeightPx <= 0 ||
-      next.pageHeightPx <= 0 ||
-      next.actualPageCount <= 0
-    ) {
-      const cached = cachedPhysicalMetricsRef.current.get(versionKey) ?? null;
-      setPhysicalMetrics(cached);
-      return;
-    }
-    const cache = cachedPhysicalMetricsRef.current;
-    if (cache.size >= 30 && !cache.has(versionKey)) {
-      const oldestKey = cache.keys().next().value;
-      if (oldestKey) cache.delete(oldestKey);
-    }
-    cache.set(versionKey, next);
-    setPhysicalMetrics(next);
-  }, []);
+  const handlePhysicalMetricsChange = useCallback(
+    (next: PhysicalPageMetrics | null, versionKeyOverride?: string) => {
+      const versionKey = versionKeyOverride ?? metricsVersionKeyRef.current;
+      if (versionKeyOverride !== undefined && versionKeyOverride !== metricsVersionKeyRef.current) {
+        return;
+      }
+      if (
+        !next ||
+        next.measured === false ||
+        next.contentHeightPx <= 0 ||
+        next.pageHeightPx <= 0 ||
+        next.actualPageCount <= 0
+      ) {
+        const cached = cachedPhysicalMetricsRef.current.get(versionKey) ?? null;
+        setPhysicalMetrics(cached);
+        return;
+      }
+      const cache = cachedPhysicalMetricsRef.current;
+      if (cache.size >= 30 && !cache.has(versionKey)) {
+        const oldestKey = cache.keys().next().value;
+        if (oldestKey) cache.delete(oldestKey);
+      }
+      cache.set(versionKey, next);
+      setPhysicalMetrics(next);
+    },
+    []
+  );
 
   const commitImportedDocument = useCallback((params: PendingQuotaImport, doc: ResumeDocument, meta: ResumeDocMetaPatch) => {
     const preserveBackup = readRecoverableResumeSlots().some(({ source, doc: backup }) =>
@@ -3256,9 +3269,44 @@ const AppInner: React.FC = () => {
       layoutOverride?: TemplateLayoutCssInput;
       templateIdOverride?: string;
       accentOverride?: string | null;
+      expectedDocId?: string;
+      expectedTemplateId?: string;
+      expectedSheetEl?: HTMLElement | null;
+      preferConvergeHandle?: boolean;
     }) => {
       const sheetEl = sheetRef.current;
-      if (!sheetEl) return;
+      if (!sheetEl || !sheetEl.isConnected) return;
+
+      const liveDocId = sheetEl.dataset.docId;
+      const liveTemplateId = sheetEl.dataset.templateId;
+      const activeDocId = latestResumeDocRef.current.id;
+      const activeTemplateId = effectiveDisplayTemplateIdRef.current;
+
+      // 实时画布必须与当前激活文档及模板一致，避免跨帧切换后误写旧模板 CSS 变量或错报指标
+      if (
+        (liveDocId && liveDocId !== activeDocId) ||
+        (liveTemplateId && liveTemplateId !== activeTemplateId)
+      ) {
+        return;
+      }
+      if (overrides?.expectedSheetEl && sheetEl !== overrides.expectedSheetEl) {
+        return;
+      }
+      if (
+        overrides?.expectedDocId !== undefined &&
+        (liveDocId !== overrides.expectedDocId || activeDocId !== overrides.expectedDocId)
+      ) {
+        return;
+      }
+      if (
+        overrides?.expectedTemplateId !== undefined &&
+        (liveTemplateId !== overrides.expectedTemplateId ||
+          activeTemplateId !== overrides.expectedTemplateId)
+      ) {
+        return;
+      }
+
+      const verifiedVersionKey = metricsVersionKeyRef.current;
 
       const { pageHeightPx, scale, hasRealDomLayout } = measureSheetPageGeometry(sheetEl, {
         fallbackScale: a4Scale,
@@ -3269,18 +3317,28 @@ const AppInner: React.FC = () => {
         return;
       }
 
-      if (!overrides && sheetConvergeRef.current) {
+      const expectedCompactAttr =
+        overrides?.layoutOverride !== undefined
+          ? String(Math.round(overrides.layoutOverride.compactLevel ?? 0))
+          : null;
+      const canUseConvergeHandle =
+        Boolean(sheetConvergeRef.current) &&
+        (!overrides ||
+          (overrides.preferConvergeHandle &&
+            (expectedCompactAttr === null || sheetEl.dataset.compactLevel === expectedCompactAttr)));
+
+      if (canUseConvergeHandle && sheetConvergeRef.current) {
         const nextMetrics = sheetConvergeRef.current();
-        if (nextMetrics) {
-          handlePhysicalMetricsChange(nextMetrics);
+        if (nextMetrics && verifiedVersionKey === metricsVersionKeyRef.current) {
+          handlePhysicalMetricsChange(nextMetrics, verifiedVersionKey);
         }
         return;
       }
 
       const targetTemplateId =
         overrides?.templateIdOverride ||
-        sheetEl.dataset.templateId ||
-        effectiveDisplayTemplateId;
+        liveTemplateId ||
+        activeTemplateId;
       const targetManifest = getTemplateManifest(targetTemplateId);
       const targetLayout = overrides?.layoutOverride ?? effectiveRenderDoc.layout;
       const targetAccent =
@@ -3291,12 +3349,13 @@ const AppInner: React.FC = () => {
         { manifest: targetManifest, layout: targetLayout, accentColor: targetAccent },
         { pageHeightPx, scale, hasRealDomLayout: true }
       );
-      handlePhysicalMetricsChange(converged.metrics);
+      if (verifiedVersionKey === metricsVersionKeyRef.current) {
+        handlePhysicalMetricsChange(converged.metrics, verifiedVersionKey);
+      }
     },
     [
       a4Scale,
       effectiveDisplayAccent,
-      effectiveDisplayTemplateId,
       effectiveRenderDoc.layout,
       handlePhysicalMetricsChange,
     ]
@@ -3384,25 +3443,34 @@ const AppInner: React.FC = () => {
       }
     }
 
-    // 下一帧重跑全量收敛与物理分页并刷新度量，让填充率标签与分页虚线立刻同步到压缩后高度
+    // 下一帧重跑全量收敛与物理分页并刷新度量，执行前严格核验画布、文档与模板身份防跨帧样式污染
+    const expectedDocId = sheetEl.dataset.docId || resumeDoc.id;
+    const expectedTemplateId = sheetEl.dataset.templateId || activeTpl.id;
+    const expectedSheetEl = sheetEl;
     const nextSyncedLayout: TemplateLayoutCssInput = {
       ...baseLayout,
       compactLevel: res.compactLevel,
     };
+    const syncOptions = {
+      layoutOverride: nextSyncedLayout,
+      templateIdOverride: expectedTemplateId,
+      accentOverride,
+      expectedDocId,
+      expectedTemplateId,
+      expectedSheetEl,
+      preferConvergeHandle: true,
+    };
+    if (autoFitRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(autoFitRafRef.current);
+      autoFitRafRef.current = null;
+    }
     if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(() =>
-        syncPaginationBeforePrint({
-          layoutOverride: nextSyncedLayout,
-          templateIdOverride: activeTpl.id,
-          accentOverride,
-        })
-      );
-    } else {
-      syncPaginationBeforePrint({
-        layoutOverride: nextSyncedLayout,
-        templateIdOverride: activeTpl.id,
-        accentOverride,
+      autoFitRafRef.current = requestAnimationFrame(() => {
+        autoFitRafRef.current = null;
+        syncPaginationBeforePrint(syncOptions);
       });
+    } else {
+      syncPaginationBeforePrint(syncOptions);
     }
 
     if (res.fitted && res.compactLevel === 0) {
@@ -3521,9 +3589,8 @@ const AppInner: React.FC = () => {
           : targetDoc.layout.accentColor || frozenTargetTemplate.defaultAccent;
       const needsViewSwitch = previewMode !== 'a4-paper';
 
-      if (options?.redactedOverride !== undefined || needsRedactionSync) {
-        setPrintPrivacyOverride(frozenRedacted);
-      }
+      // P1-N1: 每次 PDF 导出无条件锁定渲染脱敏覆盖态直至 finally 释放，防止等待字体期间切换脱敏导致实名泄漏
+      setPrintPrivacyOverride(frozenRedacted);
       if (frozenNeedsFreeFallback) {
         // Keep previewTemplateId / previewAccentColor / previewLayoutPatch intact so exiting print restores try-on!
         setExportFallbackTemplateId(frozenTargetTemplateId);
@@ -3563,7 +3630,8 @@ const AppInner: React.FC = () => {
             await waitFrames(2);
           }
 
-          // Verify the rendered A4 sheet and active document still match the frozen export target before cloning
+          // Verify the rendered A4 sheet and active document still match the frozen export target (including privacy mask) before cloning
+          const expectedPrivacyAttr = frozenRedacted ? 'true' : 'false';
           const isTargetSheetValid = (sheet: HTMLElement | null): sheet is HTMLElement => {
             const allowProAtPrint = getEffectiveCapabilities(
               licenseStateRef.current
@@ -3573,6 +3641,7 @@ const AppInner: React.FC = () => {
                 latestResumeDocRef.current.id === frozenDocId &&
                 sheet.dataset.docId === frozenDocId &&
                 sheet.dataset.templateId === frozenTargetTemplateId &&
+                sheet.dataset.privacyMask === expectedPrivacyAttr &&
                 (allowProAtPrint || frozenTargetTemplate.tier !== 'pro')
             );
           };
@@ -3592,6 +3661,7 @@ const AppInner: React.FC = () => {
             resolveSheetElement: () => sheetRef.current,
             expectedDocId: frozenDocId,
             expectedTemplateId: frozenTargetTemplateId,
+            expectedPrivacyMask: frozenRedacted,
             beforeClone: () => {
               const allowProAtPrint = getEffectiveCapabilities(
                 licenseStateRef.current
@@ -3602,7 +3672,11 @@ const AppInner: React.FC = () => {
               }
               const currentSheet = sheetRef.current;
               if (isTargetSheetValid(currentSheet)) {
-                syncPaginationBeforePrint();
+                syncPaginationBeforePrint({
+                  expectedDocId: frozenDocId,
+                  expectedTemplateId: frozenTargetTemplateId,
+                  preferConvergeHandle: true,
+                });
               }
               return true;
             },

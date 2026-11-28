@@ -8,6 +8,8 @@ export interface PrintChannelOptions {
   resolveSheetElement?: () => HTMLElement | null;
   expectedTemplateId?: string;
   expectedDocId?: string;
+  /** 期望的脱敏渲染状态（与画布 data-privacy-mask="true"|"false" 严格比对，防等待期间切脱敏泄漏实名） */
+  expectedPrivacyMask?: boolean;
   documentTitle?: string;
   fontTimeoutMs?: number;
   stylesheetTimeoutMs?: number;
@@ -196,6 +198,7 @@ export async function printResumeInIsolatedIframe(
     resolveSheetElement,
     expectedTemplateId,
     expectedDocId,
+    expectedPrivacyMask,
     documentTitle,
     fontTimeoutMs = DEFAULT_FONT_TIMEOUT_MS,
     stylesheetTimeoutMs = DEFAULT_STYLESHEET_TIMEOUT_MS,
@@ -213,21 +216,25 @@ export async function printResumeInIsolatedIframe(
     document.querySelector<HTMLElement>(sheetSelector) ||
     document.getElementById('resume-a4-sheet');
 
+  const expectedPrivacyAttr =
+    expectedPrivacyMask === undefined ? undefined : expectedPrivacyMask ? 'true' : 'false';
+
   const matchesExpectedIdentity = (el: HTMLElement | null): el is HTMLElement =>
     Boolean(
       el &&
         (expectedTemplateId === undefined || el.dataset.templateId === expectedTemplateId) &&
-        (expectedDocId === undefined || el.dataset.docId === expectedDocId)
+        (expectedDocId === undefined || el.dataset.docId === expectedDocId) &&
+        (expectedPrivacyAttr === undefined || el.dataset.privacyMask === expectedPrivacyAttr)
     );
 
-  // 先在等待字体之前校验源画布存在且身份匹配，并拍下冻结兜底快照（防止等待字体期间切换文档/模板误印新内容）
+  // 先在等待字体之前校验源画布存在且身份（含脱敏态）匹配，并拍下冻结兜底快照（防止等待字体期间切换文档/模板/脱敏误印错内容）
   const initialSheetEl = resolveCurrentSheet();
   if (!matchesExpectedIdentity(initialSheetEl)) {
     return { usedIframe: false, fontTimedOut: false };
   }
   const frozenFallbackClone = initialSheetEl.cloneNode(true) as HTMLElement;
 
-  // 先等主窗口字体就绪，再执行同步弹性收敛/双栏配平/分页，最后复核身份并深拷贝
+  // 先等主窗口字体就绪，再执行同步弹性收敛/双栏配平/分页，最后复核身份（含脱敏态）并深拷贝
   let fontTimedOut = await waitForDocumentFonts(document, fontTimeoutMs);
 
   if (beforeClone) {
@@ -256,77 +263,88 @@ export async function printResumeInIsolatedIframe(
 
   document.body.appendChild(iframe);
 
-  const iframeWin = iframe.contentWindow;
-  const iframeDoc = iframe.contentDocument || iframeWin?.document;
-
-  if (!iframeWin || !iframeDoc || typeof iframeWin.print !== 'function') {
-    iframe.remove();
-    return { usedIframe: false, fontTimedOut };
-  }
-
-  iframeDoc.open();
-  iframeDoc.write('<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8" /></head><body></body></html>');
-  iframeDoc.close();
-  iframeDoc.title = documentTitle || document.title || 'Resume';
-
-  const linkWaiters = cloneHeadStylesInDocumentOrder(iframeDoc, stylesheetTimeoutMs);
-
-  const overrideStyle = iframeDoc.createElement('style');
-  overrideStyle.setAttribute('data-print-channel-override', 'true');
-  overrideStyle.textContent = buildIsolatedPrintOverrideCss();
-  iframeDoc.head.appendChild(overrideStyle);
-
-  clonedSheet
-    .querySelectorAll('.no-print, .a4-mm-ruler, .a4-physical-page-divider, .a4-page-break-guide')
-    .forEach((node) => node.remove());
-
-  const adoptedSheet =
-    typeof iframeDoc.importNode === 'function'
-      ? (iframeDoc.importNode(clonedSheet, true) as HTMLElement)
-      : clonedSheet;
-
-  sanitizeClonedTextNodes(adoptedSheet, iframeDoc);
-  iframeDoc.body.appendChild(adoptedSheet);
-
-  const fontStylesMissing = (await Promise.all(linkWaiters)).some(Boolean);
-  // Force the inserted sheet to lay out before asking this frame about its font loads.
-  adoptedSheet.getBoundingClientRect();
-  const frameFontTimedOut = await waitForDocumentFonts(iframeDoc, fontTimeoutMs);
-  fontTimedOut ||= fontStylesMissing || frameFontTimedOut;
-  if (fontTimedOut) removeRemoteFontOverrides(iframeDoc, adoptedSheet);
-  if (rebalanceClonedSheet) {
-    rebalanceClonedSheet(adoptedSheet);
-  } else {
-    applyDomPaginationPass(adoptedSheet, A4_HEIGHT_MM * DEFAULT_PX_PER_MM);
-  }
-
   let cleaned = false;
   let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+  let attachedWin: Window | null = null;
 
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
     if (fallbackTimer !== undefined) {
       clearTimeout(fallbackTimer);
+      fallbackTimer = undefined;
     }
-    iframeWin.removeEventListener('afterprint', cleanup);
-    window.removeEventListener('afterprint', cleanup);
+    if (attachedWin) {
+      attachedWin.removeEventListener('afterprint', cleanup);
+      window.removeEventListener('afterprint', cleanup);
+      attachedWin = null;
+    }
     if (iframe.parentNode) {
       iframe.parentNode.removeChild(iframe);
     }
   };
 
-  iframeWin.addEventListener('afterprint', cleanup);
-  window.addEventListener('afterprint', cleanup);
-  fallbackTimer = setTimeout(cleanup, FALLBACK_CLEANUP_MS);
-
   try {
-    iframeWin.focus();
-    iframeWin.print();
-  } catch {
-    cleanup();
-    return { usedIframe: false, fontTimedOut };
-  }
+    const iframeWin = iframe.contentWindow;
+    const iframeDoc = iframe.contentDocument || iframeWin?.document;
 
-  return { usedIframe: true, fontTimedOut };
+    if (!iframeWin || !iframeDoc || typeof iframeWin.print !== 'function') {
+      cleanup();
+      return { usedIframe: false, fontTimedOut };
+    }
+
+    iframeDoc.open();
+    iframeDoc.write('<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8" /></head><body></body></html>');
+    iframeDoc.close();
+    iframeDoc.title = documentTitle || document.title || 'Resume';
+
+    const linkWaiters = cloneHeadStylesInDocumentOrder(iframeDoc, stylesheetTimeoutMs);
+
+    const overrideStyle = iframeDoc.createElement('style');
+    overrideStyle.setAttribute('data-print-channel-override', 'true');
+    overrideStyle.textContent = buildIsolatedPrintOverrideCss();
+    iframeDoc.head.appendChild(overrideStyle);
+
+    clonedSheet
+      .querySelectorAll('.no-print, .a4-mm-ruler, .a4-physical-page-divider, .a4-page-break-guide')
+      .forEach((node) => node.remove());
+
+    const adoptedSheet =
+      typeof iframeDoc.importNode === 'function'
+        ? (iframeDoc.importNode(clonedSheet, true) as HTMLElement)
+        : clonedSheet;
+
+    sanitizeClonedTextNodes(adoptedSheet, iframeDoc);
+    iframeDoc.body.appendChild(adoptedSheet);
+
+    const fontStylesMissing = (await Promise.all(linkWaiters)).some(Boolean);
+    // Force the inserted sheet to lay out before asking this frame about its font loads.
+    adoptedSheet.getBoundingClientRect();
+    const frameFontTimedOut = await waitForDocumentFonts(iframeDoc, fontTimeoutMs);
+    fontTimedOut ||= fontStylesMissing || frameFontTimedOut;
+    if (fontTimedOut) removeRemoteFontOverrides(iframeDoc, adoptedSheet);
+    if (rebalanceClonedSheet) {
+      rebalanceClonedSheet(adoptedSheet);
+    } else {
+      applyDomPaginationPass(adoptedSheet, A4_HEIGHT_MM * DEFAULT_PX_PER_MM);
+    }
+
+    attachedWin = iframeWin;
+    iframeWin.addEventListener('afterprint', cleanup);
+    window.addEventListener('afterprint', cleanup);
+    fallbackTimer = setTimeout(cleanup, FALLBACK_CLEANUP_MS);
+
+    try {
+      iframeWin.focus();
+      iframeWin.print();
+    } catch {
+      cleanup();
+      return { usedIframe: false, fontTimedOut };
+    }
+
+    return { usedIframe: true, fontTimedOut };
+  } catch (err) {
+    cleanup();
+    throw err;
+  }
 }
