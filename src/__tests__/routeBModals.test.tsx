@@ -1,21 +1,26 @@
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { App } from '@/App';
 import { I18nProvider, UI_LOCALE_STORAGE_KEY } from '@/core/i18n';
 import { applyManualEnglishOverlayEdit } from '@/core/bilingualTranslator';
 import { DEFAULT_RESUME_DOCUMENT } from '@/core/sampleResumes';
-import type { ResumeDocument, VerifiedFact } from '@/core/resumeSchema';
+import { DEFAULT_TARGET_PROFILE, type ResumeDocument, type VerifiedFact } from '@/core/resumeSchema';
+import * as storageRepository from '@/core/storageRepository';
 import type { ResumeDocMeta } from '@/core/storageRepository';
-import { DEFAULT_BYOK_CONFIG, type ByokConfig } from '@/byok/byokClient';
+import { DEFAULT_BYOK_CONFIG, saveByokConfig, type ByokConfig } from '@/byok/byokClient';
 import * as documentParser from '@/core/documentParser';
 import * as interviewPrepEngine from '@/methodology/interviewPrepEngine';
 import { auditResumeDocument } from '@/methodology/resumeAuditEngine';
 import { analyzeJdGapWithMaster } from '@/methodology/jdGapAnalyzer';
-import { computeReadableDiff, type BatchPolishResult } from '@/methodology/resumeOptimizer';
+import * as resumeOptimizer from '@/methodology/resumeOptimizer';
+import { computeReadableDiff, type BatchPolishResult, type SingleBulletRewriteResult } from '@/methodology/resumeOptimizer';
 import { saveBatchJdQueue, type BatchJdItem } from '@/methodology/batchJdQueue';
 import { BatchJdQueueModal } from '@/components/BatchJdQueueModal';
 import { BatchReviewModal } from '@/components/BatchReviewModal';
+import { BulletEditorRow } from '@/components/editor/BulletEditorRow';
+import { toast } from '@/components/base/toast/toast';
 import {
   BeforeAfterCurtainStage,
   buildAfterFlagshipDocument,
@@ -1485,4 +1490,552 @@ describe('EditionPricingModal purchase and recovery', () => {
     expect(relay).not.toHaveBeenCalled();
     expect(update).not.toHaveBeenCalled();
   });
+});
+
+describe('Wave 1D: BulletEditorRow guards, BatchReviewModal receipts, and App storage recovery', () => {
+  const usableByok: ByokConfig = {
+    ...DEFAULT_BYOK_CONFIG,
+    apiKey: 'sk-w1d-regression-key',
+    model: 'deepseek-chat',
+  };
+
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    toast.dismiss();
+    window.location.hash = '#/studio';
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    if (typeof URL.revokeObjectURL !== 'function') {
+      Object.defineProperty(URL, 'revokeObjectURL', {
+        configurable: true,
+        writable: true,
+        value: vi.fn(),
+      });
+    }
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    toast.dismiss();
+    localStorage.clear();
+    sessionStorage.clear();
+    window.location.hash = '#/studio';
+  });
+
+  it('BulletEditorRow: blocks direct adoption when [待补充指标] or [请补充...] placeholder remains and unlocks after inline replacement', async () => {
+    const user = userEvent.setup();
+    const onAdoptRewrite = vi.fn();
+    const originalText = '参与订单查询缓存优化，降低核心接口延迟。';
+    const placeholderRewrite = '参与订单查询缓存优化，将核心接口延迟降低 [待补充指标]。';
+
+    const mockProposal: SingleBulletRewriteResult = {
+      originalText,
+      rewrittenText: placeholderRewrite,
+      frameworkApplied: 'XYZ',
+      rationale: '补充结果表述结构',
+      jdKeywordsAligned: ['缓存优化'],
+      missingMetricPlaceholders: ['延迟降幅 %'],
+      reproducibilityHash: 'hash-ph-1',
+      fromDeterministicCache: false,
+      seedUsed: 1,
+      latencyMs: 120,
+      diffTokens: computeReadableDiff(originalText, placeholderRewrite),
+      riskWarnings: [],
+      unverifiedNumbers: [],
+      defaultChecked: true,
+    };
+
+    vi.spyOn(resumeOptimizer, 'optimizeSingleBulletWithByok').mockResolvedValueOnce(mockProposal);
+
+    render(
+      <I18nProvider>
+        <BulletEditorRow
+          docId="doc-w1d-ph"
+          bullet={{ id: 'b-ph-1', text: originalText, methodologyTag: 'RAW' }}
+          contextTitle="云杉科技 · 后端工程师"
+          techStack={['Go', 'Redis']}
+          targetRole="高级后端工程师"
+          targetJd=""
+          targetProfile={DEFAULT_TARGET_PROFILE}
+          missingJdKeywords={[]}
+          recommendedFramework="XYZ"
+          locale="zh-CN"
+          byokConfig={usableByok}
+          hasUsableByok
+          verifiedFacts={[
+            {
+              id: 'vf-1',
+              question: 'P99 降幅',
+              answer: '实测核心接口 P99 延迟降低 28%',
+              createdAt: '2026-11-28T00:00:00.000Z',
+            },
+          ]}
+          onUpdateText={vi.fn()}
+          onAdoptRewrite={onAdoptRewrite}
+          onDelete={vi.fn()}
+          onOpenByokModal={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'AI 精修' }));
+    expect(await screen.findByText(/正文残留未替换占位符/)).toBeInTheDocument();
+
+    // Main adopt button MUST be disabled while [待补充指标] remains
+    const adoptBtn = screen.getByRole('button', { name: '采纳' });
+    expect(adoptBtn).toBeDisabled();
+    expect(onAdoptRewrite).not.toHaveBeenCalled();
+
+    // Open inline editor and replace with another placeholder [请补充真实数据] -> still blocked
+    await user.click(screen.getByRole('button', { name: '就地填数/修正' }));
+    const inlineEditor = screen.getByLabelText('就地微调候选文本（实时复验）');
+    fireEvent.change(inlineEditor, {
+      target: { value: '参与订单查询缓存优化，将核心接口延迟降低 [请补充真实数据]。' },
+    });
+    expect(screen.getByText(/仍有 1 处未替换占位待处理/)).toBeInTheDocument();
+
+    // Replace placeholder with verified figure -> passes live verifyEditedCandidate
+    fireEvent.change(inlineEditor, {
+      target: { value: '参与订单查询缓存优化，实测核心接口 P99 延迟降低 28%。' },
+    });
+    expect(screen.getByText(/Risk Guard 实时复验通过/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '保存微调' }));
+    const unlockedAdoptBtn = screen.getByRole('button', { name: '采纳' });
+    expect(unlockedAdoptBtn).toBeEnabled();
+
+    await user.click(unlockedAdoptBtn);
+    expect(onAdoptRewrite).toHaveBeenCalledTimes(1);
+    expect(onAdoptRewrite).toHaveBeenCalledWith(
+      '参与订单查询缓存优化，实测核心接口 P99 延迟降低 28%。',
+      'XYZ',
+    );
+  });
+
+  it('BulletEditorRow: triggers confirmation gate when proposal has riskWarnings and adopts only after explicit confirmation', async () => {
+    const user = userEvent.setup();
+    const onAdoptRewrite = vi.fn();
+    const originalText = '参与订单查询接口优化工作。';
+    const riskyRewrite = '主导订单查询接口重构，延迟降低 65%。';
+
+    vi.spyOn(resumeOptimizer, 'optimizeSingleBulletWithByok').mockResolvedValueOnce({
+      originalText,
+      rewrittenText: riskyRewrite,
+      frameworkApplied: 'CAR',
+      rationale: '强调业务影响',
+      jdKeywordsAligned: [],
+      missingMetricPlaceholders: [],
+      reproducibilityHash: 'hash-risk-1',
+      fromDeterministicCache: false,
+      seedUsed: 2,
+      latencyMs: 140,
+      diffTokens: computeReadableDiff(originalText, riskyRewrite),
+      riskWarnings: ['改写新增了原文未支撑的职责表述「主导」'],
+      unverifiedNumbers: ['65%'],
+      defaultChecked: false,
+    });
+
+    render(
+      <I18nProvider>
+        <BulletEditorRow
+          docId="doc-w1d-risk"
+          bullet={{ id: 'b-risk-single', text: originalText, methodologyTag: 'RAW' }}
+          contextTitle="云杉科技 · 后端工程师"
+          techStack={['Go']}
+          targetRole="高级后端工程师"
+          targetJd=""
+          targetProfile={DEFAULT_TARGET_PROFILE}
+          missingJdKeywords={[]}
+          recommendedFramework="CAR"
+          locale="zh-CN"
+          byokConfig={usableByok}
+          hasUsableByok
+          onUpdateText={vi.fn()}
+          onAdoptRewrite={onAdoptRewrite}
+          onDelete={vi.fn()}
+          onOpenByokModal={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'AI 精修' }));
+    expect(await screen.findByText(/改写新增了原文未支撑的职责表述「主导」/)).toBeInTheDocument();
+    expect(screen.getByText('65%')).toBeInTheDocument();
+
+    // Primary button switches to warning confirmation state and stays disabled until checked
+    const confirmAdoptBtn = screen.getByRole('button', { name: '确认无误并采纳' });
+    expect(confirmAdoptBtn).toBeDisabled();
+    expect(onAdoptRewrite).not.toHaveBeenCalled();
+
+    const confirmCheckbox = screen.getByRole('checkbox', { name: /我已核实上述风险提示/ });
+    await user.click(confirmCheckbox);
+    expect(confirmAdoptBtn).toBeEnabled();
+
+    await user.click(confirmAdoptBtn);
+    expect(onAdoptRewrite).toHaveBeenCalledTimes(1);
+    expect(onAdoptRewrite).toHaveBeenCalledWith(riskyRewrite, 'CAR');
+  });
+
+  it('BulletEditorRow: invalidates in-flight AI proposal when user edits the same bullet.text during request and prevents stale overwrite', async () => {
+    const user = userEvent.setup();
+    const initialText = '参与订单查询接口优化工作。';
+    const userEditedText = '参与订单查询接口优化工作，补充了多级缓存预热机制。';
+    let resolveInFlight!: (value: SingleBulletRewriteResult) => void;
+
+    vi.spyOn(resumeOptimizer, 'optimizeSingleBulletWithByok').mockImplementationOnce(
+      () =>
+        new Promise<SingleBulletRewriteResult>((resolve) => {
+          resolveInFlight = resolve;
+        }),
+    );
+
+    const onAdoptRewrite = vi.fn();
+
+    function BulletRaceHarness() {
+      const [text, setText] = useState(initialText);
+      return (
+        <I18nProvider>
+          <BulletEditorRow
+            docId="doc-w1d-race"
+            bullet={{ id: 'b-race-1', text, methodologyTag: 'RAW' }}
+            contextTitle="云杉科技 · 后端工程师"
+            techStack={['Go']}
+            targetRole="高级后端工程师"
+            targetJd=""
+            targetProfile={DEFAULT_TARGET_PROFILE}
+            missingJdKeywords={[]}
+            recommendedFramework="XYZ"
+            locale="zh-CN"
+            byokConfig={usableByok}
+            hasUsableByok
+            onUpdateText={(next) => setText(next)}
+            onAdoptRewrite={(next) => {
+              onAdoptRewrite(next);
+              setText(next);
+            }}
+            onDelete={vi.fn()}
+            onOpenByokModal={vi.fn()}
+          />
+        </I18nProvider>
+      );
+    }
+
+    render(<BulletRaceHarness />);
+
+    await user.click(screen.getByRole('button', { name: 'AI 精修' }));
+    const bulletInput = screen.getByLabelText('编辑履历要点：云杉科技 · 后端工程师');
+    fireEvent.change(bulletInput, { target: { value: userEditedText } });
+    expect(bulletInput).toHaveValue(userEditedText);
+
+    await act(async () => {
+      resolveInFlight({
+        originalText: initialText,
+        rewrittenText: '参与订单查询接口优化并降低查询延迟。',
+        frameworkApplied: 'XYZ',
+        rationale: '旧建议',
+        jdKeywordsAligned: [],
+        missingMetricPlaceholders: [],
+        reproducibilityHash: 'hash-race-1',
+        fromDeterministicCache: false,
+        seedUsed: 3,
+        latencyMs: 200,
+        diffTokens: computeReadableDiff(initialText, '参与订单查询接口优化并降低查询延迟。'),
+        riskWarnings: [],
+        unverifiedNumbers: [],
+        defaultChecked: true,
+      });
+      await Promise.resolve();
+    });
+
+    expect(await screen.findByText('原句已修改，请基于最新内容重新生成')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '重新采纳' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '采纳' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '基于最新内容重新生成' })).toBeEnabled();
+    expect(bulletInput).toHaveValue(userEditedText);
+    expect(onAdoptRewrite).not.toHaveBeenCalled();
+  });
+
+  it('App + BatchReviewModal: reports risk-unchecked and stale-skipped counts in receipt toast and skips stale summary/bullets', async () => {
+    const user = userEvent.setup();
+    const doc = structuredClone(DEFAULT_RESUME_DOCUMENT);
+    doc.id = 'w1d-batch-receipt-doc';
+    doc.basics.summary = '5 年后端研发经验，负责订单系统开发与维护。';
+    doc.experience = [
+      {
+        ...doc.experience[0],
+        id: 'exp-w1d-1',
+        company: '云杉科技',
+        role: '后端工程师',
+        bullets: [
+          { id: 'b-clean-1', text: '参与了订单查询缓存优化，降低了核心接口延迟。' },
+          { id: 'b-risk-2', text: '参与风控接口日常维护。' },
+          { id: 'b-keep-3', text: '参与了消息队列消费逻辑优化。' },
+        ],
+      },
+    ];
+    doc.projects = [];
+    storageRepository.ensureDefaultMasterIndex(doc);
+    storageRepository.saveActiveResume(doc);
+    saveByokConfig(usableByok);
+
+    const cleanSummary = '5 年后端研发经验，专注订单系统研发与稳定性维护。';
+    const cleanBullet1 = '参与订单查询缓存优化，降低核心接口延迟。';
+    const riskyBullet2 = '主导风控平台重构，拦截率提升 95%。';
+    const cleanBullet3 = '参与消息队列消费逻辑优化。';
+
+    const batchSpy = vi.spyOn(resumeOptimizer, 'optimizeFullResumeBatchWithByok');
+    // First call: 2 clean items + 1 Risk-Guard-locked item
+    batchSpy.mockResolvedValueOnce({
+      polishedSummary: cleanSummary,
+      summaryRationale: '精简表达',
+      originalSummary: doc.basics.summary,
+      summaryDiffTokens: computeReadableDiff(doc.basics.summary, cleanSummary),
+      summaryDefaultChecked: true,
+      summaryRiskWarnings: [],
+      summaryUnverifiedNumbers: [],
+      bulletUpdates: [
+        {
+          bulletId: 'b-clean-1',
+          rewrittenText: cleanBullet1,
+          frameworkApplied: 'XYZ',
+          rationale: '去除冗余虚词',
+        },
+        {
+          bulletId: 'b-risk-2',
+          rewrittenText: riskyBullet2,
+          frameworkApplied: 'XYZ',
+          rationale: '补充结果',
+        },
+      ],
+      detailedUpdates: [
+        {
+          bulletId: 'b-clean-1',
+          contextTitle: '云杉科技 · 后端工程师',
+          originalText: doc.experience[0].bullets[0].text,
+          rewrittenText: cleanBullet1,
+          frameworkApplied: 'XYZ',
+          rationale: '去除冗余虚词',
+          diffTokens: computeReadableDiff(doc.experience[0].bullets[0].text, cleanBullet1),
+          defaultChecked: true,
+          riskWarnings: [],
+          unverifiedNumbers: [],
+        },
+        {
+          bulletId: 'b-risk-2',
+          contextTitle: '云杉科技 · 后端工程师',
+          originalText: doc.experience[0].bullets[1].text,
+          rewrittenText: riskyBullet2,
+          frameworkApplied: 'XYZ',
+          rationale: '补充结果',
+          diffTokens: computeReadableDiff(doc.experience[0].bullets[1].text, riskyBullet2),
+          defaultChecked: false,
+          unverifiedNumbers: ['95%'],
+          riskWarnings: ['改写新增了原文未支撑的职责表述「主导」'],
+        },
+      ],
+      reproducibilityHash: 'hash-w1d-batch-1',
+      fromDeterministicCache: false,
+      seedUsed: 1,
+      latencyMs: 25,
+    });
+
+    const errorToastSpy = vi.spyOn(toast, 'error');
+
+    render(<App />);
+    await user.click(screen.getByRole('radio', { name: /方法论体检/ }));
+    await user.click(await screen.findByRole('button', { name: '试修 3 条' }));
+
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: /采纳已选 \(2\)/ }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    expect(errorToastSpy).toHaveBeenLastCalledWith('已写入 2 项（1 项因风险未勾选）');
+
+    // Second call: user edits b-clean-1 while batch request is in flight -> both b-clean-1 and summary become stale!
+    let resolveStaleBatch!: (res: BatchPolishResult) => void;
+    batchSpy.mockImplementationOnce(
+      () =>
+        new Promise<BatchPolishResult>((resolve) => {
+          resolveStaleBatch = resolve;
+        }),
+    );
+
+    errorToastSpy.mockClear();
+    await user.click(screen.getByRole('button', { name: '试修 3 条' }));
+
+    // Switch back to editor and edit bullet 1 while batch polish is running
+    await user.click(screen.getByRole('radio', { name: /内容与改写/ }));
+    const bulletTextareas = await screen.findAllByLabelText('编辑履历要点：云杉科技 · 后端工程师');
+    fireEvent.change(bulletTextareas[0], {
+      target: { value: '参与订单查询缓存优化，补充了本地二级缓存与降级预案。' },
+    });
+
+    await act(async () => {
+      resolveStaleBatch({
+        polishedSummary: '5 年后端研发经验，擅长订单系统缓存与架构维护。',
+        summaryRationale: '基于旧正文生成',
+        originalSummary: cleanSummary,
+        summaryDiffTokens: computeReadableDiff(
+          cleanSummary,
+          '5 年后端研发经验，擅长订单系统缓存与架构维护。',
+        ),
+        summaryDefaultChecked: true,
+        summaryRiskWarnings: [],
+        summaryUnverifiedNumbers: [],
+        bulletUpdates: [
+          {
+            bulletId: 'b-clean-1',
+            rewrittenText: '参与订单查询缓存优化，稳定支撑核心接口。',
+            frameworkApplied: 'XYZ',
+            rationale: '旧版本改写',
+          },
+          {
+            bulletId: 'b-keep-3',
+            rewrittenText: cleanBullet3,
+            frameworkApplied: 'XYZ',
+            rationale: '去除冗余虚词',
+          },
+        ],
+        detailedUpdates: [
+          {
+            bulletId: 'b-clean-1',
+            contextTitle: '云杉科技 · 后端工程师',
+            originalText: cleanBullet1,
+            rewrittenText: '参与订单查询缓存优化，稳定支撑核心接口。',
+            frameworkApplied: 'XYZ',
+            rationale: '旧版本改写',
+            diffTokens: computeReadableDiff(
+              cleanBullet1,
+              '参与订单查询缓存优化，稳定支撑核心接口。',
+            ),
+            defaultChecked: true,
+            riskWarnings: [],
+            unverifiedNumbers: [],
+          },
+          {
+            bulletId: 'b-keep-3',
+            contextTitle: '云杉科技 · 后端工程师',
+            originalText: doc.experience[0].bullets[2].text,
+            rewrittenText: cleanBullet3,
+            frameworkApplied: 'XYZ',
+            rationale: '去除冗余虚词',
+            diffTokens: computeReadableDiff(doc.experience[0].bullets[2].text, cleanBullet3),
+            defaultChecked: true,
+            riskWarnings: [],
+            unverifiedNumbers: [],
+          },
+        ],
+        reproducibilityHash: 'hash-w1d-batch-2',
+        fromDeterministicCache: false,
+        seedUsed: 2,
+        latencyMs: 30,
+      });
+      await Promise.resolve();
+    });
+
+    const staleDialog = await screen.findByRole('dialog');
+    expect(within(staleDialog).getAllByText('原文已变更 · 已跳过').length).toBe(2);
+    await user.click(within(staleDialog).getByRole('button', { name: /采纳已选 \(1\)/ }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    expect(errorToastSpy).toHaveBeenLastCalledWith('已写入 1 项（2 项因原文已变更已跳过）');
+
+    // Verify user's new edit on bullet 1 was preserved and stale summary was skipped
+    act(() => {
+      window.dispatchEvent(new Event('pagehide'));
+    });
+    const persisted = storageRepository.loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc;
+    expect(persisted.experience[0].bullets[0].text).toBe(
+      '参与订单查询缓存优化，补充了本地二级缓存与降级预案。',
+    );
+    expect(persisted.basics.summary).toBe(cleanSummary);
+    expect(persisted.experience[0].bullets[2].text).toBe(cleanBullet3);
+  }, 25000);
+
+  it('App: skips stale boot overwrite on recovery conflict and shows persistent alert on saveActiveResume warning/quota failure', async () => {
+    const user = userEvent.setup();
+    const oldDoc = structuredClone(DEFAULT_RESUME_DOCUMENT);
+    oldDoc.id = 'w1d-old-recovery-doc';
+    oldDoc.title = '旧版恢复文档';
+    oldDoc.basics.fullName = '旧版姓名';
+
+    const newerDoc = structuredClone(DEFAULT_RESUME_DOCUMENT);
+    newerDoc.id = 'w1d-newer-active-doc';
+    newerDoc.title = '较新活动文档';
+    newerDoc.basics.fullName = '较新同步姓名';
+
+    // Seed corrupt primary + valid last_good (oldDoc), mount App on Landing (#/)
+    storageRepository.saveActiveResume(oldDoc);
+    localStorage.setItem(storageRepository.ACTIVE_RESUME_KEY, '{corrupted-json');
+    window.location.hash = '#/';
+
+    const ensureSpy = vi.spyOn(storageRepository, 'ensureDefaultMasterIndex');
+    const errorToastSpy = vi.spyOn(toast, 'error');
+
+    const { unmount } = render(<App />);
+
+    // Another tab saves newerDoc into localStorage before this tab enters Studio
+    storageRepository.saveResumeDocumentById(newerDoc.id, newerDoc, {
+      role: 'master',
+      title: newerDoc.title,
+    });
+    storageRepository.saveActiveResume(newerDoc);
+    ensureSpy.mockClear();
+
+    // Enter Studio -> boot recovery detects newer active slot on disk & skips stale overwrite
+    act(() => {
+      window.location.hash = '#/studio';
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    });
+
+    expect(await screen.findByRole('heading', { name: '较新同步姓名' })).toBeInTheDocument();
+    expect(ensureSpy).not.toHaveBeenCalled();
+    expect(
+      storageRepository.loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc.id,
+    ).toBe(newerDoc.id);
+    expect(errorToastSpy).toHaveBeenCalledWith(
+      expect.stringContaining('检测到本地活动简历已有较新保存'),
+    );
+
+    // Now test saveActiveResume returning optional INDEX_SYNC_FAILED warning & QUOTA_EXCEEDED error
+    const saveSpy = vi
+      .spyOn(storageRepository, 'saveActiveResume')
+      .mockReturnValueOnce({ ok: true, warning: 'INDEX_SYNC_FAILED' as never })
+      .mockReturnValueOnce({ ok: false, error: 'QUOTA_EXCEEDED', message: 'Quota exceeded' });
+
+    await user.click(screen.getByRole('button', { name: '基础' }));
+    const nameInput = await screen.findByDisplayValue('较新同步姓名');
+    fireEvent.change(nameInput, { target: { value: '索引告警测试姓名' } });
+    act(() => {
+      window.dispatchEvent(new Event('pagehide'));
+    });
+
+    const warningBanner = await screen.findByTestId('storage-health-alert-banner');
+    expect(warningBanner).toHaveTextContent('文档库索引同步失败');
+    expect(within(warningBanner).getByRole('button', { name: '立即导出 JSON 备份' })).toBeInTheDocument();
+    expect(errorToastSpy).toHaveBeenCalledWith(
+      expect.stringContaining('文档库索引同步失败'),
+      expect.objectContaining({ duration: Infinity }),
+    );
+
+    fireEvent.change(nameInput, { target: { value: '配额已满测试姓名' } });
+    act(() => {
+      window.dispatchEvent(new Event('pagehide'));
+    });
+
+    expect(await screen.findByTestId('storage-health-alert-banner')).toHaveTextContent(
+      '本地存储空间已满',
+    );
+    expect(errorToastSpy).toHaveBeenCalledWith(
+      expect.stringContaining('本地存储空间已满'),
+      expect.objectContaining({ duration: Infinity }),
+    );
+    expect(saveSpy).toHaveBeenCalledTimes(2);
+    unmount();
+  }, 20000);
 });
