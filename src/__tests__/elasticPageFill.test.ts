@@ -1,15 +1,18 @@
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { DEFAULT_RESUME_DOCUMENT } from '../core/sampleResumes';
 import {
   migrateResumeDocument,
   normalizeResumeDocument,
   type ResumeDocument,
 } from '../core/resumeSchema';
+import { I18nProvider, UI_LOCALE_STORAGE_KEY } from '../core/i18n';
 import {
+  TEMPLATE_MANIFEST_LIST,
   buildTemplateCssVars,
   estimateStaticExpandLevel,
+  getFontScaleMetrics,
   getTemplateManifest,
   resolveElasticExpandAdjustments,
 } from '../templates/renderer/templateManifest';
@@ -20,6 +23,12 @@ import {
   solveElasticExpandLevel,
 } from '../templates/renderer/onePageFitter';
 import type { PhysicalPageMetrics } from '../templates/renderer/paginationEngine';
+import {
+  A4PageCanvas,
+  applyGentleDualColumnBalance,
+  convergeSheetElasticAndPagination,
+} from '../templates/renderer/A4PageCanvas';
+import { printResumeInIsolatedIframe } from '../templates/renderer/printChannel';
 import { ResumeSheetRenderer } from '../templates/ResumeSheetRenderer';
 import { TemplateGalleryPanel } from '../components/TemplateGalleryPanel';
 import { getEffectiveCapabilities } from '../core/editionManager';
@@ -327,5 +336,864 @@ describe('Adaptive Elastic A4 Page-Fill Engine', () => {
     fireEvent.click(toggle);
     expect(onChangeLayout).toHaveBeenCalledWith({ autoBalanceOnePage: false });
     cleanup();
+  });
+
+  // ================= 双盲审 P1 + P2 全面清零专项回归套件 =================
+
+  it('[P2-02] guarantees sectionHeading >= body, bodyDelta <= 1.15px, and lineHeight ceilings across all 189 (21 templates x 3 densities x 3 fontScales) combinations at expandLevel=100', () => {
+    const densities: Array<'compact' | 'standard' | 'comfortable'> = [
+      'compact',
+      'standard',
+      'comfortable',
+    ];
+    const fontScales: Array<'sm' | 'md' | 'lg'> = ['sm', 'md', 'lg'];
+    let checked = 0;
+
+    for (const manifest of TEMPLATE_MANIFEST_LIST) {
+      const isMbb =
+        manifest.id === 'finance-consulting-pro' || manifest.layoutVariant === 'mbb-classic';
+      const lhCap = isMbb ? 1.54 : 1.62;
+
+      for (const density of densities) {
+        for (const fontScale of fontScales) {
+          const baseScale = getFontScaleMetrics(fontScale);
+          const vars = buildTemplateCssVars(
+            manifest,
+            {
+              ...DEFAULT_RESUME_DOCUMENT.layout,
+              density,
+              fontScale,
+              compactLevel: 0,
+              autoBalanceOnePage: true,
+            },
+            null,
+            100
+          );
+
+          const bodyPx = parseFloat(vars['--rs-fs-body']);
+          const sectionPx = parseFloat(vars['--rs-fs-sec']);
+          const metaPx = parseFloat(vars['--rs-fs-meta']);
+          const lh = parseFloat(vars['--rs-lh']);
+          const bodyDelta = Number((bodyPx - baseScale.bodyPx).toFixed(3));
+
+          expect(bodyDelta).toBeLessThanOrEqual(1.15);
+          expect(sectionPx).toBeGreaterThanOrEqual(bodyPx);
+          expect(bodyPx).toBeGreaterThan(metaPx);
+          expect(lh).toBeLessThanOrEqual(lhCap);
+          checked += 1;
+        }
+      }
+    }
+
+    expect(checked).toBe(189);
+  });
+
+  it('[P1-01] preserves exact 6abe38b baseline geometry at expandLevel=0, autoBalanceOnePage=false, and compactLevel>0', () => {
+    const baselineSpecs = [
+      { id: 'product-growth-pro', sidebarWidthMm: 46, pagePadXMm: 13, pagePadYMm: 10.5 },
+      { id: 'deedy-modern-pro', sidebarWidthMm: 56, pagePadXMm: 12.5, pagePadYMm: 10 },
+      { id: 'sidebar-ink-pro', sidebarWidthMm: 48, pagePadXMm: 11, pagePadYMm: 10 },
+      { id: 'geek-pm-classic', sidebarWidthMm: 48, pagePadXMm: 11, pagePadYMm: 10 },
+    ] as const;
+
+    for (const spec of baselineSpecs) {
+      const manifest = getTemplateManifest(spec.id);
+      expect(manifest.sidebarWidthMm).toBe(spec.sidebarWidthMm);
+      expect(manifest.tokens.pagePadXMm).toBe(spec.pagePadXMm);
+      expect(manifest.tokens.pagePadYMm).toBe(spec.pagePadYMm);
+
+      const layout0 = {
+        ...DEFAULT_RESUME_DOCUMENT.layout,
+        density: 'standard' as const,
+        fontScale: 'md' as const,
+        compactLevel: 0,
+        autoBalanceOnePage: true,
+      };
+      const vars0 = buildTemplateCssVars(manifest, layout0, null, 0);
+      expect(vars0['--rs-sidebar-w']).toBe(`${spec.sidebarWidthMm}mm`);
+      expect(vars0['--rs-pad-x']).toBe(`${spec.pagePadXMm}mm`);
+      expect(vars0['--rs-pad-y']).toBe(`${spec.pagePadYMm}mm`);
+      expect(vars0['--rs-header-pb-extra']).toBe('0px');
+      expect(vars0['--rs-elastic-rail-pt-extra']).toBe('0px');
+      expect(vars0['--rs-elastic-bullet-mt-extra']).toBe('0px');
+      expect(vars0['--rs-elastic-bullet-gap-extra']).toBe('0px');
+      expect(vars0['--rs-elastic-item-gap-extra']).toBe('0px');
+      expect(vars0['--rs-elastic-sidebar-main-px-extra']).toBe('0px');
+      expect(vars0['--rs-deedy-left-col']).toBe('30%');
+      expect(vars0['--rs-split-align']).toBe('start');
+      expect(vars0['--rs-snug-lh']).toBe('1.375');
+
+      // autoBalanceOnePage=false forces exact baseline even when expandLevel=100 is passed
+      const varsOff = buildTemplateCssVars(
+        manifest,
+        { ...layout0, autoBalanceOnePage: false },
+        null,
+        100
+      );
+      expect(varsOff).toEqual(vars0);
+
+      // compactLevel > 0 forces zero elastic offset
+      const varsCompact0 = buildTemplateCssVars(
+        manifest,
+        { ...layout0, compactLevel: 40, autoBalanceOnePage: true },
+        null,
+        0
+      );
+      const varsCompact100 = buildTemplateCssVars(
+        manifest,
+        { ...layout0, compactLevel: 40, autoBalanceOnePage: true },
+        null,
+        100
+      );
+      expect(varsCompact100).toEqual(varsCompact0);
+      expect(varsCompact100['--rs-sidebar-w']).toBe(`${spec.sidebarWidthMm}mm`);
+      expect(varsCompact100['--rs-pad-x']).toBe(`${spec.pagePadXMm}mm`);
+      expect(varsCompact100['--rs-elastic-rail-pt-extra']).toBe('0px');
+      expect(varsCompact100['--rs-elastic-bullet-mt-extra']).toBe('0px');
+
+      // expandLevel > 0 gently widens sidebar width only while expanding
+      const varsExpanded = buildTemplateCssVars(manifest, layout0, null, 100);
+      expect(parseFloat(varsExpanded['--rs-sidebar-w'])).toBeGreaterThan(spec.sidebarWidthMm);
+    }
+  });
+
+  it('[P2-03] returns 0 in estimateStaticExpandLevel for multi-page dual-column sidebar overflow (25 skill groups + 18 education entries)', () => {
+    const manifest = getTemplateManifest('product-growth-pro');
+    const heavySidebarDoc: ResumeDocument = {
+      ...structuredClone(DEFAULT_RESUME_DOCUMENT),
+      skills: Array.from({ length: 25 }, (_, i) => ({
+        id: `sk-${i}`,
+        category: `核心能力组 ${i + 1}`,
+        items: ['React 19', 'TypeScript', '分布式系统', '指标体系建设'],
+      })),
+      education: Array.from({ length: 18 }, (_, i) => ({
+        id: `edu-${i}`,
+        school: `测试大学学院 ${i + 1}`,
+        degree: '硕士',
+        major: '计算机科学与技术',
+        location: '上海',
+        startDate: '2018.09',
+        endDate: '2021.06',
+        gpa: '3.9/4.0',
+        honors: '国家奖学金',
+      })),
+    };
+
+    expect(estimateStaticExpandLevel(heavySidebarDoc, manifest)).toBe(0);
+    expect(estimateStaticExpandLevel(heavySidebarDoc, getTemplateManifest('sidebar-ink-pro'))).toBe(0);
+    expect(estimateStaticExpandLevel(heavySidebarDoc, getTemplateManifest('deedy-modern-pro'))).toBe(0);
+  });
+
+  it('[P1-02] preserves forceResolveElastic via OR latch across ResizeObserver debounce and subscribes/unsubscribes document.fonts loadingdone', async () => {
+    vi.useFakeTimers();
+    const originalRO = globalThis.ResizeObserver;
+    const originalFonts = Object.getOwnPropertyDescriptor(document, 'fonts');
+    let roCallback: ResizeObserverCallback | null = null;
+    const fontListeners = new Map<string, Set<EventListenerOrEventListenerObject>>();
+    let resolveFontsReady!: () => void;
+    const fontsReadyPromise = new Promise<void>((resolve) => {
+      resolveFontsReady = resolve;
+    });
+
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        roCallback = cb;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+
+    const addEventListenerSpy = vi.fn((type: string, cb: EventListenerOrEventListenerObject) => {
+      if (!fontListeners.has(type)) fontListeners.set(type, new Set());
+      fontListeners.get(type)!.add(cb);
+    });
+    const removeEventListenerSpy = vi.fn((type: string, cb: EventListenerOrEventListenerObject) => {
+      fontListeners.get(type)?.delete(cb);
+    });
+
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+    Object.defineProperty(document, 'fonts', {
+      configurable: true,
+      value: {
+        ready: fontsReadyPromise,
+        addEventListener: addEventListenerSpy,
+        removeEventListener: removeEventListenerSpy,
+      },
+    });
+
+    const pageH = 1122.5;
+    let simulatedFontScale = 1.0;
+
+    const mockRect = (top: number, height: number): DOMRect =>
+      ({
+        top,
+        bottom: top + height,
+        left: 0,
+        right: 794,
+        width: 794,
+        height,
+        x: 0,
+        y: top,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    try {
+      const sheetRef = React.createRef<HTMLDivElement>();
+      const manifest = getTemplateManifest('ats-standard');
+      const { unmount } = render(
+        React.createElement(A4PageCanvas, {
+          manifest,
+          docId: 'font-or-latch-doc',
+          layout: {
+            ...DEFAULT_RESUME_DOCUMENT.layout,
+            compactLevel: 0,
+            autoBalanceOnePage: true,
+          },
+          contentKey: 'stable-content',
+          structuralKey: 'stable-struct',
+          sheetRef,
+          children: React.createElement(
+            'div',
+            { 'data-resume-flow-column': 'main' },
+            React.createElement('div', { 'data-resume-item': 'avoid' }, 'Block')
+          ),
+        })
+      );
+
+      const sheetEl = sheetRef.current!;
+      const rulerEl = sheetEl.querySelector<HTMLElement>('.a4-mm-ruler')!;
+      const itemEl = sheetEl.querySelector<HTMLElement>('[data-resume-item]')!;
+
+      const dynamicContentBottom = () => {
+        const lvl = parseFloat(sheetEl.style.getPropertyValue('--rs-expand-level') || '0') || 0;
+        // Before late font loads: 64% base -> solves to high expandLevel; after late font loads (scale 1.55): base > 95% -> must drop to 0
+        return (680 + lvl * 3.5) * simulatedFontScale;
+      };
+
+      Object.defineProperty(rulerEl, 'offsetHeight', { configurable: true, get: () => pageH });
+      Object.defineProperty(rulerEl, 'offsetWidth', { configurable: true, get: () => 794 });
+      rulerEl.getBoundingClientRect = () => mockRect(0, pageH);
+      sheetEl.getBoundingClientRect = () => mockRect(0, Math.max(pageH, dynamicContentBottom()));
+      Object.defineProperty(sheetEl, 'scrollHeight', {
+        configurable: true,
+        get: () => Math.max(pageH, dynamicContentBottom()),
+      });
+      itemEl.getBoundingClientRect = () => mockRect(40, dynamicContentBottom() - 40);
+
+      // Initial fonts.ready resolves while fontScale=1.0 -> solves to positive expandLevel
+      await act(async () => {
+        resolveFontsReady();
+        await Promise.resolve();
+      });
+      // Immediately simulate ResizeObserver(false) firing in same frame BEFORE debounce expires
+      act(() => {
+        roCallback?.([], {} as ResizeObserver);
+        vi.advanceTimersByTime(160);
+      });
+      const initialLevel = Number(sheetEl.getAttribute('data-elastic-expand-level'));
+      expect(initialLevel).toBeGreaterThan(20);
+
+      // Now a late font subset finishes loading (widens text so previous level overflows page 2)
+      simulatedFontScale = 1.52;
+      expect(addEventListenerSpy).toHaveBeenCalledWith('loadingdone', expect.any(Function));
+      act(() => {
+        fontListeners.get('loadingdone')?.forEach((fn) => {
+          if (typeof fn === 'function') fn(new Event('loadingdone'));
+        });
+        // Immediately followed by a non-forced ResizeObserver(false) callback before timer runs
+        roCallback?.([], {} as ResizeObserver);
+        vi.advanceTimersByTime(160);
+      });
+
+      // Because OR latch preserved forceResolveElastic=true and loadingdone invalidated signature,
+      // canvas re-solves cleanly down to 0 instead of staying stuck at initialLevel
+      expect(Number(sheetEl.getAttribute('data-elastic-expand-level'))).toBe(0);
+
+      unmount();
+      expect(removeEventListenerSpy).toHaveBeenCalledWith('loadingdone', expect.any(Function));
+      expect(fontListeners.get('loadingdone')?.size ?? 0).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      globalThis.ResizeObserver = originalRO;
+      if (originalFonts) Object.defineProperty(document, 'fonts', originalFonts);
+      else Reflect.deleteProperty(document, 'fonts');
+      cleanup();
+    }
+  });
+
+  it('[P1-03 + P2-01] enforces dual-column ceilings (28/18/8/22), skips balance on sparse drafts, and rolls back when pagination pushes into page 2', () => {
+    const pageH = 1122.5;
+    const mockRect = (top: number, height: number): DOMRect =>
+      ({
+        top,
+        bottom: top + height,
+        left: 0,
+        right: 794,
+        width: 794,
+        height,
+        x: 0,
+        y: top,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    const buildDualSheet = () => {
+      const sheet = document.createElement('div');
+      sheet.dataset.resumeSheet = 'true';
+      const mainCol = document.createElement('div');
+      mainCol.setAttribute('data-resume-flow-column', 'main');
+      const mainSec = document.createElement('section');
+      mainSec.setAttribute('data-resume-section', 'experience');
+      const mainItem = document.createElement('article');
+      mainItem.setAttribute('data-resume-item', 'avoid');
+      mainSec.append(mainItem);
+      mainCol.append(mainSec);
+
+      const sideCol = document.createElement('aside');
+      sideCol.setAttribute('data-resume-flow-column', 'sidebar');
+      const sideSec1 = document.createElement('section');
+      sideSec1.setAttribute('data-resume-section', 'skills');
+      const sideTitle1 = document.createElement('h2');
+      sideTitle1.setAttribute('data-resume-section-title', 'true');
+      const sideItem1 = document.createElement('div');
+      sideItem1.setAttribute('data-resume-item', 'avoid');
+      sideSec1.append(sideTitle1, sideItem1);
+
+      const sideSec2 = document.createElement('section');
+      sideSec2.setAttribute('data-resume-section', 'education');
+      const sideTitle2 = document.createElement('h2');
+      sideTitle2.setAttribute('data-resume-section-title', 'true');
+      const sideItem2 = document.createElement('div');
+      sideItem2.setAttribute('data-resume-item', 'avoid');
+      sideSec2.append(sideTitle2, sideItem2);
+
+      sideCol.append(sideSec1, sideSec2);
+      sheet.append(mainCol, sideCol);
+      document.body.append(sheet);
+      return { sheet, mainCol, mainItem, sideCol, sideTitle1, sideItem1, sideTitle2, sideItem2 };
+    };
+
+    // 1) Ceiling test: 28 / 18 / 8 / max(baseSidebarSec, 22)
+    {
+      const { sheet, mainItem, sideCol, sideTitle1, sideItem1, sideTitle2, sideItem2 } =
+        buildDualSheet();
+      const manifest = getTemplateManifest('product-growth-pro');
+      const baseVars = buildTemplateCssVars(
+        manifest,
+        { ...DEFAULT_RESUME_DOCUMENT.layout, compactLevel: 0, autoBalanceOnePage: true },
+        null,
+        75
+      );
+      sheet.getBoundingClientRect = () => mockRect(0, pageH);
+      Object.defineProperty(sheet, 'scrollHeight', { configurable: true, get: () => pageH });
+      mainItem.getBoundingClientRect = () => mockRect(60, 880); // bottom 940
+      sideTitle1.getBoundingClientRect = () => mockRect(60, 20);
+      sideItem1.getBoundingClientRect = () => mockRect(90, 200);
+      sideTitle2.getBoundingClientRect = () => mockRect(310, 20);
+      sideItem2.getBoundingClientRect = () => mockRect(340, 260); // bottom 600 -> deficit 340px
+
+      const applied = applyGentleDualColumnBalance(sheet, baseVars, pageH, 1);
+      expect(applied).toBe(true);
+      expect(sideCol.getAttribute('data-elastic-col-balanced')).toBe('true');
+      expect(parseFloat(sideCol.style.getPropertyValue('--rs-gap-sec'))).toBeLessThanOrEqual(28);
+      expect(parseFloat(sideCol.style.getPropertyValue('--rs-gap-item'))).toBeLessThanOrEqual(18);
+      expect(parseFloat(sideCol.style.getPropertyValue('--rs-gap-bullet'))).toBeLessThanOrEqual(8);
+      expect(
+        parseFloat(sideCol.style.getPropertyValue('--rs-sidebar-section-gap'))
+      ).toBeLessThanOrEqual(Math.max(parseFloat(baseVars['--rs-sidebar-section-gap']), 22));
+      sheet.remove();
+    }
+
+    // 2) Sparse draft (< 38% base fill -> clampedSparseDraft=true) must skip dual-column balance
+    {
+      const { sheet, mainItem, sideCol, sideTitle1, sideItem1, sideTitle2, sideItem2 } =
+        buildDualSheet();
+      const manifest = getTemplateManifest('product-growth-pro');
+      sheet.getBoundingClientRect = () => mockRect(0, pageH);
+      Object.defineProperty(sheet, 'scrollHeight', { configurable: true, get: () => pageH });
+      mainItem.getBoundingClientRect = () => {
+        const lvl = parseFloat(sheet.style.getPropertyValue('--rs-expand-level') || '0') || 0;
+        return mockRect(60, 280 + lvl * 2); // ~30% fill -> sparse draft
+      };
+      sideTitle1.getBoundingClientRect = () => mockRect(60, 20);
+      sideItem1.getBoundingClientRect = () => mockRect(85, 60);
+      sideTitle2.getBoundingClientRect = () => mockRect(155, 20);
+      sideItem2.getBoundingClientRect = () => mockRect(180, 60); // deficit > 100px
+
+      const res = convergeSheetElasticAndPagination(
+        sheet,
+        {
+          manifest,
+          layout: { ...DEFAULT_RESUME_DOCUMENT.layout, compactLevel: 0, autoBalanceOnePage: true },
+        },
+        { pageHeightPx: pageH, scale: 1, hasRealDomLayout: true }
+      );
+      expect(res.clampedSparseDraft).toBe(true);
+      expect(res.expandLevel).toBeLessThanOrEqual(ELASTIC_SPARSE_MAX_EXPAND);
+      expect(res.balancedDualColumn).toBe(false);
+      expect(sideCol.getAttribute('data-elastic-col-balanced')).toBeNull();
+      sheet.remove();
+    }
+
+    // 3) P1-03: Balance passes its own 0.925 bottom check, then pagination pushes title+item into page 2 -> MUST roll back
+    {
+      const { sheet, mainItem, sideCol, sideTitle1, sideItem1, sideTitle2, sideItem2 } =
+        buildDualSheet();
+      const manifest = getTemplateManifest('product-growth-pro');
+      const isBalanced = () => sideCol.getAttribute('data-elastic-col-balanced') === 'true';
+      const getPush = (el: HTMLElement) => Number(el.getAttribute('data-page-push-px') || '0');
+
+      sheet.getBoundingClientRect = () => {
+        const push = getPush(sideTitle2) + getPush(sideItem2);
+        return mockRect(0, push > 0 ? pageH + 140 : pageH);
+      };
+      Object.defineProperty(sheet, 'scrollHeight', {
+        configurable: true,
+        get: () => {
+          const push = getPush(sideTitle2) + getPush(sideItem2);
+          return push > 0 ? pageH + 140 : pageH;
+        },
+      });
+      mainItem.getBoundingClientRect = () => {
+        const lvl = parseFloat(sheet.style.getPropertyValue('--rs-expand-level') || '0') || 0;
+        // At lvl=0: 700px (~66%), at lvl=65: 980px (~91%), at lvl=80: 1020px (~94.5%)
+        return mockRect(40, 660 + lvl * 4.5);
+      };
+      sideTitle1.getBoundingClientRect = () => mockRect(40, 20);
+      sideItem1.getBoundingClientRect = () => mockRect(70, 420);
+      sideTitle2.getBoundingClientRect = () => {
+        const push = getPush(sideTitle2);
+        // Unbalanced: well inside page 1 (bottom 780). Balanced: title sits at 1015, item below crosses 6mm safety line (1099.8px)
+        return mockRect((isBalanced() ? 1015 : 520) + push, 20);
+      };
+      sideItem2.getBoundingClientRect = () => {
+        const push = getPush(sideTitle2) + getPush(sideItem2);
+        // When balanced: title(1015..1035) + item(1038..1108) -> item bottom 1108 > 1099.8 -> pagination pushes onto page 2!
+        // Note: sideItem2 bottom <= pageH * 0.925? Set to 1036 for title and 1106 for item? Wait: measureColumnContentBottom reads both!
+        // With pageH=1122.5, pageContentBottom = 1122.5 - 23 = 1099.5, while safeMaxBottom = min(1038.3, tallerBottom+10).
+        // Simulate title at 1010..1030 (<= 1038) and tall item at 1032..1115 where only item crosses 1099.5 after pagination or
+        // simulate pagination pushing sideItem2 whose bottom is 1035? Wait: 6mm safety margin is ~23px (bottom 1099.5).
+        // Use a realistic title keepWithNext + taller bottom (mainItem at 1030, sideItem2 at 1035 with height 75 when balanced -> 1110 -> wait).
+        // Instead, simulate non-linear reflow where pagination pushes sideTitle2 when balanced:
+        return mockRect((isBalanced() ? 1016 : 550) + push, isBalanced() ? 92 : 180);
+      };
+      // To make applyGentleDualColumnBalance itself accept (updatedShorterBottom <= 1038.3) while pagination's keepWithNext/avoid pushes,
+      // make sideItem2 have height 18 during balance check, or have an avoid block whose bottom is 1104 only during pagination pass:
+      let balanceCompleted = false;
+      const origTitleRect = sideTitle2.getBoundingClientRect;
+      sideTitle2.getBoundingClientRect = () => {
+        const push = getPush(sideTitle2);
+        if (isBalanced() && balanceCompleted) {
+          return mockRect(1080 + push, 20);
+        }
+        return origTitleRect();
+      };
+      sideItem2.getBoundingClientRect = () => {
+        const push = getPush(sideTitle2) + getPush(sideItem2);
+        if (isBalanced()) {
+          if (!balanceCompleted) {
+            balanceCompleted = true;
+            return mockRect(940, 70); // 1010 <= 1038.3 -> passes balance guard
+          }
+          return mockRect(1102 + push, 30); // pagination sees 1132 > 1099.5 -> pushes to page 2
+        }
+        return mockRect(550 + push, 180);
+      };
+
+      const res = convergeSheetElasticAndPagination(
+        sheet,
+        {
+          manifest,
+          layout: { ...DEFAULT_RESUME_DOCUMENT.layout, compactLevel: 0, autoBalanceOnePage: true },
+        },
+        { pageHeightPx: pageH, scale: 1, hasRealDomLayout: true }
+      );
+
+      expect(res.expandLevel).toBeGreaterThan(0);
+      expect(res.balancedDualColumn).toBe(false);
+      expect(sideCol.getAttribute('data-elastic-col-balanced')).toBeNull();
+      expect(res.metrics.actualPageCount).toBe(1);
+      expect(res.metrics.overflowMm).toBe(0);
+      sheet.remove();
+    }
+  });
+
+  it('[P1-05 + P1-06 + P2-04] clears signature & column overrides on mobile hide/restore, defers typing binary search, and re-reports metrics on toggle change', () => {
+    vi.useFakeTimers();
+    const originalRO = globalThis.ResizeObserver;
+    let roCallback: ResizeObserverCallback | null = null;
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        roCallback = cb;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+
+    const pageH = 1122.5;
+    let visible = true;
+    const mockRect = (top: number, height: number, width = 794): DOMRect =>
+      ({
+        top,
+        bottom: top + height,
+        left: 0,
+        right: width,
+        width,
+        height,
+        x: 0,
+        y: top,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    try {
+      const sheetRef = React.createRef<HTMLDivElement>();
+      const onMetrics = vi.fn();
+      const manifest = getTemplateManifest('product-growth-pro');
+      const baseLayout = {
+        ...DEFAULT_RESUME_DOCUMENT.layout,
+        compactLevel: 0,
+        autoBalanceOnePage: true,
+      };
+
+      const renderTree = (props: {
+        layout: typeof baseLayout;
+        contentKey: string;
+        structuralKey: string;
+      }) =>
+        React.createElement(A4PageCanvas, {
+          manifest,
+          docId: 'mobile-hide-doc',
+          layout: props.layout,
+          contentKey: props.contentKey,
+          structuralKey: props.structuralKey,
+          sheetRef,
+          onPhysicalMetricsChange: onMetrics,
+          children: [
+            React.createElement(
+              'div',
+              { key: 'main', 'data-resume-flow-column': 'main' },
+              React.createElement(
+                'section',
+                { 'data-resume-section': 'experience' },
+                React.createElement('div', { 'data-resume-item': 'avoid' }, 'Main')
+              )
+            ),
+            React.createElement(
+              'aside',
+              { key: 'sidebar', 'data-resume-flow-column': 'sidebar' },
+              React.createElement(
+                'section',
+                { 'data-resume-section': 'skills' },
+                React.createElement('div', { 'data-resume-item': 'avoid' }, 'S1')
+              ),
+              React.createElement(
+                'section',
+                { 'data-resume-section': 'education' },
+                React.createElement('div', { 'data-resume-item': 'avoid' }, 'S2')
+              )
+            ),
+          ],
+        });
+
+      const { rerender } = render(
+        renderTree({ layout: baseLayout, contentKey: 'v1', structuralKey: 's1' })
+      );
+
+      const sheetEl = sheetRef.current!;
+      const rulerEl = sheetEl.querySelector<HTMLElement>('.a4-mm-ruler')!;
+      const mainItem = sheetEl.querySelector<HTMLElement>(
+        '[data-resume-flow-column="main"] [data-resume-item]'
+      )!;
+      const sideCol = sheetEl.querySelector<HTMLElement>('[data-resume-flow-column="sidebar"]')!;
+      const sideItems = Array.from(sideCol.querySelectorAll<HTMLElement>('[data-resume-item]'));
+
+      let baseMainHeight = 680;
+      const dynamicMainHeight = () => {
+        const lvl = parseFloat(sheetEl.style.getPropertyValue('--rs-expand-level') || '0') || 0;
+        return baseMainHeight + lvl * 3.5;
+      };
+
+      Object.defineProperty(rulerEl, 'offsetHeight', {
+        configurable: true,
+        get: () => (visible ? pageH : 0),
+      });
+      Object.defineProperty(rulerEl, 'offsetWidth', {
+        configurable: true,
+        get: () => (visible ? 794 : 0),
+      });
+      rulerEl.getBoundingClientRect = () => (visible ? mockRect(0, pageH) : mockRect(0, 0, 0));
+      sheetEl.getBoundingClientRect = () =>
+        visible ? mockRect(0, Math.max(pageH, dynamicMainHeight())) : mockRect(0, 0, 0);
+      Object.defineProperty(sheetEl, 'scrollHeight', {
+        configurable: true,
+        get: () => (visible ? Math.max(pageH, dynamicMainHeight()) : 0),
+      });
+      mainItem.getBoundingClientRect = () =>
+        visible ? mockRect(40, dynamicMainHeight() - 40) : mockRect(0, 0, 0);
+      sideItems[0].getBoundingClientRect = () => (visible ? mockRect(40, 180) : mockRect(0, 0, 0));
+      sideItems[1].getBoundingClientRect = () => (visible ? mockRect(240, 180) : mockRect(0, 0, 0));
+
+      // Trigger first real solve via ResizeObserver / structure change
+      rerender(renderTree({ layout: baseLayout, contentKey: 'v1', structuralKey: 's2' }));
+      const expandedLevel = Number(sheetEl.getAttribute('data-elastic-expand-level'));
+      expect(expandedLevel).toBeGreaterThan(20);
+      expect(sideCol.getAttribute('data-elastic-col-balanced')).toBe('true');
+
+      // P1-06: Content-only typing change (same structuralKey, different contentKey) must NOT run sync binary search
+      baseMainHeight = 760; // would yield a lower expandLevel once debounced solver runs
+      rerender(renderTree({ layout: baseLayout, contentKey: 'v2-typing', structuralKey: 's2' }));
+      expect(Number(sheetEl.getAttribute('data-elastic-expand-level'))).toBe(expandedLevel);
+
+      // After debounce settles, solver runs once and converges to the lower expandLevel
+      act(() => {
+        vi.advanceTimersByTime(160);
+      });
+      const settledAfterTyping = Number(sheetEl.getAttribute('data-elastic-expand-level'));
+      expect(settledAfterTyping).toBeGreaterThan(0);
+      expect(settledAfterTyping).toBeLessThan(expandedLevel);
+
+      // P1-05: Mobile preview hidden (height -> 0) MUST clear column overrides & signature
+      visible = false;
+      act(() => {
+        roCallback?.([], {} as ResizeObserver);
+        vi.advanceTimersByTime(160);
+      });
+      expect(Number(sheetEl.getAttribute('data-elastic-expand-level'))).toBe(0);
+      expect(sideCol.getAttribute('data-elastic-col-balanced')).toBeNull();
+      expect(sideCol.style.getPropertyValue('--rs-gap-sec')).toBe('');
+
+      // Mobile preview restored (same contentKey & structuralKey) -> cleanly re-solves back to full level
+      visible = true;
+      act(() => {
+        roCallback?.([], {} as ResizeObserver);
+        vi.advanceTimersByTime(160);
+      });
+      expect(Number(sheetEl.getAttribute('data-elastic-expand-level'))).toBe(settledAfterTyping);
+      expect(sideCol.getAttribute('data-elastic-col-balanced')).toBe('true');
+
+      // P2-04: Under compactLevel=35, toggling autoBalanceOnePage keeps identical geometry yet MUST re-report metrics once
+      const compactOnLayout = { ...baseLayout, compactLevel: 35, autoBalanceOnePage: true };
+      rerender(renderTree({ layout: compactOnLayout, contentKey: 'v2-typing', structuralKey: 's3' }));
+      const reportsBeforeToggle = onMetrics.mock.calls.length;
+      const compactOffLayout = { ...baseLayout, compactLevel: 35, autoBalanceOnePage: false };
+      rerender(
+        renderTree({ layout: compactOffLayout, contentKey: 'v2-typing', structuralKey: 's4' })
+      );
+      expect(onMetrics.mock.calls.length).toBeGreaterThan(reportsBeforeToggle);
+    } finally {
+      vi.useRealTimers();
+      globalThis.ResizeObserver = originalRO;
+      cleanup();
+    }
+  });
+
+  it('[P1-04] waits for fonts before invoking beforeClone, verifies identity, and runs rebalanceClonedSheet in isolated print iframe', async () => {
+    const events: string[] = [];
+    const sourceSheet = document.createElement('div');
+    sourceSheet.dataset.resumeSheet = 'true';
+    sourceSheet.dataset.docId = 'doc-print-1';
+    sourceSheet.dataset.templateId = 'product-growth-pro';
+    sourceSheet.setAttribute('data-elastic-expand-level', '90');
+    document.body.append(sourceSheet);
+
+    const originalFonts = Object.getOwnPropertyDescriptor(document, 'fonts');
+    Object.defineProperty(document, 'fonts', {
+      configurable: true,
+      value: {
+        get ready() {
+          events.push('main-fonts-ready');
+          return Promise.resolve();
+        },
+      },
+    });
+
+    const origCreateElement = document.createElement.bind(document);
+    let clonedExpandSeenInIframe = '';
+    const createSpy = vi.spyOn(document, 'createElement').mockImplementation(((tagName: string) => {
+      const el = origCreateElement(tagName);
+      if (tagName.toLowerCase() === 'iframe') {
+        const fakeDoc = document.implementation.createHTMLDocument('print');
+        Object.defineProperty(fakeDoc, 'fonts', {
+          value: {
+            get ready() {
+              events.push('iframe-fonts-ready');
+              return Promise.resolve();
+            },
+          },
+        });
+        Object.defineProperty(el, 'contentDocument', { value: fakeDoc, configurable: true });
+        Object.defineProperty(el, 'contentWindow', {
+          value: {
+            document: fakeDoc,
+            focus: vi.fn(),
+            print: () => {
+              events.push('iframe-print');
+            },
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+          },
+          configurable: true,
+        });
+      }
+      return el;
+    }) as typeof document.createElement);
+
+    try {
+      const res = await printResumeInIsolatedIframe({
+        sheetElement: sourceSheet,
+        resolveSheetElement: () => sourceSheet,
+        expectedDocId: 'doc-print-1',
+        expectedTemplateId: 'product-growth-pro',
+        beforeClone: () => {
+          events.push('beforeClone');
+          // Simulate synchronous elastic convergence updating the live sheet right before cloning
+          sourceSheet.setAttribute('data-elastic-expand-level', '0');
+          return true;
+        },
+        rebalanceClonedSheet: (adopted) => {
+          events.push('rebalanceClonedSheet');
+          clonedExpandSeenInIframe = adopted.getAttribute('data-elastic-expand-level') || '';
+        },
+      });
+
+      expect(res.usedIframe).toBe(true);
+      expect(clonedExpandSeenInIframe).toBe('0');
+      expect(events).toEqual([
+        'main-fonts-ready',
+        'beforeClone',
+        'iframe-fonts-ready',
+        'rebalanceClonedSheet',
+        'iframe-print',
+      ]);
+
+      // Returning false from beforeClone aborts cleanly without creating an iframe
+      const abortRes = await printResumeInIsolatedIframe({
+        sheetElement: sourceSheet,
+        expectedDocId: 'doc-print-1',
+        expectedTemplateId: 'product-growth-pro',
+        beforeClone: () => false,
+      });
+      expect(abortRes.usedIframe).toBe(false);
+    } finally {
+      window.dispatchEvent(new Event('afterprint'));
+      sourceSheet.remove();
+      createSpy.mockRestore();
+      if (originalFonts) Object.defineProperty(document, 'fonts', originalFonts);
+      else Reflect.deleteProperty(document, 'fonts');
+    }
+  });
+
+  it('[P2-05] binds aria-describedby and renders accurate zh-CN / en-US copy for active, paused-compacting, and disabled switch states', () => {
+    const proCaps = getEffectiveCapabilities({
+      tier: 'pro',
+      licenseKey: 'PRO-TEST',
+      sandboxPreviewEnabled: false,
+    });
+
+    const renderGallery = (
+      locale: 'zh-CN' | 'en-US',
+      layoutPatch: Partial<ResumeDocument['layout']>
+    ) => {
+      localStorage.setItem(UI_LOCALE_STORAGE_KEY, locale);
+      const doc: ResumeDocument = {
+        ...structuredClone(DEFAULT_RESUME_DOCUMENT),
+        layout: {
+          ...DEFAULT_RESUME_DOCUMENT.layout,
+          ...layoutPatch,
+        },
+      };
+      return render(
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(TemplateGalleryPanel, {
+            document: doc,
+            capabilities: proCaps,
+            defaultSubTab: 'typography',
+            onSelectTemplate: vi.fn(),
+            onChangeLayout: vi.fn(),
+            onOpenUpgradeModal: vi.fn(),
+          })
+        )
+      );
+    };
+
+    try {
+      // 1) zh-CN active (compactLevel = 0, autoBalanceOnePage = true)
+      renderGallery('zh-CN', { compactLevel: 0, autoBalanceOnePage: true });
+      const zhActive = screen.getByRole('switch', {
+        name: '自适应黄金满版（单页自动平衡留白）',
+      });
+      expect(zhActive).toBeChecked();
+      expect(zhActive).toHaveAttribute('aria-describedby', 'auto-balance-one-page-desc');
+      const zhActiveDesc = document.getElementById('auto-balance-one-page-desc')?.textContent || '';
+      expect(zhActiveDesc).toContain('在单页与可读性上限内智能微调留白');
+      expect(zhActiveDesc).not.toContain('90%–96%');
+      cleanup();
+
+      // 2) zh-CN paused while compacting (compactLevel = 35, autoBalanceOnePage = true)
+      renderGallery('zh-CN', { compactLevel: 35, autoBalanceOnePage: true });
+      const zhPaused = screen.getByRole('switch', {
+        name: '自适应黄金满版（压缩态已暂停）',
+      });
+      expect(zhPaused).toBeChecked();
+      expect(zhPaused).toHaveAttribute('aria-describedby', 'auto-balance-one-page-desc');
+      expect(document.getElementById('auto-balance-one-page-desc')?.textContent).toContain(
+        '当前已启用压页压缩，自动满版已暂停；重置压缩后将自动恢复'
+      );
+      cleanup();
+
+      // 3) zh-CN disabled + compacting (compactLevel = 35, autoBalanceOnePage = false) -> MUST NOT promise auto-resume
+      renderGallery('zh-CN', { compactLevel: 35, autoBalanceOnePage: false });
+      const zhOff = screen.getByRole('switch', {
+        name: '自适应黄金满版（单页自动平衡留白）',
+      });
+      expect(zhOff).not.toBeChecked();
+      const zhOffDesc = document.getElementById('auto-balance-one-page-desc')?.textContent || '';
+      expect(zhOffDesc).toContain('已关闭自动满版，将保持模板默认原始间距');
+      expect(zhOffDesc).not.toContain('自动恢复');
+      cleanup();
+
+      // 4) en-US paused while compacting
+      renderGallery('en-US', { compactLevel: 35, autoBalanceOnePage: true });
+      const enPaused = screen.getByRole('switch', {
+        name: 'Adaptive One-Page Fill (Paused while compacting)',
+      });
+      expect(enPaused).toBeChecked();
+      expect(enPaused).toHaveAttribute('aria-describedby', 'auto-balance-one-page-desc');
+      expect(document.getElementById('auto-balance-one-page-desc')?.textContent).toContain(
+        'Paused while 1-page compression is active; reset compression to resume.'
+      );
+      cleanup();
+
+      // 5) en-US disabled + compacting -> MUST NOT promise auto-resume
+      renderGallery('en-US', { compactLevel: 35, autoBalanceOnePage: false });
+      const enOff = screen.getByRole('switch', {
+        name: 'Adaptive One-Page Fill',
+      });
+      expect(enOff).not.toBeChecked();
+      const enOffDesc = document.getElementById('auto-balance-one-page-desc')?.textContent || '';
+      expect(enOffDesc).toContain('Auto-fill is off');
+      expect(enOffDesc).not.toContain('resume');
+      cleanup();
+
+      // 6) en-US active
+      renderGallery('en-US', { compactLevel: 0, autoBalanceOnePage: true });
+      const enActive = screen.getByRole('switch', {
+        name: 'Adaptive One-Page Fill',
+      });
+      expect(enActive).toBeChecked();
+      const enActiveDesc = document.getElementById('auto-balance-one-page-desc')?.textContent || '';
+      expect(enActiveDesc).toContain(
+        'Balances spacing within single-page and readability limits to minimize bottom whitespace.'
+      );
+      expect(enActiveDesc).not.toContain('90%–96%');
+      cleanup();
+    } finally {
+      localStorage.removeItem(UI_LOCALE_STORAGE_KEY);
+      cleanup();
+    }
   });
 });

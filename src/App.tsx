@@ -106,14 +106,18 @@ import {
   A4_HEIGHT_MM,
   A4_WIDTH_MM,
   DEFAULT_PX_PER_MM,
-  applyDomPaginationPass,
   type PhysicalPageMetrics,
 } from './templates/renderer/paginationEngine';
+import {
+  convergeSheetElasticAndPagination,
+  measureSheetPageGeometry,
+} from './templates/renderer/A4PageCanvas';
 import { fitSheetToOnePageDom } from './templates/renderer/onePageFitter';
 import {
   buildTemplateCssVars,
   getEffectiveDensityMetrics,
   getTemplateManifest,
+  type TemplateLayoutCssInput,
 } from './templates/renderer/templateManifest';
 import { printResumeInIsolatedIframe } from './templates/renderer/printChannel';
 import {
@@ -1356,6 +1360,7 @@ const AppInner: React.FC = () => {
   }, [licenseState, clearExpiredPurchase, runOnlineLicenseCheck]);
 
   const sheetRef = useRef<HTMLDivElement | null>(null);
+  const sheetConvergeRef = useRef<(() => PhysicalPageMetrics | null) | null>(null);
   const latestResumeDocRef = useRef(resumeDoc);
   latestResumeDocRef.current = resumeDoc;
   const docHistoryRef = useRef(docHistory);
@@ -3246,38 +3251,56 @@ const AppInner: React.FC = () => {
     executeDocxExport();
   }, [activePreviewTemplateId, executeDocxExport, isSavedTemplateProLocked]);
 
-  const syncPaginationBeforePrint = useCallback(() => {
-    const sheetEl = sheetRef.current;
-    if (!sheetEl) return;
+  const syncPaginationBeforePrint = useCallback(
+    (overrides?: {
+      layoutOverride?: TemplateLayoutCssInput;
+      templateIdOverride?: string;
+      accentOverride?: string | null;
+    }) => {
+      const sheetEl = sheetRef.current;
+      if (!sheetEl) return;
 
-    const sheetRect = sheetEl.getBoundingClientRect();
-    // Do not run pagination or wipe offsets when the sheet is display:none (e.g. mobile edit pane);
-    // printResumeInIsolatedIframe lays out and paginates the clone at full 210mm width.
-    if (sheetRect.width <= 0 || sheetRect.height <= 0) {
-      return;
-    }
-
-    const rulerEl = sheetEl.querySelector<HTMLElement>('.a4-mm-ruler');
-    const rulerRect = rulerEl?.getBoundingClientRect();
-
-    let scale = a4Scale > 0 ? a4Scale : 1;
-    let pageHeightPx = A4_HEIGHT_MM * DEFAULT_PX_PER_MM;
-
-    if (rulerRect && rulerRect.height > 10 && rulerRect.width > 10) {
-      const offsetH = rulerEl?.offsetHeight || 0;
-      const offsetW = rulerEl?.offsetWidth || 0;
-      if (offsetH > 10 && offsetW > 10) {
-        scale = rulerRect.width / offsetW || 1;
-        pageHeightPx = offsetH;
-      } else {
-        scale = sheetRect.width > 0 ? rulerRect.width / (A4_WIDTH_MM * DEFAULT_PX_PER_MM) : 1;
-        pageHeightPx = rulerRect.height / (scale > 0 ? scale : 1);
+      const { pageHeightPx, scale, hasRealDomLayout } = measureSheetPageGeometry(sheetEl, {
+        fallbackScale: a4Scale,
+      });
+      // Do not run pagination or wipe offsets when the sheet is display:none (e.g. mobile edit pane);
+      // printResumeInIsolatedIframe lays out and converges the clone at full 210mm width.
+      if (!hasRealDomLayout) {
+        return;
       }
-    }
 
-    const nextMetrics = applyDomPaginationPass(sheetEl, pageHeightPx, scale);
-    handlePhysicalMetricsChange(nextMetrics);
-  }, [a4Scale, handlePhysicalMetricsChange]);
+      if (!overrides && sheetConvergeRef.current) {
+        const nextMetrics = sheetConvergeRef.current();
+        if (nextMetrics) {
+          handlePhysicalMetricsChange(nextMetrics);
+        }
+        return;
+      }
+
+      const targetTemplateId =
+        overrides?.templateIdOverride ||
+        sheetEl.dataset.templateId ||
+        effectiveDisplayTemplateId;
+      const targetManifest = getTemplateManifest(targetTemplateId);
+      const targetLayout = overrides?.layoutOverride ?? effectiveRenderDoc.layout;
+      const targetAccent =
+        overrides?.accentOverride !== undefined ? overrides.accentOverride : effectiveDisplayAccent;
+
+      const converged = convergeSheetElasticAndPagination(
+        sheetEl,
+        { manifest: targetManifest, layout: targetLayout, accentColor: targetAccent },
+        { pageHeightPx, scale, hasRealDomLayout: true }
+      );
+      handlePhysicalMetricsChange(converged.metrics);
+    },
+    [
+      a4Scale,
+      effectiveDisplayAccent,
+      effectiveDisplayTemplateId,
+      effectiveRenderDoc.layout,
+      handlePhysicalMetricsChange,
+    ]
+  );
 
   const handleAutoFitOnePage = useCallback(() => {
     const sheetEl = sheetRef.current;
@@ -3361,11 +3384,25 @@ const AppInner: React.FC = () => {
       }
     }
 
-    // 下一帧重跑物理分页并刷新度量，让填充率标签与分页虚线立刻同步到压缩后高度
+    // 下一帧重跑全量收敛与物理分页并刷新度量，让填充率标签与分页虚线立刻同步到压缩后高度
+    const nextSyncedLayout: TemplateLayoutCssInput = {
+      ...baseLayout,
+      compactLevel: res.compactLevel,
+    };
     if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(() => syncPaginationBeforePrint());
+      requestAnimationFrame(() =>
+        syncPaginationBeforePrint({
+          layoutOverride: nextSyncedLayout,
+          templateIdOverride: activeTpl.id,
+          accentOverride,
+        })
+      );
     } else {
-      syncPaginationBeforePrint();
+      syncPaginationBeforePrint({
+        layoutOverride: nextSyncedLayout,
+        templateIdOverride: activeTpl.id,
+        accentOverride,
+      });
     }
 
     if (res.fitted && res.compactLevel === 0) {
@@ -3472,6 +3509,16 @@ const AppInner: React.FC = () => {
         ? exportTemplateId
         : options?.overrideTemplateId || targetDoc.layout.templateId;
       const frozenTargetTemplate = getTemplateById(frozenTargetTemplateId);
+      const frozenTargetManifest = getTemplateManifest(frozenTargetTemplate.id);
+      const frozenExportLayout: TemplateLayoutCssInput =
+        !frozenNeedsFreeFallback && !options?.overrideDoc && activePreviewTemplateId && previewLayoutPatch
+          ? { ...targetDoc.layout, ...previewLayoutPatch }
+          : targetDoc.layout;
+      const frozenExportAccent = frozenNeedsFreeFallback
+        ? freeExportAccentColor
+        : !options?.overrideDoc && activePreviewTemplateId
+          ? previewAccentColor || previewLayoutPatch?.accentColor || frozenTargetTemplate.defaultAccent
+          : targetDoc.layout.accentColor || frozenTargetTemplate.defaultAccent;
       const needsViewSwitch = previewMode !== 'a4-paper';
 
       if (options?.redactedOverride !== undefined || needsRedactionSync) {
@@ -3517,29 +3564,72 @@ const AppInner: React.FC = () => {
           }
 
           // Verify the rendered A4 sheet and active document still match the frozen export target before cloning
+          const isTargetSheetValid = (sheet: HTMLElement | null): sheet is HTMLElement => {
+            const allowProAtPrint = getEffectiveCapabilities(
+              licenseStateRef.current
+            ).allowProTemplates;
+            return Boolean(
+              sheet &&
+                latestResumeDocRef.current.id === frozenDocId &&
+                sheet.dataset.docId === frozenDocId &&
+                sheet.dataset.templateId === frozenTargetTemplateId &&
+                (allowProAtPrint || frozenTargetTemplate.tier !== 'pro')
+            );
+          };
+
           const liveSheet = sheetRef.current;
-          const allowProAtPrint = getEffectiveCapabilities(licenseStateRef.current).allowProTemplates;
-          if (
-            !liveSheet ||
-            latestResumeDocRef.current.id !== frozenDocId ||
-            liveSheet.dataset.docId !== frozenDocId ||
-            liveSheet.dataset.templateId !== frozenTargetTemplateId ||
-            (!allowProAtPrint && frozenTargetTemplate.tier === 'pro')
-          ) {
+          if (!isTargetSheetValid(liveSheet)) {
             toast.info(t('studio.export.pdfAbortedMismatch'));
             return;
           }
 
-          syncPaginationBeforePrint();
           const safeBase = buildSafeExportBasename(targetDoc, frozenRedacted);
           const safeTitle = `${safeBase}-${frozenTargetTemplate.name}`;
+          let abortedForMismatch = false;
           const result = await printResumeInIsolatedIframe({
             documentTitle: safeTitle,
             sheetElement: liveSheet,
+            resolveSheetElement: () => sheetRef.current,
             expectedDocId: frozenDocId,
             expectedTemplateId: frozenTargetTemplateId,
+            beforeClone: () => {
+              const allowProAtPrint = getEffectiveCapabilities(
+                licenseStateRef.current
+              ).allowProTemplates;
+              if (!allowProAtPrint && frozenTargetTemplate.tier === 'pro') {
+                abortedForMismatch = true;
+                return false;
+              }
+              const currentSheet = sheetRef.current;
+              if (isTargetSheetValid(currentSheet)) {
+                syncPaginationBeforePrint();
+              }
+              return true;
+            },
+            rebalanceClonedSheet: (adoptedSheet) => {
+              const { pageHeightPx, scale, hasRealDomLayout } = measureSheetPageGeometry(
+                adoptedSheet,
+                { rulerEl: null, fallbackScale: 1 }
+              );
+              convergeSheetElasticAndPagination(
+                adoptedSheet,
+                {
+                  manifest: frozenTargetManifest,
+                  layout: frozenExportLayout,
+                  accentColor: frozenExportAccent,
+                },
+                {
+                  pageHeightPx,
+                  scale,
+                  hasRealDomLayout,
+                  preserveExistingWhenUnmeasurable: true,
+                }
+              );
+            },
           });
-          if (!result.usedIframe) {
+          if (abortedForMismatch) {
+            toast.info(t('studio.export.pdfAbortedMismatch'));
+          } else if (!result.usedIframe) {
             toast.info(t('studio.export.pdfUnavailable'));
           } else {
             if (result.fontTimedOut) {
@@ -3561,7 +3651,10 @@ const AppInner: React.FC = () => {
       activePreviewTemplateId,
       effectivePrintPrivacyMask,
       exportTemplateId,
+      freeExportAccentColor,
       isSavedTemplateProLocked,
+      previewAccentColor,
+      previewLayoutPatch,
       previewMode,
       privacyMask,
       syncPaginationBeforePrint,
@@ -6248,6 +6341,7 @@ const AppInner: React.FC = () => {
                     <ResumeSheetRenderer
                       document={renderedSheetDoc}
                       sheetRef={sheetRef}
+                      convergeRef={sheetConvergeRef}
                       privacyMask={effectivePrintPrivacyMask}
                       highlightMetrics={highlightMetrics}
                       previewTemplateId={exportFallbackTemplateId ?? activePreviewTemplateId}

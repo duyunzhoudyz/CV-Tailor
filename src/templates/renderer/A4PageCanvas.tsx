@@ -22,6 +22,8 @@ export interface A4PageCanvasProps {
   layout: TemplateLayoutCssInput;
   accentColor?: string | null;
   contentKey?: string;
+  /** Structural layout key excluding inline text edits, so keystrokes defer binary search to debounce. */
+  structuralKey?: string;
   /** Optional explicit optical settle trigger key (falls back to template/accent/layout fingerprint). */
   transitionKey?: string;
   /** Optional explicit page-1 overflow in mm (falls back to internal physical measurement). */
@@ -37,19 +39,34 @@ export interface A4PageCanvasProps {
   /** Optional deterministic heuristic expandLevel (0..100) applied only in thumbnailMode. */
   initialStaticExpandLevel?: number;
   sheetRef?: React.RefObject<HTMLDivElement | null>;
+  /** Optional imperative handle to force synchronous elastic convergence + dual-column balance + pagination (e.g. before print). */
+  convergeRef?: React.MutableRefObject<(() => PhysicalPageMetrics | null) | null>;
   className?: string;
   style?: React.CSSProperties;
   onPhysicalMetricsChange?: (metrics: PhysicalPageMetrics) => void;
   children: React.ReactNode;
 }
 
-const DEBOUNCE_MS = 120;
+const DEBOUNCE_MS = 140;
 const OPTICAL_SETTLE_CLEAR_MS = 240;
 const AUTO_CONVERGE_DISPLAY_MS = 3600;
 
 const SIDEBAR_BACKDROP_VARIANTS = new Set(['sidebar-ink', 'biz-card']);
 
-function applyElasticVarsToSheet(sheetEl: HTMLElement, vars: Record<string, string>): void {
+export interface SheetElasticContext {
+  manifest: TemplateRenderManifest;
+  layout: TemplateLayoutCssInput;
+  accentColor?: string | null;
+}
+
+export interface ConvergeSheetResult {
+  expandLevel: number;
+  metrics: PhysicalPageMetrics;
+  clampedSparseDraft: boolean;
+  balancedDualColumn: boolean;
+}
+
+export function applyElasticVarsToSheet(sheetEl: HTMLElement, vars: Record<string, string>): void {
   for (const key of ELASTIC_CSS_VAR_KEYS) {
     const val = vars[key];
     if (val !== undefined) {
@@ -65,7 +82,7 @@ const DUAL_COL_BALANCE_VARS = [
   '--rs-sidebar-section-gap',
 ] as const;
 
-function clearDualColumnBalance(sheetEl: HTMLElement): void {
+export function clearDualColumnBalance(sheetEl: HTMLElement): void {
   const cols = sheetEl.querySelectorAll<HTMLElement>('[data-resume-flow-column]');
   cols.forEach((col) => {
     if (col.getAttribute('data-elastic-col-balanced') === 'true') {
@@ -96,26 +113,68 @@ function measureColumnContentBottom(
   return maxBottom;
 }
 
+export function measureSheetPageGeometry(
+  sheetEl: HTMLElement,
+  options?: { rulerEl?: HTMLElement | null; fallbackScale?: number }
+): { pageHeightPx: number; scale: number; hasRealDomLayout: boolean } {
+  const rulerEl =
+    options?.rulerEl !== undefined
+      ? options.rulerEl
+      : sheetEl.querySelector<HTMLElement>('.a4-mm-ruler');
+  const rulerRect = rulerEl?.getBoundingClientRect();
+  const sheetRect = sheetEl.getBoundingClientRect();
+
+  let scale =
+    options?.fallbackScale && Number.isFinite(options.fallbackScale) && options.fallbackScale > 0
+      ? options.fallbackScale
+      : 1;
+  let pageHeightPx = A4_HEIGHT_MM * DEFAULT_PX_PER_MM;
+
+  if (rulerRect && rulerRect.height > 10 && rulerRect.width > 10) {
+    // 若画布处于外层 transform: scale(...) 中，rulerRect 会同步缩放，通过与物理 96DPI 标尺或 offsetHeight 比值还原真实未缩放页高
+    const offsetH = rulerEl?.offsetHeight || 0;
+    const offsetW = rulerEl?.offsetWidth || 0;
+    if (offsetH > 10 && offsetW > 10) {
+      scale = rulerRect.width / offsetW || 1;
+      pageHeightPx = offsetH;
+    } else {
+      scale = sheetRect.width > 0 ? rulerRect.width / (A4_WIDTH_MM * DEFAULT_PX_PER_MM) : 1;
+      pageHeightPx = rulerRect.height / (scale > 0 ? scale : 1);
+    }
+  } else if (!rulerEl && sheetRect.width > 10) {
+    // 隔离打印 iframe 内 .a4-mm-ruler 已被移除，按物理 210mm x 297mm 宽高比还原精确页高
+    const computedPxPerMm = sheetRect.width / scale / A4_WIDTH_MM;
+    if (Number.isFinite(computedPxPerMm) && computedPxPerMm > 1) {
+      pageHeightPx = computedPxPerMm * A4_HEIGHT_MM;
+    }
+  }
+
+  const hasRealDomLayout =
+    pageHeightPx > 10 && sheetRect.width > 10 && sheetRect.height > 10;
+
+  return { pageHeightPx, scale, hasRealDomLayout };
+}
+
 /**
  * 同页双栏温和配平：当双栏模板在单页内收敛后，若较短栏与较长栏底部存在明显视觉落差（>= 28px），
- * 在严格出版上限内（gap-sec <= 28px, gap-item <= 18px, gap-bullet <= 8px）温和舒展短栏内部节奏，
- * 既收窄两栏底部落差，又绝不强行把 2 个区块扯到天涯海角或顶破第 2 页。
+ * 在严格出版上限内（gap-sec <= 28px, gap-item <= 18px, gap-bullet <= 8px, sidebar-section-gap <= max(base, 22px)）
+ * 温和舒展短栏内部节奏，既收窄两栏底部落差，又绝不强行把 2 个区块扯到天涯海角或顶破第 2 页。
  */
-function applyGentleDualColumnBalance(
+export function applyGentleDualColumnBalance(
   sheetEl: HTMLElement,
   baseVars: Record<string, string>,
   pageHeightPx: number,
   scale: number
-): void {
+): boolean {
   clearDualColumnBalance(sheetEl);
   const cols = Array.from(sheetEl.querySelectorAll<HTMLElement>('[data-resume-flow-column]'));
-  if (cols.length !== 2) return;
+  if (cols.length !== 2) return false;
 
   const sheetRect = sheetEl.getBoundingClientRect();
   const safeScale = scale > 0 ? scale : 1;
   const bottom0 = measureColumnContentBottom(cols[0], sheetRect.top, safeScale);
   const bottom1 = measureColumnContentBottom(cols[1], sheetRect.top, safeScale);
-  if (bottom0 <= 10 || bottom1 <= 10) return;
+  if (bottom0 <= 10 || bottom1 <= 10) return false;
 
   const shorter = bottom0 < bottom1 ? cols[0] : cols[1];
   const shorterBottom = Math.min(bottom0, bottom1);
@@ -123,7 +182,7 @@ function applyGentleDualColumnBalance(
   const deficitPx = tallerBottom - shorterBottom;
 
   const sectionCount = shorter.querySelectorAll('[data-resume-section]').length;
-  if (deficitPx < 28 || sectionCount < 2) return;
+  if (deficitPx < 28 || sectionCount < 2) return false;
 
   const baseSec = parseFloat(baseVars['--rs-gap-sec'] || '16') || 16;
   const baseItem = parseFloat(baseVars['--rs-gap-item'] || '10') || 10;
@@ -133,10 +192,30 @@ function applyGentleDualColumnBalance(
   const isSidebar = shorter.getAttribute('data-resume-flow-column') === 'sidebar';
   const ratio = Math.min(1, deficitPx / 140);
 
-  const nextSec = Number(Math.min(34, baseSec + 14 * ratio).toFixed(2));
-  const nextItem = Number(Math.min(22, baseItem + 7.5 * ratio).toFixed(2));
-  const nextBullet = Number(Math.min(9.5, baseBullet + 3.0 * ratio).toFixed(2));
-  const nextSidebarSec = Number(Math.min(30, baseSidebarSec + 9 * ratio).toFixed(2));
+  // P2-01: 严格遵守出版上限（28 / 18 / 8 / max(baseSidebarSec, 22)），相对当前变量温和叠加
+  const secCeiling = Math.max(baseSec, 28);
+  const itemCeiling = Math.max(baseItem, 18);
+  const bulletCeiling = Math.max(baseBullet, 8);
+  const sidebarSecCeiling = Math.max(baseSidebarSec, 22);
+
+  const nextSec = Number(Math.min(secCeiling, baseSec + (secCeiling - baseSec) * ratio).toFixed(2));
+  const nextItem = Number(Math.min(itemCeiling, baseItem + (itemCeiling - baseItem) * ratio).toFixed(2));
+  const nextBullet = Number(
+    Math.min(bulletCeiling, baseBullet + (bulletCeiling - baseBullet) * ratio).toFixed(2)
+  );
+  const nextSidebarSec = Number(
+    Math.min(
+      sidebarSecCeiling,
+      baseSidebarSec + (sidebarSecCeiling - baseSidebarSec) * ratio
+    ).toFixed(2)
+  );
+
+  const hasAnyDelta =
+    nextSec > baseSec + 0.05 ||
+    nextItem > baseItem + 0.05 ||
+    nextBullet > baseBullet + 0.05 ||
+    (isSidebar && nextSidebarSec > baseSidebarSec + 0.05);
+  if (!hasAnyDelta) return false;
 
   shorter.setAttribute('data-elastic-col-balanced', 'true');
   shorter.style.setProperty('--rs-gap-sec', `${nextSec}px`);
@@ -149,8 +228,9 @@ function applyGentleDualColumnBalance(
   void sheetEl.offsetHeight;
   const updatedRect = sheetEl.getBoundingClientRect();
   const updatedShorterBottom = measureColumnContentBottom(shorter, updatedRect.top, safeScale);
+  const updatedSheetHeight = Math.max(sheetEl.scrollHeight, updatedRect.height / safeScale);
   const safeMaxBottom = Math.min(pageHeightPx * 0.925, tallerBottom + 10);
-  if (updatedShorterBottom > safeMaxBottom || sheetEl.scrollHeight > pageHeightPx + 1.5) {
+  if (updatedShorterBottom > safeMaxBottom || updatedSheetHeight > pageHeightPx + 1.5) {
     // 若温和配平后短栏反超长栏或触及页底安全线，立即减半或回退，严守 1 页不溢出
     const halfSec = Number(((baseSec + nextSec) / 2).toFixed(2));
     const halfItem = Number(((baseItem + nextItem) / 2).toFixed(2));
@@ -165,11 +245,163 @@ function applyGentleDualColumnBalance(
       );
     }
     void sheetEl.offsetHeight;
-    const retryBottom = measureColumnContentBottom(shorter, sheetEl.getBoundingClientRect().top, safeScale);
-    if (retryBottom > safeMaxBottom || sheetEl.scrollHeight > pageHeightPx + 1.5) {
+    const retryRect = sheetEl.getBoundingClientRect();
+    const retryBottom = measureColumnContentBottom(shorter, retryRect.top, safeScale);
+    const retrySheetHeight = Math.max(sheetEl.scrollHeight, retryRect.height / safeScale);
+    if (retryBottom > safeMaxBottom || retrySheetHeight > pageHeightPx + 1.5) {
       clearDualColumnBalance(sheetEl);
+      return false;
     }
   }
+  return true;
+}
+
+/**
+ * 纯 DOM 弹性满版收敛 + 双栏配平 + 分页全量收敛引擎：
+ * 供实时 A4PageCanvas、打印前 beforeClone 及隔离打印 iframe 复核共用。
+ * - 自动在配平后校验分页是否推挤出第 2 页，若推挤则立即回滚配平（必要时回退 expandLevel 直至 0）；
+ * - 极短稿（clampedSparseDraft === true）跳过双栏配平，严守 35 级保护线。
+ */
+export function convergeSheetElasticAndPagination(
+  sheetEl: HTMLElement,
+  ctx: SheetElasticContext,
+  options?: {
+    pageHeightPx?: number;
+    scale?: number;
+    hasRealDomLayout?: boolean;
+    rulerEl?: HTMLElement | null;
+    preserveExistingWhenUnmeasurable?: boolean;
+  }
+): ConvergeSheetResult {
+  const measuredGeo =
+    options?.pageHeightPx !== undefined &&
+    options?.scale !== undefined &&
+    options?.hasRealDomLayout !== undefined
+      ? {
+          pageHeightPx: options.pageHeightPx,
+          scale: options.scale,
+          hasRealDomLayout: options.hasRealDomLayout,
+        }
+      : measureSheetPageGeometry(sheetEl, {
+          rulerEl: options?.rulerEl,
+          fallbackScale: options?.scale,
+        });
+
+  const { pageHeightPx, scale, hasRealDomLayout } = measuredGeo;
+  const autoBalanceEnabled =
+    ctx.layout.autoBalanceOnePage !== false && (ctx.layout.compactLevel ?? 0) <= 0;
+
+  if (!autoBalanceEnabled) {
+    clearDualColumnBalance(sheetEl);
+    applyElasticVarsToSheet(sheetEl, buildTemplateCssVars(ctx.manifest, ctx.layout, ctx.accentColor, 0));
+    sheetEl.setAttribute('data-elastic-expand-level', '0');
+    const metrics = applyDomPaginationPass(sheetEl, pageHeightPx, scale);
+    return {
+      expandLevel: 0,
+      metrics,
+      clampedSparseDraft: false,
+      balancedDualColumn: false,
+    };
+  }
+
+  if (!hasRealDomLayout) {
+    if (!options?.preserveExistingWhenUnmeasurable) {
+      clearDualColumnBalance(sheetEl);
+      applyElasticVarsToSheet(sheetEl, buildTemplateCssVars(ctx.manifest, ctx.layout, ctx.accentColor, 0));
+      sheetEl.setAttribute('data-elastic-expand-level', '0');
+    }
+    const metrics = applyDomPaginationPass(sheetEl, pageHeightPx, scale);
+    return {
+      expandLevel: 0,
+      metrics,
+      clampedSparseDraft: false,
+      balancedDualColumn: false,
+    };
+  }
+
+  const dividerRecords = Array.from(
+    sheetEl.querySelectorAll<HTMLElement>('.a4-physical-page-divider')
+  ).map((el) => ({ el, display: el.style.display }));
+
+  let bestLevel = 0;
+  let clampedSparseDraft = false;
+  let balancedDualColumn = false;
+  let nextMetrics: PhysicalPageMetrics;
+
+  try {
+    clearDualColumnBalance(sheetEl);
+    for (const rec of dividerRecords) {
+      rec.el.style.display = 'none';
+    }
+
+    const solved = solveElasticExpandLevel((probeLevel) => {
+      const probeVars = buildTemplateCssVars(ctx.manifest, ctx.layout, ctx.accentColor, probeLevel);
+      applyElasticVarsToSheet(sheetEl, probeVars);
+      void sheetEl.offsetHeight;
+      return applyDomPaginationPass(sheetEl, pageHeightPx, scale);
+    });
+    bestLevel = solved.expandLevel;
+    clampedSparseDraft = solved.clampedSparseDraft;
+
+    const finalVars = buildTemplateCssVars(ctx.manifest, ctx.layout, ctx.accentColor, bestLevel);
+    applyElasticVarsToSheet(sheetEl, finalVars);
+    sheetEl.setAttribute('data-elastic-expand-level', String(bestLevel));
+    void sheetEl.offsetHeight;
+    nextMetrics = applyDomPaginationPass(sheetEl, pageHeightPx, scale);
+
+    // P2-01 + P1-03: 极短稿跳过双栏配平；双栏配平后若分页引擎推挤出溢出或第 2 页立即回滚
+    if (
+      bestLevel > 0 &&
+      !clampedSparseDraft &&
+      nextMetrics.actualPageCount === 1 &&
+      nextMetrics.overflowMm <= 0.1
+    ) {
+      const applied = applyGentleDualColumnBalance(sheetEl, finalVars, pageHeightPx, scale);
+      if (applied) {
+        void sheetEl.offsetHeight;
+        const postBalanceMetrics = applyDomPaginationPass(sheetEl, pageHeightPx, scale);
+        if (postBalanceMetrics.actualPageCount > 1 || postBalanceMetrics.overflowMm > 0.1) {
+          clearDualColumnBalance(sheetEl);
+          void sheetEl.offsetHeight;
+          nextMetrics = applyDomPaginationPass(sheetEl, pageHeightPx, scale);
+          balancedDualColumn = false;
+        } else {
+          nextMetrics = postBalanceMetrics;
+          balancedDualColumn = true;
+        }
+      }
+    }
+
+    // 极端兜底：若仍溢出第 2 页，逐步回退 expandLevel 直至回到安全 1 页（最多到 0）
+    if (bestLevel > 0 && (nextMetrics.actualPageCount > 1 || nextMetrics.overflowMm > 0.1)) {
+      clearDualColumnBalance(sheetEl);
+      balancedDualColumn = false;
+      let safeLevel = bestLevel;
+      while (safeLevel > 0) {
+        safeLevel = safeLevel > 10 ? Math.floor(safeLevel / 2) : safeLevel - 1;
+        const safeVars = buildTemplateCssVars(ctx.manifest, ctx.layout, ctx.accentColor, safeLevel);
+        applyElasticVarsToSheet(sheetEl, safeVars);
+        sheetEl.setAttribute('data-elastic-expand-level', String(safeLevel));
+        void sheetEl.offsetHeight;
+        nextMetrics = applyDomPaginationPass(sheetEl, pageHeightPx, scale);
+        if (nextMetrics.actualPageCount <= 1 && nextMetrics.overflowMm <= 0.1) {
+          break;
+        }
+      }
+      bestLevel = safeLevel;
+    }
+  } finally {
+    for (const rec of dividerRecords) {
+      rec.el.style.display = rec.display;
+    }
+  }
+
+  return {
+    expandLevel: bestLevel,
+    metrics: nextMetrics,
+    clampedSparseDraft,
+    balancedDualColumn,
+  };
 }
 
 function areMetricsEqual(a: PhysicalPageMetrics | null, b: PhysicalPageMetrics): boolean {
@@ -197,6 +429,7 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
   layout,
   accentColor,
   contentKey,
+  structuralKey,
   transitionKey,
   overflowMm,
   onOnePageFit,
@@ -205,6 +438,7 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
   thumbnailMode = false,
   initialStaticExpandLevel = 0,
   sheetRef,
+  convergeRef,
   className = '',
   style,
   onPhysicalMetricsChange,
@@ -216,26 +450,34 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
   const internalRef = useRef<HTMLDivElement | null>(null);
   const rulerRef = useRef<HTMLDivElement | null>(null);
   const lastMetricsRef = useRef<PhysicalPageMetrics | null>(null);
+  const lastReportedMetricsKeyRef = useRef('');
   const onMetricsRef = useRef(onPhysicalMetricsChange);
   onMetricsRef.current = onPhysicalMetricsChange;
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const pendingForceResolveRef = useRef(false);
+  const fontLoadGenRef = useRef(0);
   const isMountedRef = useRef(true);
   const isSolvingElasticRef = useRef(false);
   const lastSolvedSignatureRef = useRef('');
+  const lastStructuralSignatureRef = useRef('');
   const solvedExpandLevelRef = useRef(0);
   const [solvedExpandLevel, setSolvedExpandLevel] = useState(0);
 
   const latestSolveContextRef = useRef({
+    docId,
     manifest,
     layout,
     accentColor,
     contentKey,
+    structuralKey,
   });
   latestSolveContextRef.current = {
+    docId,
     manifest,
     layout,
     accentColor,
     contentKey,
+    structuralKey,
   };
 
   const [metrics, setMetrics] = useState<PhysicalPageMetrics>({
@@ -335,41 +577,41 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
     [sheetRef]
   );
 
+  const scheduleMeasurementPassRef = useRef<(forceResolveElastic?: boolean) => void>(() => {});
+
   const runMeasurementPass = useCallback(
-    (forceResolveElastic = false) => {
-      if (thumbnailMode) return;
+    (
+      options:
+        | boolean
+        | { forceResolveElastic?: boolean; fromLayoutCommit?: boolean } = false
+    ): PhysicalPageMetrics | null => {
+      if (thumbnailMode) return null;
       const sheetEl = internalRef.current;
-      if (!sheetEl) return;
+      if (!sheetEl) return null;
 
-      const rulerRect = rulerRef.current?.getBoundingClientRect();
-      const sheetRect = sheetEl.getBoundingClientRect();
+      const forceResolveElastic =
+        typeof options === 'boolean' ? options : Boolean(options.forceResolveElastic);
+      const fromLayoutCommit =
+        typeof options === 'boolean' ? false : Boolean(options.fromLayoutCommit);
 
-      let scale = 1;
-      let pageHeightPx = A4_HEIGHT_MM * DEFAULT_PX_PER_MM;
-
-      if (rulerRect && rulerRect.height > 10 && rulerRect.width > 10) {
-        // 若画布处于外层 transform: scale(...) 中，rulerRect 会同步缩放，通过与物理 96DPI 标尺或 offsetHeight 比值还原真实未缩放页高
-        const offsetH = rulerRef.current?.offsetHeight || 0;
-        const offsetW = rulerRef.current?.offsetWidth || 0;
-        if (offsetH > 10 && offsetW > 10) {
-          scale = rulerRect.width / offsetW || 1;
-          pageHeightPx = offsetH;
-        } else {
-          scale = sheetRect.width > 0 ? rulerRect.width / (A4_WIDTH_MM * DEFAULT_PX_PER_MM) : 1;
-          pageHeightPx = rulerRect.height / (scale > 0 ? scale : 1);
-        }
-      }
+      const { pageHeightPx, scale, hasRealDomLayout } = measureSheetPageGeometry(sheetEl, {
+        rulerEl: rulerRef.current,
+      });
 
       const {
+        docId: curDocId,
         manifest: curManifest,
         layout: curLayout,
         accentColor: curAccent,
         contentKey: curContentKey,
+        structuralKey: curStructuralKey,
       } = latestSolveContextRef.current;
+
       const autoBalanceEnabled =
         curLayout.autoBalanceOnePage !== false && (curLayout.compactLevel ?? 0) <= 0;
-      const solveSignature = [
-        curContentKey ?? '',
+
+      const structuralSignature = [
+        curDocId,
         curManifest.id,
         curLayout.density,
         curLayout.fontScale,
@@ -377,20 +619,37 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
         curLayout.bodyFont ?? 'auto',
         Math.round(curLayout.compactLevel ?? 0),
         curLayout.autoBalanceOnePage === false ? '0' : '1',
+        curStructuralKey ?? '',
+        fontLoadGenRef.current,
         Math.round(pageHeightPx),
       ].join('|');
 
-      const hasRealDomLayout =
-        pageHeightPx > 10 && sheetEl.scrollHeight > 10 && sheetRect.height > 10;
+      const solveSignature = `${structuralSignature}::${curContentKey ?? ''}`;
+
+      // P2-04: 将开关与布局版本纳入指标去重键，确保切换 autoBalanceOnePage 后同几何也能上报一次
+      const metricsReportKey = [
+        curDocId,
+        curManifest.id,
+        curLayout.density,
+        curLayout.fontScale,
+        curLayout.headingFont ?? 'auto',
+        curLayout.bodyFont ?? 'auto',
+        Math.round(curLayout.compactLevel ?? 0),
+        curLayout.autoBalanceOnePage === false ? '0' : '1',
+        curStructuralKey ?? '',
+        curContentKey ?? '',
+      ].join('|');
 
       let nextMetrics: PhysicalPageMetrics;
 
       if (!autoBalanceEnabled) {
         if (
           solvedExpandLevelRef.current !== 0 ||
-          lastSolvedSignatureRef.current !== solveSignature
+          lastSolvedSignatureRef.current !== solveSignature ||
+          lastStructuralSignatureRef.current !== structuralSignature
         ) {
           lastSolvedSignatureRef.current = solveSignature;
+          lastStructuralSignatureRef.current = structuralSignature;
           solvedExpandLevelRef.current = 0;
           setSolvedExpandLevel(0);
           clearDualColumnBalance(sheetEl);
@@ -401,70 +660,91 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
           sheetEl.setAttribute('data-elastic-expand-level', '0');
         }
         nextMetrics = applyDomPaginationPass(sheetEl, pageHeightPx, scale);
-      } else if (
-        hasRealDomLayout &&
-        (forceResolveElastic || lastSolvedSignatureRef.current !== solveSignature)
-      ) {
-        isSolvingElasticRef.current = true;
-        const dividerRecords = Array.from(
-          sheetEl.querySelectorAll<HTMLElement>('.a4-physical-page-divider')
-        ).map((el) => ({ el, display: el.style.display }));
-
-        let bestLevel = 0;
-        try {
-          clearDualColumnBalance(sheetEl);
-          for (const rec of dividerRecords) {
-            rec.el.style.display = 'none';
-          }
-
-          const solved = solveElasticExpandLevel((probeLevel) => {
-            const probeVars = buildTemplateCssVars(curManifest, curLayout, curAccent, probeLevel);
-            applyElasticVarsToSheet(sheetEl, probeVars);
-            void sheetEl.offsetHeight;
-            return applyDomPaginationPass(sheetEl, pageHeightPx, scale);
-          });
-          bestLevel = solved.expandLevel;
-
-          const finalVars = buildTemplateCssVars(curManifest, curLayout, curAccent, bestLevel);
-          applyElasticVarsToSheet(sheetEl, finalVars);
-          sheetEl.setAttribute('data-elastic-expand-level', String(bestLevel));
-          void sheetEl.offsetHeight;
-          nextMetrics = applyDomPaginationPass(sheetEl, pageHeightPx, scale);
-
-          if (
-            bestLevel > 0 &&
-            nextMetrics.actualPageCount === 1 &&
-            nextMetrics.overflowMm <= 0.1
-          ) {
-            applyGentleDualColumnBalance(sheetEl, finalVars, pageHeightPx, scale);
-            void sheetEl.offsetHeight;
-            nextMetrics = applyDomPaginationPass(sheetEl, pageHeightPx, scale);
-          }
-        } finally {
-          for (const rec of dividerRecords) {
-            rec.el.style.display = rec.display;
-          }
-          isSolvingElasticRef.current = false;
-        }
-
-        lastSolvedSignatureRef.current = solveSignature;
-        if (solvedExpandLevelRef.current !== bestLevel) {
-          solvedExpandLevelRef.current = bestLevel;
-          setSolvedExpandLevel(bestLevel);
-        }
-      } else {
-        if (!hasRealDomLayout && solvedExpandLevelRef.current !== 0) {
+      } else if (!hasRealDomLayout) {
+        // P1-05: 隐藏/不可测态（如移动端 390px 切回编辑面板）必须同步清空签名与栏级覆盖并归零弹性变量，
+        // 确保恢复可见时干净重求解恰好 1 次，绝不残留旧栏变量
+        lastSolvedSignatureRef.current = '';
+        lastStructuralSignatureRef.current = '';
+        clearDualColumnBalance(sheetEl);
+        applyElasticVarsToSheet(
+          sheetEl,
+          buildTemplateCssVars(curManifest, curLayout, curAccent, 0)
+        );
+        sheetEl.setAttribute('data-elastic-expand-level', '0');
+        if (solvedExpandLevelRef.current !== 0) {
           solvedExpandLevelRef.current = 0;
           setSolvedExpandLevel(0);
         }
         nextMetrics = applyDomPaginationPass(sheetEl, pageHeightPx, scale);
+      } else {
+        const isFirstOrStructuralChange =
+          lastSolvedSignatureRef.current === '' ||
+          lastStructuralSignatureRef.current !== structuralSignature;
+        const isContentOnlyCommit =
+          fromLayoutCommit &&
+          !forceResolveElastic &&
+          !isFirstOrStructuralChange &&
+          lastSolvedSignatureRef.current !== solveSignature;
+
+        if (isContentOnlyCommit) {
+          // P1-06: 仅文本内容变化（连续打字）时，不在同步 useLayoutEffect 中跑 7 步整页二分，
+          // 仅做 1 次轻量分页；若新增内容把已舒展页顶成 2 页则立刻安全归零防闪烁，再交给防抖队列收敛
+          nextMetrics = applyDomPaginationPass(sheetEl, pageHeightPx, scale);
+          if (
+            solvedExpandLevelRef.current > 0 &&
+            (nextMetrics.actualPageCount > 1 || nextMetrics.overflowMm > 0.1)
+          ) {
+            clearDualColumnBalance(sheetEl);
+            applyElasticVarsToSheet(
+              sheetEl,
+              buildTemplateCssVars(curManifest, curLayout, curAccent, 0)
+            );
+            sheetEl.setAttribute('data-elastic-expand-level', '0');
+            solvedExpandLevelRef.current = 0;
+            setSolvedExpandLevel(0);
+            nextMetrics = applyDomPaginationPass(sheetEl, pageHeightPx, scale);
+          }
+          scheduleMeasurementPassRef.current(true);
+        } else if (forceResolveElastic || lastSolvedSignatureRef.current !== solveSignature) {
+          isSolvingElasticRef.current = true;
+          let converged: ConvergeSheetResult;
+          try {
+            converged = convergeSheetElasticAndPagination(
+              sheetEl,
+              { manifest: curManifest, layout: curLayout, accentColor: curAccent },
+              { pageHeightPx, scale, hasRealDomLayout: true }
+            );
+          } finally {
+            isSolvingElasticRef.current = false;
+          }
+          nextMetrics = converged.metrics;
+          lastSolvedSignatureRef.current = solveSignature;
+          lastStructuralSignatureRef.current = structuralSignature;
+          if (solvedExpandLevelRef.current !== converged.expandLevel) {
+            solvedExpandLevelRef.current = converged.expandLevel;
+            setSolvedExpandLevel(converged.expandLevel);
+          }
+        } else {
+          nextMetrics = applyDomPaginationPass(sheetEl, pageHeightPx, scale);
+        }
       }
 
-      if (!areMetricsEqual(lastMetricsRef.current, nextMetrics)) {
+      const metricsChanged = !areMetricsEqual(lastMetricsRef.current, nextMetrics);
+      const reportKeyChanged = lastReportedMetricsKeyRef.current !== metricsReportKey;
+      if (metricsChanged || reportKeyChanged) {
         lastMetricsRef.current = nextMetrics;
-        setMetrics(nextMetrics);
+        if (metricsChanged) {
+          setMetrics(nextMetrics);
+        }
+        if (nextMetrics.measured !== false && nextMetrics.contentHeightPx > 0) {
+          lastReportedMetricsKeyRef.current = metricsReportKey;
+        } else {
+          lastReportedMetricsKeyRef.current = '';
+        }
         onMetricsRef.current?.(nextMetrics);
       }
+
+      return nextMetrics;
     },
     [thumbnailMode]
   );
@@ -472,19 +752,45 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
   const scheduleMeasurementPass = useCallback(
     (forceResolveElastic = false) => {
       if (thumbnailMode || !isMountedRef.current) return;
+      // P1-02: OR 锁存强制标记，防止 ResizeObserver(false) 覆盖已排队的字体就绪/编辑后强制求解
+      pendingForceResolveRef.current = pendingForceResolveRef.current || forceResolveElastic;
       if (debounceTimerRef.current !== undefined) {
         clearTimeout(debounceTimerRef.current);
       }
       debounceTimerRef.current = setTimeout(() => {
+        debounceTimerRef.current = undefined;
+        const shouldForce = pendingForceResolveRef.current;
+        pendingForceResolveRef.current = false;
         if (isMountedRef.current) {
-          runMeasurementPass(forceResolveElastic);
+          runMeasurementPass({ forceResolveElastic: shouldForce });
         }
       }, DEBOUNCE_MS);
     },
     [runMeasurementPass, thumbnailMode]
   );
+  scheduleMeasurementPassRef.current = scheduleMeasurementPass;
 
-  // 仅在挂载时建立一次 ResizeObserver 与字体就绪监听，避免父级弹窗/滑块重渲染反复拆建 Observer
+  // 暴露同步全量收敛句柄，供打印通道 beforeClone 与外部强制复测使用
+  useEffect(() => {
+    if (!convergeRef) return;
+    if (thumbnailMode) {
+      convergeRef.current = null;
+      return;
+    }
+    convergeRef.current = () => {
+      if (debounceTimerRef.current !== undefined) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = undefined;
+      }
+      pendingForceResolveRef.current = false;
+      return runMeasurementPass({ forceResolveElastic: true });
+    };
+    return () => {
+      convergeRef.current = null;
+    };
+  }, [convergeRef, runMeasurementPass, thumbnailMode]);
+
+  // 仅在挂载时建立一次 ResizeObserver 与字体就绪/后续批次 loadingdone 监听，避免反复拆建
   useEffect(() => {
     if (thumbnailMode) return;
     isMountedRef.current = true;
@@ -500,9 +806,16 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
       observer.observe(sheetEl);
     }
 
-    if (typeof document !== 'undefined' && 'fonts' in document && document.fonts?.ready) {
-      document.fonts.ready
+    const fontSet =
+      typeof document !== 'undefined' && 'fonts' in document ? document.fonts : undefined;
+    let handleFontsLoadingDone: (() => void) | null = null;
+
+    if (fontSet?.ready) {
+      fontSet.ready
         .then(() => {
+          if (!isMountedRef.current) return;
+          fontLoadGenRef.current += 1;
+          lastSolvedSignatureRef.current = '';
           scheduleMeasurementPass(true);
         })
         .catch(() => {
@@ -510,22 +823,38 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
         });
     }
 
+    if (fontSet && typeof fontSet.addEventListener === 'function') {
+      handleFontsLoadingDone = () => {
+        if (!isMountedRef.current || isSolvingElasticRef.current) return;
+        fontLoadGenRef.current += 1;
+        lastSolvedSignatureRef.current = '';
+        scheduleMeasurementPass(true);
+      };
+      fontSet.addEventListener('loadingdone', handleFontsLoadingDone);
+    }
+
     return () => {
       isMountedRef.current = false;
+      pendingForceResolveRef.current = false;
       if (debounceTimerRef.current !== undefined) {
         clearTimeout(debounceTimerRef.current);
         debounceTimerRef.current = undefined;
+      }
+      if (fontSet && handleFontsLoadingDone && typeof fontSet.removeEventListener === 'function') {
+        fontSet.removeEventListener('loadingdone', handleFontsLoadingDone);
       }
       observer?.disconnect();
     };
   }, [scheduleMeasurementPass, thumbnailMode]);
 
-  // 内容指纹或排版参数变化时在首帧绘制前同步完成无闪烁弹性满版收敛与物理分页测量
+  // 结构变化或首次挂载在首帧前同步收敛；仅文本内容编辑（contentKey 变化）走轻量分页 + 防抖二分
   useLayoutEffect(() => {
     if (thumbnailMode) return;
-    runMeasurementPass(false);
+    runMeasurementPass({ fromLayoutCommit: true });
   }, [
     contentKey,
+    docId,
+    structuralKey,
     layout.density,
     layout.fontScale,
     layout.headingFont,
@@ -556,7 +885,7 @@ export const A4PageCanvas: React.FC<A4PageCanvasProps> = ({
   const screenSidebarGradientStyle = useMemo<React.CSSProperties>(() => {
     if (!isFullHeightSidebarShell || !manifest.sidebarWidthMm) return {};
     const side = manifest.sidebarSide || 'left';
-    const w = `${manifest.sidebarWidthMm}mm`;
+    const w = `var(--rs-sidebar-w, ${manifest.sidebarWidthMm}mm)`;
     if (manifest.layoutVariant === 'sidebar-ink' && side === 'left') {
       return {
         backgroundImage: `linear-gradient(to right, var(--rs-accent) 0, var(--rs-accent) 3.5mm, var(--rs-sidebar-bg) 3.5mm, var(--rs-sidebar-bg) ${w}, #ffffff ${w}, #ffffff 100%)`,

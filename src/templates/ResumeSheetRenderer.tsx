@@ -176,6 +176,7 @@ export interface CanvasSelectTarget {
 export interface ResumeSheetRendererProps {
   document: ResumeDocument;
   sheetRef?: React.RefObject<HTMLDivElement | null>;
+  convergeRef?: React.MutableRefObject<(() => PhysicalPageMetrics | null) | null>;
   highlightMetrics?: boolean;
   privacyMask?: boolean;
   previewTemplateId?: string | null;
@@ -475,10 +476,12 @@ const PAGE_PADDING_VAR = 'var(--rs-pad-y) var(--rs-pad-x)';
 const BANNER_BODY_PADDING_VAR = '11px var(--rs-pad-x) var(--rs-pad-y)';
 const LINE_HEIGHT_VAR = 'var(--rs-lh)';
 const SECTION_TITLE_MB_VAR = 'calc(6px + var(--rs-header-pb-extra, 0px) * 0.45)';
+const INVERTED_SECTION_TITLE_MB_VAR = 'calc(var(--rs-header-pb-extra, 0px) * 0.45)';
 const MBB_SECTION_TITLE_MB_VAR = 'calc(4px + var(--rs-header-pb-extra, 0px) * 0.35)';
 const HEADER_BOTTOM_BREATH_VAR = 'calc(10px + var(--rs-header-pb-extra, 0px))';
-const FLOW_TOP_BREATH_VAR = 'calc(11px + var(--rs-header-pb-extra, 0px))';
-const RAIL_ROW_PT_VAR = 'calc(var(--rs-gap-sec) * 0.72)';
+const FLOW_TOP_MT12_VAR = 'calc(12px + var(--rs-header-pb-extra, 0px))';
+const FLOW_TOP_MT10_VAR = 'calc(10px + var(--rs-header-pb-extra, 0px))';
+const RAIL_ROW_PT_VAR = 'calc(8px + var(--rs-elastic-rail-pt-extra, 0px))';
 
 function mapSectionKeyToCanvasTarget(key: ResumeSectionKey): CanvasTargetSection {
   if (key === 'summary') return 'basics';
@@ -686,7 +689,7 @@ const SectionHeading: React.FC<{
           color: textOnAccent,
           borderColor: dividerOnAccent,
           letterSpacing: latinTitle ? '0.06em' : '0',
-          marginBottom: SECTION_TITLE_MB_VAR,
+          marginBottom: INVERTED_SECTION_TITLE_MB_VAR,
           ...HEADING_FONT_STYLE,
         }}
       >
@@ -1110,7 +1113,7 @@ const BulletList: React.FC<{
     <ul
       className="flex flex-col pl-4 list-disc marker:text-slate-400"
       style={{
-        marginTop: 'calc(3px + var(--rs-gap-bullet) * 0.4)',
+        marginTop: 'calc(4px + var(--rs-elastic-bullet-mt-extra, 0px))',
         gap: 'var(--rs-gap-bullet)',
       }}
     >
@@ -1599,7 +1602,7 @@ const SkillsSectionBody: React.FC<{
     return (
       <div
         className={isSingle ? 'grid grid-cols-1' : 'grid grid-cols-2'}
-        style={{ gap: 'var(--rs-gap-item)' }}
+        style={{ gap: 'calc(8px + var(--rs-elastic-item-gap-extra, 0px))' }}
       >
         {groups.map((group, groupIdx) => {
           const enSk = en?.skills?.[group.id];
@@ -1615,7 +1618,7 @@ const SkillsSectionBody: React.FC<{
                 spanFull ? ' col-span-2' : ''
               }`}
               style={{
-                padding: 'calc(7px + var(--rs-header-pb-extra, 0px) * 0.35)',
+                padding: 'calc(8px + var(--rs-header-pb-extra, 0px) * 0.35)',
                 borderColor: `${ctx.palette.accent}24`,
                 backgroundColor: `${ctx.paletteTokens.softBg}95`,
               }}
@@ -1661,7 +1664,7 @@ const SkillsSectionBody: React.FC<{
       <div
         data-ai-skill-matrix="true"
         className={isSingle ? 'grid grid-cols-1' : 'grid grid-cols-2 gap-x-5'}
-        style={{ rowGap: 'var(--rs-gap-item)' }}
+        style={{ rowGap: 'calc(8px + var(--rs-elastic-item-gap-extra, 0px))' }}
       >
         {groups.map((group, groupIdx) => {
           const enSk = en?.skills?.[group.id];
@@ -1685,7 +1688,13 @@ const SkillsSectionBody: React.FC<{
                 />
                 <span>{catLabel}</span>
               </div>
-              <div style={{ fontSize: metaFs, color: '#334155' }}>
+              <div
+                style={{
+                  fontSize: metaFs,
+                  color: '#334155',
+                  lineHeight: 'var(--rs-snug-lh, 1.375)',
+                }}
+              >
                 <InlineSlashItems items={skills} />
               </div>
             </div>
@@ -1699,7 +1708,9 @@ const SkillsSectionBody: React.FC<{
     <div
       className="flex flex-col"
       style={{
-        gap: compact ? 'calc(var(--rs-gap-item) * 0.85)' : 'calc(var(--rs-gap-item) * 0.82)',
+        gap: compact
+          ? 'calc(5px + var(--rs-elastic-item-gap-extra, 0px) * 0.85)'
+          : 'calc(var(--rs-gap-item) * 0.72 + var(--rs-elastic-item-gap-extra, 0px) * 0.1)',
       }}
     >
       {groups.map((group) => {
@@ -1730,7 +1741,14 @@ const SkillsSectionBody: React.FC<{
               >
                 {catLabel}
               </div>
-              <div className="mt-0.5" style={{ fontSize: metaFs, color: '#334155' }}>
+              <div
+                className="mt-0.5"
+                style={{
+                  fontSize: metaFs,
+                  color: '#334155',
+                  lineHeight: 'var(--rs-snug-lh, 1.375)',
+                }}
+              >
                 <InlineSlashItems items={itemsList} />
               </div>
             </div>
@@ -1819,12 +1837,7 @@ const EducationSectionBody: React.FC<{
 
         if (compact) {
           return (
-            <div
-              key={edu.id}
-              data-resume-item="avoid"
-              className="resume-print-block flex flex-col break-inside-avoid"
-              style={{ gap: 'calc(var(--rs-gap-bullet) * 0.45)' }}
-            >
+            <div key={edu.id} data-resume-item="avoid" className="resume-print-block break-inside-avoid">
               <div
                 data-resume-heading="true"
                 className="font-bold"
@@ -1833,21 +1846,47 @@ const EducationSectionBody: React.FC<{
                 {school}
               </div>
               {degreeMajorCombined ? (
-                <div className="font-medium" style={{ fontSize: metaFs, color: '#1E293B' }}>
+                <div
+                  className="font-medium"
+                  style={{
+                    marginTop: 'calc(2px + var(--rs-elastic-bullet-gap-extra, 0px) * 0.45)',
+                    fontSize: metaFs,
+                    color: '#1E293B',
+                  }}
+                >
                   {degreeMajorCombined}
                 </div>
               ) : null}
-              <div className="font-mono tabular-nums" style={{ fontSize: metaFs, color: '#64748B' }}>
+              <div
+                className="font-mono tabular-nums"
+                style={{
+                  marginTop: 'calc(var(--rs-elastic-bullet-gap-extra, 0px) * 0.35)',
+                  fontSize: metaFs,
+                  color: '#64748B',
+                }}
+              >
                 {dateLabel}
               </div>
               {gpaVal ? (
-                <div style={{ fontSize: metaFs, color: '#475569' }}>
+                <div
+                  style={{
+                    marginTop: 'calc(2px + var(--rs-elastic-bullet-gap-extra, 0px) * 0.45)',
+                    fontSize: metaFs,
+                    color: '#475569',
+                  }}
+                >
                   {gpaPrefix}
                   {gpaVal}
                 </div>
               ) : null}
               {honorsVal ? (
-                <div style={{ fontSize: metaFs, color: '#475569' }}>
+                <div
+                  style={{
+                    marginTop: 'calc(2px + var(--rs-elastic-bullet-gap-extra, 0px) * 0.45)',
+                    fontSize: metaFs,
+                    color: '#475569',
+                  }}
+                >
                   {honorsVal}
                 </div>
               ) : null}
@@ -2406,6 +2445,7 @@ const CustomSectionsList: React.FC<{
 export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
   document: doc,
   sheetRef,
+  convergeRef,
   highlightMetrics = true,
   privacyMask = false,
   previewTemplateId,
@@ -2430,15 +2470,6 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
     () => (thumbnailMode ? estimateStaticExpandLevel(doc, manifest) : 0),
     [doc, manifest, thumbnailMode]
   );
-  const a4CanvasExtraProps = {
-    transitionKey,
-    overflowMm,
-    onOnePageFit,
-    isOnePageFitting,
-    justConvergedOnePage,
-    thumbnailMode,
-    initialStaticExpandLevel: staticExpandLevel,
-  };
   const effectiveLocale: ResumeLocale = doc.locale || 'zh-CN';
   const labels = SECTION_LABELS[effectiveLocale] || SECTION_LABELS['zh-CN'];
   const rawAccent = previewTemplateId
@@ -2484,6 +2515,63 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
           '--rs-font-family': effectiveBodyFont,
         } as React.CSSProperties)
       : {};
+
+  // 结构/排版配置指纹（不含纯文本内容），供 A4PageCanvas 区分模板/版式切换与逐字打字编辑
+  const structuralKey = React.useMemo(
+    () =>
+      JSON.stringify({
+        templateId: effectiveTemplateId,
+        locale: effectiveLocale,
+        accent,
+        density: doc.layout.density,
+        fontScale: doc.layout.fontScale,
+        headingFont: doc.layout.headingFont || 'auto',
+        bodyFont: doc.layout.bodyFont || 'auto',
+        effectiveHeadingFont,
+        effectiveBodyFont,
+        compactLevel,
+        autoBalanceOnePage: doc.layout.autoBalanceOnePage ?? true,
+        showAvatar: doc.layout.showAvatar ?? true,
+        avatarShape,
+        hasAvatarUrl: Boolean(avatarUrl),
+        sectionOrder: doc.layout.sectionOrder,
+        showBadges: Boolean(doc.layout.showMethodologyBadgesInPreview),
+        highlightMetrics,
+        privacyMask,
+      }),
+    [
+      effectiveTemplateId,
+      effectiveLocale,
+      accent,
+      doc.layout.density,
+      doc.layout.fontScale,
+      doc.layout.headingFont,
+      doc.layout.bodyFont,
+      effectiveHeadingFont,
+      effectiveBodyFont,
+      compactLevel,
+      doc.layout.autoBalanceOnePage,
+      doc.layout.showAvatar,
+      avatarShape,
+      avatarUrl,
+      doc.layout.sectionOrder,
+      doc.layout.showMethodologyBadgesInPreview,
+      highlightMetrics,
+      privacyMask,
+    ]
+  );
+
+  const a4CanvasExtraProps = {
+    structuralKey,
+    convergeRef,
+    transitionKey,
+    overflowMm,
+    onOnePageFit,
+    isOnePageFitting,
+    justConvergedOnePage,
+    thumbnailMode,
+    initialStaticExpandLevel: staticExpandLevel,
+  };
 
   // 稳定的文档内容与排版配置指纹，供 A4PageCanvas 触发防抖重测而非重建 ResizeObserver
   const contentKey = React.useMemo(
@@ -2699,7 +2787,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
         <div
           data-resume-flow-column="main"
           className="flex flex-col"
-          style={{ marginTop: FLOW_TOP_BREATH_VAR, gap: 'var(--rs-gap-sec)' }}
+          style={{ marginTop: FLOW_TOP_MT12_VAR, gap: 'var(--rs-gap-sec)' }}
         >
           {orderedActiveSections.map((sectionKey, sectionIndex) => {
             const rawLabel = labels[sectionKey];
@@ -2854,8 +2942,12 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
         </header>
 
         <div
-          className="grid grid-cols-[31.5%_1fr] items-stretch gap-5"
-          style={{ marginTop: FLOW_TOP_BREATH_VAR }}
+          className="grid gap-5"
+          style={{
+            marginTop: FLOW_TOP_MT10_VAR,
+            gridTemplateColumns: 'var(--rs-deedy-left-col, 30%) 1fr',
+            alignItems: 'var(--rs-split-align, start)',
+          }}
         >
           <aside
             data-resume-flow-column="sidebar"
@@ -3025,7 +3117,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
         <div
           data-resume-flow-column="main"
           className="flex flex-col"
-          style={{ marginTop: FLOW_TOP_BREATH_VAR, gap: 'var(--rs-gap-sec)' }}
+          style={{ marginTop: FLOW_TOP_MT12_VAR, gap: 'var(--rs-gap-sec)' }}
         >
           {orderedActiveSections.map((sectionKey, index) => {
             const numLabel = String(index + 1).padStart(2, '0');
@@ -3299,7 +3391,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
   // ================= 侧栏壳（biz-card / sidebar-ink） =================
   if (manifest.shell === 'sidebar') {
     const isInkSidebar = manifest.layoutVariant === 'sidebar-ink';
-    const sidebarWidth = `${manifest.sidebarWidthMm || 48}mm`;
+    const sidebarWidth = `var(--rs-sidebar-w, ${manifest.sidebarWidthMm || 48}mm)`;
     const sidebarSections = orderedActiveSections.filter(
       (k) => k === 'skills' || k === 'education' || k === 'certifications'
     );
@@ -3382,6 +3474,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
                 className="mt-1 font-semibold"
                 style={{
                   fontSize: 'var(--rs-fs-meta)',
+                  lineHeight: 'var(--rs-snug-lh, 1.375)',
                   color: accent,
                 }}
               >
@@ -3391,8 +3484,9 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
             <div
               className="mt-2 flex flex-col tabular-nums"
               style={{
-                gap: 'calc(var(--rs-gap-bullet) * 0.65)',
+                gap: 'calc(2px + var(--rs-elastic-bullet-gap-extra, 0px) * 0.65)',
                 fontSize: 'var(--rs-fs-meta)',
+                lineHeight: 'var(--rs-snug-lh, 1.375)',
                 color: '#475569',
               }}
             >
@@ -3422,11 +3516,13 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
 
         <div
           data-resume-flow-column="main"
-          className="flex min-w-0 flex-col px-6"
+          className="flex min-w-0 flex-col"
           style={{
             gap: 'var(--rs-gap-sec)',
             paddingTop: 'var(--rs-pad-y)',
             paddingBottom: 'var(--rs-pad-y)',
+            paddingLeft: 'calc(20px + var(--rs-elastic-sidebar-main-px-extra, 0px))',
+            paddingRight: 'calc(20px + var(--rs-elastic-sidebar-main-px-extra, 0px))',
           }}
         >
           {!isInkSidebar && hasSectionData('summary') && doc.basics.summary ? (
@@ -3714,7 +3810,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
           <div
             data-resume-flow-column="main"
             className="flex flex-col"
-            style={{ marginTop: FLOW_TOP_BREATH_VAR, gap: 'var(--rs-gap-sec)' }}
+            style={{ marginTop: FLOW_TOP_MT12_VAR, gap: 'var(--rs-gap-sec)' }}
           >
             {orderedActiveSections.map((sectionKey, sectionIndex) => {
               const isShortSwissRow =
@@ -3760,11 +3856,14 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
           </div>
         ) : manifest.shell === 'split' ? (
           <div
-            className={splitRightSections.length > 0 ? 'grid items-stretch gap-4' : undefined}
+            className={splitRightSections.length > 0 ? 'grid gap-4' : undefined}
             style={{
               marginTop: 'calc(12px + var(--rs-header-pb-extra, 0px) * 1.5)',
               ...(splitRightSections.length > 0
-                ? { gridTemplateColumns: `1fr ${manifest.sidebarWidthMm || 52}mm` }
+                ? {
+                    gridTemplateColumns: `1fr var(--rs-sidebar-w, ${manifest.sidebarWidthMm || 46}mm)`,
+                    alignItems: 'var(--rs-split-align, start)',
+                  }
                 : {}),
             }}
           >
@@ -3825,7 +3924,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
             data-resume-flow-column="main"
             className="flex flex-col"
             style={{
-              marginTop: isBannerShell ? undefined : FLOW_TOP_BREATH_VAR,
+              marginTop: isBannerShell ? undefined : FLOW_TOP_MT10_VAR,
               gap: 'var(--rs-gap-sec)',
             }}
           >
