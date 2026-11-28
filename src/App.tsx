@@ -1859,14 +1859,16 @@ const AppInner: React.FC = () => {
       initialSnapshotsLoad.recoveredFromCorruption ||
       initialSnapshotsLoad.droppedCorruptItems > 0
     ) {
-      commitSnapshotsRecovery(initialSnapshotsLoad);
-      if (!snapshotsAlertedRef.current) {
+      const recovery = commitSnapshotsRecovery(initialSnapshotsLoad);
+      if (recovery.committed && !snapshotsAlertedRef.current) {
         snapshotsAlertedRef.current = true;
         notifyWarningToast(
           initialSnapshotsLoad.droppedCorruptItems > 0
             ? `历史快照中检测到 ${initialSnapshotsLoad.droppedCorruptItems} 条损坏记录，已自动冷备原文并隔离坏项`
             : '检测到历史快照缓存损坏，已自动冷备原始数据并清空受损列表'
         );
+      } else if (recovery.ok === false) {
+        notifyWarningToast('历史快照恢复未完成，未覆盖原始数据');
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2906,7 +2908,7 @@ const AppInner: React.FC = () => {
       } else {
         toast.info('未选中可应用项');
       }
-      if (staleSkippedCount > 0 && blockedRiskCount === 0) {
+      if (riskUncheckedCount === 0 && blockedRiskCount === 0) {
         setPendingBatchReview(null);
       }
       return;

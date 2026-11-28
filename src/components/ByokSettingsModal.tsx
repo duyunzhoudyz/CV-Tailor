@@ -159,7 +159,7 @@ function resolveModalTargetIdentity(
   return buildByokTargetIdentity(protocol, candidate);
 }
 
-function presetModelReplacement(draft: ByokConfig, models: string[]): string | undefined {
+function presetModelReplacement(draft: ByokConfig, models: string[]): string | null | undefined {
   const preset = PROVIDER_PRESETS.find(({ id }) => id === draft.presetId);
   if (!preset || preset.id === 'openai-gateway' || preset.protocol !== normalizeByokProtocol(draft.protocol)) return;
   const matchesPreset = preset.id === 'deepseek' ? isOfficialDeepSeekEndpoint(draft.baseUrl) :
@@ -167,7 +167,12 @@ function presetModelReplacement(draft: ByokConfig, models: string[]): string | u
   const model = draft.model.trim();
   if (!matchesPreset || models.includes(model)) return;
   const isPresetDefault = model === preset.defaultModel || resolveDeepSeekModel(draft.baseUrl, model) !== model;
-  if (isPresetDefault) return models.includes(preset.defaultModel) ? preset.defaultModel : models[0];
+  if (!isPresetDefault) return;
+  if (models.includes(preset.defaultModel)) return preset.defaultModel;
+  // A missing Flash model must not silently downgrade the official preset to text-only.
+  return preset.id === 'deepseek'
+    ? models.find((id) => id.toLowerCase().includes('flash')) ?? null
+    : models[0];
 }
 
 const ENGLISH_DIAGNOSTICS: Partial<Record<ByokClientError['code'], readonly [string, string]>> = {
@@ -374,6 +379,10 @@ export const ByokSettingsModal: React.FC<ByokSettingsModalProps> = ({
         setModelListNotice(uiLocale === 'en-US'
           ? `The preset model was unavailable. Switched to ${replacement}.`
           : `原预设模型已不可用，已切换到 ${replacement}。`);
+      } else if (replacement === null) {
+        setModelListNotice(uiLocale === 'en-US'
+          ? 'No DeepSeek Flash model was found. The current model was kept; select an available model manually.'
+          : '未找到可用的 DeepSeek Flash 模型，已保留当前模型；请从列表手动选择。');
       }
       if (!automatic) {
         setProbeResult({ status: 'success', message: t('byok.modal.fetchedModelsCount', { count: list.length }) });

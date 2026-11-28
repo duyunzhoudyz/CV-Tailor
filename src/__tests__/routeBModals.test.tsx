@@ -18,7 +18,8 @@ import * as resumeOptimizer from '@/methodology/resumeOptimizer';
 import { computeReadableDiff, type BatchPolishResult, type SingleBulletRewriteResult } from '@/methodology/resumeOptimizer';
 import { saveBatchJdQueue, type BatchJdItem } from '@/methodology/batchJdQueue';
 import { BatchJdQueueModal } from '@/components/BatchJdQueueModal';
-import { BatchReviewModal } from '@/components/BatchReviewModal';
+import * as batchReviewModule from '@/components/BatchReviewModal';
+import { BatchReviewModal, type BatchReviewSelection } from '@/components/BatchReviewModal';
 import { BulletEditorRow } from '@/components/editor/BulletEditorRow';
 import { toast } from '@/components/base/toast/toast';
 import {
@@ -1756,7 +1757,7 @@ describe('Wave 1D: BulletEditorRow guards, BatchReviewModal receipts, and App st
     expect(onAdoptRewrite).not.toHaveBeenCalled();
   });
 
-  it('App + BatchReviewModal: reports risk-unchecked and stale-skipped counts in receipt toast and skips stale summary/bullets', async () => {
+  it('App + BatchReviewModal: preserves draft risk edits on a zero write and reports partial write receipts', async () => {
     const user = userEvent.setup();
     const doc = structuredClone(DEFAULT_RESUME_DOCUMENT);
     doc.id = 'w1d-batch-receipt-doc';
@@ -1785,8 +1786,7 @@ describe('Wave 1D: BulletEditorRow guards, BatchReviewModal receipts, and App st
     const cleanBullet3 = '参与消息队列消费逻辑优化。';
 
     const batchSpy = vi.spyOn(resumeOptimizer, 'optimizeFullResumeBatchWithByok');
-    // First call: 2 clean items + 1 Risk-Guard-locked item
-    batchSpy.mockResolvedValueOnce({
+    const firstProposal: BatchPolishResult = {
       polishedSummary: cleanSummary,
       summaryRationale: '精简表达',
       originalSummary: doc.basics.summary,
@@ -1838,9 +1838,16 @@ describe('Wave 1D: BulletEditorRow guards, BatchReviewModal receipts, and App st
       fromDeterministicCache: false,
       seedUsed: 1,
       latencyMs: 25,
-    });
+    };
+    batchSpy.mockResolvedValueOnce(firstProposal);
 
     const errorToastSpy = vi.spyOn(toast, 'error');
+    const Review = BatchReviewModal;
+    let applySelection!: (selection: BatchReviewSelection) => void;
+    vi.spyOn(batchReviewModule, 'BatchReviewModal').mockImplementation((props) => {
+      applySelection = props.onApplySelected;
+      return <Review {...props} />;
+    });
 
     render(<App />);
     await user.click(screen.getByRole('radio', { name: /方法论体检/ }));
@@ -1898,6 +1905,7 @@ describe('Wave 1D: BulletEditorRow guards, BatchReviewModal receipts, and App st
             frameworkApplied: 'XYZ',
             rationale: '去除冗余虚词',
           },
+          firstProposal.bulletUpdates[1],
         ],
         detailedUpdates: [
           {
@@ -1927,6 +1935,7 @@ describe('Wave 1D: BulletEditorRow guards, BatchReviewModal receipts, and App st
             riskWarnings: [],
             unverifiedNumbers: [],
           },
+          firstProposal.detailedUpdates[1],
         ],
         reproducibilityHash: 'hash-w1d-batch-2',
         fromDeterministicCache: false,
@@ -1938,12 +1947,25 @@ describe('Wave 1D: BulletEditorRow guards, BatchReviewModal receipts, and App st
 
     const staleDialog = await screen.findByRole('dialog');
     expect(within(staleDialog).getAllByText('原文已变更 · 已跳过').length).toBe(2);
+    await user.click(within(staleDialog).getByRole('button', { name: '就地修正数字/措辞' }));
+    const riskDraft = '参与风控接口日常维护，拦截率提升 95%。';
+    fireEvent.change(within(staleDialog).getByLabelText('就地修正改写文本（实时复验）'), { target: { value: riskDraft } });
+    await user.click(within(staleDialog).getByRole('button', { name: '仅保存文本' }));
+    // Exercise the App's final guard directly; the ordinary submit button disables zero selection.
+    act(() => applySelection({
+      applySummary: false, selectedBulletIds: [], riskUncheckedCount: 1, staleSkippedKeys: ['__summary__', 'b-clean-1'],
+    }));
+    expect(errorToastSpy).toHaveBeenLastCalledWith('未写入任何项（1 项因风险未勾选，2 项因原文已变更已跳过）');
+    expect(staleDialog).toBeInTheDocument();
+    await user.click(within(staleDialog).getByRole('button', { name: '就地修正数字/措辞' }));
+    expect(within(staleDialog).getByLabelText('就地修正改写文本（实时复验）')).toHaveValue(riskDraft);
+    await user.click(within(staleDialog).getByRole('button', { name: '仅保存文本' }));
     await user.click(within(staleDialog).getByRole('button', { name: /采纳已选 \(1\)/ }));
 
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
-    expect(errorToastSpy).toHaveBeenLastCalledWith('已写入 1 项（2 项因原文已变更已跳过）');
+    expect(errorToastSpy).toHaveBeenLastCalledWith('已写入 1 项（1 项因风险未勾选，2 项因原文已变更已跳过）');
 
     // Verify user's new edit on bullet 1 was preserved and stale summary was skipped
     act(() => {
@@ -1956,6 +1978,22 @@ describe('Wave 1D: BulletEditorRow guards, BatchReviewModal receipts, and App st
     expect(persisted.basics.summary).toBe(cleanSummary);
     expect(persisted.experience[0].bullets[2].text).toBe(cleanBullet3);
   }, 25000);
+
+  it('App only shows the snapshot isolation notice on the first Studio entry after corruption', async () => {
+    const raw = '[null]';
+    localStorage.setItem(storageRepository.SNAPSHOTS_KEY, raw);
+    const errorToastSpy = vi.spyOn(toast, 'error');
+    const notice = '历史快照中检测到 1 条损坏记录，已自动冷备原文并隔离坏项';
+
+    const firstStudio = render(<App />);
+    await screen.findByRole('radio', { name: /方法论体检/ });
+    expect(errorToastSpy).toHaveBeenCalledWith(notice);
+    firstStudio.unmount();
+    errorToastSpy.mockClear();
+    render(<App />);
+    await screen.findByRole('radio', { name: /方法论体检/ });
+    expect(errorToastSpy).not.toHaveBeenCalledWith(notice);
+  });
 
   it('App: skips stale boot overwrite on recovery conflict and shows persistent alert on saveActiveResume warning/quota failure', async () => {
     const user = userEvent.setup();

@@ -14,6 +14,7 @@ import {
   archiveCorruptPayload,
   clearCorruptBackups,
   commitActiveResumeRecovery,
+  commitSnapshotsRecovery,
   computeEnvelopeChecksum,
   createStorageEnvelope,
   deleteAvatarBlob,
@@ -285,6 +286,9 @@ describe('P0-2 Storage Repository (防丢存储底座)', () => {
     expect(brokenLoad.recoveredFromCorruption).toBe(true);
     expect(brokenLoad.corruptBackup?.rawText).toBe(brokenSnapshotsRaw);
     expect(readCorruptBackupRaw(brokenLoad.corruptBackup!.key)).toBe(brokenSnapshotsRaw);
+    expect(loadSnapshotsSafe({ heal: false })).toEqual({
+      snapshots: [], recoveredFromCorruption: false, droppedCorruptItems: 0,
+    });
 
     // 数组中混入单条损坏条目 → 隔离坏项，保留好项，并冷备原始数据
     const mixedRaw = JSON.stringify([snap, { id: 'bad-snap', document: { broken: true } }]);
@@ -295,6 +299,43 @@ describe('P0-2 Storage Repository (防丢存储底座)', () => {
     expect(mixedLoad.droppedCorruptItems).toBe(1);
     expect(mixedLoad.recoveredFromCorruption).toBe(true);
     expect(mixedLoad.corruptBackup?.rawText).toBe(mixedRaw);
+    expect(readCorruptBackupRaw(mixedLoad.corruptBackup!.key)).toBe(mixedRaw);
+    expect(loadSnapshotsSafe({ heal: false })).toEqual({
+      snapshots: mixedLoad.snapshots, recoveredFromCorruption: false, droppedCorruptItems: 0,
+    });
+  });
+
+  it('does not overwrite a snapshot update that lands during cold backup', () => {
+    const corruptRaw = '[null]';
+    const newerRaw = '[]';
+    localStorage.setItem(SNAPSHOTS_KEY, corruptRaw);
+    const recovery = loadSnapshotsSafe({ heal: false });
+    expect(localStorage.getItem(SNAPSHOTS_KEY)).toBe(corruptRaw);
+
+    const setItem = Storage.prototype.setItem;
+    const setSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      setItem.call(this, key, value);
+      if (key === CORRUPT_BACKUPS_INDEX_KEY) setItem.call(this, SNAPSHOTS_KEY, newerRaw);
+    });
+
+    const result = commitSnapshotsRecovery(recovery);
+    expect(result).toMatchObject({ committed: false, reason: 'stale_snapshot' });
+    expect(readCorruptBackupRaw(result.corruptBackup!.key)).toBe(corruptRaw);
+    expect(localStorage.getItem(SNAPSHOTS_KEY)).toBe(newerRaw);
+    expect(setSpy.mock.calls.some(([key]) => key === SNAPSHOTS_KEY)).toBe(false);
+  });
+
+  it('leaves corrupt snapshots untouched when the cold backup cannot be indexed', () => {
+    const raw = '[null]';
+    localStorage.setItem(SNAPSHOTS_KEY, raw);
+    const setItem = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      if (key === CORRUPT_BACKUPS_INDEX_KEY) throw new DOMException('Storage full', 'QuotaExceededError');
+      setItem.call(this, key, value);
+    });
+
+    expect(commitSnapshotsRecovery(loadSnapshotsSafe({ heal: false }))).toMatchObject({ ok: false, committed: false });
+    expect(localStorage.getItem(SNAPSHOTS_KEY)).toBe(raw);
   });
 
   it('7. 配额保护：QuotaExceededError 自动清理最旧冷备重试一次，仍满则优雅返回 QUOTA_EXCEEDED', () => {

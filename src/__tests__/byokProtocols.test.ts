@@ -842,13 +842,22 @@ describe('BYOK settings model listing', () => {
 
   it.each([
     [legacyFlash, ['deepseek-alternate', 'deepseek-flash'], 'deepseek-flash'],
-    ['deepseek-flash', ['deepseek-alternate'], 'deepseek-alternate'],
+    ['deepseek-flash', ['deepseek-v4-pro', legacyFlash], legacyFlash],
   ] as const)('swaps the unavailable preset value %s to an available model from %j', async (model, models, expected) => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(modelList(...models));
     vi.stubGlobal('fetch', fetcher);
     renderSettings({ ...listingConfig, model });
     await screen.findByText(`原预设模型已不可用，已切换到 ${expected}。`, {}, { timeout: 2_000 });
     expect(selectedModel()).toBe(expected);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the official preset model and prompts manual selection when only Pro is listed', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(modelList('deepseek-v4-pro'));
+    vi.stubGlobal('fetch', fetcher);
+    renderSettings(listingConfig);
+    await screen.findByText('未找到可用的 DeepSeek Flash 模型，已保留当前模型；请从列表手动选择。', {}, { timeout: 2_000 });
+    expect(selectedModel()).toBe('deepseek-flash');
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 

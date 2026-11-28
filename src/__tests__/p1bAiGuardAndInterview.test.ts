@@ -3,6 +3,7 @@ import { createElement } from 'react';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ZodError } from 'zod';
 import proxyHandler from '../../api/byok-proxy';
 import {
   ByokClientError,
@@ -16,12 +17,13 @@ import {
   stripHeavyFieldsForAi,
 } from '../byok/byokClient';
 import { MethodologyClinicPanel } from '../components/MethodologyClinicPanel';
-import { I18nProvider } from '../core/i18n';
+import { I18nProvider, UI_LOCALE_STORAGE_KEY } from '../core/i18n';
 import {
   auditAiBulletProposal,
   auditAiFullProposal,
   extractNumericClaims,
 } from '../methodology/aiRiskGuard';
+import * as interviewPrepEngine from '../methodology/interviewPrepEngine';
 import {
   AdvisoryConsultResultSchema,
   buildContextualFollowUpQuestions,
@@ -999,6 +1001,10 @@ describe('P1-B3a Post-LLM Risk Guard, Vision 3-Tier Probe, SSE Stream & Intervie
                         riskLevel: 'high',
                         talkingPoint: '坦诚说明现有容器基础与原理迁移方案。',
                       },
+                      { keyword: 'WebGL' },
+                      { keyword: 'WebGL', riskLevel: 'critical', talkingPoint: 42 },
+                      { riskLevel: 'medium', talkingPoint: '缺少关键词的无效条目。' },
+                      null,
                       {
                         keyword: 'UnselectedHallucinatedSkill',
                         riskLevel: 'medium',
@@ -1041,7 +1047,10 @@ describe('P1-B3a Post-LLM Risk Guard, Vision 3-Tier Probe, SSE Stream & Intervie
         .filter((q) => q.category === 'forced-keyword')
         .map((q) => q.linkedSource);
       expect(forcedQuestionSources).toEqual(['Kubernetes', 'WebGL']);
-      expect(byokPack.keywordDefenseNotes.map((n) => n.keyword)).toEqual(['Kubernetes', 'WebGL']);
+      expect(byokPack.keywordDefenseNotes).toEqual([
+        { keyword: 'Kubernetes', riskLevel: 'high', talkingPoint: '坦诚说明现有容器基础与原理迁移方案。' },
+        { keyword: 'WebGL', riskLevel: 'high', talkingPoint: expect.stringContaining('不冒充未做过的线上规模') },
+      ]);
 
       const nonceTag = capturedUser.match(/<(untrusted_interview_prep_context_[a-f0-9]{8})>/);
       expect(nonceTag).not.toBeNull();
@@ -1215,6 +1224,43 @@ describe('P1-B3a Post-LLM Risk Guard, Vision 3-Tier Probe, SSE Stream & Intervie
           fetchImpl: truncatedShellFetch as unknown as typeof fetch,
         })
       ).rejects.toThrow();
+    });
+
+    it.each([
+      {
+        locale: 'zh-CN', tab: '面试弹药库', generate: 'BYOK 生成深度追问与参考话术',
+        fallback: '改用离线保底题库', message: '模型返回的面试题库结构不完整，请重试或改用离线保底题库。',
+      },
+      {
+        locale: 'en-US', tab: 'Interview Prep', generate: 'Generate BYOK deep prep pack',
+        fallback: 'Switch to offline fallback bank', message: 'The model returned an incomplete interview prep pack. Please retry or use the offline fallback bank.',
+      },
+    ])('shows a localized interview schema error and offline fallback in $locale', async ({ locale, tab, generate, fallback, message }) => {
+      const user = userEvent.setup();
+      localStorage.setItem(UI_LOCALE_STORAGE_KEY, locale);
+      vi.spyOn(interviewPrepEngine, 'generateInterviewPrepPackWithByok').mockRejectedValueOnce(
+        new ZodError([{ code: 'custom', path: ['pressureQuestions'], message: 'Malformed question list' }]),
+      );
+      render(createElement(I18nProvider, null, createElement(MethodologyClinicPanel, {
+        document: DEFAULT_RESUME_DOCUMENT,
+        audit: auditResumeDocument(DEFAULT_RESUME_DOCUMENT),
+        byokConfig: makeTestConfig(),
+        canUseBatchRewrite: true,
+        canExportAuditReport: true,
+        canUseInterviewPrep: true,
+        isBatchRunning: false,
+        onRunBatchRewrite: vi.fn(),
+        onExportAuditReport: vi.fn(),
+        onOpenUpgradeModal: vi.fn(),
+        onInsertCoachedBullet: vi.fn(),
+      })));
+
+      await user.click(screen.getByRole('button', { name: tab }));
+      await user.click(screen.getByRole('button', { name: generate }));
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent(message);
+      expect(alert).not.toHaveTextContent(/pressureQuestions|Malformed question list/);
+      expect(screen.getByRole('button', { name: fallback })).toBeEnabled();
     });
 
     it('MethodologyClinicPanel: never silently fakes AI without BYOK key, exposes explicit offline bank button + badge, sanitizes truncation errors, and guards doc.id/requestId races', async () => {

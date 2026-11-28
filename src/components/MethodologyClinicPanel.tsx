@@ -196,6 +196,17 @@ function formatClinicOnlineError(
     }
   }
 
+  if (err && typeof err === 'object' && 'name' in err && err.name === 'ZodError') {
+    const message = mode === 'interview'
+      ? isEn
+        ? 'The model returned an incomplete interview prep pack. Please retry or use the offline fallback bank.'
+        : '模型返回的面试题库结构不完整，请重试或改用离线保底题库。'
+      : isEn
+        ? `The model returned an incomplete advisory report. ${retryGuidanceEn}`
+        : `模型返回的战略咨询报告结构不完整。${retryGuidanceZh}`;
+    return { message, isMissingKey: false, canRetryOnline: true };
+  }
+
   const rawMsg = err instanceof Error ? stripNonExistentMaxTokensHint(err.message) : '';
   if (isEn) {
     return {

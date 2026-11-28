@@ -491,17 +491,17 @@ export const InterviewStarQuestionSchema = z.object({
   linkedSource: nullishString(''),
 });
 
+const KeywordDefenseNoteSchema = z.object({
+  keyword: z.string().trim().min(1),
+  riskLevel: z.enum(['high', 'medium']),
+  talkingPoint: z.string().trim().min(4),
+});
+
 export const InterviewPrepPackSchema = z.object({
   pitch1Min: z.string().trim().min(20),
   pitch3Min: z.string().trim().min(40),
   pressureQuestions: z.array(InterviewStarQuestionSchema).min(1),
-  keywordDefenseNotes: nullishArray(
-    z.object({
-      keyword: z.string().trim().min(1),
-      riskLevel: z.enum(['high', 'medium']),
-      talkingPoint: z.string().trim().min(4),
-    })
-  ),
+  keywordDefenseNotes: nullishArray(KeywordDefenseNoteSchema),
   generatedBy: nullishToUndefined(z.enum(['byok', 'local-fallback']).optional()).transform(
     (v) => v ?? 'byok'
   ),
@@ -787,8 +787,14 @@ ${buildUntrustedDataGuard([wrapped.tagName])}`;
     params.fetchImpl
   );
 
+  const payload = extractJsonObjectFromText(llmRes.rawText) as Record<string, unknown>;
+  // Incomplete notes must not prevent question validation and coverage-based fallback.
+  const notes = payload.keywordDefenseNotes;
   const rawParsed = OnlineInterviewPrepPackSchema.parse({
-    ...(extractJsonObjectFromText(llmRes.rawText) as Record<string, unknown>),
+    ...payload,
+    keywordDefenseNotes: Array.isArray(notes)
+      ? notes.filter((note) => KeywordDefenseNoteSchema.safeParse(note).success)
+      : notes,
     generatedBy: 'byok',
     source: 'online-byok',
   });

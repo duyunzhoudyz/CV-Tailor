@@ -105,13 +105,9 @@ interface PendingActiveRecoveryPlan {
 }
 
 interface PendingSnapshotsRecoveryPlan {
-  corrupt?: {
-    sourceKey: string;
-    rawText: string;
-    reason: string;
-  };
+  expectedRaw: string;
+  reason: string;
   committed: boolean;
-  committedBackup?: CorruptBackupRecord;
 }
 
 export interface CommitRecoveryResult {
@@ -1401,25 +1397,31 @@ function registerDefaultMaster(activeDoc: ResumeDocument, maxDocuments?: number)
 
 export function commitSnapshotsRecovery(result: LoadSnapshotsResult): CommitRecoveryResult {
   const plan = pendingSnapshotsRecoveryPlans.get(result);
-  if (!plan || !plan.corrupt) {
+  if (!plan) {
     return { committed: false, corruptBackup: result.corruptBackup };
   }
   if (plan.committed) {
-    return { committed: false, corruptBackup: plan.committedBackup ?? result.corruptBackup };
+    return { committed: false, corruptBackup: result.corruptBackup };
   }
   plan.committed = true;
 
-  const existingMatch = findExistingCorruptBackupMatch(plan.corrupt.sourceKey, plan.corrupt.rawText);
-  const persistedBackup =
-    existingMatch ??
-    archiveCorruptPayload(plan.corrupt.sourceKey, plan.corrupt.rawText, plan.corrupt.reason);
+  const backup = ensureCorruptPayloadArchived(SNAPSHOTS_KEY, plan.expectedRaw, plan.reason);
+  if (!backup) return { ok: false, committed: false, corruptBackup: result.corruptBackup };
+  result.corruptBackup = backup;
 
-  plan.committedBackup = persistedBackup;
-  result.corruptBackup = persistedBackup;
-  return {
-    committed: !existingMatch,
-    corruptBackup: persistedBackup,
-  };
+  const serialized = JSON.stringify(createStorageEnvelope(result.snapshots));
+  const storage = getLocalStorage();
+  if (!storage) return { ok: false, committed: false, corruptBackup: backup };
+  try {
+    if (storage.getItem(SNAPSHOTS_KEY) !== plan.expectedRaw) {
+      return { ok: true, committed: false, reason: 'stale_snapshot', corruptBackup: backup };
+    }
+  } catch {
+    return { ok: false, committed: false, corruptBackup: backup };
+  }
+
+  const writeResult = writeStorageItem(storage, SNAPSHOTS_KEY, serialized);
+  return { ok: writeResult.ok, committed: writeResult.ok, corruptBackup: backup, writeResult };
 }
 
 export function loadSnapshotsSafe(options?: LoadActiveResumeOptions): LoadSnapshotsResult {
@@ -1448,7 +1450,8 @@ export function loadSnapshotsSafe(options?: LoadActiveResumeOptions): LoadSnapsh
       },
     };
     pendingSnapshotsRecoveryPlans.set(result, {
-      corrupt: { sourceKey: SNAPSHOTS_KEY, rawText: raw, reason },
+      expectedRaw: raw,
+      reason,
       committed: false,
     });
     if (shouldHeal) {
@@ -1504,11 +1507,8 @@ export function loadSnapshotsSafe(options?: LoadActiveResumeOptions): LoadSnapsh
       },
     };
     pendingSnapshotsRecoveryPlans.set(result, {
-      corrupt: {
-        sourceKey: SNAPSHOTS_KEY,
-        rawText: raw,
-        reason: `SNAPSHOT_ITEMS_DROPPED:${droppedCorruptItems}`,
-      },
+      expectedRaw: raw,
+      reason: `SNAPSHOT_ITEMS_DROPPED:${droppedCorruptItems}`,
       committed: false,
     });
     if (shouldHeal) {
