@@ -610,6 +610,8 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
       doc.layout.headingFont,
       doc.layout.bodyFont,
       doc.layout.sectionOrder,
+      doc.layout.autoBalanceOnePage,
+      doc.layout.compactLevel,
     ]
   );
 
@@ -680,6 +682,7 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
   const currentHeadingFont = doc.layout.headingFont || 'auto';
   const currentBodyFont = doc.layout.bodyFont || 'auto';
   const compactLevel = Math.max(0, Math.min(100, Math.round(doc.layout.compactLevel ?? 0)));
+  const autoBalanceOnePage = doc.layout.autoBalanceOnePage !== false;
 
   const { dragIndex, overIndex, getItemDragProps } = useDragReorder(
     doc.layout.sectionOrder,
@@ -1110,6 +1113,31 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
                   一键压缩至一页
                 </Button>
               </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 border-t border-separator-border/60 pt-2">
+              <div className="min-w-0">
+                <div className="text-caption-1-medium text-text-primary">
+                  {isEnUi ? 'Auto-Fill 1 Page' : '自适应黄金满版（单页自动平衡留白）'}
+                </div>
+                <p className="text-caption-2-regular text-text-tertiary">
+                  {compactLevel > 0
+                    ? isEnUi
+                      ? 'Paused while 1-page compression is active; reset compression to resume.'
+                      : '当前已启用一键压页，重置压缩后将自动恢复单页平衡留白'
+                    : isEnUi
+                      ? 'Smoothly balances single-page whitespace to 90%–96% without overflowing.'
+                      : '单页底部空余过多时平滑舒展版面节奏至 90%–96%，严守 1 页不溢出'}
+                </p>
+              </div>
+              <Switch
+                size="sm"
+                aria-label={
+                  isEnUi ? 'Auto-Fill 1 Page' : '自适应黄金满版（单页自动平衡留白）'
+                }
+                isSelected={autoBalanceOnePage}
+                onChange={(checked) => onChangeLayout({ autoBalanceOnePage: checked })}
+              />
             </div>
           </div>
 

@@ -152,6 +152,7 @@ export const LayoutPreferencesSchema = z.object({
   headingFont: z.string().default('auto'),
   bodyFont: z.string().default('auto'),
   compactLevel: z.number().min(0).max(100).default(0),
+  autoBalanceOnePage: z.boolean().default(true),
   showAvatar: z.boolean().default(true),
   avatarShape: AvatarShapeSchema.default('rounded'),
 });
@@ -329,11 +330,12 @@ export type Basics = Omit<z.infer<typeof BasicsSchema>, 'hasAvatar'> & {
 };
 export type LayoutPreferences = Omit<
   z.infer<typeof LayoutPreferencesSchema>,
-  'headingFont' | 'bodyFont' | 'compactLevel' | 'showAvatar' | 'avatarShape'
+  'headingFont' | 'bodyFont' | 'compactLevel' | 'autoBalanceOnePage' | 'showAvatar' | 'avatarShape'
 > & {
   headingFont?: string;
   bodyFont?: string;
   compactLevel?: number;
+  autoBalanceOnePage?: boolean;
   showAvatar?: boolean;
   avatarShape?: AvatarShape;
 };
@@ -496,6 +498,7 @@ export function migrateResumeDocument(raw: unknown): ResumeDocument {
     layout: {
       headingFont: 'auto',
       bodyFont: 'auto',
+      autoBalanceOnePage: true,
       showAvatar: true,
       avatarShape: 'rounded',
       ...rawLayout,
@@ -542,6 +545,7 @@ export function normalizeResumeDocument(doc: ResumeDocument): ResumeDocument {
       headingFont: parsed.layout.headingFont || 'auto',
       bodyFont: parsed.layout.bodyFont || 'auto',
       compactLevel: Math.max(0, Math.min(100, Math.round(parsed.layout.compactLevel ?? 0))),
+      autoBalanceOnePage: parsed.layout.autoBalanceOnePage ?? true,
       showAvatar: parsed.layout.showAvatar ?? true,
       avatarShape: parsed.layout.avatarShape || 'rounded',
     },

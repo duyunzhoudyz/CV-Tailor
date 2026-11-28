@@ -3,7 +3,10 @@
  * 严格遵循可读性底线（compactLevel ∈ [0, 100]），绝不把字号压到不可阅读。
  */
 
-import { resetPreviousPaginationOffsets } from './paginationEngine';
+import {
+  resetPreviousPaginationOffsets,
+  type PhysicalPageMetrics,
+} from './paginationEngine';
 
 export interface OnePageFitResult {
   /** 是否在可读底线内成功收拢至一页 */
@@ -18,8 +21,107 @@ export interface OnePageFitResult {
   iterations: number;
 }
 
+export interface ElasticFillSolveResult {
+  /** 求解得到的安全满版扩展级别（0 = 无需/禁止扩展，1..100 = 平滑满版级别） */
+  expandLevel: number;
+  /** 本次二分迭代次数（<= 7） */
+  iterations: number;
+  /** 对应最优 expandLevel 的物理页高与填充度量 */
+  metrics: PhysicalPageMetrics;
+  /** 是否触发了极短草稿防过度拉伸上限 */
+  clampedSparseDraft: boolean;
+}
+
 const OVERFLOW_EPSILON_PX = 0.5;
 const MAX_BINARY_ITERATIONS = 7;
+
+export const ELASTIC_TARGET_FILL = 0.935;
+export const ELASTIC_MAX_SAFE_FILL = 0.962;
+export const ELASTIC_SKIP_MIN_FILL = 0.905;
+export const ELASTIC_SPARSE_THRESHOLD = 0.38;
+export const ELASTIC_SPARSE_MAX_EXPAND = 35;
+
+/**
+ * 弹性黄金一页满版纯二分求解器（与 solveOnePageCompactLevel 对称）：
+ * - 基线（level = 0）已超 1 页或填充 >= 90.5% 时直接返回 0（绝不帮倒忙）；
+ * - 极短草稿（基线填充 < 38%）上限收敛在 35 级以内，杜绝 3 行字被拉出巨缝；
+ * - 正常单页空余（38%..90.5%）在 <= 7 步二分内收敛至 [93.5%, 96.2%]，严守 1 页不溢出。
+ */
+export function solveElasticExpandLevel(
+  measureAtLevel: (level: number) => PhysicalPageMetrics
+): ElasticFillSolveResult {
+  const base = measureAtLevel(0);
+  if (
+    base.measured === false ||
+    !Number.isFinite(base.pageHeightPx) ||
+    base.pageHeightPx <= 10 ||
+    !Number.isFinite(base.contentHeightPx) ||
+    base.contentHeightPx <= 10
+  ) {
+    return {
+      expandLevel: 0,
+      iterations: 0,
+      metrics: base,
+      clampedSparseDraft: false,
+    };
+  }
+
+  const baseFill = base.contentHeightPx / base.pageHeightPx;
+  if (base.actualPageCount > 1 || base.overflowMm > 0.5 || baseFill >= ELASTIC_SKIP_MIN_FILL) {
+    return {
+      expandLevel: 0,
+      iterations: 0,
+      metrics: base,
+      clampedSparseDraft: false,
+    };
+  }
+
+  const isSparseDraft = baseFill < ELASTIC_SPARSE_THRESHOLD;
+  let lo = 1;
+  let hi = isSparseDraft ? ELASTIC_SPARSE_MAX_EXPAND : 100;
+  let best = 0;
+  let bestMetrics = base;
+  let iterations = 0;
+
+  while (lo <= hi && iterations < MAX_BINARY_ITERATIONS) {
+    const mid = Math.floor((lo + hi) / 2);
+    const probe = measureAtLevel(mid);
+    iterations += 1;
+
+    if (
+      probe.measured === false ||
+      !Number.isFinite(probe.pageHeightPx) ||
+      probe.pageHeightPx <= 10
+    ) {
+      hi = mid - 1;
+      continue;
+    }
+
+    const fill = probe.contentHeightPx / probe.pageHeightPx;
+    const unsafe =
+      probe.actualPageCount > 1 ||
+      probe.overflowMm > 0.1 ||
+      fill > ELASTIC_MAX_SAFE_FILL;
+
+    if (unsafe) {
+      hi = mid - 1;
+    } else {
+      best = mid;
+      bestMetrics = probe;
+      if (fill >= ELASTIC_TARGET_FILL) {
+        break;
+      }
+      lo = mid + 1;
+    }
+  }
+
+  return {
+    expandLevel: best,
+    iterations,
+    metrics: bestMetrics,
+    clampedSparseDraft: isSparseDraft,
+  };
+}
 
 /**
  * 纯二分求解器：在 [0, 100] 中寻找使 measureOverflowPx(level) <= 0 的最小整数 compactLevel。
