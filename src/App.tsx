@@ -1109,6 +1109,44 @@ function notifyWarningToast(message: string, options?: ToastOptions) {
   }
 }
 
+function formatByokErrorForToast(
+  err: ByokClientError,
+  locale: UiLocale,
+  translate: (key: string) => string,
+  fallbackKey: string
+): { message: string; description?: string } {
+  if (locale !== 'en-US') {
+    return {
+      message: err.message,
+      description: err.actionableFix || undefined,
+    };
+  }
+  const msgKey = `byok.modal.error.${err.code}`;
+  const hintKey = `${msgKey}.hint`;
+  const translatedMsg = translate(msgKey);
+  const translatedHint = translate(hintKey);
+  const upstream = err.details?.upstreamMessage?.trim();
+  const safeUpstream = upstream && !/[\u4e00-\u9fa5]/.test(upstream) ? upstream : undefined;
+  return {
+    message: translatedMsg !== msgKey ? translatedMsg : translate(fallbackKey),
+    description: translatedHint !== hintKey ? translatedHint : safeUpstream,
+  };
+}
+
+function formatUnknownErrorForToast(
+  err: unknown,
+  locale: UiLocale,
+  translate: (key: string) => string,
+  fallbackKey: string
+): string {
+  if (err instanceof Error && err.message.trim()) {
+    if (locale !== 'en-US' || !/[\u4e00-\u9fa5]/.test(err.message)) {
+      return err.message;
+    }
+  }
+  return translate(fallbackKey);
+}
+
 const StandaloneDirectionBridge: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { locale } = useI18n();
   return <DirectionProvider locale={locale}>{children}</DirectionProvider>;
@@ -1631,7 +1669,9 @@ const AppInner: React.FC = () => {
             if (!bootLicenseToastSentRef.current) {
               bootLicenseToastSentRef.current = true;
               toast.info(
-                res.message || tRef.current('studio.toast.licenseOfflineGraceExpired')
+                uiLocaleRef.current === 'en-US'
+                  ? tRef.current('studio.toast.licenseOfflineGraceExpired')
+                  : res.message || tRef.current('studio.toast.licenseOfflineGraceExpired')
               );
             }
             return;
@@ -1645,7 +1685,11 @@ const AppInner: React.FC = () => {
           setLicenseState(downgraded, latest);
           if (!bootLicenseToastSentRef.current) {
             bootLicenseToastSentRef.current = true;
-            toast.error(res.message || tRef.current('studio.toast.licenseRevokedOrExpired'));
+            toast.error(
+              uiLocaleRef.current === 'en-US'
+                ? tRef.current('studio.toast.licenseRevokedOrExpired')
+                : res.message || tRef.current('studio.toast.licenseRevokedOrExpired')
+            );
           }
         })
         .finally(() => {
@@ -2380,7 +2424,7 @@ const AppInner: React.FC = () => {
           },
           false
         );
-        toast.info(t('studio.toast.bilingualUpToDate'));
+        toast.info(tRef.current('studio.toast.bilingualUpToDate'));
         return;
       }
       updateResumeDoc(
@@ -2394,31 +2438,51 @@ const AppInner: React.FC = () => {
         },
         false
       );
-      if (res.pendingBlockIds.length > 0 || res.interruptedBy) {
+      if (res.pendingBlockIds.length > 0) {
         notifyWarningToast(
           res.translatedBlockIds.length > 0
-            ? t('studio.toast.bilingualPartial', {
+            ? tRef.current('studio.toast.bilingualPartial', {
                 synced: res.translatedBlockIds.length,
                 pending: res.pendingBlockIds.length,
               })
-            : t('studio.toast.bilingualIncomplete', {
+            : tRef.current('studio.toast.bilingualIncomplete', {
                 pending: res.pendingBlockIds.length,
               })
         );
+      } else if (res.translatedBlockIds.length > 0) {
+        toast.success(
+          tRef.current('studio.toast.bilingualSynced', { count: res.translatedBlockIds.length })
+        );
       } else {
-        toast.success(t('studio.toast.bilingualSynced', { count: res.translatedBlockIds.length }));
+        toast.info(tRef.current('studio.toast.bilingualUpToDate'));
       }
     } catch (err) {
       if (controller.signal.aborted || latestResumeDocRef.current.id !== startDocId) {
         return;
       }
       if (err instanceof ByokClientError) {
-        toast.error(err.message, { description: err.actionableFix });
+        const localized = formatByokErrorForToast(
+          err,
+          uiLocaleRef.current,
+          tRef.current,
+          'studio.toast.bilingualFailed'
+        );
+        toast.error(
+          localized.message,
+          localized.description ? { description: localized.description } : undefined
+        );
         if (err.code === 'MISSING_KEY') {
           setIsByokModalOpen(true);
         }
       } else {
-        toast.error(err instanceof Error ? err.message : t('studio.toast.bilingualFailed'));
+        toast.error(
+          formatUnknownErrorForToast(
+            err,
+            uiLocaleRef.current,
+            tRef.current,
+            'studio.toast.bilingualFailed'
+          )
+        );
       }
     } finally {
       if (translationAbortRef.current === controller) {
@@ -2733,12 +2797,15 @@ const AppInner: React.FC = () => {
         templateId: allowedTemplateId,
       },
     });
+    const sampleKey = `studio.sample.${preset.id}`;
+    const translatedSample = t(sampleKey);
+    const sampleLabel = translatedSample !== sampleKey ? translatedSample : preset.label;
     requestDocumentImport({
       source: 'landing-sample',
       doc: nextDoc,
-      label: preset.label,
+      label: sampleLabel,
       presetId,
-      successMessage: t('studio.toast.sampleLoaded', { label: preset.label }),
+      successMessage: t('studio.toast.sampleLoaded', { label: sampleLabel }),
     });
   };
 
@@ -2766,10 +2833,14 @@ const AppInner: React.FC = () => {
         sectionOrder: stageProfile.recommendedSectionOrder,
       },
     });
+    const stageKey = `studio.strategy.stage.${stage}`;
+    const roleKey = `studio.strategy.role.${roleCategory}`;
+    const translatedStage = t(stageKey);
+    const translatedRole = t(roleKey);
     toast.success(
       t('studio.toast.strategyMatched', {
-        stage: stageProfile.shortLabel,
-        role: roleProfile.label,
+        stage: translatedStage !== stageKey ? translatedStage : stageProfile.shortLabel,
+        role: translatedRole !== roleKey ? translatedRole : roleProfile.label,
       })
     );
   };
@@ -2834,7 +2905,14 @@ const AppInner: React.FC = () => {
       verifiedFactAnswers: extractFactAnswerList(current.verifiedFacts),
       sourceSnapshot,
     });
-    toast.info(t('studio.toast.batchOfflineTrialReady'));
+    const bulletCount = localBatch.detailedUpdates.length;
+    if (bulletCount > 0) {
+      toast.info(t('studio.toast.batchOfflineTrialReady', { count: bulletCount }));
+    } else if (localBatch.polishedSummary.trim().length > 0) {
+      toast.info(t('studio.toast.batchOfflineTrialSummaryOnly'));
+    } else {
+      toast.info(t('studio.toast.batchOfflineTrialNoChanges'));
+    }
   }, [t]);
 
   const handleRunBatchRewrite = async (mode: 'full' | 'low-score-trial') => {
@@ -2868,13 +2946,11 @@ const AppInner: React.FC = () => {
     const controller = new AbortController();
     batchAbortControllerRef.current = controller;
     const startDocId = startDoc.id;
-    const startUpdatedAt = startDoc.updatedAt;
     const startContentFingerprint = getResumeContentFingerprint(startDoc);
     const hasBatchSourceMutated = () => {
       const live = latestResumeDocRef.current;
       return (
         live.id !== startDocId ||
-        live.updatedAt !== startUpdatedAt ||
         getResumeContentFingerprint(live) !== startContentFingerprint
       );
     };
@@ -2934,6 +3010,10 @@ const AppInner: React.FC = () => {
       });
       const liveAfter = latestResumeDocRef.current;
       if (!controller.signal.aborted && liveAfter.id === startDocId) {
+        if (hasBatchSourceMutated()) {
+          notifyWarningToast(tRef.current('studio.toast.batchSourceModifiedDiscarded'));
+          return;
+        }
         const arrivalStaleKeys = computeStaleBatchKeys(liveAfter, batchRes, startSnapshot);
         const totalReviewableItems = 1 + batchRes.detailedUpdates.length;
         if (arrivalStaleKeys.length < totalReviewableItems) {
@@ -2960,13 +3040,33 @@ const AppInner: React.FC = () => {
       if (controller.signal.aborted || latestResumeDocRef.current.id !== startDocId) {
         return;
       }
+      if (hasBatchSourceMutated()) {
+        notifyWarningToast(tRef.current('studio.toast.batchSourceModifiedDiscarded'));
+        return;
+      }
       if (err instanceof ByokClientError) {
-        toast.error(err.message, { description: err.actionableFix });
+        const localized = formatByokErrorForToast(
+          err,
+          uiLocaleRef.current,
+          tRef.current,
+          'studio.toast.batchFailed'
+        );
+        toast.error(
+          localized.message,
+          localized.description ? { description: localized.description } : undefined
+        );
         if (err.code === 'MISSING_KEY') {
           setIsByokModalOpen(true);
         }
       } else {
-        toast.error(err instanceof Error ? err.message : tRef.current('studio.toast.batchFailed'));
+        toast.error(
+          formatUnknownErrorForToast(
+            err,
+            uiLocaleRef.current,
+            tRef.current,
+            'studio.toast.batchFailed'
+          )
+        );
       }
     } finally {
       if (batchAbortControllerRef.current === controller) {
@@ -3654,12 +3754,15 @@ const AppInner: React.FC = () => {
             },
           });
 
+          const sampleKey = `studio.sample.${preset.id}`;
+          const translatedSample = t(sampleKey);
+          const sampleLabel = translatedSample !== sampleKey ? translatedSample : preset.label;
           requestDocumentImport({
             source: 'landing-sample',
             doc: nextDoc,
-            label: preset.label,
+            label: sampleLabel,
             presetId: preset.id,
-            successMessage: t('studio.toast.sampleLoadedAsDoc', { label: preset.label }),
+            successMessage: t('studio.toast.sampleLoadedAsDoc', { label: sampleLabel }),
           });
           return;
         }

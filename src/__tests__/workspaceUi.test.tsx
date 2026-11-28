@@ -14,8 +14,10 @@ import * as byokClient from '../byok/byokClient';
 import * as batchJdQueue from '../methodology/batchJdQueue';
 import * as printChannel from '../templates/renderer/printChannel';
 import * as licenseService from '../core/licenseService';
+import * as bilingualTranslator from '../core/bilingualTranslator';
+import * as resumeOptimizer from '../methodology/resumeOptimizer';
 import * as documentParser from '../core/documentParser';
-import { I18nProvider } from '../core/i18n';
+import { I18nProvider, UI_LOCALE_STORAGE_KEY } from '../core/i18n';
 import { DEFAULT_RESUME_DOCUMENT } from '../core/sampleResumes';
 import {
   ACTIVE_RESUME_KEY,
@@ -2093,4 +2095,195 @@ describe('resumemaker-pro Web Workspace Integration', () => {
       }
     }
   });
+
+  it('[Zero-B P1-5 & P2-2] emits zero Chinese in en-US toasts for offline license downgrade, BYOK errors, sample load, strategy match, and 0-pending bilingual sync', async () => {
+    const hasChinese = (value: unknown) => /[\u4e00-\u9fa5]/.test(String(value ?? ''));
+    const nowSec = Math.floor(Date.now() / 1000);
+    const { code, signTicket } = testLicenseSigner();
+
+    // 1) Offline license grace expired (preserveTokenForOnlineRecovery=true) with Chinese res.message -> en-US toast uses i18n copy
+    localStorage.setItem(UI_LOCALE_STORAGE_KEY, 'en-US');
+    // iat = nowSec - 60, so exp = nowSec - 1 satisfies iat < exp <= nowSec (TICKET_EXPIRED, valid Ed25519 signature)
+    const expiredOfflineToken = signTicket(nowSec - 1);
+    localStorage.setItem(
+      licenseStorageKey,
+      JSON.stringify({
+        tier: 'pro',
+        plan: 'monthly',
+        licenseKey: code,
+        deviceToken: expiredOfflineToken,
+        sandboxPreviewEnabled: false,
+      })
+    );
+    const verifySpy = vi.spyOn(licenseService, 'verifyCurrentDeviceToken').mockResolvedValueOnce({
+      valid: false,
+      reason: 'TICKET_EXPIRED',
+      preserveTokenForOnlineRecovery: true,
+      message: '设备授权票据已过期，请联网续签。',
+    });
+    const infoSpy = vi.spyOn(toast, 'info').mockImplementation(() => 'info-id');
+    const errorSpy = vi.spyOn(toast, 'error').mockImplementation(() => 'err-id');
+    const successSpy = vi.spyOn(toast, 'success').mockImplementation(() => 'ok-id');
+
+    const firstView = render(<App />);
+    await waitFor(() => {
+      expect(infoSpy).toHaveBeenCalledWith(
+        'Offline license ticket expired. Temporarily switched to Free; Pro will renew automatically once back online.'
+      );
+    });
+    expect(hasChinese(infoSpy.mock.calls[0]?.[0])).toBe(false);
+    firstView.unmount();
+
+    // 2) License revoked/expired (preserveTokenForOnlineRecovery=false) with Chinese res.message -> en-US toast uses i18n copy
+    infoSpy.mockClear();
+    errorSpy.mockClear();
+    const activeToken = signTicket(nowSec + 3_600);
+    localStorage.setItem(
+      licenseStorageKey,
+      JSON.stringify({
+        tier: 'pro',
+        plan: 'monthly',
+        licenseKey: code,
+        deviceToken: activeToken,
+        sandboxPreviewEnabled: false,
+      })
+    );
+    verifySpy.mockResolvedValueOnce({
+      valid: false,
+      reason: 'DEVICE_MISMATCH',
+      preserveTokenForOnlineRecovery: false,
+      message: '授权凭证不属于当前设备，请使用换机迁移。',
+    });
+
+    const secondView = render(<App />);
+    await waitFor(() => {
+      expect(errorSpy).toHaveBeenCalledWith(
+        'License was moved to another device or has expired. Switched back to the Free edition.'
+      );
+    });
+    expect(hasChinese(errorSpy.mock.calls[0]?.[0])).toBe(false);
+    secondView.unmount();
+
+    // 3) Bilingual BYOK error, 0-pending interrupted bilingual sync, Batch BYOK error, Sample load & Strategy match in en-US
+    infoSpy.mockClear();
+    errorSpy.mockClear();
+    successSpy.mockClear();
+    localStorage.setItem(
+      licenseStorageKey,
+      JSON.stringify({
+        tier: 'pro',
+        plan: 'lifetime',
+        licenseKey: code,
+        deviceToken: activeToken,
+        sandboxPreviewEnabled: false,
+      })
+    );
+    verifySpy.mockResolvedValue({ valid: true });
+    byokClient.saveByokConfig(customGateway);
+
+    const translateSpy = vi
+      .spyOn(bilingualTranslator, 'translateResumeIncrementalWithByok')
+      .mockRejectedValueOnce(
+        new byokClient.ByokClientError(
+          'AUTH_FAILED',
+          '模型鉴权失败（中文硬编码错误）',
+          '请检查 API Key（中文硬编码提示）'
+        )
+      )
+      .mockResolvedValueOnce({
+        overlay: DEFAULT_RESUME_DOCUMENT.enTranslation ?? {},
+        translatedBlockIds: ['basics'],
+        pendingBlockIds: [],
+        skippedLockedBlockIds: ['exp:exp-1'],
+        reusedBlockIds: [],
+        warnings: [],
+        didInvokeModel: true,
+        interruptedBy: 'CORS_OR_NETWORK',
+      });
+
+    const batchSpy = vi
+      .spyOn(resumeOptimizer, 'optimizeFullResumeBatchWithByok')
+      .mockRejectedValueOnce(
+        new byokClient.ByokClientError(
+          'RATE_LIMIT',
+          '模型调用触发限流（中文硬编码）',
+          '请稍候片刻再试（中文硬编码提示）'
+        )
+      );
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    // Trigger bilingual sync -> BYOK AUTH_FAILED in en-US (zero Chinese)
+    await user.click(screen.getByRole('radio', { name: /Résumé language & translation/ }));
+    await user.click(await screen.findByRole('button', { name: 'Open Bilingual Translation & Glossary Studio' }));
+    const syncBtn = await screen.findByRole('button', {
+      name: /Incremental English sync|Incremental sync|Translate full résumé/i,
+    });
+    await user.click(syncBtn);
+    await waitFor(() => {
+      expect(translateSpy).toHaveBeenCalledTimes(1);
+    });
+    await waitFor(() => {
+      expect(errorSpy).toHaveBeenCalledWith('Model authentication failed.', {
+        description: 'Check your API key, provider quota, and protocol.',
+      });
+    });
+    expect(hasChinese(errorSpy.mock.calls[0]?.[0])).toBe(false);
+    expect(hasChinese((errorSpy.mock.calls[0]?.[1] as { description?: string } | undefined)?.description)).toBe(false);
+
+    // Trigger bilingual sync again -> interruptedBy set, pendingBlockIds=[] (remaining blocks locked) -> NO "0 pending retry" warning!
+    errorSpy.mockClear();
+    successSpy.mockClear();
+    await user.click(syncBtn);
+    await waitFor(() => {
+      expect(translateSpy).toHaveBeenCalledTimes(2);
+    });
+    await waitFor(() => {
+      expect(successSpy).toHaveBeenCalledWith('English translation complete — synced 1 block(s)');
+    });
+    expect(errorSpy).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Done' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    // Trigger batch polish -> BYOK RATE_LIMIT in en-US (zero Chinese)
+    errorSpy.mockClear();
+    await user.click(screen.getByRole('radio', { name: /Audit & clinic/ }));
+    await user.click(await screen.findByRole('button', { name: /试修 3 条|Try 3|Polish/i }));
+    await waitFor(() => {
+      expect(batchSpy).toHaveBeenCalledTimes(1);
+    });
+    await waitFor(() => {
+      expect(errorSpy).toHaveBeenCalledWith('The model provider rate limit or quota was reached.', {
+        description: 'Wait a moment and try again.',
+      });
+    });
+    expect(hasChinese(errorSpy.mock.calls[0]?.[0])).toBe(false);
+    expect(hasChinese((errorSpy.mock.calls[0]?.[1] as { description?: string } | undefined)?.description)).toBe(false);
+
+    // Strategy match toast in en-US -> English stage & role labels, zero Chinese
+    successSpy.mockClear();
+    await user.click(screen.getByRole('radio', { name: /Edit content/ }));
+    await user.click(await screen.findByRole('button', { name: /Role & JD|Target|JD|定位/i }));
+    await user.click(await screen.findByRole('button', { name: '匹配模板' }));
+    await waitFor(() => {
+      expect(successSpy).toHaveBeenCalledWith(
+        expect.stringContaining('Matched template for Active Job Search × Frontend & Full-Stack')
+      );
+    });
+    expect(hasChinese(successSpy.mock.calls[0]?.[0])).toBe(false);
+
+    // Sample load toast in en-US -> localized studio.sample.* label, zero Chinese
+    successSpy.mockClear();
+    await user.click(screen.getByRole('button', { name: 'Other export formats' }));
+    await user.click(await screen.findByText('Campus Graduate · Systems & Backend (Sample)'));
+    await waitFor(() => {
+      expect(successSpy).toHaveBeenCalledWith(
+        'Loaded sample: Campus Graduate · Systems & Backend (Sample)'
+      );
+    });
+    expect(hasChinese(successSpy.mock.calls[0]?.[0])).toBe(false);
+  }, 20000);
 });
