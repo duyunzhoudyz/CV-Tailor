@@ -26,8 +26,8 @@
 
 ### 安装与启动
 ```bash
-git clone https://github.com/duyunzhoudyz/tailorcv.git
-cd tailorcv
+git clone https://github.com/duyunzhoudyz/CV-Tailor.git
+cd CV-Tailor
 npm ci
 npm run dev
 ```

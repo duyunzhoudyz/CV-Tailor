@@ -475,6 +475,8 @@ describe('UI i18n', () => {
 describe('SPA route resolver', () => {
   it.each([
     ['/', '', 'landing'], ['/studio', '', 'studio'], ['/ats/', '', 'ats'],
+    ['/CV-Tailor/', '', 'landing'], ['/CV-Tailor/studio', '', 'studio'], ['/CV-Tailor/ats/', '', 'ats'],
+    ['/cv-tailor/studio', '', 'studio'],
     ['/tailorcv/', '', 'landing'], ['/tailorcv/studio', '', 'studio'], ['/tailorcv/ats/', '', 'ats'],
     ['/tailorcv/', '#/studio?from=ats', 'studio'], ['/studio', '#/ats', 'ats'], ['/ats', '#/', 'landing'],
     ['/studio', '#features', 'studio'], ['/ats', '#/unknown', 'ats'], ['/anything', '#/unknown', 'landing'],
@@ -482,15 +484,15 @@ describe('SPA route resolver', () => {
     expect(resolveAppRoute({ pathname, hash })).toBe(route);
   });
 
-  it('keeps the Pages path and query across navigation and scrolls on Hash and history changes', async () => {
-    history.replaceState(null, '', '/tailorcv/?theme=dark');
+  it.each(['/CV-Tailor/', '/tailorcv/'])('keeps the Pages path %s and query across navigation and scrolls on Hash and history changes', async (pathname) => {
+    history.replaceState(null, '', `${pathname}?theme=dark`);
     const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
     const { result } = renderHook(useAppRoute);
     expect(result.current).toBe('landing');
     expect(scroll).not.toHaveBeenCalled();
     act(() => navigateToRoute('studio'));
     await waitFor(() => expect(result.current).toBe('studio'));
-    expect(window.location.pathname).toBe('/tailorcv/');
+    expect(window.location.pathname).toBe(pathname);
     expect(window.location.search).toBe('?theme=dark');
     expect(window.location.hash).toBe('#/studio');
     expect(scroll).toHaveBeenCalledWith({ top: 0, left: 0, behavior: 'instant' });

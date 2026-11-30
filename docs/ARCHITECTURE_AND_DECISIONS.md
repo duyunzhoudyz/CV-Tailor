@@ -125,4 +125,4 @@ flowchart TB
   - **独立免登录 ATS 免费检测页（`src/pages/StandaloneAtsPage.tsx`）与官网（`src/pages/LandingPage.tsx`）**：复用同一套确定性体检与 PDF CMap 熔断引擎，降低首次体验门槛并支持诊断结果一键导入 `#/studio`；
   - **纯前端多 JD 批量队列（`src/methodology/batchJdQueue.ts` + `BatchJdQueueModal.tsx`）**：支持 `---` / `===` / `# 岗位：` 批量解析、任务间隙让出主线程实现可中止进度更新、按 JD 契合度排序并一键创建对应定向版，持久化于 `rmp_batch_jd_queue_v1`（严守不建后端队列红线）；
   - **可选 Cloudflare R2 `cn-font-split` 切片字体（`src/templates/r2FontLoader.ts`）**：内置 4 套字体包，默认关闭保持零外网依赖，启用时按单字探测并具 **2500ms 超时与离线静默回退**；
-  - **双兼容路由与双语 UI（`src/core/appRouter.ts` + `src/core/i18n.tsx`）**：Hash 路由优先兼容 GitHub Pages 子路径前缀 `/tailorcv`，同时兼容 Vercel 路径访问；界面文案通过强类型双语词典 `UI_MESSAGES` 保障中英文同步交付。
+  - **双兼容路由与双语 UI（`src/core/appRouter.ts` + `src/core/i18n.tsx`）**：Hash 路由优先兼容 GitHub Pages 子路径前缀 `/CV-Tailor`（兼容历史前缀 `/tailorcv`），同时兼容 Vercel 路径访问；界面文案通过强类型双语词典 `UI_MESSAGES` 保障中英文同步交付。

@@ -2,7 +2,7 @@
 
 # 质量门禁与自动化测试矩阵手册（Quality Gates & Testing Guide）
 
-本文档面向开源贡献者与自托管运维人员，系统说明 **CV-Tailor（简小匠）**（官网：[https://cv-tailor.win](https://cv-tailor.win)）的 6 项 CI 自动化门禁、全部 Vitest 测试套件覆盖范围，以及 UI / A4 打印回归自检清单。实时构建与测试状态以仓库顶部的 [CI & Pages](https://github.com/duyunzhoudyz/tailorcv/actions/workflows/ci-deploy.yml) 流水线为准。
+本文档面向开源贡献者与自托管运维人员，系统说明 **CV-Tailor（简小匠）**（官网：[https://cv-tailor.win](https://cv-tailor.win)）的 6 项 CI 自动化门禁、全部 Vitest 测试套件覆盖范围，以及 UI / A4 打印回归自检清单。实时构建与测试状态以仓库顶部的 [CI & Pages](https://github.com/duyunzhoudyz/CV-Tailor/actions/workflows/ci-deploy.yml) 流水线为准。
 
 ---
 

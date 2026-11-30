@@ -24,7 +24,7 @@ export function resolveAppRoute(location: Pick<Location, 'hash' | 'pathname'>): 
     if (route) return route;
   }
 
-  const pathname = location.pathname.replace(/^\/tailorcv(?=\/|$)/i, '');
+  const pathname = location.pathname.replace(/^\/(?:cv-tailor|tailorcv)(?=\/|$)/i, '');
   return parseView(pathname) ?? 'landing';
 }
 

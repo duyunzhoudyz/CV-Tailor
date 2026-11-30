@@ -1,5 +1,5 @@
 name: "Bug Report / 缺陷反馈"
-description: "Report a reproducible bug in TailorCV (简匠) / 反馈可复现的功能、排版或解析问题"
+description: "Report a reproducible bug in CV-Tailor (简小匠) / 反馈可复现的功能、排版或解析问题"
 title: "[Bug]: "
 labels: ["bug", "triage"]
 body:

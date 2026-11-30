@@ -17,7 +17,7 @@ CV-Tailor（简小匠，官方主站：[https://cv-tailor.win](https://cv-tailor
 
 如发现安全漏洞（尤其是 SSRF 绕过、XSS / API Key 泄露、授权绕过、Prompt 注入绕过、依赖高危漏洞等），**请勿在公开 Issue 或 Discussion 中披露**，请通过以下私密通道联系维护者：
 
-- **首选通道**：[GitHub Security Advisories](https://github.com/duyunzhoudyz/tailorcv/security/advisories/new)（仓库页面 `Security -> Report a vulnerability`）
+- **首选通道**：[GitHub Security Advisories](https://github.com/duyunzhoudyz/CV-Tailor/security/advisories/new)（仓库页面 `Security -> Report a vulnerability`）
 - **官方安全邮箱**：`security@cv-tailor.win`
 
 提交报告时请尽量包含：受影响路径或接口、最小复现步骤、影响范围评估以及（如有）建议修复方向。

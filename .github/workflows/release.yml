@@ -88,5 +88,5 @@ jobs:
           gh release create "$TAG_NAME" \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
-            --title "TailorCV $TAG_NAME" \
+            --title "CV-Tailor $TAG_NAME" \
             --generate-notes

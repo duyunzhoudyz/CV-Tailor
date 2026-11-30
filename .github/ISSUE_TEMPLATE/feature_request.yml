@@ -43,5 +43,5 @@ body:
     attributes:
       label: "Boundary Check / 边界确认"
       options:
-        - label: "I have checked that this fits TailorCV's Local-First & BYOK boundaries. / 已确认符合 Local-First 与 BYOK 边界。"
+        - label: "I have checked that this fits CV-Tailor's Local-First & BYOK boundaries. / 已确认符合 Local-First 与 BYOK 边界。"
           required: true

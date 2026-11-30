@@ -11,11 +11,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/duyunzhoudyz/tailorcv.git"
+    "url": "git+https://github.com/duyunzhoudyz/CV-Tailor.git"
   },
   "homepage": "https://cv-tailor.win",
   "bugs": {
-    "url": "https://github.com/duyunzhoudyz/tailorcv/issues"
+    "url": "https://github.com/duyunzhoudyz/CV-Tailor/issues"
   },
   "keywords": [
     "resume",

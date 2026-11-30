@@ -15,7 +15,7 @@
 
 ## Pre-Submit Checklist / 提交前检查
 
-- [ ] Checked against TailorCV's 5 guardrails (`docs/ROADMAP.md`) / 已确认未突破五条产品与安全红线
+- [ ] Checked against CV-Tailor's 5 guardrails (`docs/ROADMAP.md`) / 已确认未突破五条产品与安全红线
 - [ ] Passed all local quality gates:
   - `npm run typecheck`
   - `npm run lint`

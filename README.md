@@ -19,7 +19,7 @@
 本地优先（Local-First）Web 简历工作台 · 确定性六维 ATS 体检 · 5 协议 BYOK · 原生矢量 PDF 与 OOXML `.docx`
 
 [![Official Site](https://img.shields.io/badge/Website-cv--tailor.win-0F172A.svg)](https://cv-tailor.win)
-[![CI & Pages](https://github.com/duyunzhoudyz/tailorcv/actions/workflows/ci-deploy.yml/badge.svg)](https://github.com/duyunzhoudyz/tailorcv/actions/workflows/ci-deploy.yml)
+[![CI & Pages](https://github.com/duyunzhoudyz/CV-Tailor/actions/workflows/ci-deploy.yml/badge.svg)](https://github.com/duyunzhoudyz/CV-Tailor/actions/workflows/ci-deploy.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Node.js](https://img.shields.io/badge/Node-%3E%3D22.13.0-339933.svg?logo=node.js&logoColor=white)](./.nvmrc)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6.svg?logo=typescript&logoColor=white)](./tsconfig.json)
@@ -62,7 +62,7 @@
 环境要求：Node.js `>=22.13.0`（仓库 `.nvmrc` 指定 22 系列）、npm `>= 10`。
 
 ```bash
-git clone https://github.com/duyunzhoudyz/tailorcv.git && cd tailorcv
+git clone https://github.com/duyunzhoudyz/CV-Tailor.git && cd CV-Tailor
 npm ci
 npm run dev
 ```
@@ -71,7 +71,7 @@ npm run dev
 
 ### 部署与在线体验
 
-[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fduyunzhoudyz%2Ftailorcv)
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fduyunzhoudyz%2FCV-Tailor)
 
 - **Cloudflare Pages 官方主站（`https://cv-tailor.win`）**：连接仓库构建 `dist/`，自动应用 [`public/_headers`](./public/_headers) 安全响应头与静态长期缓存，并可按需配合 Cloudflare Pages Functions / Workers 与 Cloudflare R2 切片字体联动。
 - **Vercel 全栈部署**：导入仓库即可开箱构建完整功能（含 `/api/byok-proxy` 无日志中继与 `/api/license` 核销接口）。

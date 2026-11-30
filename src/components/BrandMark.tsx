@@ -6,7 +6,7 @@ export const BRAND_NAME_EN = 'CV-Tailor';
 export const BRAND_DOMAIN = 'cv-tailor.win';
 export const BRAND_SITE_URL = 'https://cv-tailor.win';
 export const BRAND_TAGLINE = '一母多投 · 本地优先简历精排工作台';
-export const BRAND_REPO_URL = 'https://github.com/duyunzhoudyz/tailorcv';
+export const BRAND_REPO_URL = 'https://github.com/duyunzhoudyz/CV-Tailor';
 export const BRAND_SECURITY_EMAIL = 'security@cv-tailor.win';
 
 function resolveBrandAssetUrl(relativePath: string): string {

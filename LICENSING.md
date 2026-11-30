@@ -6,7 +6,7 @@
 
 ## 1. 源码许可证：全仓 MIT 开源
 
-- 本仓库（`https://github.com/duyunzhoudyz/tailorcv`）内的全部源代码均依据根目录 [`LICENSE`](./LICENSE) 文件以 **MIT License** 开源发布。
+- 本仓库（`https://github.com/duyunzhoudyz/CV-Tailor`）内的全部源代码均依据根目录 [`LICENSE`](./LICENSE) 文件以 **MIT License** 开源发布。
 - 在遵守 MIT 许可证版权与免责声明条款的前提下，你可以自由地：
   - 克隆、学习、研究与审计全部前端及 Serverless 接口代码；
   - 将项目部署在个人 Cloudflare Pages、Vercel、GitHub Pages 或自有服务器用于个人求职与团队内部使用；
