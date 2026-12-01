@@ -295,6 +295,7 @@ export const UI_MESSAGES = {
   'studio.toast.batchOfflineNoByok': ['未配置模型 Key，已生成离线规则 Diff 预览；配置 BYOK 可解锁深度语义改写', 'No API key configured — generated an offline rule diff preview. Add a BYOK key for full AI rewrites.'],
   'studio.toast.batchFailed': ['精修调用失败', 'Batch polish failed'],
   'studio.toast.batchSourceModifiedDiscarded': ['简历正文在生成期间已修改，本次批量建议已作废，请重新生成', 'Your résumé was edited during generation. This batch suggestion was discarded — please generate again.'],
+  'studio.toast.batchSourceEditsLocked': ['等待期间手动修改的条目已自动锁定，其余建议仍可采纳', 'Items edited while this batch was running are locked. You can still apply the other suggestions.'],
   'studio.toast.batchPartialSuccess': ['全篇分片精修部分完成（成功 {succeeded}/{total} 组），另有 {failed} 条要点待重试；可先审阅已生成项', 'Batch polish partially completed ({succeeded}/{total} shards succeeded; {failed} bullet(s) pending retry). Review ready items below.'],
   'studio.toast.batchDocSwitched': ['当前文档已切换，已取消本次批量精修写入以避免串稿', 'Active document changed; canceled batch apply to prevent overwriting the wrong résumé.'],
   'studio.toast.batchDetailRiskUnchecked': ['{count} 项因风险未勾选', '{count} unchecked due to risk'],
