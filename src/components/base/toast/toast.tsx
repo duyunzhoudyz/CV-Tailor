@@ -199,7 +199,7 @@ export function Toaster({
       role="region"
       aria-live="polite"
       aria-relevant="additions text"
-      className={cx("z-130", className)}
+      className={cx("pointer-events-none z-[1200]", className)}
       onPointerEnter={() => setHovered(true)}
       onPointerLeave={() => setHovered(false)}
       onFocus={() => setFocused(true)}
@@ -213,6 +213,10 @@ export function Toaster({
           <Notification
             // A toast replaced under the same id remounts, so its countdown restarts.
             key={`${item.id}:${timeout}`}
+            {...({ "data-toast-interactive": "true" } as Record<string, string>)}
+            className="pointer-events-auto"
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => event.stopPropagation()}
             title={item.title}
             description={item.description}
             status={item.status}

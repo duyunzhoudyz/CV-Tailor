@@ -379,6 +379,9 @@ function formatDisplayDate(raw: string, locale: ResumeLocale): string {
   return clean;
 }
 
+const METRIC_HIGHLIGHT_SPLIT_RE =
+  /(\[待补充[^\]]*\]|(?<![A-Za-z0-9_$¥￥])(?:(?<![\d%％])[+\-±])?[$¥￥]\d+(?:,\d{3})*(?:\.\d+)?(?:\s*(?:万|亿|k|K|M|B))?(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?:(?<![\d%％])[+\-±])?\d+(?:,\d{3})*(?:\.\d+)?\s*(?:%|％|ms|s|秒|倍|x|X|万|亿|k|K|M|B|QPS|TPS|Stars)(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])P9[059](?![A-Za-z0-9_]))/g;
+
 function renderFormattedBulletText(
   rawText: string,
   highlightColor: string,
@@ -387,31 +390,29 @@ function renderFormattedBulletText(
   const text = cleanText(rawText);
   if (!highlightMetrics) return text;
 
-  const parts = text.split(
-    /(\[待补充[^\]]*\]|\d+(?:\.\d+)?\s*(?:%|％|ms|s|秒|倍|x|X|万|亿|k|K|M|QPS|TPS|Stars|\$[\d.]+M?)|\$[\d.]+[kKmM]?|P9[059])/g
-  );
+  const parts = text.split(METRIC_HIGHLIGHT_SPLIT_RE);
 
   return parts.map((part, idx) => {
     if (!part) return null;
+    const isMatchedToken = idx % 2 === 1;
+    if (!isMatchedToken) {
+      return <React.Fragment key={idx}>{part}</React.Fragment>;
+    }
     if (part.startsWith('[待补充')) {
       return (
         <span
           key={idx}
-          className="rounded px-1 py-0.5 font-medium print:bg-transparent"
-          style={{ backgroundColor: '#FEF3C7', color: '#92400E' }}
+          className="resume-metric-placeholder rounded px-1 py-0.5 font-medium"
         >
           {part}
         </span>
       );
     }
-    if (/^(\d|\$|P9)/.test(part)) {
-      return (
-        <strong key={idx} className="font-semibold tabular-nums" style={{ color: highlightColor }}>
-          {part}
-        </strong>
-      );
-    }
-    return <React.Fragment key={idx}>{part}</React.Fragment>;
+    return (
+      <strong key={idx} className="font-semibold tabular-nums" style={{ color: highlightColor }}>
+        {part}
+      </strong>
+    );
   });
 }
 
@@ -451,6 +452,18 @@ function pickInlineText(zh: string, en: string | undefined, locale: ResumeLocale
   return cleanZh;
 }
 
+function resolveLocalizedDisplayText(
+  zh: string | undefined,
+  enText: string | undefined,
+  locale: ResumeLocale
+): string {
+  const cleanZh = cleanText(zh || '').trim();
+  const cleanEn = cleanText(enText || '').trim();
+  if (locale === 'en-US') return cleanEn || cleanZh;
+  if (locale === 'bilingual') return cleanZh || cleanEn;
+  return cleanZh;
+}
+
 interface RenderContext {
   doc: ResumeDocument;
   manifest: TemplateRenderManifest;
@@ -460,6 +473,7 @@ interface RenderContext {
   paletteTokens: ResolvedPaletteTokens;
   highlightMetrics: boolean;
   privacyMask: boolean;
+  thumbnailMode: boolean;
   redactText: (raw: string) => string;
   avatarUrl: string | null;
   avatarShape: AvatarShape;
@@ -613,11 +627,19 @@ const LocalizedParagraph: React.FC<{
   if (ctx.locale === 'bilingual') {
     return (
       <div className="space-y-1">
-        <p className="text-left" style={{ fontSize: bodySize, color: inkColor }}>
-          {renderFormattedBulletText(cleanZh, ctx.metricHighlightColor, ctx.highlightMetrics)}
-        </p>
+        {cleanZh ? (
+          <p className="text-left" style={{ fontSize: bodySize, color: inkColor }}>
+            {renderFormattedBulletText(cleanZh, ctx.metricHighlightColor, ctx.highlightMetrics)}
+          </p>
+        ) : null}
         {cleanEn ? (
-          <p className="text-left" style={{ fontSize: metaSize, color: '#475569' }}>
+          <p
+            className="text-left"
+            style={{
+              fontSize: cleanZh ? metaSize : bodySize,
+              color: cleanZh ? '#475569' : inkColor,
+            }}
+          >
             {renderFormattedBulletText(cleanEn, ctx.metricHighlightColor, ctx.highlightMetrics)}
           </p>
         ) : null}
@@ -650,6 +672,13 @@ const LocalizedBulletContent: React.FC<{
     );
   }
   if (ctx.locale === 'bilingual' && cleanEn) {
+    if (!cleanZh) {
+      return (
+        <>
+          {renderFormattedBulletText(cleanEn, ctx.metricHighlightColor, ctx.highlightMetrics)}
+        </>
+      );
+    }
     return (
       <span className="inline-block w-full">
         <span className="block">
@@ -678,11 +707,14 @@ const SectionHeading: React.FC<{
   const sectionFs = 'var(--rs-fs-sec)';
   const metaFs = 'var(--rs-fs-meta)';
   const latinTitle = isPureLatinText(title);
+  const HeadingTag = ctx.thumbnailMode ? 'div' : 'h2';
+  const headingAttr = ctx.thumbnailMode ? 'true' : undefined;
 
   if (inverted) {
     return (
-      <h2
+      <HeadingTag
         data-resume-section-title="true"
+        data-resume-heading={headingAttr}
         className="border-b pb-1 font-bold"
         style={{
           fontSize: metaFs,
@@ -694,15 +726,16 @@ const SectionHeading: React.FC<{
         }}
       >
         {title}
-      </h2>
+      </HeadingTag>
     );
   }
 
   switch (ctx.manifest.sectionTitleStyle) {
     case 'scholar-ruled':
       return (
-        <h2
+        <HeadingTag
           data-resume-section-title="true"
+          data-resume-heading={headingAttr}
           className="flex items-center justify-between border-l-[3px] px-2.5 py-0.5 font-semibold"
           style={{
             borderColor: accent,
@@ -715,7 +748,7 @@ const SectionHeading: React.FC<{
           }}
         >
           <span>{title}</span>
-        </h2>
+        </HeadingTag>
       );
 
     case 'executive-double':
@@ -729,7 +762,8 @@ const SectionHeading: React.FC<{
             className="h-[3px] flex-1 border-t border-b"
             style={{ borderColor: `${accent}48` }}
           />
-          <h2
+          <HeadingTag
+            data-resume-heading={headingAttr}
             className={latinTitle ? 'shrink-0 font-bold uppercase' : 'shrink-0 font-bold'}
             style={{
               color: accent,
@@ -739,7 +773,7 @@ const SectionHeading: React.FC<{
             }}
           >
             {title}
-          </h2>
+          </HeadingTag>
           <div
             className="h-[3px] flex-1 border-t border-b"
             style={{ borderColor: `${accent}48` }}
@@ -758,7 +792,8 @@ const SectionHeading: React.FC<{
             className="inline-block h-2 w-2 shrink-0 rounded-[2px]"
             style={{ backgroundColor: accent }}
           />
-          <h2
+          <HeadingTag
+            data-resume-heading={headingAttr}
             className="shrink-0 font-bold"
             style={{
               color: '#0F172A',
@@ -768,7 +803,7 @@ const SectionHeading: React.FC<{
             }}
           >
             {title}
-          </h2>
+          </HeadingTag>
           <div className="h-[1px] flex-1" style={{ backgroundColor: '#E2E8F0' }} />
         </div>
       );
@@ -780,7 +815,8 @@ const SectionHeading: React.FC<{
           className="flex items-center gap-2"
           style={{ marginBottom: SECTION_TITLE_MB_VAR }}
         >
-          <h2
+          <HeadingTag
+            data-resume-heading={headingAttr}
             className="flex shrink-0 items-baseline gap-1 font-bold"
             style={{
               color: '#0F172A',
@@ -793,7 +829,7 @@ const SectionHeading: React.FC<{
               //
             </span>
             <span>{title}</span>
-          </h2>
+          </HeadingTag>
           <div className="h-[1px] flex-1" style={{ backgroundColor: `${accent}35` }} />
         </div>
       );
@@ -809,7 +845,8 @@ const SectionHeading: React.FC<{
             className="inline-block h-1.5 w-1.5 shrink-0 rounded-full"
             style={{ backgroundColor: accent }}
           />
-          <h2
+          <HeadingTag
+            data-resume-heading={headingAttr}
             className="font-bold"
             style={{
               color: accent,
@@ -819,7 +856,7 @@ const SectionHeading: React.FC<{
             }}
           >
             {title}
-          </h2>
+          </HeadingTag>
         </div>
       );
 
@@ -834,7 +871,8 @@ const SectionHeading: React.FC<{
             className="h-3 w-[2.5px] shrink-0 rounded-full"
             style={{ backgroundColor: accent }}
           />
-          <h2
+          <HeadingTag
+            data-resume-heading={headingAttr}
             className="shrink-0 font-bold"
             style={{
               color: accent,
@@ -844,7 +882,7 @@ const SectionHeading: React.FC<{
             }}
           >
             {title}
-          </h2>
+          </HeadingTag>
           <div className="h-[1px] flex-1" style={{ backgroundColor: `${accent}28` }} />
         </div>
       );
@@ -856,7 +894,8 @@ const SectionHeading: React.FC<{
           className="pb-0.5"
           style={{ borderBottom: '1px solid #000000', marginBottom: MBB_SECTION_TITLE_MB_VAR }}
         >
-          <h2
+          <HeadingTag
+            data-resume-heading={headingAttr}
             className={latinTitle ? 'font-bold uppercase' : 'font-bold'}
             style={{
               fontSize: sectionFs,
@@ -866,7 +905,7 @@ const SectionHeading: React.FC<{
             }}
           >
             {title}
-          </h2>
+          </HeadingTag>
         </div>
       );
 
@@ -877,7 +916,8 @@ const SectionHeading: React.FC<{
           className="flex items-center justify-between pb-1"
           style={{ borderBottom: `0.75px solid ${accent}40`, marginBottom: SECTION_TITLE_MB_VAR }}
         >
-          <h2
+          <HeadingTag
+            data-resume-heading={headingAttr}
             className="flex items-center gap-1.5 font-bold"
             style={{
               color: accent,
@@ -891,7 +931,7 @@ const SectionHeading: React.FC<{
               style={{ backgroundColor: accent }}
             />
             <span>{title}</span>
-          </h2>
+          </HeadingTag>
         </div>
       );
 
@@ -913,7 +953,8 @@ const SectionHeading: React.FC<{
             className="flex items-baseline justify-between gap-2 pb-1"
             style={{ borderBottom: `1.25px solid ${accent}`, marginBottom: SECTION_TITLE_MB_VAR }}
           >
-            <h2
+            <HeadingTag
+              data-resume-heading={headingAttr}
               className={primaryIsLatin ? 'font-bold uppercase' : 'font-bold'}
               style={{
                 color: accent,
@@ -923,7 +964,7 @@ const SectionHeading: React.FC<{
               }}
             >
               {primaryLabel}
-            </h2>
+            </HeadingTag>
             {englishSub ? (
               <span
                 data-global-bilingual-subtitle="true"
@@ -947,7 +988,8 @@ const SectionHeading: React.FC<{
           className="flex items-baseline justify-between pb-1"
           style={{ borderBottom: `1.5px solid ${accent}`, marginBottom: SECTION_TITLE_MB_VAR }}
         >
-          <h2
+          <HeadingTag
+            data-resume-heading={headingAttr}
             className={latinTitle ? 'font-bold uppercase' : 'font-bold'}
             style={{
               color: accent,
@@ -957,7 +999,7 @@ const SectionHeading: React.FC<{
             }}
           >
             {title}
-          </h2>
+          </HeadingTag>
         </div>
       );
     }
@@ -969,7 +1011,8 @@ const SectionHeading: React.FC<{
           className="flex items-center gap-2 pb-0.5"
           style={{ borderBottom: `0.75px solid ${accent}38`, marginBottom: SECTION_TITLE_MB_VAR }}
         >
-          <h2
+          <HeadingTag
+            data-resume-heading={headingAttr}
             className={latinTitle ? 'font-bold uppercase' : 'font-bold'}
             style={{
               color: accent,
@@ -979,7 +1022,7 @@ const SectionHeading: React.FC<{
             }}
           >
             {title}
-          </h2>
+          </HeadingTag>
         </div>
       );
 
@@ -990,7 +1033,8 @@ const SectionHeading: React.FC<{
           className="flex items-center gap-2.5"
           style={{ marginBottom: SECTION_TITLE_MB_VAR }}
         >
-          <h2
+          <HeadingTag
+            data-resume-heading={headingAttr}
             className="shrink-0 font-bold"
             style={{
               color: ctx.paletteTokens.ink,
@@ -1000,7 +1044,7 @@ const SectionHeading: React.FC<{
             }}
           >
             {title}
-          </h2>
+          </HeadingTag>
           <div
             className="h-[1px] flex-1"
             style={{ backgroundColor: `${accent}42` }}
@@ -1019,7 +1063,8 @@ const SectionHeading: React.FC<{
             className="inline-block size-1.5 shrink-0 rounded-full"
             style={{ backgroundColor: accent }}
           />
-          <h2
+          <HeadingTag
+            data-resume-heading={headingAttr}
             className="shrink-0 font-bold"
             style={{
               color: ctx.paletteTokens.ink,
@@ -1029,7 +1074,7 @@ const SectionHeading: React.FC<{
             }}
           >
             {title}
-          </h2>
+          </HeadingTag>
           <div
             className="h-[1px] flex-1"
             style={{
@@ -1047,7 +1092,8 @@ const SectionHeading: React.FC<{
           className="pb-0.5"
           style={{ borderBottom: `0.75px solid ${accent}45`, marginBottom: SECTION_TITLE_MB_VAR }}
         >
-          <h2
+          <HeadingTag
+            data-resume-heading={headingAttr}
             className="font-bold"
             style={{
               color: accent,
@@ -1057,7 +1103,7 @@ const SectionHeading: React.FC<{
             }}
           >
             {title}
-          </h2>
+          </HeadingTag>
         </div>
       );
   }
@@ -1106,7 +1152,10 @@ const BulletList: React.FC<{
   enBullets?: Record<string, string>;
   ctx: RenderContext;
 }> = ({ bullets, enBullets, ctx }) => {
-  if (bullets.length === 0) return null;
+  const visibleBullets = bullets.filter(
+    (b) => resolveLocalizedDisplayText(b.text, enBullets?.[b.id], ctx.locale).length > 0
+  );
+  if (visibleBullets.length === 0) return null;
   const inkColor = ctx.isMonochromeMbb ? '#000000' : '#1E293B';
 
   return (
@@ -1117,7 +1166,7 @@ const BulletList: React.FC<{
         gap: 'var(--rs-gap-bullet)',
       }}
     >
-      {bullets.map((b) => (
+      {visibleBullets.map((b) => (
         <li
           key={b.id}
           className="text-left"
@@ -1799,14 +1848,18 @@ const EducationSectionBody: React.FC<{
     <div className="flex flex-col" style={{ gap: 'var(--rs-gap-item)' }}>
       {items.map((edu) => {
         const enEdu = en?.education?.[edu.id];
-        const school = pickInlineText(edu.school, enEdu?.school, ctx.locale);
-        const degree = formatDegreeDisplay(pickInlineText(edu.degree, enEdu?.degree, ctx.locale));
-        const major = pickInlineText(edu.major, enEdu?.major, ctx.locale);
+        const school = ctx.redactText(pickInlineText(edu.school, enEdu?.school, ctx.locale));
+        const degree = ctx.redactText(
+          formatDegreeDisplay(pickInlineText(edu.degree, enEdu?.degree, ctx.locale))
+        );
+        const major = ctx.redactText(pickInlineText(edu.major, enEdu?.major, ctx.locale));
         const loc = ctx.privacyMask
           ? ''
           : pickInlineText(edu.location || '', enEdu?.location, ctx.locale);
-        const gpaVal = pickInlineText(edu.gpa || '', enEdu?.gpa, ctx.locale);
-        const honorsVal = pickInlineText(edu.honors || '', enEdu?.honors, ctx.locale);
+        const gpaVal = ctx.redactText(pickInlineText(edu.gpa || '', enEdu?.gpa, ctx.locale));
+        const honorsVal = ctx.redactText(
+          pickInlineText(edu.honors || '', enEdu?.honors, ctx.locale)
+        );
         const dateLabel = `${formatDisplayDate(edu.startDate, ctx.locale)} – ${formatDisplayDate(edu.endDate, ctx.locale)}`;
         const degreeMajorCombined = [degree, major].filter(Boolean).join(ctx.locale === 'en-US' ? ', ' : '，');
 
@@ -2199,7 +2252,15 @@ const SectionBody: React.FC<{
 }) => {
   switch (sectionKey) {
     case 'summary':
-      if (!ctx.doc.basics.summary) return null;
+      if (
+        !resolveLocalizedDisplayText(
+          ctx.doc.basics.summary,
+          ctx.doc.enTranslation?.basics?.summary,
+          ctx.locale
+        )
+      ) {
+        return null;
+      }
       return (
         <div data-resume-item="avoid" className="resume-print-block break-inside-avoid">
           <LocalizedParagraph
@@ -2251,6 +2312,8 @@ const CustomSectionsList: React.FC<{
   if (active.length === 0) return null;
   const effectiveMode = layoutMode ?? (swissMode ? 'swiss' : 'default');
   const inkColor = ctx.isMonochromeMbb ? '#000000' : '#1E293B';
+  const HeadingTag = ctx.thumbnailMode ? 'div' : 'h2';
+  const headingAttr = ctx.thumbnailMode ? 'true' : undefined;
 
   const renderCustomItems = (
     items: string[],
@@ -2335,8 +2398,9 @@ const CustomSectionsList: React.FC<{
             >
               <div className="pr-1">
                 <div className="mb-1 h-[1.5px] w-5" style={{ backgroundColor: ctx.palette.accent }} />
-                <h2
+                <HeadingTag
                   data-resume-section-title="true"
+                  data-resume-heading={headingAttr}
                   className="font-bold leading-snug"
                   style={{
                     fontSize: 'var(--rs-fs-sec)',
@@ -2346,7 +2410,7 @@ const CustomSectionsList: React.FC<{
                   }}
                 >
                   {title}
-                </h2>
+                </HeadingTag>
               </div>
               <div className="min-w-0">
                 {renderCustomItems(cs.items, enCs?.items, title, isShortCustom, true)}
@@ -2376,8 +2440,9 @@ const CustomSectionsList: React.FC<{
                 >
                   {numLabel}
                 </span>
-                <h2
+                <HeadingTag
                   data-resume-section-title="true"
+                  data-resume-heading={headingAttr}
                   className="font-bold leading-snug"
                   style={{
                     fontSize: 'var(--rs-fs-sec)',
@@ -2387,7 +2452,7 @@ const CustomSectionsList: React.FC<{
                   }}
                 >
                   {title}
-                </h2>
+                </HeadingTag>
               </div>
               <div className="min-w-0">
                 {renderCustomItems(cs.items, enCs?.items, title, isShortCustom, true)}
@@ -2408,7 +2473,8 @@ const CustomSectionsList: React.FC<{
               }`}
               style={{ borderColor: '#E2E8F0', paddingTop: RAIL_ROW_PT_VAR }}
             >
-              <h2
+              <HeadingTag
+                data-resume-heading={headingAttr}
                 className="font-bold leading-snug"
                 style={{
                   color: '#111827',
@@ -2418,7 +2484,7 @@ const CustomSectionsList: React.FC<{
                 }}
               >
                 {title}
-              </h2>
+              </HeadingTag>
               <div className="min-w-0">
                 {renderCustomItems(cs.items, enCs?.items, title, isShortCustom, true)}
               </div>
@@ -2657,6 +2723,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
     paletteTokens: isMonochromeMbb ? resolvePaletteByHex('#000000') : paletteTokens,
     highlightMetrics,
     privacyMask,
+    thumbnailMode,
     redactText,
     avatarUrl: avatarUrl || null,
     avatarShape,
@@ -2664,6 +2731,10 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
     metricHighlightColor,
     onSelectCanvasBlock,
   };
+
+  const NameTag = thumbnailMode ? 'div' : 'h1';
+  const SectionTitleTag = thumbnailMode ? 'div' : 'h2';
+  const thumbHeadingAttr = thumbnailMode ? 'true' : undefined;
 
   const rawFullName =
     effectiveLocale === 'en-US'
@@ -2702,8 +2773,15 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
 
   const contactItems = [...primaryContactItems, ...linkContactItems];
 
+  const effectiveSummaryText = resolveLocalizedDisplayText(
+    doc.basics.summary,
+    en?.basics?.summary,
+    effectiveLocale
+  );
+  const hasSummaryText = effectiveSummaryText.length > 0;
+
   const orderedActiveSections = doc.layout.sectionOrder.filter((key) => {
-    if (key === 'summary') return Boolean(doc.basics.summary);
+    if (key === 'summary') return hasSummaryText;
     if (key === 'experience') return doc.experience.length > 0;
     if (key === 'projects') return doc.projects.length > 0;
     if (key === 'skills') return doc.skills.length > 0;
@@ -2742,7 +2820,8 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
         >
           <div className="flex items-start justify-between gap-4">
             <div className="min-w-0 flex-1">
-              <h1
+              <NameTag
+                data-resume-heading={thumbHeadingAttr}
                 className="font-bold"
                 style={{
                   fontSize: 'calc(var(--rs-fs-name) * 1.136)',
@@ -2753,7 +2832,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
                 }}
               >
                 {displayFullName}
-              </h1>
+              </NameTag>
               {displayHeadline && (
                 <p
                   className="mt-1 font-medium"
@@ -2819,8 +2898,9 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
               >
                 <div className="pr-1">
                   <div className="mb-1 h-[1.5px] w-5" style={{ backgroundColor: accent }} />
-                  <h2
+                  <SectionTitleTag
                     data-resume-section-title="true"
+                    data-resume-heading={thumbHeadingAttr}
                     className="font-bold leading-snug"
                     style={{
                       fontSize: 'var(--rs-fs-sec)',
@@ -2842,7 +2922,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
                     ) : (
                       rawLabel
                     )}
-                  </h2>
+                  </SectionTitleTag>
                 </div>
                 <div className="min-w-0">
                   <SectionBody sectionKey={sectionKey} ctx={ctx} />
@@ -2862,7 +2942,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
     const shouldBalanceSummaryLeft =
       hasSectionData('summary') &&
       doc.education.length <= 2 &&
-      cleanText(doc.basics.summary || '').length <= 280;
+      effectiveSummaryText.length <= 280;
     const baseLeftSections = orderedActiveSections.filter(
       (k) => k === 'education' || k === 'skills' || k === 'certifications'
     );
@@ -2898,7 +2978,8 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
         >
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0 flex-1">
-              <h1
+              <NameTag
+                data-resume-heading={thumbHeadingAttr}
                 style={{
                   fontSize: 'calc(var(--rs-fs-name) * 1.09)',
                   lineHeight: 1.15,
@@ -2914,7 +2995,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
                 <span className="font-bold" style={{ color: '#0F172A' }}>
                   {boldPart}
                 </span>
-              </h1>
+              </NameTag>
               {displayHeadline && (
                 <p
                   className="mt-0.5 font-medium"
@@ -3002,12 +3083,8 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
 
   // ================= 旗舰 3：瑞士画廊（atelier-swiss） =================
   if (manifest.layoutVariant === 'atelier-swiss') {
-    const hasSummarySection =
-      orderedActiveSections.includes('summary') && Boolean(cleanText(doc.basics.summary || '').trim());
-    const tagline =
-      effectiveLocale === 'en-US'
-        ? cleanText(en?.basics?.summary || doc.basics.summary || '')
-        : cleanText(doc.basics.summary || '');
+    const hasSummarySection = orderedActiveSections.includes('summary') && hasSummaryText;
+    const tagline = ctx.redactText(effectiveSummaryText).trim();
     const conciseTagline =
       !hasSummarySection && tagline
         ? tagline.length > 88
@@ -3042,7 +3119,8 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
           }}
         >
           <div className="min-w-0 pr-1">
-            <h1
+            <NameTag
+              data-resume-heading={thumbHeadingAttr}
               className="font-bold"
               style={{
                 fontSize: 'calc(var(--rs-fs-name) * 1.136)',
@@ -3053,7 +3131,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
               }}
             >
               {displayFullName}
-            </h1>
+            </NameTag>
             {displayHeadline && (
               <p
                 className="mt-0.5 font-semibold"
@@ -3151,8 +3229,9 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
                   >
                     {numLabel}
                   </span>
-                  <h2
+                  <SectionTitleTag
                     data-resume-section-title="true"
+                    data-resume-heading={thumbHeadingAttr}
                     className="font-bold leading-snug"
                     style={{
                       fontSize: 'var(--rs-fs-sec)',
@@ -3162,7 +3241,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
                     }}
                   >
                     {labels[sectionKey]}
-                  </h2>
+                  </SectionTitleTag>
                 </div>
                 <div className="min-w-0">
                   <SectionBody sectionKey={sectionKey} ctx={ctx} />
@@ -3208,7 +3287,8 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
           <div className="flex items-center justify-between gap-4">
             {showAvatarNow ? <div className="w-[62px] shrink-0" aria-hidden="true" /> : null}
             <div className="min-w-0 flex-1 text-center">
-              <h1
+              <NameTag
+                data-resume-heading={thumbHeadingAttr}
                 className="font-bold"
                 style={{
                   fontSize: 'calc(var(--rs-fs-name) * 1.136)',
@@ -3219,7 +3299,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
                 }}
               >
                 {displayFullName}
-              </h1>
+              </NameTag>
               {displayHeadline && (
                 <p
                   className="mt-1 font-semibold"
@@ -3307,7 +3387,8 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
-                <h1
+                <NameTag
+                  data-resume-heading={thumbHeadingAttr}
                   className="font-bold text-white"
                   style={{
                     fontSize: 'calc(var(--rs-fs-name) * 1.09)',
@@ -3317,7 +3398,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
                   }}
                 >
                   {displayFullName}
-                </h1>
+                </NameTag>
                 {displayHeadline && (
                   <span
                     className="font-medium"
@@ -3419,6 +3500,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
       >
         <aside
           data-resume-flow-column="sidebar"
+          data-sidebar-side={manifest.sidebarSide || 'left'}
           className="resume-print-ink-safe-sidebar flex flex-col border-r"
           style={
             isInkSidebar
@@ -3458,7 +3540,8 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
                 <ResumeAvatar ctx={ctx} alt={displayFullName} sizePx={56} />
               </div>
             ) : null}
-            <h1
+            <NameTag
+              data-resume-heading={thumbHeadingAttr}
               className="font-bold"
               style={{
                 fontSize: 'calc(var(--rs-fs-name) * 0.955)',
@@ -3469,7 +3552,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
               }}
             >
               {displayFullName}
-            </h1>
+            </NameTag>
             {displayHeadline && (
               <p
                 className="mt-1 font-semibold"
@@ -3526,7 +3609,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
             paddingRight: 'calc(20px + var(--rs-elastic-sidebar-main-px-extra, 0px))',
           }}
         >
-          {!isInkSidebar && hasSectionData('summary') && doc.basics.summary ? (
+          {!isInkSidebar && hasSectionData('summary') && hasSummaryText ? (
             <section
               data-resume-section="summary"
               data-biz-summary-bar="true"
@@ -3707,7 +3790,8 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
               }`}
             >
               <div className={isCenteredHeader ? 'w-full' : ''}>
-                <h1
+                <NameTag
+                  data-resume-heading={thumbHeadingAttr}
                   className={isSwissGrid ? 'font-extrabold' : 'font-bold'}
                   style={{
                     fontSize: headerNameFontSize,
@@ -3718,7 +3802,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
                   }}
                 >
                   {displayFullName}
-                </h1>
+                </NameTag>
                 {displayHeadline && (
                   <p
                     className="mt-0.5 font-semibold"
@@ -3836,7 +3920,8 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
                     paddingTop: sectionIndex === 0 ? 0 : RAIL_ROW_PT_VAR,
                   }}
                 >
-                  <h2
+                  <SectionTitleTag
+                    data-resume-heading={thumbHeadingAttr}
                     className="font-bold leading-snug"
                     style={{
                       color: '#111827',
@@ -3846,7 +3931,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
                     }}
                   >
                     {labels[sectionKey]}
-                  </h2>
+                  </SectionTitleTag>
                   <div className="min-w-0">
                     <SectionBody sectionKey={sectionKey} ctx={ctx} />
                   </div>
@@ -3894,6 +3979,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
             {splitRightSections.length > 0 ? (
               <aside
                 data-resume-flow-column="sidebar"
+                data-sidebar-side={manifest.sidebarSide || 'right'}
                 className="flex flex-col rounded-md border"
                 style={{
                   gap: 'var(--rs-sidebar-section-gap, var(--rs-gap-sec))',

@@ -173,10 +173,10 @@ export function Modal({
       dir={direction}
       isDismissable={isDismissable}
       shouldCloseOnInteractOutside={(element) => {
-        // Keep modal open when user clicks a portaled Select / ComboBox / Popover option
+        // Keep modal open when user clicks a portaled Select / ComboBox / Popover option or interactive Toast
         if (
           element.closest(
-            '[role="listbox"], [role="option"], [role="menu"], .react-aria-Popover, [data-react-aria-top-layer]'
+            '[role="listbox"], [role="option"], [role="menu"], .react-aria-Popover, [data-react-aria-top-layer], [data-toast-interactive="true"]'
           )
         ) {
           return false;

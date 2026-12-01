@@ -4,6 +4,9 @@
  */
 
 import {
+  A4_HEIGHT_MM,
+  DEFAULT_PX_PER_MM,
+  applyDomPaginationPass,
   resetPreviousPaginationOffsets,
   type PhysicalPageMetrics,
 } from './paginationEngine';
@@ -259,7 +262,8 @@ export function fitSheetToOnePageDom(
     }
     sheetEl.style.minHeight = '0px';
 
-    const measureAtLevel = (level: number): number => {
+    const probeOverflow = (level: number): number => {
+      resetPreviousPaginationOffsets(sheetEl);
       applyLevel(level);
       // 强制同步布局以确保读取到新压缩参数下的真实内容高度
       void sheetEl.offsetHeight;
@@ -279,13 +283,64 @@ export function fitSheetToOnePageDom(
       if (!Number.isFinite(measured) || measured <= 0) {
         return Number.NaN;
       }
-      return Math.max(0, measured - safePageHeight);
+
+      // 避免临时隐藏 .a4-mm-ruler 时命中默认常量页高下的标尺尺寸短路，真实运行单趟分页引擎校验 6mm 页底禁区
+      const paginationPageHeight =
+        safePageHeight === A4_HEIGHT_MM * DEFAULT_PX_PER_MM
+          ? safePageHeight + 1e-6
+          : safePageHeight;
+      const passResult = applyDomPaginationPass(sheetEl, paginationPageHeight, safeScale);
+
+      try {
+        if (passResult.measured === false) {
+          return Math.max(0, measured - safePageHeight);
+        }
+
+        const postRect = sheetEl.getBoundingClientRect();
+        const postRectHeight = Number.isFinite(postRect?.height) ? postRect.height / safeScale : 0;
+        const postScrollHeight = Number.isFinite(sheetEl.scrollHeight) ? sheetEl.scrollHeight : 0;
+        const postMeasured = Math.max(postScrollHeight, postRectHeight);
+        const postRawOverflowPx = Math.max(0, postMeasured - safePageHeight);
+        const passOverflowPx = Math.max(0, passResult.contentHeightPx - safePageHeight);
+
+        const shiftedNodes = Array.from(
+          sheetEl.querySelectorAll<HTMLElement>('[data-pagination-shifted="true"]')
+        );
+        const maxPushPx = shiftedNodes.reduce((acc, node) => {
+          const push = parseFloat(node.getAttribute('data-page-push-px') || '0');
+          return Number.isFinite(push) && push > acc ? push : acc;
+        }, 0);
+
+        const fitsOnePage =
+          passResult.actualPageCount === 1 &&
+          passResult.overflowMm <= 0 &&
+          passOverflowPx <= OVERFLOW_EPSILON_PX &&
+          postRawOverflowPx <= OVERFLOW_EPSILON_PX &&
+          shiftedNodes.length === 0;
+
+        if (fitsOnePage) {
+          return 0;
+        }
+
+        const effectiveOverflow = Math.max(
+          passOverflowPx,
+          postRawOverflowPx,
+          shiftedNodes.length > 0 ? Math.max(maxPushPx, 1) : 0,
+          passResult.actualPageCount > 1 ? 1 : 0
+        );
+        return effectiveOverflow > OVERFLOW_EPSILON_PX
+          ? effectiveOverflow
+          : OVERFLOW_EPSILON_PX + 0.5;
+      } finally {
+        resetPreviousPaginationOffsets(sheetEl);
+      }
     };
 
-    const result = solveOnePageCompactLevel(measureAtLevel, { currentCompactLevel });
+    const result = solveOnePageCompactLevel(probeOverflow, { currentCompactLevel });
     applyLevel(result.compactLevel);
     return result;
   } finally {
+    resetPreviousPaginationOffsets(sheetEl);
     sheetEl.style.minHeight = prevMinHeight;
     for (const record of overlayRecords) {
       record.el.style.display = record.display;

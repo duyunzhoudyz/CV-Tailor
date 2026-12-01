@@ -72,6 +72,19 @@
   font-family: var(--rs-font-heading, var(--rs-font-body, var(--font-resume-sans)));
 }
 
+/* A4 中文排印去单字孤行与严格行尾禁则 */
+[data-resume-sheet="true"] p,
+[data-resume-sheet="true"] li {
+  text-wrap: pretty;
+  line-break: strict;
+}
+
+/* [待补充...] 指标占位标记：屏幕暖黄底提示，打印态自动置为透明 */
+[data-resume-sheet="true"] .resume-metric-placeholder {
+  background-color: #fef3c7;
+  color: #92400e;
+}
+
 /* 画布点选联动：仅在屏幕预览态展示克制的虚线悬停反馈，绝不干扰打印输出或污染出版横线圆角 */
 @media screen {
   [data-resume-sheet="true"] .canvas-interactive-block {
@@ -183,7 +196,7 @@
 }
 
 .a4-physical-page-divider-action:focus-visible {
-  outline: 2px solid #2563eb;
+  outline: 2px solid var(--color-border-focus-ring);
   outline-offset: 2px;
 }
 
@@ -354,15 +367,37 @@
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
 }
 
-/* Respect reduced motion preferences */
+/* Respect reduced motion preferences without freezing async loading indicators */
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+  html {
     scroll-behavior: auto !important;
+  }
+
+  .a4-physical-page-divider-action,
+  .template-card-preview-zoom,
+  .palette-swatch-hover,
+  [data-resume-sheet="true"] .canvas-interactive-block {
+    transition: opacity 150ms ease-out !important;
+  }
+
+  .group:hover .template-card-preview-zoom,
+  .palette-swatch-hover:hover,
+  .a4-physical-page-divider-action:active:not(:disabled) {
+    transform: none !important;
+  }
+
+  .bullet-adopted-flash {
+    animation-name: a4-optical-settle-reduced !important;
+    animation-duration: 180ms !important;
+    animation-iteration-count: 1 !important;
+    animation-timing-function: ease-out !important;
+  }
+
+  /* Keep async loading spinners readable at a gentle cadence instead of freezing them */
+  .animate-spin,
+  [data-keep-loading-motion="true"] {
+    animation-duration: 2400ms;
+    animation-iteration-count: infinite;
   }
 
   /* Optical settle preserves a minimal opacity-only crossfade without blur under reduced motion */
@@ -520,12 +555,27 @@
     color: #111111 !important;
   }
 
+  [data-resume-sheet="true"] .resume-metric-placeholder {
+    background-color: transparent !important;
+  }
+
   [data-resume-sheet="true"] .resume-print-ink-safe-sidebar {
     background: #ffffff !important;
     background-color: #ffffff !important;
     background-image: none !important;
     color: #111111 !important;
+  }
+
+  [data-resume-sheet="true"] .resume-print-ink-safe-sidebar[data-sidebar-side="left"],
+  .a4-sidebar-print-backdrop.resume-print-ink-safe-sidebar[data-sidebar-side="left"] {
     border-right: 0.75pt solid #111111 !important;
+    border-left: none !important;
+  }
+
+  [data-resume-sheet="true"] .resume-print-ink-safe-sidebar[data-sidebar-side="right"],
+  .a4-sidebar-print-backdrop.resume-print-ink-safe-sidebar[data-sidebar-side="right"] {
+    border-left: 0.75pt solid #111111 !important;
+    border-right: none !important;
   }
 
   [data-resume-sheet="true"][data-layout-shell="sidebar"] {
@@ -535,7 +585,6 @@
   .a4-sidebar-print-backdrop.resume-print-ink-safe-sidebar {
     background: #ffffff !important;
     background-color: #ffffff !important;
-    border-right: 0.75pt solid #111111 !important;
   }
 
   /* 防孤行/寡行 */
