@@ -2256,7 +2256,7 @@ describe('Wave 1D: BulletEditorRow guards, BatchReviewModal receipts, and App st
     expect(batchSpy).toHaveBeenCalledTimes(1);
   }, 20000);
 
-  it('[Zero-B Codex P2-1 & P2-2] discards stale in-flight batch review after same-doc edit and reports exact bullet count or summary-only toast for local offline trial', async () => {
+  it('[Zero-B Codex P2-1 & P2-2] locks stale in-flight batch entries after same-doc edit instead of discarding the whole batch, and reports exact bullet count or summary-only toast for local offline trial', async () => {
     const user = userEvent.setup();
     const doc = structuredClone(DEFAULT_RESUME_DOCUMENT);
     doc.id = 'zero-b-codex-p2-doc';
@@ -2308,7 +2308,7 @@ describe('Wave 1D: BulletEditorRow guards, BatchReviewModal receipts, and App st
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
 
-    // Part 2 (Codex P2-1): Editing same document while batch optimization is in flight discards entire batch & never opens review modal
+    // Part 2 (Codex P2-1): Editing same document while batch optimization is in flight still opens the review modal, but every entry whose source changed is auto-locked & skipped
     let resolveInFlight!: (res: BatchPolishResult) => void;
     const batchSpy = vi.spyOn(resumeOptimizer, 'optimizeFullResumeBatchWithByok').mockImplementationOnce(
       () =>
@@ -2373,15 +2373,34 @@ describe('Wave 1D: BulletEditorRow guards, BatchReviewModal receipts, and App st
       await Promise.resolve();
     });
 
-    // Review modal MUST NOT open and discard notice MUST fire
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(errorSpy).toHaveBeenCalledWith(
+    // Review modal still opens; the stale entries are locked & skipped instead of voiding the whole batch
+    const staleDialog = await screen.findByRole('dialog');
+    // Summary depends on the edited bullet text, so summary + the edited bullet are both stale => 2 locked entries
+    expect(
+      within(staleDialog).getByText(
+        '检测到 2 项原文或关联经历已变更，已自动锁定跳过以避免覆盖最新编辑',
+      ),
+    ).toBeInTheDocument();
+    expect(within(staleDialog).getAllByText('原文已变更 · 已跳过')).toHaveLength(2);
+    const staleCheckboxes = within(staleDialog).getAllByRole('checkbox');
+    expect(staleCheckboxes).toHaveLength(2);
+    // Summary card locked by the dependency fingerprint, edited bullet locked by its text snapshot
+    for (const box of staleCheckboxes) {
+      expect(box).toBeDisabled();
+      expect(box).not.toBeChecked();
+    }
+    // Regression guard: the old whole-batch invalidation toast must no longer fire
+    expect(errorSpy).not.toHaveBeenCalledWith(
       '简历正文在生成期间已修改，本次批量建议已作废，请重新生成',
     );
     expect(liveBulletBox).toHaveValue(inFlightEdit);
+    await user.click(within(staleDialog).getByRole('button', { name: '全部放弃' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
     firstView.unmount();
 
-    // Part 3: Verify en-US localization for both offline 0-bullet trial and stale in-flight batch discard (0 Chinese)
+    // Part 3: Verify en-US localization for the offline 0-bullet trial (0 Chinese)
     infoSpy.mockClear();
     errorSpy.mockClear();
     localStorage.setItem(UI_LOCALE_STORAGE_KEY, 'en-US');

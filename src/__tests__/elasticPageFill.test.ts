@@ -1827,10 +1827,16 @@ describe('Adaptive Elastic A4 Page-Fill Engine', () => {
       fireEvent.change(nameInput, { target: { value: 'Lin Zhiyuan' } });
 
       await user.click(screen.getByRole('button', { name: 'Undo' }));
-      expect(infoSpy).toHaveBeenCalledWith('Undone');
+      expect(infoSpy).toHaveBeenCalledWith('Undone', {
+        id: 'studio-history-toast',
+        duration: 1800,
+      });
 
       await user.click(screen.getByRole('button', { name: 'Redo' }));
-      expect(infoSpy).toHaveBeenCalledWith('Redone');
+      expect(infoSpy).toHaveBeenCalledWith('Redone', {
+        id: 'studio-history-toast',
+        duration: 1800,
+      });
 
       // Export JSON Resume and Markdown from Delivery tab in English UI
       await user.click(screen.getByRole('radio', { name: /Delivery|Export|投递/i }));

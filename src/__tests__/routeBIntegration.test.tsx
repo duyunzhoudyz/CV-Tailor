@@ -373,6 +373,14 @@ describe('Route B Wave 2 — Paywall, Flagship Comparison, Job Delivery Pack & S
         id: 'fact-1',
         question: 'P99 耗时降幅是多少？',
         answer: '实测 P99 降低 28%',
+        targetRef: 'basics:summary',
+        createdAt: new Date().toISOString(),
+      },
+      {
+        id: 'fact-exp-b1',
+        question: '订单查询接口的 P99 耗时降幅是多少？',
+        answer: '实测 P99 降低 28%',
+        targetRef: 'experience:exp-p01:exp-b1',
         createdAt: new Date().toISOString(),
       },
     ];

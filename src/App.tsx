@@ -7712,6 +7712,8 @@ const AppInner: React.FC = () => {
           <BatchReviewModal
             proposal={pendingBatchReview.proposal}
             verifiedFacts={pendingBatchReview.verifiedFactAnswers}
+            structuredVerifiedFacts={resumeDoc.verifiedFacts}
+            doc={resumeDoc}
             staleKeys={batchReviewStaleKeys}
             onApplySelected={handleApplyBatchSelection}
             onClose={() => setPendingBatchReview(null)}

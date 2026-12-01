@@ -67,7 +67,7 @@ function warnWindowsOutputPermissions(dir) {
     ancestor = parent;
   }
 
-  const windowsDir = process.env.SystemRoot ?? 'C:\\Windows';
+  const windowsDir = process.env['SystemRoot'] ?? 'C:\\Windows';
   const powershell = path.join(windowsDir, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const acl = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', `
     $ErrorActionPreference = 'Stop'
