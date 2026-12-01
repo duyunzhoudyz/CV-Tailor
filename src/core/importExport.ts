@@ -456,7 +456,7 @@ const MASKED_PLACEHOLDER_PATTERNS = [
 
 function isAlreadyMaskedToken(value: string): boolean {
   const trimmed = value.trim();
-  if (!trimmed || trimmed.includes('***')) return true;
+  if (!trimmed || trimmed.includes('***') || /^\[Redacted\]$/i.test(trimmed)) return true;
   return MASKED_PLACEHOLDER_PATTERNS.some((pattern) => pattern.test(trimmed));
 }
 
@@ -597,13 +597,19 @@ function collectLocationVariants(rawLocation: string | undefined): string[] {
   if (!normalized || isAlreadyMaskedToken(normalized)) return [];
   const results = [normalized];
   const parts = normalized
-    .split(/[\s·•,，/|\\-]+/)
+    .replace(/•/g, '·')
+    .replace(/\\/g, '/')
+    .split(/[,，/·|-]+/)
     .map((part) => part.trim())
-    .filter(Boolean);
+    .flatMap((part) => {
+      // Keep compact Han address components when older records use spaces as separators.
+      const hanParts = part.split(/\s+/).filter((word) => word !== part && /\p{Script=Han}/u.test(word));
+      return [part, ...hanParts];
+    });
   for (const part of parts) {
     const lower = part.toLowerCase();
     if (GENERIC_LOCATION_TOKENS.has(lower)) continue;
-    const isCjk = /[\u4e00-\u9fff]/.test(part);
+    const isCjk = /\p{Script=Han}/u.test(part);
     if ((isCjk && Array.from(part).length >= 2) || (!isCjk && part.length >= 4)) {
       results.push(part);
     }
@@ -617,17 +623,16 @@ export function createResumePrivacyRedactorWithOptions(
 ): (text: string) => string {
   const includeEmployers = options.includeEmployers !== false;
   const includeLocations = options.includeLocations !== false;
+  const replacement = docs[0]?.locale === 'en-US' ? '[Redacted]' : '[已脱敏]';
   const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-  const literalEntries = new Map<string, { raw: string; flexibleSep: boolean }>();
-  const addLiteral = (raw: string | undefined, flexibleSep = false) => {
+  const literalEntries = new Map<string, { raw: string; isLocation: boolean }>();
+  const addLiteral = (raw: string | undefined, isLocation = false) => {
     const cleaned = (raw || '').normalize('NFKC').trim();
     if (!cleaned || isAlreadyMaskedToken(cleaned)) return;
-    const key = cleaned.toLowerCase();
-    const existing = literalEntries.get(key);
-    if (!existing || (flexibleSep && !existing.flexibleSep)) {
-      literalEntries.set(key, { raw: cleaned, flexibleSep });
-    }
+    // A name or employer can equal a location and still needs its own rule.
+    const key = `${isLocation ? 'location' : 'literal'}:${cleaned.toLowerCase()}`;
+    literalEntries.set(key, { raw: cleaned, isLocation });
   };
 
   for (const doc of docs) {
@@ -675,18 +680,25 @@ export function createResumePrivacyRedactorWithOptions(
   }
 
   const sortedLiterals = [...literalEntries.values()].sort((a, b) => b.raw.length - a.raw.length);
-  const literalPatterns = sortedLiterals.map(({ raw, flexibleSep }) => {
-    const pattern = flexibleSep
-      ? raw.split(/[\s·•,，/|\\-]+/).filter(Boolean).map(escape).join('[\\s·•,，/|\\\\-]*')
-      : raw.split(/\s+/).map(escape).join('\\s+');
-    if (!pattern) return '';
-    return /^[a-z]+$/i.test(raw) ? `(?<![a-z])${pattern}(?![a-z])` : pattern;
+  const literalPatterns = sortedLiterals.map(({ raw, isLocation }) => {
+    const parts = raw.split(isLocation ? /[\s·•,，/|\\-]+/ : /\s+/).filter(Boolean);
+    if (parts.length === 0) return '';
+    const pattern = parts.map(escape).join(isLocation ? '[\\s·•,，/|\\\\-]*' : '\\s+');
+    if (parts.every((part) => /^[\p{Script=Latin}\p{M}]+$/u.test(part))) {
+      const latinLetter = '[\\p{Script=Latin}\\p{M}]';
+      return `(?<!${latinLetter})${pattern}(?!${latinLetter})`;
+    }
+    if (isLocation && /\p{Script=Han}$/u.test(parts[parts.length - 1])) {
+      return `${pattern}(?!大学|学院|交通大学|理工大学|师范|医科大学|中学)`;
+    }
+    return pattern;
   }).filter(Boolean);
 
   const phonePatterns = [...new Set(docs.flatMap(({ basics }) => buildPhoneRedactionPatterns(basics.phone)))];
   const emailPattern = '(?<![a-z0-9._%+-])[a-z0-9._%+-]+@[a-z0-9-]+(?:\\.[a-z0-9-]+)+';
-  const combinedParts = [emailPattern, ...phonePatterns, ...literalPatterns];
-  const combinedRegex = new RegExp(combinedParts.join('|'), 'gi');
+  const placeholderPattern = '(\\[(?:已脱敏|Redacted)\\])';
+  const combinedParts = [placeholderPattern, emailPattern, ...phonePatterns, ...literalPatterns];
+  const combinedRegex = new RegExp(combinedParts.join('|'), 'giu');
 
   return (text: string) => {
     if (!text) return text;
@@ -696,6 +708,7 @@ export function createResumePrivacyRedactorWithOptions(
 
     let match: RegExpExecArray | null;
     while ((match = combinedRegex.exec(normalized)) !== null) {
+      if (match[1]) continue;
       if (match[0].length === 0) {
         combinedRegex.lastIndex += 1;
         continue;
@@ -723,7 +736,7 @@ export function createResumePrivacyRedactorWithOptions(
     let result = '';
     let cursor = 0;
     for (const span of merged) {
-      result += text.slice(cursor, span.start) + '[已脱敏]';
+      result += text.slice(cursor, span.start) + replacement;
       cursor = span.end;
     }
     result += text.slice(cursor);

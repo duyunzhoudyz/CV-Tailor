@@ -15,12 +15,21 @@ const LOCAL_API_ENV_KEYS = [
   'ALLOW_DEMO_LICENSE', 'BYOK_PROXY_ALLOWED_ORIGINS',
 ] as const;
 
-function clientLicensePublicKey(env: NodeJS.ProcessEnv) {
-  const pem = env.LICENSE_ED25519_PUBLIC_KEY?.trim();
-  if (!pem || env.VITE_LICENSE_ED25519_PUBLIC_KEY) return undefined;
-  const key = crypto.createPublicKey(pem.replace(/\\n/g, '\n'));
-  if (key.asymmetricKeyType !== 'ed25519') throw new Error('LICENSE_ED25519_PUBLIC_KEY must be an Ed25519 key');
-  return { 'import.meta.env.VITE_LICENSE_ED25519_PUBLIC_KEY': JSON.stringify(key.export({ type: 'spki', format: 'pem' })) };
+export function clientLicensePublicKey(env: NodeJS.ProcessEnv) {
+  const name = env.VITE_LICENSE_ED25519_PUBLIC_KEY ? 'VITE_LICENSE_ED25519_PUBLIC_KEY' : 'LICENSE_ED25519_PUBLIC_KEY';
+  const pem = env[name]?.replace(/\\n/g, '\n').trim();
+  if (name === 'LICENSE_ED25519_PUBLIC_KEY' && !pem) return undefined;
+
+  // createPublicKey can also derive a public key from a private PEM. Require one public PEM first.
+  if (pem && /^-----BEGIN PUBLIC KEY-----\r?\n[A-Za-z0-9+/=\r\n]+\r?\n-----END PUBLIC KEY-----$/.test(pem)) {
+    try {
+      const key = crypto.createPublicKey(pem);
+      if (key.type === 'public' && key.asymmetricKeyType === 'ed25519') {
+        return { 'import.meta.env.VITE_LICENSE_ED25519_PUBLIC_KEY': JSON.stringify(key.export({ type: 'spki', format: 'pem' })) };
+      }
+    } catch { /* Report the variable name without echoing its value. */ }
+  }
+  throw new Error(`${name} must contain a single Ed25519 SPKI public key PEM`);
 }
 
 function localApiRelayPlugin(env: NodeJS.ProcessEnv): Plugin {

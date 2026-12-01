@@ -639,12 +639,20 @@ describe('DeepSeek preset and structured requests', () => {
     expect(retried).toEqual(retained);
   });
 
-  it('stops after one selective retry even if another field is rejected', async () => {
+  it('removes a different rejected optional field on each retry', async () => {
     const mock = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(Response.json({ error: { message: 'Unsupported parameter: seed.' } }, { status: 400 }))
-      .mockResolvedValueOnce(Response.json({ error: { message: 'Thinking is not supported.' } }, { status: 400 }));
-    await expect(invokeByokModel(deepSeekConfig, request, mock)).rejects.toMatchObject({ actionableFix: 'Thinking is not supported.' });
-    expect(mock).toHaveBeenCalledTimes(2);
+      .mockResolvedValueOnce(Response.json({ error: { message: 'Thinking is not supported.' } }, { status: 400 }))
+      .mockResolvedValueOnce(Response.json(protocols[0].output));
+    await expect(invokeByokModel(deepSeekConfig, request, mock)).resolves.toMatchObject({ rawText: '你好世界' });
+    expect(mock).toHaveBeenCalledTimes(3);
+    const [initial, firstRetry, secondRetry] = mock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+    const { seed, ...withoutSeed } = initial;
+    const { thinking, ...withoutThinking } = withoutSeed;
+    expect(seed).toBeDefined();
+    expect(thinking).toBeDefined();
+    expect(firstRetry).toEqual(withoutSeed);
+    expect(secondRetry).toEqual(withoutThinking);
   });
 
   it.each([400, 404, 422])('surfaces bounded JSON diagnostics for HTTP %s without an unrelated retry', async (status) => {

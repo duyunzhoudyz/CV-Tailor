@@ -29,6 +29,7 @@ const LEGACY_DEEPSEEK_FLASH_MODEL = 'deepseek-v4.1-flash';
 const DEEPSEEK_FLASH_MODEL = 'deepseek-flash';
 const OPENAI_BASE = 'https://api.openai.com/v1';
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+const MAX_BYOK_RESPONSE_BYTES = 4 * 1024 * 1024; // Matches the cloud relay's response limit.
 const CLAUDE_MODELS = ['claude-sonnet-4-6', 'claude-opus-4-6', 'claude-haiku-4-5'];
 
 export type StoragePersistenceMode = 'session-only' | 'local-persistent';
@@ -512,7 +513,7 @@ export async function probeVisionCapability(
         }
         return pending(`视觉探测返回 HTTP ${response.status}，可稍后重试。`, response.status);
       }
-      const data = await response.json() as ProviderReply | null;
+      const data = await readByokResponseJson(response, signal) as ProviderReply | null;
       signal.throwIfAborted();
       if (!data || !hasVisionProbeStop(target.protocol, data)) {
         return pending('模型未正常完成视觉探测，可稍后重试。');
@@ -527,7 +528,10 @@ export async function probeVisionCapability(
     return matched
       ? record(true, '模型正确识别两张交换颜色的图片，并在无图时返回未知。')
       : record(false, '模型未通过双色图与无图对照测试。');
-  } catch {
+  } catch (error) {
+    if (error instanceof ByokClientError && error.details?.incompleteReason === 'response_too_large') {
+      return pending(error.message);
+    }
     return pending('视觉探测未完成，可稍后重试。');
   }
 }
@@ -594,6 +598,7 @@ export class ByokClientError extends Error {
 interface ByokTarget {
   protocol: CanonicalByokProtocol;
   baseUrl: string;
+  modelsPath: string;
   directOnly: boolean;
   canUseCloudProxyFallback: () => boolean;
   apiKey: string;
@@ -642,9 +647,21 @@ function prepareTarget(config: ByokConnectionConfig): ByokTarget {
   }
   const optedIn = config.allowCloudProxyFallback === true;
   const consentTarget = buildByokTargetIdentity(protocol, raw);
-  let baseUrl = `${url.origin}${normalizeByokBasePath(url.pathname)}`;
-  if (protocol === 'ollama-chat') baseUrl = baseUrl.replace(/\/v1$/, '');
-  if (protocol === 'gemini-generate-content') baseUrl = baseUrl.replace(/\/v1beta$/, '');
+  const basePath = normalizeByokBasePath(url.pathname);
+  let baseUrl = `${url.origin}${basePath}`;
+  let modelsPath = '/models';
+  if (protocol === 'ollama-chat') {
+    modelsPath = '/api/tags';
+    baseUrl = baseUrl.replace(/\/v1$/, '');
+  } else if (protocol === 'gemini-generate-content') {
+    // The cloud relay allowlists Gemini routes with /v1beta in the request path.
+    if (basePath.endsWith('/v1beta')) {
+      baseUrl = baseUrl.slice(0, -'/v1beta'.length);
+      modelsPath = '/v1beta/models';
+    } else if (!/\/v\d+(?:(?:alpha|beta)\d*)?(?:\/|$)/i.test(basePath)) {
+      modelsPath = '/v1beta/models';
+    }
+  }
 
   const auth: Record<string, string> = {};
   if (protocol === 'anthropic-messages') {
@@ -657,7 +674,7 @@ function prepareTarget(config: ByokConnectionConfig): ByokTarget {
   }
   const canUseCloudProxyFallback = () => !directOnly && optedIn && config.allowCloudProxyFallback === true &&
     consentTarget === buildByokTargetIdentity(config.protocol, config.baseUrl.trim() || (protocol === 'gemini-generate-content' ? GEMINI_BASE : ''));
-  return { protocol, baseUrl, directOnly, canUseCloudProxyFallback, apiKey: key, auth };
+  return { protocol, baseUrl, modelsPath, directOnly, canUseCloudProxyFallback, apiKey: key, auth };
 }
 
 async function fetchWithCorsProxyFallback(
@@ -737,6 +754,59 @@ function discardResponseBody(response: Response): void {
   void response.body?.cancel?.().catch(() => {});
 }
 
+function responseTooLargeError(): ByokClientError {
+  return new ByokClientError('UPSTREAM_ERROR', '模型响应超过 4 MiB，已停止读取', '请减少请求输出长度后重试。', {
+    incompleteReason: 'response_too_large',
+    upstreamMessage: 'The response exceeded 4 MiB. Reduce the requested output length and try again.',
+  });
+}
+
+async function* readByokResponseChunks(response: Response, signal: AbortSignal): AsyncGenerator<Uint8Array> {
+  if (Number(response.headers?.get?.('content-length')) > MAX_BYOK_RESPONSE_BYTES) {
+    discardResponseBody(response);
+    throw responseTooLargeError();
+  }
+  const reader = response.body?.getReader();
+  if (!reader) return;
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener('abort', cancel, { once: true });
+  let totalBytes = 0;
+  let eof = false;
+  try {
+    while (!eof) {
+      signal.throwIfAborted();
+      const chunk = await reader.read();
+      signal.throwIfAborted();
+      if (chunk.done) {
+        eof = true;
+        break;
+      }
+      totalBytes += chunk.value.byteLength;
+      if (totalBytes > MAX_BYOK_RESPONSE_BYTES) throw responseTooLargeError();
+      yield chunk.value;
+    }
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    if (!eof) cancel();
+    reader.releaseLock();
+  }
+}
+
+async function readByokResponseText(response: Response, signal: AbortSignal): Promise<string> {
+  const decoder = new TextDecoder();
+  let text = '';
+  for await (const chunk of readByokResponseChunks(response, signal)) {
+    text += decoder.decode(chunk, { stream: true });
+  }
+  return text + decoder.decode();
+}
+
+async function readByokResponseJson(response: Response, signal: AbortSignal): Promise<unknown> {
+  // Legacy injected fetch implementations can supply pre-parsed data without a Fetch body.
+  if (response.body === undefined) return response.json() as Promise<unknown>;
+  return JSON.parse(await readByokResponseText(response, signal)) as unknown;
+}
+
 async function readErrorPrefix(response: Response, signal: AbortSignal): Promise<string> {
   const reader = response.body?.getReader();
   if (!reader) return '';
@@ -809,24 +879,45 @@ function isModelRejection(diagnostic: UpstreamDiagnostic): boolean {
     /\b(?:invalid|unknown|unsupported) model\b|\bmodel\b(?:\s+(?:id|name))?(?:\s+(?:["'`][^"'`]+["'`]|[\w./:-]+))?\s+(?:is\s+)?(?:invalid|not (?:found|supported|available|exist)|does not exist)\b|模型.{0,36}(?:无效|不存在)|不支持该?模型/i.test(diagnostic.message);
 }
 
-const OPTIONAL_FIELDS = ['response_format', 'seed', 'thinking'] as const;
+const OPTIONAL_FIELDS = ['response_format', 'seed', 'thinking', 'temperature', 'top_p'] as const;
+const MAX_OPTIONAL_FIELD_RETRIES = 3;
 
-function rejectedOptionalField(diagnostic: UpstreamDiagnostic, protocol: CanonicalByokProtocol): (typeof OPTIONAL_FIELDS)[number] | undefined {
-  if (diagnostic.code === 'HTTPS_REQUIRED' || isModelRejection(diagnostic)) return;
+function rejectedOptionalFields(diagnostic: UpstreamDiagnostic, protocol: CanonicalByokProtocol): (typeof OPTIONAL_FIELDS)[number][] {
+  if (diagnostic.code === 'HTTPS_REQUIRED' || isModelRejection(diagnostic)) return [];
   const rejected = 'unsupported|unknown|unrecognized|unexpected|invalid|not (?:supported|allowed|recognized|accepted|permitted)|extra inputs|不支持|不允许|无效|无法识别';
-  const fields = OPTIONAL_FIELDS.filter((field) => {
-    const name = field === 'response_format' ? '\\b(?:response_format|json_object)\\b' : `\\b${field}\\b`;
-    if (diagnostic.param) {
-      const responsesFormat = protocol === 'openai-responses' && field === 'response_format' && /^text\.format(?:\.|$)/i.test(diagnostic.param);
-      return (responsesFormat || new RegExp(name, 'i').test(diagnostic.param)) &&
-        new RegExp(rejected, 'i').test(`${diagnostic.message} ${diagnostic.code ?? ''}`.replace(/_/g, ' '));
-    }
-    const label = '(?:parameter|argument|field|option|value|type)';
-    const before = `(?:${rejected}|does not support)\\s+(?:(?:the|this|of)\\s+)?(?:${label}\\s*[:=]?\\s*)?["'\x60]?${name}`;
-    const after = `${name}(?:\\.\\w+)?["'\x60]?(?:\\s+${label})?\\s+(?:(?:is|are|was)\\s+)?(?:${rejected})`;
-    return new RegExp(`${before}|${after}`, 'i').test(diagnostic.message);
+  const label = '(?:parameters?|arguments?|fields?|options?|values?|types?)';
+  const name = '["\'`]?\\b[A-Za-z_]\\w*(?:\\.[A-Za-z_]\\w*)*["\'`]?';
+  const separator = '(?:\\s*[,/，、]\\s*(?:(?:and|or)\\s+)?|\\s+(?:and|or)\\s+)';
+  const list = `${name}(?:${separator}${name})*`;
+  const before = `(?:${rejected}|does not support)\\s*(?:(?:the|this|of)\\s+)?(?:(?:request\\s+)?${label}\\b\\s*(?:(?:supplied|provided)\\s*)?)?[:=]?\\s*\\[?\\s*(${list})`;
+  const after = `(${list})(?:\\s*\\])?(?:\\s+${label})?\\s+(?:(?:is|are|was|were)\\s+)?(?:${rejected})`;
+  const names = Array.from(diagnostic.message.matchAll(new RegExp(`${before}|${after}`, 'gi')), (match) => match[1] ?? match[2]);
+  if (diagnostic.param && new RegExp(rejected, 'i').test(`${diagnostic.message} ${diagnostic.code ?? ''}`.replace(/_/g, ' '))) {
+    names.push(diagnostic.param);
+  }
+  return OPTIONAL_FIELDS.filter((field) => {
+    let aliases: string = field;
+    if (field === 'response_format') aliases = protocol === 'openai-responses' ? 'response_format|json_object|text\\.format' : 'response_format|json_object';
+    if (field === 'top_p' && protocol === 'gemini-generate-content') aliases = 'top_p|topP';
+    const pattern = new RegExp(`\\b(?:${aliases})\\b`, 'i');
+    return names.some((param) => pattern.test(param));
   });
-  return fields.length === 1 ? fields[0] : undefined;
+}
+
+function removeRejectedOptionalFields(payload: Record<string, unknown>, diagnostic: UpstreamDiagnostic, protocol: CanonicalByokProtocol): boolean {
+  const sampler = (protocol === 'gemini-generate-content' ? payload.generationConfig
+    : protocol === 'ollama-chat' ? payload.options : payload) as Record<string, unknown>;
+  let removed = false;
+  for (const field of rejectedOptionalFields(diagnostic, protocol)) {
+    const options = field === 'temperature' || field === 'top_p' || field === 'seed' ? sampler : payload;
+    const key = field === 'response_format' && protocol === 'openai-responses' ? 'text'
+      : field === 'top_p' && protocol === 'gemini-generate-content' ? 'topP' : field;
+    if (Object.hasOwn(options, key)) {
+      delete options[key];
+      removed = true;
+    }
+  }
+  return removed;
 }
 
 async function throwMappedHttpError(
@@ -864,9 +955,8 @@ export async function fetchAvailableByokModels(
   const target = prepareTarget(config);
   const { protocol } = target;
   const signal = makeRequestSignal(AbortSignal.timeout(15_000), externalSignal);
-  const path = protocol === 'ollama-chat' ? '/api/tags' : protocol === 'gemini-generate-content' ? '/v1beta/models' : '/models';
   try {
-    const response = await fetchWithCorsProxyFallback(target, path, fetchImpl, { signal });
+    const response = await fetchWithCorsProxyFallback(target, target.modelsPath, fetchImpl, { signal });
     signal.throwIfAborted();
     if (!response.ok) {
       if (protocol === 'anthropic-messages' && [404, 405, 501].includes(response.status)) {
@@ -875,7 +965,7 @@ export async function fetchAvailableByokModels(
       }
       await throwMappedHttpError(response, target, signal);
     }
-    const json = await response.json() as {
+    const json = await readByokResponseJson(response, signal) as {
       data?: Array<{ id?: string }>;
       models?: Array<{ name?: string; model?: string; supportedGenerationMethods?: string[] }>;
     };
@@ -912,20 +1002,17 @@ async function requestModel(
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(model)) {
       throw new ByokClientError('MODEL_INVALID', 'Gemini 模型 ID 无效', '请选择可用模型或填入有效的模型 ID。');
     }
-    path = `/v1beta/models/${model}:${stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}`;
+    path = `${target.modelsPath}/${model}:${stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}`;
   }
   const payload = buildModelPayload(protocol, model, req, seed, stream, isOfficialDeepSeekEndpoint(target.baseUrl));
   const send = (body: Record<string, unknown>) => fetchWithCorsProxyFallback(target, path, fetchImpl, { signal, stream, payload: body });
-  const response = await send(payload);
-  if (retryBadRequest && response.status === 400) {
+  let response = await send(payload);
+  for (let retries = 0; retryBadRequest && response.status === 400; retries++) {
     const diagnostic = await readUpstreamDiagnostic(response, target, signal);
-    const rejected = rejectedOptionalField(diagnostic, protocol);
-    const field = rejected === 'response_format' && protocol === 'openai-responses' ? 'text' : rejected;
-    if (field && Object.hasOwn(payload, field)) {
-      delete payload[field];
-      return send(payload);
+    if (retries >= MAX_OPTIONAL_FIELD_RETRIES || !removeRejectedOptionalFields(payload, diagnostic, protocol)) {
+      return throwMappedHttpError(response, target, signal, diagnostic);
     }
-    await throwMappedHttpError(response, target, signal, diagnostic);
+    response = await send(payload);
   }
   return response;
 }
@@ -1055,38 +1142,27 @@ async function readModelReply(
   const ndjson = protocol === 'ollama-chat' && /ndjson/i.test(contentType);
   const sse = /text\/event-stream/i.test(contentType);
   if ((ndjson || sse) && response.body?.getReader) {
-    const reader = response.body.getReader();
     const decoder = new TextDecoder();
     const onLine = lineParser(ndjson);
     let buffer = '';
-    let eof = false;
-    const cancel = () => { void reader.cancel().catch(() => {}); };
-    signal.addEventListener('abort', cancel, { once: true });
     try {
       let done = false;
-      while (!done) {
-        signal.throwIfAborted();
-        const chunk = await reader.read();
-        signal.throwIfAborted();
-        if (chunk.done) { eof = true; break; }
-        buffer += decoder.decode(chunk.value, { stream: true });
+      for await (const chunk of readByokResponseChunks(response, signal)) {
+        buffer += decoder.decode(chunk, { stream: true });
         const lines = buffer.split(/\r?\n/);
         buffer = lines.pop() ?? '';
         done = lines.some(onLine);
+        if (done) break;
       }
       if (!done && !onLine(buffer + decoder.decode())) frame();
     } catch (err) {
       if (err instanceof ByokClientError || signal.aborted) throw err;
       throw providerStreamError('stream_interrupted');
-    } finally {
-      signal.removeEventListener('abort', cancel);
-      if (!eof && !signal.aborted) await reader.cancel().catch(() => {});
-      reader.releaseLock();
     }
-  } else if (typeof response.text !== 'function' || (!callbacks && !sse && !ndjson)) {
-    emit(await response.json() as ProviderReply);
+  } else if (response.body === undefined || (!callbacks && !sse && !ndjson)) {
+    emit(await readByokResponseJson(response, signal) as ProviderReply);
   } else {
-    const text = (await response.text()).trim();
+    const text = (await readByokResponseText(response, signal)).trim();
     if (sse || /^(data:|:|event:)/.test(text) || ndjson) {
       if (!text.split(/\r?\n/).some(lineParser(ndjson))) frame();
     } else {

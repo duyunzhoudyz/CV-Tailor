@@ -1387,12 +1387,18 @@ describe('EditionPricingModal purchase and recovery', () => {
   });
 
   it('opens recovery on a 409, imports only credential fields, and shows the new backup after recovery', async () => {
+    const { privateKeyPem, publicKeyPem } = generateEd25519KeyPairPem();
+    vi.stubEnv('VITE_LICENSE_ED25519_PUBLIC_KEY', publicKeyPem);
+    const { payload: { deviceToken } } = await processLicenseAction({
+      action: 'redeem', licenseKey: lifetime, ownerAccount: '13800138000', deviceId: getOrCreateDeviceId(),
+    }, { read: async () => null, write: async () => {} }, { secret, ed25519PrivateKey: privateKeyPem });
+    expect(deviceToken).toEqual(expect.any(String));
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('MicroMessenger');
     const updates = vi.fn();
     const relay = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(Response.json({ ok: false, code: 'KEY_ALREADY_REDEEMED', message: '请找回授权' }, { status: 409 }))
-      .mockResolvedValueOnce(Response.json({ ok: true, plan: 'lifetime', recoveryCode: newRecovery, ownerMasked: '13***8000',
-        transfersRemaining30d: 2, transfersMax30d: 3, message: '换机成功' }));
+      .mockResolvedValueOnce(Response.json({ ok: true, plan: 'lifetime', deviceToken, recoveryCode: newRecovery,
+        ownerMasked: '13***8000', transfersRemaining30d: 2, transfersMax30d: 3, message: '换机成功' }));
     vi.stubGlobal('fetch', relay);
     const user = userEvent.setup();
     render(<EditionPricingModal isOpen prefilledLicenseKey={lifetime} licenseState={free} onUpdateLicense={updates} onClose={vi.fn()} />);
@@ -1416,7 +1422,7 @@ describe('EditionPricingModal purchase and recovery', () => {
     expect(card).toHaveTextContent('恢复口令已更新');
     expect(screen.getByText(/剩余 2\/3 次/)).toBeInTheDocument();
     expect(JSON.parse(String(relay.mock.calls[1][1]?.body))).toMatchObject({ action: 'transfer', licenseKey: lifetime, recoveryCode, ownerAccount: '13800138000' });
-    expect(updates).toHaveBeenCalledWith(expect.objectContaining({ tier: 'pro', plan: 'lifetime', licenseKey: lifetime }));
+    expect(updates).toHaveBeenCalledWith(expect.objectContaining({ tier: 'pro', plan: 'lifetime', licenseKey: lifetime, deviceToken }));
     await user.click(within(card).getByRole('button', { name: '复制完整恢复凭证' }));
     const copied = await navigator.clipboard.readText();
     expect(copied).toContain(lifetime);

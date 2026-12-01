@@ -1,6 +1,7 @@
 import type { CanonicalByokProtocol, StructuredLlmRequest } from './byokClient';
 
 const OPENAI_REASONING = /^(?:o[134](?:\b|[-_])|gpt-5(?:\b|[-_]))/i;
+const FIXED_SAMPLING = /(?:^|\/)(?:kimi-k2\.[56]|deepseek-r1|qwq)(?:$|[-_:])/i;
 
 export function buildModelPayload(
   protocol: CanonicalByokProtocol, model: string, req: StructuredLlmRequest, seed: number, stream: boolean,
@@ -11,6 +12,7 @@ export function buildModelPayload(
   const system = req.systemPrompt;
   const user = req.userPrompt;
   const reasoning = OPENAI_REASONING.test(model) || /deepseek-reasoner/i.test(model);
+  const omitSampling = reasoning || FIXED_SAMPLING.test(model);
   const systemMessages = system ? [{ role: 'system', content: system }] : [];
   const streamFlag = stream ? { stream: true } : {};
   const dataUrl = (image: (typeof images)[number]) => `data:${image.mimeType};base64,${image.base64}`;
@@ -24,12 +26,13 @@ export function buildModelPayload(
           { type: 'input_text', text: user },
           ...images.map((image) => ({ type: 'input_image', image_url: dataUrl(image), detail: 'auto' })),
         ] }] : user,
-        ...(!reasoning ? { temperature: 0, top_p: 1 } : {}),
+        ...(!omitSampling ? { temperature: 0, top_p: 1 } : {}),
         ...(req.jsonMode ? { text: { format: { type: 'json_object' } } } : {}),
       };
     case 'anthropic-messages':
       return {
         model, max_tokens: maxTokens, ...streamFlag, ...(system ? { system } : {}),
+        ...(req.disableThinking !== false ? { temperature: 0 } : {}),
         messages: [{ role: 'user', content: images.length ? [
           { type: 'text', text: user },
           ...images.map(({ mimeType, base64 }) => ({
@@ -63,7 +66,7 @@ export function buildModelPayload(
           { type: 'text', text: user },
           ...images.map((image) => ({ type: 'image_url', image_url: { url: dataUrl(image) } })),
         ] : user }],
-        ...(!reasoning ? { temperature: 0, top_p: 1, seed } : {}),
+        ...(!omitSampling ? { temperature: 0, top_p: 1, seed } : {}),
         ...(!reasoning && req.jsonMode ? { response_format: { type: 'json_object' } } : {}),
         ...(officialDeepSeek && (model === 'deepseek-flash' || model === 'deepseek-v4-pro')
           ? { thinking: { type: req.disableThinking === false ? 'enabled' : 'disabled' } } : {}),

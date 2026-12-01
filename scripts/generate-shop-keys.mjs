@@ -1,5 +1,7 @@
 import { createHash, createHmac, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
-import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 
 const ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 const DEFAULT_OUT = 'secrets/shop-keys-output';
@@ -52,10 +54,42 @@ function loadKeyPair(pem) {
   return { privateKey, publicKey: createPublicKey(privateKey) };
 }
 
+function warnWindowsOutputPermissions(dir) {
+  const outputPath = realpathSync(dir);
+  let ancestor = outputPath;
+  for (;;) {
+    if (existsSync(path.join(ancestor, '.git'))) {
+      process.stderr.write('安全警告：签发目录位于 Git 仓库内。请将产物移至仓库外的运维专用保密目录，严禁提交卡密或私钥。\n');
+      break;
+    }
+    const parent = path.dirname(ancestor);
+    if (parent === ancestor) break;
+    ancestor = parent;
+  }
+
+  const windowsDir = process.env.SystemRoot ?? 'C:\\Windows';
+  const powershell = path.join(windowsDir, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const acl = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', `
+    $ErrorActionPreference = 'Stop'
+    $acl = [System.IO.DirectoryInfo]::new($env:CV_TAILOR_SHOP_OUTPUT_PATH).GetAccessControl()
+    $rules = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
+    $broadSids = 'S-1-1-0', 'S-1-5-11', 'S-1-5-32-545'
+    if ($rules | Where-Object { $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -in $broadSids }) { exit 2 }
+    exit 0
+  `], { env: { SystemRoot: windowsDir, CV_TAILOR_SHOP_OUTPUT_PATH: outputPath }, windowsHide: true, timeout: 4000 });
+  if (acl.status === 2) {
+    process.stderr.write('安全警告：签发目录的显式或继承 ACL 向 Everyone、Authenticated Users 或 Users 授权。请改用受限的运维专用保密目录。\n');
+  } else if (acl.status !== 0) {
+    process.stderr.write('安全警告：无法自动检查签发目录的 ACL。\n');
+  }
+  process.stderr.write('安全提示：Windows 上的 0600 不代表 NTFS ACL 已收紧。请让管理员先用 icacls "<签发目录>" 检查权限，确认运维账号有显式授权后，用 icacls 的 /inheritance:r 移除宽泛继承并复查访问授权。\n');
+}
+
 function writeBatch(dir, outputs) {
   const created = [];
   try {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (process.platform === 'win32') warnWindowsOutputPermissions(dir);
     for (const [name, content] of outputs) {
       const file = dir + '/' + name;
       writeFileSync(file, content, { flag: 'wx', mode: 0o600 });

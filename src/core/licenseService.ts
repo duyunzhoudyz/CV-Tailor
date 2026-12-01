@@ -126,10 +126,10 @@ export function parseLicenseBackup(raw: string): LicenseBackup | null {
   } catch { return null; }
 }
 
-export function readPendingLicenseBackup(licenseKey: string): LicenseBackup | null {
+export function readPendingLicenseBackup(licenseKey?: string): LicenseBackup | null {
   try {
     const backup = parseLicenseBackup(localStorage.getItem(PENDING_BACKUP_STORAGE_KEY) ?? '');
-    return backup?.licenseKey === licenseKey ? backup : null;
+    return licenseKey === undefined || backup?.licenseKey === licenseKey ? backup : null;
   } catch { return null; }
 }
 
@@ -164,6 +164,17 @@ export interface RedeemLicenseResponse {
 
 export interface TransferLicenseResponse extends RedeemLicenseResponse {
   remainingTransfersIn30d?: number;
+}
+
+function verifyIssuedDeviceToken<T extends RedeemLicenseResponse>(result: T): T {
+  if (!result.ok || (typeof result.deviceToken === 'string' && verifyLocalDeviceToken(result.deviceToken).valid)) return result;
+  return {
+    ...result,
+    ok: false,
+    code: 'LOCAL_DEVICE_TOKEN_INVALID',
+    deviceToken: undefined,
+    message: '服务端可能已记录本次操作，但本机未能验证授权凭证。请先妥善保存恢复口令，再刷新页面重试或联系小铺客服。',
+  };
 }
 
 export async function redeemSingleUseLicense(
@@ -202,8 +213,7 @@ export async function redeemSingleUseLicense(
       if (result.ok && normalizedKey === DEMO_KEY && isLocalDemoAllowed()) {
         return { ...result, deviceToken: `local.${DEMO_KEY}.${proof.deviceId}` };
       }
-      if (result.ok && result.deviceToken) verifyLocalDeviceToken(result.deviceToken);
-      return result;
+      return verifyIssuedDeviceToken(result);
     }
   } catch {
     // Network failure falls through. A real 16688 key must still be redeemed server-side.
@@ -261,8 +271,7 @@ export async function transferLicenseToCurrentDevice(
     const contentType = res.headers.get('content-type') || '';
     if (contentType.includes('application/json')) {
       const result = (await res.json()) as TransferLicenseResponse;
-      if (result.ok && result.deviceToken) verifyLocalDeviceToken(result.deviceToken);
-      return result;
+      return verifyIssuedDeviceToken(result);
     }
   } catch {
     // ignore

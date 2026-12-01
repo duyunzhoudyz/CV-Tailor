@@ -18,6 +18,7 @@ import {
   savePendingLicenseBackup,
   transferLicenseToCurrentDevice,
   type LicenseBackup,
+  type RedeemLicenseResponse,
 } from '../core/licenseService';
 import type { ResumeDocument } from '../core/resumeSchema';
 import { ResumeSheetRenderer } from '../templates/ResumeSheetRenderer';
@@ -350,12 +351,13 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
     const incomingKey = urlKey || normalizeLicenseOrRecoveryCode(prefilledLicenseKey ?? '', 'license');
     if (initializedOpen.current && !incomingKey) return;
     initializedOpen.current = true;
-    setKeyInput(incomingKey || licenseState.licenseKey || '');
+    const pendingBackup = readPendingLicenseBackup(incomingKey || undefined);
+    setKeyInput(incomingKey || pendingBackup?.licenseKey || licenseState.licenseKey || '');
     // Keep activation console collapsed by default for cleaner focus; auto-expand if ?key= or prefilled key arrived
     setShowRedeemConsole(Boolean(incomingKey));
     setShowTransferDrawer(false);
     setFeedback(null);
-    setBackup(licenseState.tier === 'pro' ? readPendingLicenseBackup(licenseState.licenseKey) : null);
+    setBackup(pendingBackup);
     setBackupUpdated(false);
     setJustActivated(false);
     setLayoutSaveFailed(false);
@@ -489,6 +491,38 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
     return true;
   };
 
+  const showRecoveryBackup = (license: Pick<LicenseState, 'licenseKey' | 'ownerMasked' | 'plan'>, recoveryCode: string, transferred: boolean) => {
+    const nextBackup: LicenseBackup = {
+      format: LICENSE_BACKUP_FORMAT,
+      licenseKey: license.licenseKey,
+      ownerAccountHint: license.ownerMasked ?? '',
+      recoveryCode,
+      plan: license.plan ?? 'lifetime',
+      savedAt: new Date().toISOString(),
+    };
+    setBackup(nextBackup);
+    setBackupUpdated(transferred);
+    setBackupSavedAs(null);
+    if (recoveryCode !== 'RCV-DEMO') savePendingLicenseBackup(nextBackup);
+    void Promise.resolve().then(() => navigator.storage?.persist?.()).catch(() => {});
+  };
+
+  const showLocalVerificationFailure = (result: RedeemLicenseResponse, licenseKey: string, transferred = false) => {
+    const { recoveryCode } = result;
+    if (recoveryCode) {
+      const replaced = transferred && recoveryCode !== normalizeLicenseOrRecoveryCode(recoveryInput, 'recovery');
+      showRecoveryBackup({ licenseKey, ownerMasked: result.ownerMasked, plan: result.plan }, recoveryCode, replaced);
+      if (transferred) setRecoveryInput(recoveryCode);
+    }
+    setJustActivated(false);
+    setFeedback({
+      type: 'err',
+      text: isEn
+        ? 'The server may have recorded this request, but this browser could not verify the license ticket. Save your recovery code before refreshing to retry or contacting store support.'
+        : result.message,
+    });
+  };
+
   const finalizeActivation = (nextLicense: LicenseState, message: string, recoveryCode?: string, transferred = false) => {
     onUpdateLicense(nextLicense);
     onConsumePrefilledKey?.();
@@ -496,19 +530,7 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
     const failedSave = Boolean(commitRes && commitRes.ok === false && commitRes.storageFailed);
     setLayoutSaveFailed(failedSave);
     if (recoveryCode) {
-      const nextBackup: LicenseBackup = {
-        format: LICENSE_BACKUP_FORMAT,
-        licenseKey: nextLicense.licenseKey,
-        ownerAccountHint: nextLicense.ownerMasked ?? '',
-        recoveryCode,
-        plan: nextLicense.plan ?? 'lifetime',
-        savedAt: new Date().toISOString(),
-      };
-      setBackup(nextBackup);
-      setBackupUpdated(transferred);
-      setBackupSavedAs(null);
-      if (recoveryCode !== 'RCV-DEMO') savePendingLicenseBackup(nextBackup);
-      void Promise.resolve().then(() => navigator.storage?.persist?.()).catch(() => {});
+      showRecoveryBackup(nextLicense, recoveryCode, transferred);
     } else if (nextLicense.licenseKey !== backup?.licenseKey) {
       setBackup(null);
     }
@@ -568,6 +590,8 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
           res.message,
           res.recoveryCode
         );
+      } else if (res.code === 'LOCAL_DEVICE_TOKEN_INVALID') {
+        showLocalVerificationFailure(res, trimmedKey);
       } else {
         if (res.code === 'KEY_ALREADY_REDEEMED' || res.code === 'ALREADY_REDEEMED') {
           flushSync(() => setShowTransferDrawer(true));
@@ -639,6 +663,8 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
           Boolean(res.recoveryCode && res.recoveryCode !== normalizeLicenseOrRecoveryCode(recoveryInput, 'recovery')),
         );
         setRecoveryInput('');
+      } else if (res.code === 'LOCAL_DEVICE_TOKEN_INVALID') {
+        showLocalVerificationFailure(res, licenseKey, true);
       } else {
         const text = isEn && res.code === 'STALE_RECOVERY_CODE'
           ? 'This recovery code was replaced. Use your most recent backup or contact store support.' : res.message;

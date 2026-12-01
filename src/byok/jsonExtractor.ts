@@ -5,6 +5,29 @@ export interface JsonExtractionOptions {
 
 const CONTROL_TOKENS = ['<|endoftext|>', '<|im_end|>', '<｜end▁of▁sentence｜>'];
 
+function stripThoughtBlocks(text: string): string {
+  if (!/<(?:think|thought)>/i.test(text)) return text;
+  // Quoted JSON values can contain literal tags. Within a thought, ignore its braces and quotes.
+  const tokens = /"(?:[^"\\\r\n]|\\[^\r\n])*(?:"|\\?(?=[\r\n]|$))|<(think|thought)>/gi;
+  const missingClose = new Set<string>();
+  let start = 0;
+  let cleaned = '';
+  for (let match = tokens.exec(text); match; match = tokens.exec(text)) {
+    if (!match[1]) continue;
+    const tag = match[1].toLowerCase();
+    cleaned += `${text.slice(start, match.index)}\n`;
+    if (!missingClose.has(tag)) {
+      const closingTag = new RegExp(`</${tag}>`, 'gi');
+      closingTag.lastIndex = tokens.lastIndex;
+      if (closingTag.test(text)) tokens.lastIndex = closingTag.lastIndex;
+      else missingClose.add(tag);
+    }
+    // An unclosed tag can precede a complete answer. Leave its tail for normal extraction.
+    start = tokens.lastIndex;
+  }
+  return cleaned + text.slice(start);
+}
+
 function stripControlTokens(text: string, allowed: boolean): string | null {
   if (!CONTROL_TOKENS.some((token) => text.includes(token))) return text;
   let inString = false;
@@ -18,7 +41,7 @@ function stripControlTokens(text: string, allowed: boolean): string | null {
     if (inString) {
       if (escaped) escaped = false;
       else if (char === '\\') escaped = true;
-      else if (char === '"') inString = false;
+      else if (char === '"' || char === '\n' || char === '\r') inString = false;
     } else if (char === '"') {
       inString = true;
     } else if (char === '<') {
@@ -45,7 +68,7 @@ export function extractBalancedJsonObject(
   rawText: string,
   options: JsonExtractionOptions = {},
 ): Record<string, unknown> | null {
-  const text = stripControlTokens(rawText.trim(), options.allowDeepSeekControlTokenStrip === true);
+  const text = stripControlTokens(stripThoughtBlocks(rawText).trim(), options.allowDeepSeekControlTokenStrip === true);
   if (text === null) return null;
   const accepts = (value: unknown): value is Record<string, unknown> =>
     value !== null && typeof value === 'object' && !Array.isArray(value) &&
@@ -54,20 +77,29 @@ export function extractBalancedJsonObject(
   const direct = parseJson(text);
   if (direct !== undefined) return accepts(direct) ? direct : null;
 
-  const fenced = /^```json[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(text.trim());
-  const candidateText = fenced?.[1] ?? text;
+  const fences = /"(?:[^"\\\r\n]|\\[^\r\n])*(?:"|\\?(?=[\r\n]|$))|```(?:json\b)?[ \t]*(?:\r?\n)?([\s\S]*?)```/gi;
+  let fencedResult: Record<string, unknown> | null = null;
+  for (const match of text.matchAll(fences)) {
+    if (match[1] === undefined) continue;
+    const value = parseJson(match[1]);
+    if (!accepts(value)) continue;
+    if (fencedResult) return null;
+    fencedResult = value;
+  }
+  if (fencedResult) return fencedResult;
+
   const closes: string[] = [];
   let start = 0;
   let inString = false;
   let escaped = false;
   let result: Record<string, unknown> | null = null;
 
-  for (let i = 0; i < candidateText.length; i++) {
-    const char = candidateText[i];
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
     if (inString) {
       if (escaped) escaped = false;
       else if (char === '\\') escaped = true;
-      else if (char === '"') inString = false;
+      else if (char === '"' || (!closes.length && (char === '\n' || char === '\r'))) inString = false;
       continue;
     }
     if (char === '"') {
@@ -77,8 +109,8 @@ export function extractBalancedJsonObject(
       closes.push(char === '{' ? '}' : ']');
     } else if ((char === '}' || char === ']') && closes.length) {
       if (closes.pop() !== char) return null;
-      if (!closes.length && candidateText[start] === '{') {
-        const value = parseJson(candidateText.slice(start, i + 1));
+      if (!closes.length && text[start] === '{') {
+        const value = parseJson(text.slice(start, i + 1));
         if (!accepts(value)) continue;
         if (result) return null;
         result = value;
