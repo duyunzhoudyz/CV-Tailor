@@ -14,6 +14,7 @@ import {
 import {
   ByokConfig,
   invokeByokModel,
+  isOfficialDeepSeekEndpoint,
   stripHeavyFieldsForAi,
 } from '../byok/byokClient';
 import {
@@ -455,7 +456,11 @@ ${buildUntrustedDataGuard([wrapped.tagName])}`;
     params.fetchImpl
   );
 
-  const parsed = AdvisoryConsultResultSchema.parse(extractJsonObjectFromText(llmRes.rawText));
+  const parsed = AdvisoryConsultResultSchema.parse(
+    extractJsonObjectFromText(llmRes.rawText, {
+      allowDeepSeekControlTokenStrip: isOfficialDeepSeekEndpoint(params.config.baseUrl),
+    })
+  );
   const resolvedDirectAnswer =
     explicitQuestion.length > 0 && !parsed.directAnswer.trim()
       ? MISSING_DIRECT_ANSWER_FALLBACK
@@ -852,7 +857,9 @@ ${buildUntrustedDataGuard([wrapped.tagName])}`;
     params.fetchImpl
   );
 
-  const payload = extractJsonObjectFromText(llmRes.rawText) as Record<string, unknown>;
+  const payload = extractJsonObjectFromText(llmRes.rawText, {
+    allowDeepSeekControlTokenStrip: isOfficialDeepSeekEndpoint(params.config.baseUrl),
+  }) as Record<string, unknown>;
   // Incomplete notes must not prevent question validation and coverage-based fallback.
   const notes = payload.keywordDefenseNotes;
   const rawParsed = OnlineInterviewPrepPackSchema.parse({

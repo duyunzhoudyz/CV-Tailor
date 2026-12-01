@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Key } from 'react-aria-components';
 import {
   RiAddLine,
@@ -19,6 +19,10 @@ import {
 import { useOptionalI18n, type UiLocale } from '@/core/i18n';
 import type { ByokConfig } from '@/byok/byokClient';
 import type { BulletDiagnosticItem, ResumeAuditReport } from '@/methodology/resumeAuditEngine';
+import {
+  applyLocalizedBulletEdit,
+  resolveLocalizedResumeView,
+} from '@/methodology/localizedView';
 import { SKILL_CATEGORY_TREE } from '@/methodology/careerProfiles';
 import { Accordion, AccordionItem } from '@/components/base/accordion/accordion';
 import { Chip } from '@/components/base/badges/chip';
@@ -148,6 +152,7 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
     audit.bulletDiagnostics.map((d) => [d.bulletId, d])
   );
   const profile = doc.targetProfile || DEFAULT_TARGET_PROFILE;
+  const localizedDoc = useMemo(() => resolveLocalizedResumeView(doc), [doc]);
 
   // Keep synchronous ref so back-to-back updates in one click (e.g. bullet text + verifiedFacts) never clobber each other
   const latestDocRef = useRef<ResumeDocument>(doc);
@@ -195,23 +200,14 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
     ) => {
       commitDocument(
         (current) => {
-          const nowIso = new Date().toISOString();
-          const updated: ResumeDocument = {
-            ...current,
-            updatedAt: nowIso,
-            experience: current.experience.map((item) =>
-              item.id === expId
-                ? {
-                    ...item,
-                    bullets: item.bullets.map((b) =>
-                      b.id === bulletId
-                        ? { ...b, text: nextText, methodologyTag: tag ?? b.methodologyTag }
-                        : b
-                    ),
-                  }
-                : item
-            ),
-          };
+          const updated = applyLocalizedBulletEdit(
+            current,
+            'experience',
+            expId,
+            bulletId,
+            nextText,
+            tag
+          );
           return appendVerifiedFactToDocument(updated, verifiedFact);
         },
         { coalesce: false }
@@ -230,23 +226,14 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
     ) => {
       commitDocument(
         (current) => {
-          const nowIso = new Date().toISOString();
-          const updated: ResumeDocument = {
-            ...current,
-            updatedAt: nowIso,
-            projects: current.projects.map((item) =>
-              item.id === projId
-                ? {
-                    ...item,
-                    bullets: item.bullets.map((b) =>
-                      b.id === bulletId
-                        ? { ...b, text: nextText, methodologyTag: tag ?? b.methodologyTag }
-                        : b
-                    ),
-                  }
-                : item
-            ),
-          };
+          const updated = applyLocalizedBulletEdit(
+            current,
+            'projects',
+            projId,
+            bulletId,
+            nextText,
+            tag
+          );
           return appendVerifiedFactToDocument(updated, verifiedFact);
         },
         { coalesce: false }
@@ -556,77 +543,73 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                     </Button>
                   </div>
 
-                  {exp.bullets.map((bullet, bIdx) => (
-                    <BulletEditorRow
-                      key={bullet.id}
-                      bullet={bullet}
-                      diagnostic={diagMap.get(bullet.id)}
-                      contextTitle={`${exp.company} · ${exp.role}`}
-                      techStack={exp.techStack}
-                      targetRole={doc.targetRole}
-                      targetJd={doc.targetJd}
-                      targetProfile={profile}
-                      missingJdKeywords={audit.jdMatch.missingKeywords}
-                      recommendedFramework={audit.recommendedMethodology}
-                      locale={doc.locale}
-                      uiLanguage={effectiveUiLanguage}
-                      byokConfig={byokConfig}
-                      hasUsableByok={hasUsableByok}
-                      verifiedFacts={doc.verifiedFacts}
-                      factTargetRef={`experience:${exp.id}:${bullet.id}`}
-                      onAppendVerifiedFact={handleAppendVerifiedFact}
-                      onAdoptRewrite={(nextText, tag, verifiedFact) =>
-                        handleAdoptExpRewrite(exp.id, bullet.id, nextText, tag, verifiedFact)
-                      }
-                      isHighlighted={highlightedBulletId === bullet.id}
-                      onUpdateText={(nextText, tag) => {
-                        commitDocument((current) => ({
-                          ...current,
-                          updatedAt: new Date().toISOString(),
-                          experience: current.experience.map((item) =>
-                            item.id === exp.id
-                              ? {
-                                  ...item,
-                                  bullets: item.bullets.map((b) =>
-                                    b.id === bullet.id
-                                      ? {
-                                          ...b,
-                                          text: nextText,
-                                          methodologyTag: tag ?? b.methodologyTag,
-                                        }
-                                      : b
-                                  ),
-                                }
-                              : item
-                          ),
-                        }));
-                      }}
-                      onMoveUp={bIdx > 0 ? () => moveExpBullet(exp.id, bullet.id, -1) : undefined}
-                      onMoveDown={
-                        bIdx < exp.bullets.length - 1
-                          ? () => moveExpBullet(exp.id, bullet.id, 1)
-                          : undefined
-                      }
-                      onDelete={() => {
-                        commitDocument(
-                          (current) => ({
-                            ...current,
-                            updatedAt: new Date().toISOString(),
-                            experience: current.experience.map((item) =>
-                              item.id === exp.id
-                                ? {
-                                    ...item,
-                                    bullets: item.bullets.filter((b) => b.id !== bullet.id),
-                                  }
-                                : item
-                            ),
-                          }),
-                          { coalesce: false }
-                        );
-                      }}
-                      onOpenByokModal={onOpenByokModal}
-                    />
-                  ))}
+                  {exp.bullets.map((bullet, bIdx) => {
+                    const localizedExp = localizedDoc.experience[expIdx] ?? exp;
+                    const displayBullet = localizedExp.bullets[bIdx] ?? bullet;
+                    return (
+                      <BulletEditorRow
+                        key={bullet.id}
+                        docId={doc.id}
+                        doc={doc}
+                        bullet={displayBullet}
+                        diagnostic={diagMap.get(bullet.id)}
+                        contextTitle={`${localizedExp.company} · ${localizedExp.role}`}
+                        techStack={localizedExp.techStack}
+                        targetRole={doc.targetRole}
+                        targetJd={doc.targetJd}
+                        targetProfile={profile}
+                        missingJdKeywords={audit.jdMatch.missingKeywords}
+                        recommendedFramework={audit.recommendedMethodology}
+                        locale={doc.locale}
+                        uiLanguage={effectiveUiLanguage}
+                        byokConfig={byokConfig}
+                        hasUsableByok={hasUsableByok}
+                        verifiedFacts={doc.verifiedFacts}
+                        factTargetRef={`experience:${exp.id}:${bullet.id}`}
+                        onAppendVerifiedFact={handleAppendVerifiedFact}
+                        onAdoptRewrite={(nextText, tag, verifiedFact) =>
+                          handleAdoptExpRewrite(exp.id, bullet.id, nextText, tag, verifiedFact)
+                        }
+                        isHighlighted={highlightedBulletId === bullet.id}
+                        onUpdateText={(nextText, tag) => {
+                          commitDocument((current) =>
+                            applyLocalizedBulletEdit(
+                              current,
+                              'experience',
+                              exp.id,
+                              bullet.id,
+                              nextText,
+                              tag
+                            )
+                          );
+                        }}
+                        onMoveUp={bIdx > 0 ? () => moveExpBullet(exp.id, bullet.id, -1) : undefined}
+                        onMoveDown={
+                          bIdx < exp.bullets.length - 1
+                            ? () => moveExpBullet(exp.id, bullet.id, 1)
+                            : undefined
+                        }
+                        onDelete={() => {
+                          commitDocument(
+                            (current) => ({
+                              ...current,
+                              updatedAt: new Date().toISOString(),
+                              experience: current.experience.map((item) =>
+                                item.id === exp.id
+                                  ? {
+                                      ...item,
+                                      bullets: item.bullets.filter((b) => b.id !== bullet.id),
+                                    }
+                                  : item
+                              ),
+                            }),
+                            { coalesce: false }
+                          );
+                        }}
+                        onOpenByokModal={onOpenByokModal}
+                      />
+                    );
+                  })}
                 </div>
               </div>
             </AccordionItem>
@@ -982,77 +965,73 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                   </Button>
                 </div>
 
-                {proj.bullets.map((bullet, bIdx) => (
-                  <BulletEditorRow
-                    key={bullet.id}
-                    bullet={bullet}
-                    diagnostic={diagMap.get(bullet.id)}
-                    contextTitle={proj.name}
-                    techStack={proj.techStack}
-                    targetRole={doc.targetRole}
-                    targetJd={doc.targetJd}
-                    targetProfile={profile}
-                    missingJdKeywords={audit.jdMatch.missingKeywords}
-                    recommendedFramework={audit.recommendedMethodology}
-                    locale={doc.locale}
-                    uiLanguage={effectiveUiLanguage}
-                    byokConfig={byokConfig}
-                    hasUsableByok={hasUsableByok}
-                    verifiedFacts={doc.verifiedFacts}
-                    factTargetRef={`projects:${proj.id}:${bullet.id}`}
-                    onAppendVerifiedFact={handleAppendVerifiedFact}
-                    onAdoptRewrite={(nextText, tag, verifiedFact) =>
-                      handleAdoptProjRewrite(proj.id, bullet.id, nextText, tag, verifiedFact)
-                    }
-                    isHighlighted={highlightedBulletId === bullet.id}
-                    onUpdateText={(nextText, tag) => {
-                      commitDocument((current) => ({
-                        ...current,
-                        updatedAt: new Date().toISOString(),
-                        projects: current.projects.map((item) =>
-                          item.id === proj.id
-                            ? {
-                                ...item,
-                                bullets: item.bullets.map((b) =>
-                                  b.id === bullet.id
-                                    ? {
-                                        ...b,
-                                        text: nextText,
-                                        methodologyTag: tag ?? b.methodologyTag,
-                                      }
-                                    : b
-                                ),
-                              }
-                            : item
-                        ),
-                      }));
-                    }}
-                    onMoveUp={bIdx > 0 ? () => moveProjBullet(proj.id, bullet.id, -1) : undefined}
-                    onMoveDown={
-                      bIdx < proj.bullets.length - 1
-                        ? () => moveProjBullet(proj.id, bullet.id, 1)
-                        : undefined
-                    }
-                    onDelete={() => {
-                      commitDocument(
-                        (current) => ({
-                          ...current,
-                          updatedAt: new Date().toISOString(),
-                          projects: current.projects.map((item) =>
-                            item.id === proj.id
-                              ? {
-                                  ...item,
-                                  bullets: item.bullets.filter((b) => b.id !== bullet.id),
-                                }
-                              : item
-                          ),
-                        }),
-                        { coalesce: false }
-                      );
-                    }}
-                    onOpenByokModal={onOpenByokModal}
-                  />
-                ))}
+                {proj.bullets.map((bullet, bIdx) => {
+                  const localizedProj = localizedDoc.projects[projIdx] ?? proj;
+                  const displayBullet = localizedProj.bullets[bIdx] ?? bullet;
+                  return (
+                    <BulletEditorRow
+                      key={bullet.id}
+                      docId={doc.id}
+                      doc={doc}
+                      bullet={displayBullet}
+                      diagnostic={diagMap.get(bullet.id)}
+                      contextTitle={localizedProj.name}
+                      techStack={localizedProj.techStack}
+                      targetRole={doc.targetRole}
+                      targetJd={doc.targetJd}
+                      targetProfile={profile}
+                      missingJdKeywords={audit.jdMatch.missingKeywords}
+                      recommendedFramework={audit.recommendedMethodology}
+                      locale={doc.locale}
+                      uiLanguage={effectiveUiLanguage}
+                      byokConfig={byokConfig}
+                      hasUsableByok={hasUsableByok}
+                      verifiedFacts={doc.verifiedFacts}
+                      factTargetRef={`projects:${proj.id}:${bullet.id}`}
+                      onAppendVerifiedFact={handleAppendVerifiedFact}
+                      onAdoptRewrite={(nextText, tag, verifiedFact) =>
+                        handleAdoptProjRewrite(proj.id, bullet.id, nextText, tag, verifiedFact)
+                      }
+                      isHighlighted={highlightedBulletId === bullet.id}
+                      onUpdateText={(nextText, tag) => {
+                        commitDocument((current) =>
+                          applyLocalizedBulletEdit(
+                            current,
+                            'projects',
+                            proj.id,
+                            bullet.id,
+                            nextText,
+                            tag
+                          )
+                        );
+                      }}
+                      onMoveUp={bIdx > 0 ? () => moveProjBullet(proj.id, bullet.id, -1) : undefined}
+                      onMoveDown={
+                        bIdx < proj.bullets.length - 1
+                          ? () => moveProjBullet(proj.id, bullet.id, 1)
+                          : undefined
+                      }
+                      onDelete={() => {
+                        commitDocument(
+                          (current) => ({
+                            ...current,
+                            updatedAt: new Date().toISOString(),
+                            projects: current.projects.map((item) =>
+                              item.id === proj.id
+                                ? {
+                                    ...item,
+                                    bullets: item.bullets.filter((b) => b.id !== bullet.id),
+                                  }
+                                : item
+                            ),
+                          }),
+                          { coalesce: false }
+                        );
+                      }}
+                      onOpenByokModal={onOpenByokModal}
+                    />
+                  );
+                })}
               </div>
             </div>
           </AccordionItem>

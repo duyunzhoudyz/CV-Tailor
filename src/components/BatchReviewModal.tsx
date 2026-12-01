@@ -16,13 +16,19 @@ import { Chip } from '@/components/base/badges/chip';
 import { Textarea } from '@/components/base/textarea/textarea';
 import { ScrollFade, useScrollFade } from '@/components/foundations/scroll-fade/scroll-fade';
 import { useOptionalI18n, type UiLocale } from '@/core/i18n';
+import type { ResumeDocument, VerifiedFact } from '@/core/resumeSchema';
 import {
   METRIC_PLACEHOLDER_REGEX,
+  buildSummaryExtraNumericSources,
+  resolveScopedVerifiedFacts,
   verifyEditedCandidate,
   type AiRiskWarning,
   type AiRiskWarningCode,
+  type BulletRiskAuditInput,
   type BulletRiskAuditResult,
+  type FactTargetScope,
 } from '@/methodology/aiRiskGuard';
+import { resolveLocalizedResumeView } from '@/methodology/localizedView';
 import {
   computeReadableDiff,
   type BatchPolishResult,
@@ -43,6 +49,8 @@ export interface BatchReviewSelection {
 export interface BatchReviewModalProps {
   proposal: BatchPolishResult | null;
   verifiedFacts?: string[];
+  structuredVerifiedFacts?: VerifiedFact[];
+  doc?: ResumeDocument;
   staleKeys?: string[];
   onApplySelected: (selection: BatchReviewSelection) => void;
   onClose: () => void;
@@ -69,8 +77,9 @@ function verifyBatchCandidate(
   originalText: string,
   candidateText: string,
   verifiedFacts?: string[],
+  options?: Omit<BulletRiskAuditInput, 'originalText' | 'rewrittenText' | 'verifiedFacts'>,
 ): BulletRiskAuditResult {
-  const base = verifyEditedCandidate(originalText, candidateText, verifiedFacts);
+  const base = verifyEditedCandidate(originalText, candidateText, verifiedFacts, options);
   const placeholders = findBatchPlaceholders(candidateText);
   if (placeholders.length === 0) return base;
   const covered = new Set(
@@ -193,7 +202,7 @@ type CardViewMode = 'diff' | 'preview';
 
 interface ReviewCopy {
   title: string;
-  description: (count: number) => string;
+  description: (count: number, summaryChanged?: boolean) => string;
   closeLabel: string;
   riskCleanBanner: string;
   riskCleanSub: string;
@@ -203,6 +212,7 @@ interface ReviewCopy {
   derivedAlertSub: string;
   summaryTitle: string;
   summaryChip: string;
+  unchangedChip: string;
   riskChip: string;
   derivedPendingChip: string;
   derivedConfirmedChip: string;
@@ -234,7 +244,10 @@ interface ReviewCopy {
 const REVIEW_COPY: Record<UiLocale, ReviewCopy> = {
   'zh-CN': {
     title: '全篇精修审阅',
-    description: (count) => `勾选需要采纳的改写项（1 条优势 + ${count} 条要点）`,
+    description: (count, summaryChanged = true) =>
+      summaryChanged
+        ? `勾选需要采纳的改写项（1 条优势 + ${count} 条要点）`
+        : `勾选需要采纳的改写项（${count} 条要点，个人优势无改动）`,
     closeLabel: '关闭批改审阅弹窗',
     riskCleanBanner: 'Risk Guard 已核验 · 0 处未核实数字与职责夸大',
     riskCleanSub: '所有精修项均严格忠于原文与已核实事实，可直接勾选采纳。',
@@ -247,6 +260,7 @@ const REVIEW_COPY: Record<UiLocale, ReviewCopy> = {
       '请人工核对推导口径无误后点击「确认口径并勾选」，或就地微调措辞后再采纳写入。',
     summaryTitle: '个人优势',
     summaryChip: '摘要',
+    unchangedChip: '无改动',
     riskChip: 'Risk Guard · 拦截待核实',
     derivedPendingChip: '推导比例 · 待确认',
     derivedConfirmedChip: '已确认推导口径',
@@ -278,7 +292,10 @@ const REVIEW_COPY: Record<UiLocale, ReviewCopy> = {
   },
   'en-US': {
     title: 'Batch Polish Review',
-    description: (count) => `Select rewrites to apply (1 summary + ${count} bullets)`,
+    description: (count, summaryChanged = true) =>
+      summaryChanged
+        ? `Select rewrites to apply (1 summary + ${count} bullets)`
+        : `Select rewrites to apply (${count} bullets; summary unchanged)`,
     closeLabel: 'Close batch review dialog',
     riskCleanBanner: 'Risk Guard verified · 0 unverified figures or ownership inflation',
     riskCleanSub: 'Every rewrite stays grounded in your original text and verified facts.',
@@ -292,6 +309,7 @@ const REVIEW_COPY: Record<UiLocale, ReviewCopy> = {
       'Verify the derived ratio wording and click "Confirm ratio & select", or edit in place before applying.',
     summaryTitle: 'Executive Summary',
     summaryChip: 'Summary',
+    unchangedChip: 'Unchanged',
     riskChip: 'Risk Guard · Flagged',
     derivedPendingChip: 'Derived ratio · Confirm',
     derivedConfirmedChip: 'Ratio confirmed',
@@ -361,6 +379,8 @@ function renderReadableDiffTokens(tokens: DiffToken[]) {
 export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
   proposal,
   verifiedFacts,
+  structuredVerifiedFacts,
+  doc,
   staleKeys,
   onApplySelected,
   onClose,
@@ -385,15 +405,26 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
   useEffect(() => {
     if (proposal) {
       const staleSet = new Set(staleKeys ?? []);
+      const summaryUnchangedOnInit =
+        proposal.summaryUnchanged === true ||
+        proposal.polishedSummary.trim() === proposal.originalSummary.trim();
       const summaryPlaceholders = findBatchPlaceholders(proposal.polishedSummary);
       const initialSummaryRisk =
-        proposal.summaryDefaultChecked === false ||
-        summaryPlaceholders.length > 0 ||
-        Boolean(proposal.summaryUnverifiedNumbers && proposal.summaryUnverifiedNumbers.length > 0) ||
-        Boolean(proposal.summaryRiskWarnings && proposal.summaryRiskWarnings.length > 0) ||
-        Boolean(proposal.summaryRiskWarningCodes && proposal.summaryRiskWarningCodes.length > 0);
+        !summaryUnchangedOnInit &&
+        (proposal.summaryDefaultChecked === false ||
+          summaryPlaceholders.length > 0 ||
+          Boolean(
+            proposal.summaryUnverifiedNumbers && proposal.summaryUnverifiedNumbers.length > 0,
+          ) ||
+          Boolean(proposal.summaryRiskWarnings && proposal.summaryRiskWarnings.length > 0) ||
+          Boolean(
+            proposal.summaryRiskWarningCodes && proposal.summaryRiskWarningCodes.length > 0,
+          ));
       setApplySummary(
-        !staleSet.has('__summary__') && !initialSummaryRisk && proposal.summaryDefaultChecked !== false,
+        !summaryUnchangedOnInit &&
+          !staleSet.has('__summary__') &&
+          !initialSummaryRisk &&
+          proposal.summaryDefaultChecked !== false,
       );
       setSelectedIds(
         new Set(
@@ -429,15 +460,24 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
   const summaryIsStale = staleKeySet.has('__summary__');
   const summaryAuditOverride = verifiedAudits['__summary__'];
   const effectiveSummaryText = editedSummary ?? proposal.polishedSummary;
+  const initialSummaryUnchanged =
+    proposal.summaryUnchanged === true ||
+    proposal.polishedSummary.trim() === proposal.originalSummary.trim();
+  const effectiveSummaryUnchanged =
+    editedSummary !== undefined
+      ? editedSummary.trim() === proposal.originalSummary.trim()
+      : initialSummaryUnchanged;
   const summaryRiskState = evaluateCardRiskState({
     isStale: summaryIsStale,
     effectiveText: effectiveSummaryText,
     initialText: proposal.polishedSummary,
-    initialDefaultChecked: proposal.summaryDefaultChecked,
-    initialUnverifiedNumbers: proposal.summaryUnverifiedNumbers,
-    initialWarnings: proposal.summaryRiskWarnings,
-    initialWarningCodes: proposal.summaryRiskWarningCodes,
-    initialRiskDetails: proposal.summaryRiskDetails,
+    initialDefaultChecked: initialSummaryUnchanged ? true : proposal.summaryDefaultChecked,
+    initialUnverifiedNumbers: initialSummaryUnchanged
+      ? []
+      : proposal.summaryUnverifiedNumbers,
+    initialWarnings: initialSummaryUnchanged ? [] : proposal.summaryRiskWarnings,
+    initialWarningCodes: initialSummaryUnchanged ? [] : proposal.summaryRiskWarningCodes,
+    initialRiskDetails: initialSummaryUnchanged ? [] : proposal.summaryRiskDetails,
     auditOverride: summaryAuditOverride,
   });
   const summaryHasHardRisk = summaryRiskState.hasHardRisk;
@@ -446,6 +486,7 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
     summaryIsConfirmableDerived && confirmedDerivedKeys.has('__summary__');
   const summarySelectionLocked =
     summaryIsStale ||
+    effectiveSummaryUnchanged ||
     summaryHasHardRisk ||
     (summaryIsConfirmableDerived && !summaryDerivedConfirmed);
   const summaryUnverifiedNums = summaryRiskState.unverifiedNumbers;
@@ -543,6 +584,83 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
     setDraftText('');
   };
 
+  const viewDoc = doc ? resolveLocalizedResumeView(doc) : undefined;
+  const effectiveStructuredFacts = structuredVerifiedFacts ?? doc?.verifiedFacts;
+
+  const resolveAuditContextForKey = (
+    key: string,
+  ): {
+    facts?: string[];
+    options?: Omit<BulletRiskAuditInput, 'originalText' | 'rewrittenText' | 'verifiedFacts'>;
+  } => {
+    if (key === '__summary__') {
+      const scopedSummaryFacts =
+        effectiveStructuredFacts !== undefined
+          ? resolveScopedVerifiedFacts(effectiveStructuredFacts, { section: 'basics' }, viewDoc)
+          : verifiedFacts;
+      return {
+        facts: scopedSummaryFacts,
+        options: viewDoc
+          ? { extraNumericSources: buildSummaryExtraNumericSources(viewDoc) }
+          : undefined,
+      };
+    }
+
+    let scope: FactTargetScope | undefined;
+    let techStack: string[] | undefined;
+
+    if (viewDoc) {
+      const expOwner = viewDoc.experience.find((exp) => exp.bullets.some((b) => b.id === key));
+      if (expOwner) {
+        scope = { section: 'experience', itemId: expOwner.id, bulletId: key };
+        techStack = expOwner.techStack;
+      } else {
+        const projOwner = viewDoc.projects.find((proj) => proj.bullets.some((b) => b.id === key));
+        if (projOwner) {
+          scope = { section: 'projects', itemId: projOwner.id, bulletId: key };
+          techStack = projOwner.techStack;
+        }
+      }
+    }
+
+    if (!scope) {
+      const detail = proposal.detailedUpdates.find((u) => u.bulletId === key);
+      if (detail?.section) {
+        scope = {
+          section: detail.section,
+          itemId: detail.itemId,
+          bulletId: key,
+        };
+      }
+    }
+
+    if (effectiveStructuredFacts !== undefined) {
+      const scopedBulletFacts = scope
+        ? resolveScopedVerifiedFacts(effectiveStructuredFacts, scope, viewDoc)
+        : Array.from(
+            new Set([
+              ...resolveScopedVerifiedFacts(effectiveStructuredFacts, {
+                section: 'experience',
+                bulletId: key,
+              }),
+              ...resolveScopedVerifiedFacts(effectiveStructuredFacts, {
+                section: 'projects',
+                bulletId: key,
+              }),
+            ]),
+          );
+      return {
+        facts: scopedBulletFacts,
+        options: techStack ? { techStack } : undefined,
+      };
+    }
+
+    return {
+      facts: verifiedFacts,
+      options: techStack ? { techStack } : undefined,
+    };
+  };
+
   const commitInlineEdit = (
     key: string,
     originalText: string,
@@ -550,7 +668,8 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
   ) => {
     const trimmed = draftText.trim();
     if (!trimmed) return;
-    const check = verifyBatchCandidate(originalText, trimmed, verifiedFacts);
+    const { facts: keyFacts, options: keyOptions } = resolveAuditContextForKey(key);
+    const check = verifyBatchCandidate(originalText, trimmed, keyFacts, keyOptions);
     const pureDerived =
       findBatchPlaceholders(trimmed).length === 0 && isPureDerivedRatioAudit(check);
     setVerifiedAudits((prev) => ({ ...prev, [key]: check }));
@@ -565,7 +684,9 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
     });
     if (key === '__summary__') {
       setEditedSummary(trimmed);
-      if (!check.passed && !pureDerived) {
+      if (trimmed === proposal.originalSummary.trim()) {
+        setApplySummary(false);
+      } else if (!check.passed && !pureDerived) {
         setApplySummary(false);
       } else if (autoSelectIfClean && (check.passed || pureDerived)) {
         setApplySummary(true);
@@ -595,7 +716,7 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
     });
     if (key === '__summary__') {
       setEditedSummary(undefined);
-      if (summaryRiskState.initialHasAnyRisk) {
+      if (initialSummaryUnchanged || summaryRiskState.initialHasAnyRisk) {
         setApplySummary(false);
       }
     } else {
@@ -653,7 +774,8 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
 
   const renderInlineEditor = (key: string, originalText: string, hasCustomEdit: boolean) => {
     const trimmedDraft = draftText.trim();
-    const liveAudit = verifyBatchCandidate(originalText, trimmedDraft, verifiedFacts);
+    const { facts: keyFacts, options: keyOptions } = resolveAuditContextForKey(key);
+    const liveAudit = verifyBatchCandidate(originalText, trimmedDraft, keyFacts, keyOptions);
     const livePureDerived =
       trimmedDraft.length > 0 &&
       findBatchPlaceholders(trimmedDraft).length === 0 &&
@@ -805,7 +927,7 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
       <ModalHeader
         icon={RiSparkling2Line}
         title={copy.title}
-        description={copy.description(proposal.detailedUpdates.length)}
+        description={copy.description(proposal.detailedUpdates.length, !effectiveSummaryUnchanged)}
         closeLabel={copy.closeLabel}
       />
 
@@ -892,6 +1014,10 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
                   {summaryIsStale ? (
                     <Chip color="orange" variant="caption">
                       {copy.staleChip}
+                    </Chip>
+                  ) : effectiveSummaryUnchanged ? (
+                    <Chip color="neutral" variant="caption">
+                      {copy.unchangedChip}
                     </Chip>
                   ) : summaryHasHardRisk ? (
                     <Chip color="rose" variant="caption">

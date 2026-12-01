@@ -49,6 +49,7 @@ import {
   verifyEditedCandidate,
 } from './aiRiskGuard';
 import { getRoleLevelUpgradeExamples } from './interviewPrepEngine';
+import { resolveLocalizedResumeView } from './localizedView';
 import { getTemplateColumnLengthPolicy } from './recruiterSkimEngine';
 
 export const BulletRewritePayloadSchema = z.object({
@@ -109,7 +110,7 @@ export const BatchBulletUpdateSchema = z
   });
 
 export const BatchPolishPayloadSchema = z.object({
-  polishedSummary: z.string().min(20),
+  polishedSummary: z.string().max(550),
   summaryRationale: z
     .string()
     .nullish()
@@ -130,6 +131,7 @@ export type BatchPolishPayload = z.infer<typeof BatchPolishPayloadSchema>;
 const BatchSubChunkPayloadSchema = z.object({
   polishedSummary: z
     .string()
+    .max(550)
     .nullish()
     .transform((v) => v ?? undefined),
   summaryRationale: z
@@ -182,6 +184,8 @@ export interface SingleBulletRewriteResult extends BulletRewritePayload {
 
 export interface BatchBulletDiffItem {
   bulletId: string;
+  section?: 'experience' | 'projects';
+  itemId?: string;
   contextTitle: string;
   originalText: string;
   rewrittenText: string;
@@ -206,6 +210,7 @@ export interface BatchPolishResult extends BatchPolishPayload {
   originalSummary: string;
   summaryDiffTokens: DiffToken[];
   detailedUpdates: BatchBulletDiffItem[];
+  summaryUnchanged?: boolean;
   summaryRiskWarnings?: string[];
   summaryRiskWarningCodes?: AiRiskWarningCode[];
   summaryRiskDetails?: AiRiskWarning[];
@@ -823,25 +828,26 @@ export async function optimizeFullResumeBatchWithByok(params: {
 }): Promise<BatchPolishResult> {
   const startDocId = params.doc.id;
   const startUpdatedAt = params.doc.updatedAt;
-  const profile = params.doc.targetProfile || DEFAULT_TARGET_PROFILE;
+  const viewDoc = resolveLocalizedResumeView(params.doc);
+  const profile = viewDoc.targetProfile || DEFAULT_TARGET_PROFILE;
   const stageProfile = getCareerStageProfile(profile.careerStage);
   const roleProfile = getRoleCategoryProfile(profile.roleCategory);
   const upgradePack = getRoleLevelUpgradeExamples(profile.roleLevel, profile.roleCategory);
-  const audit = auditResumeDocument(params.doc);
+  const audit = auditResumeDocument(viewDoc);
   const diagMap = new Map(audit.bulletDiagnostics.map((d) => [d.bulletId, d]));
   const effectiveFacts = params.verifiedFacts ?? params.doc.verifiedFacts ?? [];
-  const lengthPolicy = getTemplateColumnLengthPolicy(params.doc.layout.templateId);
+  const lengthPolicy = getTemplateColumnLengthPolicy(viewDoc.layout.templateId);
   const summaryScopedFacts = resolveScopedVerifiedFacts(
     effectiveFacts,
     { section: 'basics' },
-    params.doc
+    viewDoc
   );
-  const summaryExtraSources = buildSummaryExtraNumericSources(params.doc);
-  const fullResumeSkillEvidence = buildFullResumeSkillEvidence(params.doc);
+  const summaryExtraSources = buildSummaryExtraNumericSources(viewDoc);
+  const fullResumeSkillEvidence = buildFullResumeSkillEvidence(viewDoc);
 
-  const jdKeywords = extractJdKeywords(params.doc.targetJd, profile.roleCategory).slice(0, 16);
+  const jdKeywords = extractJdKeywords(viewDoc.targetJd, profile.roleCategory).slice(0, 16);
   let targetBullets: BatchTargetBulletEntry[] = [
-    ...params.doc.experience.flatMap((exp) =>
+    ...viewDoc.experience.flatMap((exp) =>
       exp.bullets.map((b) => ({
         bulletId: b.id,
         section: 'experience' as const,
@@ -857,11 +863,11 @@ export async function optimizeFullResumeBatchWithByok(params: {
         scopedFacts: resolveScopedVerifiedFacts(
           effectiveFacts,
           { section: 'experience', itemId: exp.id, bulletId: b.id },
-          params.doc
+          viewDoc
         ),
       }))
     ),
-    ...params.doc.projects.flatMap((proj) =>
+    ...viewDoc.projects.flatMap((proj) =>
       proj.bullets.map((b) => ({
         bulletId: b.id,
         section: 'projects' as const,
@@ -877,7 +883,7 @@ export async function optimizeFullResumeBatchWithByok(params: {
         scopedFacts: resolveScopedVerifiedFacts(
           effectiveFacts,
           { section: 'projects', itemId: proj.id, bulletId: b.id },
-          params.doc
+          viewDoc
         ),
       }))
     ),
@@ -898,15 +904,22 @@ export async function optimizeFullResumeBatchWithByok(params: {
   const bulletMap = new Map(targetBullets.map((b) => [b.bulletId, b]));
 
   const canonicalSeedObj: Record<string, unknown> = {
-    v: 'batch-2.0',
+    v: 'batch-2.1',
+    protocol: params.config.protocol,
     model: params.config.model.trim(),
     locale: params.doc.locale,
     isMultiColumn: lengthPolicy.isMultiColumn,
-    role: params.doc.targetRole,
-    yearsOfExperience: params.doc.basics.yearsOfExperience || '',
+    role: viewDoc.targetRole,
+    yearsOfExperience: viewDoc.basics.yearsOfExperience || '',
     targetProfile: profile,
     jdKeywords,
-    summary: params.doc.basics.summary,
+    missingKeywords: [...audit.jdMatch.missingKeywords].sort(),
+    skills: viewDoc.skills.map((group) => ({
+      id: group.id,
+      category: group.category,
+      items: group.items,
+    })),
+    summary: viewDoc.basics.summary,
     summaryFacts: summaryScopedFacts,
     bullets: targetBullets.map((b) => ({
       id: b.bulletId,
@@ -944,11 +957,13 @@ export async function optimizeFullResumeBatchWithByok(params: {
         );
         const riskAudit = verifyEditedCandidate(normalizedOrig, normalizedNext, orig.scopedFacts, {
           techStack: orig.techStack,
-          targetJd: params.doc.targetJd,
+          targetJd: viewDoc.targetJd,
           roleCategory: profile.roleCategory,
         });
         return {
           bulletId: u.bulletId,
+          section: orig.section,
+          itemId: orig.entryId,
           contextTitle: orig.context,
           originalText: normalizedOrig,
           rewrittenText: normalizedNext,
@@ -964,20 +979,21 @@ export async function optimizeFullResumeBatchWithByok(params: {
         };
       });
 
+    const baseSummary = viewDoc.basics.summary;
     const cleanedSummary = removeMetricPlaceholders(payload.polishedSummary);
     const polishedSummary =
-      cleanedSummary.text || removeMetricPlaceholders(params.doc.basics.summary).text;
-    const summaryRisk = verifyEditedCandidate(
-      params.doc.basics.summary,
-      polishedSummary,
-      summaryScopedFacts,
-      {
-        extraNumericSources: summaryExtraSources,
-        extraGroundedSkillText: fullResumeSkillEvidence,
-        targetJd: params.doc.targetJd,
-        roleCategory: profile.roleCategory,
-      }
-    );
+      cleanedSummary.text.trim() ||
+      removeMetricPlaceholders(baseSummary).text.trim() ||
+      baseSummary;
+    const summaryUnchanged = polishedSummary.trim() === baseSummary.trim();
+    const summaryRisk = summaryUnchanged
+      ? null
+      : verifyEditedCandidate(baseSummary, polishedSummary, summaryScopedFacts, {
+          extraNumericSources: summaryExtraSources,
+          extraGroundedSkillText: fullResumeSkillEvidence,
+          targetJd: viewDoc.targetJd,
+          roleCategory: profile.roleCategory,
+        });
 
     const failedIds = chunkMeta?.failedBulletIds ?? [];
     const totalChunks = chunkMeta?.totalChunks ?? 1;
@@ -1000,15 +1016,18 @@ export async function optimizeFullResumeBatchWithByok(params: {
       fromDeterministicCache: fromCache,
       seedUsed,
       latencyMs,
-      originalSummary: params.doc.basics.summary,
-      summaryDiffTokens: computeReadableDiff(params.doc.basics.summary, polishedSummary),
+      originalSummary: baseSummary,
+      summaryDiffTokens: computeReadableDiff(baseSummary, polishedSummary),
       detailedUpdates,
-      summaryRiskWarnings: summaryRisk.warnings.map((w) => w.message),
-      summaryRiskWarningCodes: summaryRisk.warnings.map((w) => w.code),
-      summaryRiskDetails: summaryRisk.warnings,
-      summaryUnverifiedNumbers: summaryRisk.unverifiedNumbers,
-      summaryDefaultChecked: summaryRisk.defaultChecked && Boolean(polishedSummary),
-      summaryProvenanceTraces: summaryRisk.provenanceTraces?.map(
+      summaryUnchanged,
+      summaryRiskWarnings: summaryRisk ? summaryRisk.warnings.map((w) => w.message) : [],
+      summaryRiskWarningCodes: summaryRisk ? summaryRisk.warnings.map((w) => w.code) : [],
+      summaryRiskDetails: summaryRisk ? summaryRisk.warnings : [],
+      summaryUnverifiedNumbers: summaryRisk ? summaryRisk.unverifiedNumbers : [],
+      summaryDefaultChecked: summaryUnchanged
+        ? false
+        : Boolean(summaryRisk?.defaultChecked && polishedSummary),
+      summaryProvenanceTraces: summaryRisk?.provenanceTraces?.map(
         (t) => `${t.claim} <- ${t.source}`
       ),
       unchangedBulletIds: chunkMeta?.unchangedBulletIds ?? [],
@@ -1040,7 +1059,7 @@ export async function optimizeFullResumeBatchWithByok(params: {
   const safeBatchSubcategory = sanitizeUntrustedText(profile.roleSubcategory || '', 80);
   const safeBatchIndustry = sanitizeUntrustedText(profile.targetIndustry || '', 80);
   const safeBatchAvailability = sanitizeUntrustedText(profile.availabilityStatus || '', 80);
-  const safeYearsOfExperience = sanitizeUntrustedText(params.doc.basics.yearsOfExperience || '', 60);
+  const safeYearsOfExperience = sanitizeUntrustedText(viewDoc.basics.yearsOfExperience || '', 60);
 
   const shouldHaltDispatch = (): boolean => {
     if (params.signal?.aborted) return true;
@@ -1062,7 +1081,7 @@ export async function optimizeFullResumeBatchWithByok(params: {
     const buildPayloadJson = (summaryCap: number, bulletCap: number): string =>
       JSON.stringify(
         {
-          targetRole: sanitizeUntrustedText(params.doc.targetRole || roleProfile.label, 120),
+          targetRole: sanitizeUntrustedText(viewDoc.targetRole || roleProfile.label, 120),
           yearsOfExperience: safeYearsOfExperience,
           roleSubcategory: safeBatchSubcategory,
           targetIndustry: safeBatchIndustry,
@@ -1073,11 +1092,11 @@ export async function optimizeFullResumeBatchWithByok(params: {
             .map((kw) => sanitizeUntrustedText(kw, 60)),
           ...(includeSummary
             ? {
-                currentSummary: sanitizeUntrustedText(params.doc.basics.summary, summaryCap),
+                currentSummary: sanitizeUntrustedText(viewDoc.basics.summary, summaryCap),
                 summaryVerifiedFacts: summaryScopedFacts.map((f) => sanitizeUntrustedText(f, 300)),
               }
             : {}),
-          educationSummary: params.doc.education
+          educationSummary: viewDoc.education
             .slice(0, 6)
             .map((e) => sanitizeUntrustedText(`${e.school} ${e.degree} ${e.major} (${e.startDate}-${e.endDate})`, 180)),
           bullets: chunkBullets.map((b) => ({
@@ -1565,13 +1584,18 @@ ${buildUntrustedDataGuard(batchFencedTags)}`;
   }
 
   const firstOutcome = definedOutcomes[0];
+  const trimmedPolishedSummary = firstOutcome?.polishedSummary?.trim() ?? '';
   const resolvedSummary =
-    firstOutcome?.polishedSummary && firstOutcome.polishedSummary.length >= 20
-      ? firstOutcome.polishedSummary
-      : params.doc.basics.summary;
+    trimmedPolishedSummary.length > 0
+      ? trimmedPolishedSummary
+      : viewDoc.basics.summary;
   const resolvedSummaryRationale =
     firstOutcome?.summaryRationale ||
-    (firstOutcome?.succeeded ? '精炼个人总结定位' : '首片精修未完成，安全保留原个人总结。');
+    (resolvedSummary.trim() === viewDoc.basics.summary.trim()
+      ? '原个人总结表达精练，无需额外改动。'
+      : firstOutcome?.succeeded
+        ? '精炼个人总结定位'
+        : '首片精修未完成，安全保留原个人总结。');
 
   const normalizedPayload: BatchPolishPayload = {
     polishedSummary: resolvedSummary,
@@ -1629,18 +1653,50 @@ export function buildLocalDeterministicRewriteSuggestion(params: {
     ? cleaned.text
         .replace(/^was responsible for\b/i, 'Responsible for')
         .replace(/^helped out with\b/i, 'Helped with')
+        .replace(
+          /^(assisted in|participated in|helped with) the development and (?:daily )?maintenance of\s+/i,
+          '$1 developing and maintaining '
+        )
         .replace(/^(assisted in|participated in|helped with) the development of\s+/i, '$1 developing ')
+        .replace(/^responsible for the (?:daily )?maintenance of\s+/i, 'Maintained ')
         .replace(/\bon a daily basis\b/gi, 'daily')
+        .replace(/\bwrote a lot of\b/gi, 'authored')
     : cleaned.text
+        .replace(/^在(?:日常)?(?:项目|业务)?(?:开发|工作|实施)(?:过程|期间)中[，,]?\s*/, '')
         .replace(
           /^(参与|协助|配合|帮助)(?:开展了?|进行了?|了(?!不起|解|结|却|断|然|如|无|得|事|望|账|局|悟|手|债|清|毕|当|愿|难)(?=[\u4e00-\u9fffA-Za-z0-9]{2,}))(?!性)/,
           '$1'
         )
         .replace(/^曾经接触过/, '接触过')
-        .replace(/(?:日常)?开发(?:和|与)维护工作/g, (phrase) =>
-          phrase.startsWith('日常') ? '日常开发与维护' : '开发与维护'
+        .replace(
+          /(日常)?开发(?:和|与)(日常)?维护(工作)?/g,
+          (match, leadDaily?: string, midDaily?: string, workSuffix?: string) => {
+            if (leadDaily) return '日常开发与维护';
+            if (midDaily || workSuffix || match.includes('和')) return '开发与维护';
+            return match;
+          }
         )
-        .replace(/^写了不少/, '编写了不少');
+        .replace(
+          /^负责(.+?)的?日常维护(?:工作)?(?=[，,；;。.!?！？]|$)/,
+          (_, target: string) => `维护${target.replace(/的$/, '')}`
+        )
+        .replace(/(?<![开发与])日常维护工作/g, '日常维护')
+        .replace(/(^|[，,；;\s])写了不少/g, '$1编写')
+        .replace(/(^|[，,；;\s])做了不少/g, '$1完成')
+        .replace(/(^|[，,；;\s])修了(?:不少|很多)/g, '$1修复')
+        .replace(
+          /(帮助|支持|协助)(?:很多|大量|不少)([\u4e00-\u9fa5A-Za-z0-9_-]{1,16}?)接入了?/g,
+          '$1$2接入'
+        )
+        .replace(/(帮助|支持|协助)(?:很多|大量|不少)(?=[\u4e00-\u9fa5A-Za-z])/g, '$1')
+        .replace(
+          /进行了?(?:相关的?)?(重构|优化|改造|升级|治理|封装|开发|测试|排查|调优)(?:工作)?/g,
+          '$1'
+        )
+        .replace(
+          /提高了(?=[^，,；;。]{1,16}(?:质量|效率|性能|稳定性|准确率|覆盖率|可维护性))/g,
+          '提升'
+        );
 
   const stageKpiHint =
     profile.careerStage === 'campus-intern' || profile.careerStage === 'campus-grad'
@@ -1712,13 +1768,15 @@ function getCoachingBullets(doc: ResumeDocument, audit: ResumeAuditReport) {
 
 export function findTopInstantCoachingCandidate(
   doc: ResumeDocument,
-  audit: ResumeAuditResult = auditResumeDocument(doc)
+  audit?: ResumeAuditResult
 ): InstantCoachingCandidate | null {
-  for (const { bullet, techStack, ...target } of getCoachingBullets(doc, audit)) {
+  const viewDoc = resolveLocalizedResumeView(doc);
+  const effectiveAudit = audit ?? auditResumeDocument(viewDoc);
+  for (const { bullet, techStack, ...target } of getCoachingBullets(viewDoc, effectiveAudit)) {
     const suggestion = buildLocalDeterministicRewriteSuggestion({
       bulletText: bullet.text,
-      targetProfile: doc.targetProfile,
-      framework: audit.recommendedMethodology,
+      targetProfile: viewDoc.targetProfile,
+      framework: effectiveAudit.recommendedMethodology,
       locale: doc.locale,
     });
     const scopedFacts = resolveScopedVerifiedFacts(
@@ -1728,7 +1786,7 @@ export function findTopInstantCoachingCandidate(
         itemId: target.entryId,
         bulletId: bullet.id,
       },
-      doc
+      viewDoc
     );
     if (
       !suggestion.rewrittenText ||
@@ -1740,8 +1798,9 @@ export function findTopInstantCoachingCandidate(
 
     const section = target.sectionType === 'experience' ? 'experience' : 'projects';
     const changed = {
-      ...doc,
-      [section]: doc[section].map((entry) =>
+      ...viewDoc,
+      enTranslation: undefined,
+      [section]: viewDoc[section].map((entry) =>
         entry.id === target.entryId
           ? {
               ...entry,
@@ -1763,7 +1822,7 @@ export function findTopInstantCoachingCandidate(
       coachingQuestion: suggestion.coachingPrompt,
       estimatedScoreGain: Math.min(
         5,
-        Math.max(0, auditResumeDocument(changed).overallScore - audit.overallScore)
+        Math.max(0, auditResumeDocument(changed).overallScore - effectiveAudit.overallScore)
       ),
       riskClean: true,
     };
@@ -1779,14 +1838,18 @@ export function buildLocalBatchPolishProposal(
   doc: ResumeDocument,
   maxBullets = 3
 ): BatchPolishResult {
-  const audit = auditResumeDocument(doc);
-  const profile = doc.targetProfile || DEFAULT_TARGET_PROFILE;
+  const viewDoc = resolveLocalizedResumeView(doc);
+  const audit = auditResumeDocument(viewDoc);
+  const profile = viewDoc.targetProfile || DEFAULT_TARGET_PROFILE;
   const framework = audit.recommendedMethodology;
 
   const detailedUpdates: BatchBulletDiffItem[] = [];
   const bulletUpdates: BatchPolishPayload['bulletUpdates'] = [];
 
-  for (const { bullet, entryTitle, entryId, sectionType, techStack } of getCoachingBullets(doc, audit)) {
+  for (const { bullet, entryTitle, entryId, sectionType, techStack } of getCoachingBullets(
+    viewDoc,
+    audit
+  )) {
     if (detailedUpdates.length >= maxBullets) break;
     const sug = buildLocalDeterministicRewriteSuggestion({
       bulletText: bullet.text,
@@ -1796,14 +1859,15 @@ export function buildLocalBatchPolishProposal(
     });
     const normalizedOrig = normalizeRewriteBullet(bullet.text);
     if (sug.rewrittenText && sug.rewrittenText !== normalizedOrig) {
+      const section = sectionType === 'experience' ? ('experience' as const) : ('projects' as const);
       const scopedFacts = resolveScopedVerifiedFacts(
         doc.verifiedFacts,
         {
-          section: sectionType === 'experience' ? 'experience' : 'projects',
+          section,
           itemId: entryId,
           bulletId: bullet.id,
         },
-        doc
+        viewDoc
       );
       const riskAudit = verifyEditedCandidate(normalizedOrig, sug.rewrittenText, scopedFacts, {
         techStack,
@@ -1818,6 +1882,8 @@ export function buildLocalBatchPolishProposal(
       bulletUpdates.push(update);
       detailedUpdates.push({
         ...update,
+        section,
+        itemId: entryId,
         contextTitle: entryTitle,
         originalText: normalizedOrig,
         diffTokens: sug.diffTokens,
@@ -1830,7 +1896,8 @@ export function buildLocalBatchPolishProposal(
     }
   }
 
-  const summaryWithoutPlaceholders = removeMetricPlaceholders(doc.basics.summary);
+  const baseSummary = viewDoc.basics.summary;
+  const summaryWithoutPlaceholders = removeMetricPlaceholders(baseSummary);
   const cleanedSummary = summaryWithoutPlaceholders.text
     .replace(
       /(?:^|[，,、；;])\s*(?:性格开朗|吃苦耐劳|学习能力强|抗压能力强|认真负责)(?=\s*(?:[，,、；;。.!?！？]|$))/g,
@@ -1840,32 +1907,39 @@ export function buildLocalBatchPolishProposal(
     .replace(/^[，,、；;。.!?！？\s]+/, '')
     .trim();
   const polishedSummary =
-    cleanedSummary.length >= 20 ? cleanedSummary : summaryWithoutPlaceholders.text;
-  const summaryFacts = resolveScopedVerifiedFacts(doc.verifiedFacts, { section: 'basics' }, doc);
-  const summaryRisk = verifyEditedCandidate(doc.basics.summary, polishedSummary, summaryFacts, {
-    extraNumericSources: buildSummaryExtraNumericSources(doc),
-    extraGroundedSkillText: buildFullResumeSkillEvidence(doc),
-  });
+    cleanedSummary.length >= 6
+      ? cleanedSummary
+      : summaryWithoutPlaceholders.text.trim() || baseSummary;
+  const summaryUnchanged = polishedSummary.trim() === baseSummary.trim();
+  const summaryFacts = resolveScopedVerifiedFacts(doc.verifiedFacts, { section: 'basics' }, viewDoc);
+  const summaryRisk = summaryUnchanged
+    ? null
+    : verifyEditedCandidate(baseSummary, polishedSummary, summaryFacts, {
+        extraNumericSources: buildSummaryExtraNumericSources(viewDoc),
+        extraGroundedSkillText: buildFullResumeSkillEvidence(viewDoc),
+      });
 
   return {
     polishedSummary,
-    summaryRationale:
-      polishedSummary !== doc.basics.summary
-        ? '离线规则已剔除空洞自我评价套话，建议补充核心成果指标（配置 BYOK 可深度重写）。'
-        : '离线规则保留原总结（配置 BYOK Key 后可针对目标 JD 深度改写总结）。',
+    summaryRationale: !summaryUnchanged
+      ? '离线规则已剔除空洞自我评价套话，建议补充核心成果指标（配置 BYOK 可深度重写）。'
+      : '离线规则保留原总结（配置 BYOK Key 后可针对目标 JD 深度改写总结）。',
     bulletUpdates,
     reproducibilityHash: `local-batch-${computeDeterministicHash(doc.id + doc.updatedAt).toString(16).padStart(8, '0')}`,
     fromDeterministicCache: false,
     seedUsed: 0,
     latencyMs: 1,
-    originalSummary: doc.basics.summary,
-    summaryDiffTokens: computeReadableDiff(doc.basics.summary, polishedSummary),
+    originalSummary: baseSummary,
+    summaryDiffTokens: computeReadableDiff(baseSummary, polishedSummary),
     summaryMissingMetricHint: summaryWithoutPlaceholders.hints[0],
-    summaryRiskWarnings: summaryRisk.warnings.map((warning) => warning.message),
-    summaryRiskWarningCodes: summaryRisk.warnings.map((warning) => warning.code),
-    summaryRiskDetails: summaryRisk.warnings,
-    summaryUnverifiedNumbers: summaryRisk.unverifiedNumbers,
-    summaryDefaultChecked: summaryRisk.defaultChecked && Boolean(polishedSummary),
+    summaryUnchanged,
+    summaryRiskWarnings: summaryRisk ? summaryRisk.warnings.map((warning) => warning.message) : [],
+    summaryRiskWarningCodes: summaryRisk ? summaryRisk.warnings.map((warning) => warning.code) : [],
+    summaryRiskDetails: summaryRisk ? summaryRisk.warnings : [],
+    summaryUnverifiedNumbers: summaryRisk ? summaryRisk.unverifiedNumbers : [],
+    summaryDefaultChecked: summaryUnchanged
+      ? false
+      : Boolean(summaryRisk?.defaultChecked && polishedSummary),
     detailedUpdates,
   };
 }

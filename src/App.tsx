@@ -10,6 +10,7 @@ import {
   VerifiedFact,
   createStableId,
   getResumeContentFingerprint,
+  normalizeBulletText,
   normalizeResumeDocument,
 } from './core/resumeSchema';
 import { DEFAULT_RESUME_DOCUMENT, SAMPLE_PRESETS } from './core/sampleResumes';
@@ -39,9 +40,11 @@ import {
   extractJobMetadataFromJd,
   parseTieredJdRequirements,
 } from './methodology/jdGapAnalyzer';
+import { resolveLocalizedResumeView } from './methodology/localizedView';
 import {
   METRIC_PLACEHOLDER_REGEX,
   buildSummaryExtraNumericSources,
+  resolveScopedVerifiedFacts,
   verifyEditedCandidate,
   type BulletRiskAuditResult,
 } from './methodology/aiRiskGuard';
@@ -62,8 +65,9 @@ import {
   saveByokConfig,
 } from './byok/byokClient';
 import { ProviderLogo } from './byok/providerLogos';
-import { BrandWordmark } from './components/BrandMark';
+import { BrandLogoMark, BrandWordmark } from './components/BrandMark';
 import {
+  applyManualEnglishOverlayEdit,
   deriveStandaloneEnglishDocument,
   getEnglishTranslationStatus,
   hasEnglishTranslationCoverage,
@@ -121,7 +125,6 @@ import {
 import { fitSheetToOnePageDom } from './templates/renderer/onePageFitter';
 import {
   buildTemplateCssVars,
-  getEffectiveDensityMetrics,
   getTemplateManifest,
   type TemplateLayoutCssInput,
 } from './templates/renderer/templateManifest';
@@ -353,6 +356,7 @@ interface BatchBulletSourceSnapshot {
 }
 
 interface BatchSourceSnapshot {
+  locale: ResumeLocale;
   summaryTextSnapshot: string;
   summaryDependencyFingerprint: string;
   bulletSnapshots: Record<string, BatchBulletSourceSnapshot>;
@@ -470,6 +474,7 @@ function buildBatchSourceSnapshot(doc: ResumeDocument): BatchSourceSnapshot {
     }
   }
   return {
+    locale: doc.locale,
     summaryTextSnapshot: normalizeTextForComparison(doc.basics.summary),
     summaryDependencyFingerprint: buildSummaryDependencyFingerprint(doc),
     bulletSnapshots,
@@ -592,6 +597,9 @@ function computeStaleBatchKeys(
   snapshot?: BatchSourceSnapshot
 ): string[] {
   const staleKeys: string[] = [];
+  if (snapshot && current.locale !== snapshot.locale) {
+    return ['__summary__', ...proposal.detailedUpdates.map((update) => update.bulletId)];
+  }
   if (isBatchSummaryStale(current, proposal, snapshot)) {
     staleKeys.push('__summary__');
   }
@@ -732,8 +740,17 @@ function escapeRegExpForRedaction(value: string): string {
  * handling NFKC full-width / international / trunk-0 phone variants & locations/employers,
  * and projecting structured identity fields via maskDocumentForPrivacy.
  */
-function buildRedactedPrintDocument(source: ResumeDocument): ResumeDocument {
+export function buildRedactedPrintDocument(source: ResumeDocument): ResumeDocument {
+  const isEnglish = source.locale === 'en-US';
   const baseRedactor = createResumePrivacyRedactor(source);
+  const placeholders = {
+    name: isEnglish ? '[Redacted]' : '[已脱敏]',
+    phone: isEnglish ? '[Phone Redacted]' : '[电话已脱敏]',
+    email: isEnglish ? '[Email Redacted]' : '[邮箱已脱敏]',
+    link: isEnglish ? '[Link Redacted]' : '[链接已脱敏]',
+    company: isEnglish ? 'Company A' : '某企业',
+    city: isEnglish ? '[City Redacted]' : '[城市已脱敏]',
+  };
   const digitRuns = new Set<string>();
   const rawPhoneDigits = (source.basics.phone || '').normalize('NFKC').replace(/\D+/g, '');
   if (rawPhoneDigits.length >= 7) {
@@ -751,7 +768,7 @@ function buildRedactedPrintDocument(source: ResumeDocument): ResumeDocument {
   }
   const phonePatterns = Array.from(digitRuns).map((digits) => {
     const separated = digits.split('').join('[\\s\\-().–—]*');
-    return new RegExp(`(?<!\\d)(?:(?:\\+|00)\\s*\\d{1,3}[\\s\\-().–—]*|0)?${separated}(?!\\d)`, 'g');
+    return `(?<!\\d)(?:(?:\\+|00)\\s*\\d{1,3}[\\s\\-().–—]*|0)?${separated}(?!\\d)`;
   });
   const locationTokens = Array.from(
     new Set(
@@ -773,7 +790,7 @@ function buildRedactedPrintDocument(source: ResumeDocument): ResumeDocument {
   ).sort((a, b) => b.length - a.length);
   const linkTokens = Array.from(
     new Set(
-      [source.basics.website, source.basics.github]
+      [source.basics.website, source.basics.github, ...source.projects.map((project) => project.link)]
         .flatMap((u) => {
           const norm = (u || '').normalize('NFKC').trim();
           if (!norm) return [];
@@ -796,64 +813,87 @@ function buildRedactedPrintDocument(source: ResumeDocument): ResumeDocument {
     )
   ).sort((a, b) => b.length - a.length);
 
-  const redactStr = (val: string): string => {
-    if (!val) return val;
-    let out = baseRedactor(val.normalize('NFKC'));
-    for (const pattern of phonePatterns) {
-      out = out.replace(pattern, '[电话已脱敏]');
+  const namePattern = (token: string) => {
+    const escaped = escapeRegExpForRedaction(token);
+    return /^[A-Za-z]+$/.test(token)
+      ? `(?<![A-Za-z])${escaped}(?![A-Za-z])`
+      : escaped;
+  };
+  const nameKinds = new Map<string, 'city' | 'company' | 'name'>();
+  for (const token of locationTokens) nameKinds.set(token.toLowerCase(), 'city');
+  for (const token of employerTokens) nameKinds.set(token.toLowerCase(), 'company');
+  for (const rawName of [source.basics.fullName, source.enTranslation?.basics?.fullName]) {
+    const name = rawName?.normalize('NFKC').trim().toLowerCase();
+    if (name) nameKinds.set(name, 'name');
+  }
+  const namedTokens = [...nameKinds.keys()].sort((a, b) => b.length - a.length);
+  const privatePatterns = new RegExp([
+    '(?<email>[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,})',
+    `(?<phone>${[...phonePatterns, '(?<!\\d)(?:\\+?86[\\s().-]*)?0?1[3-9]\\d[\\s().-]*\\d{4}[\\s().-]*\\d{4}(?!\\d)'].join('|')})`,
+    linkTokens.length && `(?<link>${linkTokens.map(escapeRegExpForRedaction).join('|')})`,
+    namedTokens.length && `(?<privateName>${namedTokens.map(namePattern).join('|')})`,
+  ].filter(Boolean).join('|'), 'gi');
+
+  const redactStr = (value: string): string => {
+    if (!value) return value;
+    const normalized = value.normalize('NFKC');
+    const localize = (text: string) => isEnglish ? text.replaceAll('[已脱敏]', '[Redacted]') : text;
+    let out = '';
+    let start = 0;
+    for (const match of normalized.matchAll(privatePatterns)) {
+      const groups = match.groups!;
+      const token = match[0].toLowerCase();
+      const kind = groups.email ? 'email' : groups.phone ? 'phone' : groups.link ? 'link' : nameKinds.get(token) ?? 'name';
+      const end = match.index + match[0].length;
+      out += localize(baseRedactor(normalized.slice(start, match.index)));
+      // A reference to open-source software is not a reference to an employer or city called Open.
+      out += (kind === 'company' || kind === 'city') && token === 'open' && /^-source(?![A-Za-z])/i.test(normalized.slice(end))
+        ? match[0]
+        : placeholders[kind];
+      start = end;
     }
-    out = out.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[邮箱已脱敏]');
-    out = out.replace(/(?:\+?86[\s\-().]*)?0?1[3-9]\d[\s\-().]*\d{4}[\s\-().]*\d{4}/g, '[电话已脱敏]');
-    for (const link of linkTokens) {
-      out = out.replace(new RegExp(escapeRegExpForRedaction(link), 'gi'), '[链接已脱敏]');
-    }
-    for (const company of employerTokens) {
-      out = out.replace(new RegExp(escapeRegExpForRedaction(company), 'gi'), '某企业');
-    }
-    for (const loc of locationTokens) {
-      out = out.replace(new RegExp(escapeRegExpForRedaction(loc), 'gi'), '[城市已脱敏]');
-    }
-    return out;
+    return out + localize(baseRedactor(normalized.slice(start)));
   };
 
-  const preRedacted: ResumeDocument = {
-    ...source,
+  const masked = maskDocumentForPrivacy(source);
+  return {
+    ...masked,
     basics: {
-      ...source.basics,
+      ...masked.basics,
       headline: redactStr(source.basics.headline),
-      location: '',
       summary: redactStr(source.basics.summary),
     },
-    experience: source.experience.map((exp) => ({
-      ...exp,
-      location: '',
+    experience: source.experience.map((exp, idx) => ({
+      ...masked.experience[idx],
       role: redactStr(exp.role),
       department: exp.department ? redactStr(exp.department) : exp.department,
+      techStack: exp.techStack.map(redactStr),
       bullets: exp.bullets.map((b) => ({ ...b, text: redactStr(b.text) })),
     })),
-    projects: source.projects.map((proj) => ({
-      ...proj,
+    projects: source.projects.map((proj, idx) => ({
+      ...masked.projects[idx],
       name: redactStr(proj.name),
       role: redactStr(proj.role),
       summary: proj.summary ? redactStr(proj.summary) : proj.summary,
+      techStack: proj.techStack.map(redactStr),
       bullets: proj.bullets.map((b) => ({ ...b, text: redactStr(b.text) })),
     })),
     certifications: source.certifications.map((c) => redactStr(c)),
-    customSections: (source.customSections || []).map((cs) => ({
-      ...cs,
+    customSections: (source.customSections || []).map((cs, idx) => ({
+      ...masked.customSections?.[idx],
+      id: cs.id,
       title: redactStr(cs.title),
       items: cs.items.map((item) => redactStr(item)),
     })),
     enTranslation: source.enTranslation
       ? {
-          ...source.enTranslation,
+          ...masked.enTranslation,
           basics: source.enTranslation.basics
             ? {
-                ...source.enTranslation.basics,
+                ...masked.enTranslation?.basics,
                 headline: source.enTranslation.basics.headline
                   ? redactStr(source.enTranslation.basics.headline)
                   : source.enTranslation.basics.headline,
-                location: '',
                 summary: source.enTranslation.basics.summary
                   ? redactStr(source.enTranslation.basics.summary)
                   : source.enTranslation.basics.summary,
@@ -864,7 +904,10 @@ function buildRedactedPrintDocument(source: ResumeDocument): ResumeDocument {
                 Object.entries(source.enTranslation.experience).map(([expId, expEn]) => [
                   expId,
                   {
-                    ...expEn,
+                    ...masked.enTranslation?.experience?.[expId],
+                    role: expEn.role && redactStr(expEn.role),
+                    department: expEn.department && redactStr(expEn.department),
+                    techStack: expEn.techStack?.map(redactStr),
                     bullets: expEn.bullets
                       ? Object.fromEntries(
                           Object.entries(expEn.bullets).map(([bId, bText]) => [
@@ -882,7 +925,10 @@ function buildRedactedPrintDocument(source: ResumeDocument): ResumeDocument {
                 Object.entries(source.enTranslation.projects).map(([pId, pEn]) => [
                   pId,
                   {
-                    ...pEn,
+                    ...masked.enTranslation?.projects?.[pId],
+                    name: pEn.name && redactStr(pEn.name),
+                    role: pEn.role && redactStr(pEn.role),
+                    techStack: pEn.techStack?.map(redactStr),
                     summary: pEn.summary ? redactStr(pEn.summary) : pEn.summary,
                     bullets: pEn.bullets
                       ? Object.fromEntries(
@@ -902,7 +948,6 @@ function buildRedactedPrintDocument(source: ResumeDocument): ResumeDocument {
                 Object.entries(source.enTranslation.customSections).map(([csId, csEn]) => [
                   csId,
                   {
-                    ...csEn,
                     title: csEn.title ? redactStr(csEn.title) : csEn.title,
                     items: csEn.items?.map((item) => redactStr(item)),
                   },
@@ -912,7 +957,6 @@ function buildRedactedPrintDocument(source: ResumeDocument): ResumeDocument {
         }
       : undefined,
   };
-  return maskDocumentForPrivacy(preRedacted);
 }
 
 function computeDefaultWorkbenchWidth(): number {
@@ -1032,7 +1076,7 @@ function docHistoryReducer(state: DocHistoryState, action: DocHistoryAction): Do
       present: action.next,
       past: [...state.past.slice(-(MAX_UNDO_HISTORY - 1)), state.present],
       future: [],
-      lastEditAt: now,
+      lastEditAt: action.coalesce ? now : 0,
     };
   }
   if (action.type === 'UNDO') {
@@ -1186,6 +1230,7 @@ const AppInner: React.FC = () => {
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', isDark);
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', isDark ? '#121212' : '#ffffff');
     try {
       localStorage.setItem(STORAGE_THEME_KEY, isDark ? 'dark' : 'light');
     } catch {
@@ -1999,7 +2044,7 @@ const AppInner: React.FC = () => {
         ? null
         : nextPresent;
     dispatchDoc({ type: 'UNDO' });
-    toast.info(t('studio.toast.undone'));
+    toast.info(t('studio.toast.undone'), { id: 'studio-history-toast', duration: 1800 });
   }, [cancelAutosaveTimer, t]);
 
   const handleRedo = useCallback(() => {
@@ -2012,7 +2057,7 @@ const AppInner: React.FC = () => {
         ? null
         : nextPresent;
     dispatchDoc({ type: 'REDO' });
-    toast.info(t('studio.toast.redone'));
+    toast.info(t('studio.toast.redone'), { id: 'studio-history-toast', duration: 1800 });
   }, [cancelAutosaveTimer, t]);
 
   useEffect(() => {
@@ -2427,17 +2472,19 @@ const AppInner: React.FC = () => {
         toast.info(tRef.current('studio.toast.bilingualUpToDate'));
         return;
       }
-      updateResumeDoc(
-        {
-          ...latestDoc,
-          locale:
-            options?.targetLocale ||
-            (latestDoc.locale === 'zh-CN' ? 'bilingual' : latestDoc.locale),
-          enTranslation: res.overlay,
-          updatedAt: new Date().toISOString(),
-        },
-        false
-      );
+      if (res.translatedBlockIds.length > 0) {
+        updateResumeDoc(
+          {
+            ...latestDoc,
+            locale:
+              options?.targetLocale ||
+              (latestDoc.locale === 'zh-CN' ? 'bilingual' : latestDoc.locale),
+            enTranslation: res.overlay,
+            updatedAt: new Date().toISOString(),
+          },
+          false
+        );
+      }
       if (res.pendingBlockIds.length > 0) {
         notifyWarningToast(
           res.translatedBlockIds.length > 0
@@ -2897,8 +2944,9 @@ const AppInner: React.FC = () => {
    */
   const handleRunLocalOfflineTrial = useCallback(() => {
     const current = latestResumeDocRef.current;
-    const sourceSnapshot = buildBatchSourceSnapshot(current);
-    const localBatch = buildLocalBatchPolishProposal(current, 3);
+    const batchSource = resolveLocalizedResumeView(current);
+    const sourceSnapshot = buildBatchSourceSnapshot(batchSource);
+    const localBatch = buildLocalBatchPolishProposal(batchSource, 3);
     setPendingBatchReview({
       proposal: localBatch,
       docId: current.id,
@@ -2924,7 +2972,7 @@ const AppInner: React.FC = () => {
       });
       return;
     }
-    const startDoc = latestResumeDocRef.current;
+    const startDoc = resolveLocalizedResumeView(latestResumeDocRef.current);
     const startSnapshot = buildBatchSourceSnapshot(startDoc);
     const currentFacts = extractFactAnswerList(startDoc.verifiedFacts);
     const hasByokReady = isByokConfigUsable(byokConfig);
@@ -2951,7 +2999,8 @@ const AppInner: React.FC = () => {
       const live = latestResumeDocRef.current;
       return (
         live.id !== startDocId ||
-        getResumeContentFingerprint(live) !== startContentFingerprint
+        (live.enTranslation !== startDoc.enTranslation ||
+          getResumeContentFingerprint(resolveLocalizedResumeView(live)) !== startContentFingerprint)
       );
     };
 
@@ -2969,7 +3018,7 @@ const AppInner: React.FC = () => {
         isDocumentChanged: hasBatchSourceMutated,
         shouldHaltDispatch: hasBatchSourceMutated,
         onStreamProgress: (info) => {
-          if (!controller.signal.aborted && !hasBatchSourceMutated()) {
+          if (!controller.signal.aborted) {
             if (uiLocaleRef.current === 'en-US') {
               setBatchStreamStatus(
                 info.streamedChars > 0
@@ -2982,7 +3031,7 @@ const AppInner: React.FC = () => {
           }
         },
         onProgress: (info) => {
-          if (!controller.signal.aborted && !hasBatchSourceMutated()) {
+          if (!controller.signal.aborted) {
             if (info.totalChunks <= 1) {
               setBatchStreamStatus(tRef.current('studio.batch.verifyingRiskGuard'));
             } else if (info.failedBulletIds.length > 0) {
@@ -3010,38 +3059,32 @@ const AppInner: React.FC = () => {
       });
       const liveAfter = latestResumeDocRef.current;
       if (!controller.signal.aborted && liveAfter.id === startDocId) {
-        if (hasBatchSourceMutated()) {
-          notifyWarningToast(tRef.current('studio.toast.batchSourceModifiedDiscarded'));
-          return;
+        const arrivalStaleKeys = computeStaleBatchKeys(
+          resolveLocalizedResumeView(liveAfter), batchRes, startSnapshot
+        );
+        setPendingBatchReview({
+          proposal: batchRes,
+          docId: startDocId,
+          verifiedFactAnswers: currentFacts,
+          sourceSnapshot: startSnapshot,
+        });
+        if (arrivalStaleKeys.length > 0) {
+          toast.info(tRef.current('studio.toast.batchSourceEditsLocked'));
         }
-        const arrivalStaleKeys = computeStaleBatchKeys(liveAfter, batchRes, startSnapshot);
-        const totalReviewableItems = 1 + batchRes.detailedUpdates.length;
-        if (arrivalStaleKeys.length < totalReviewableItems) {
-          setPendingBatchReview({
-            proposal: batchRes,
-            docId: startDocId,
-            verifiedFactAnswers: currentFacts,
-            sourceSnapshot: startSnapshot,
-          });
-          const retryableCount =
-            batchRes.retryableBulletIds?.length ?? batchRes.failedBulletIds?.length ?? 0;
-          if (batchRes.partialSuccess || retryableCount > 0) {
-            notifyWarningToast(
-              tRef.current('studio.toast.batchPartialSuccess', {
-                succeeded: batchRes.succeededChunks ?? 0,
-                total: batchRes.totalChunks ?? 1,
-                failed: retryableCount,
-              })
-            );
-          }
+        const retryableCount =
+          batchRes.retryableBulletIds?.length ?? batchRes.failedBulletIds?.length ?? 0;
+        if (batchRes.partialSuccess || retryableCount > 0) {
+          notifyWarningToast(
+            tRef.current('studio.toast.batchPartialSuccess', {
+              succeeded: batchRes.succeededChunks ?? 0,
+              total: batchRes.totalChunks ?? 1,
+              failed: retryableCount,
+            })
+          );
         }
       }
     } catch (err) {
       if (controller.signal.aborted || latestResumeDocRef.current.id !== startDocId) {
-        return;
-      }
-      if (hasBatchSourceMutated()) {
-        notifyWarningToast(tRef.current('studio.toast.batchSourceModifiedDiscarded'));
         return;
       }
       if (err instanceof ByokClientError) {
@@ -3083,7 +3126,7 @@ const AppInner: React.FC = () => {
       return ['__summary__', ...pendingBatchReview.proposal.detailedUpdates.map((u) => u.bulletId)];
     }
     return computeStaleBatchKeys(
-      resumeDoc,
+      resolveLocalizedResumeView(resumeDoc),
       pendingBatchReview.proposal,
       pendingBatchReview.sourceSnapshot
     );
@@ -3091,7 +3134,7 @@ const AppInner: React.FC = () => {
 
   const handleApplyBatchSelection = (selection: BatchReviewSelection) => {
     if (!pendingBatchReview) return;
-    const { proposal, docId, verifiedFactAnswers, sourceSnapshot } = pendingBatchReview;
+    const { proposal, docId, sourceSnapshot } = pendingBatchReview;
     const current = latestResumeDocRef.current;
 
     if (current.id !== docId) {
@@ -3100,16 +3143,15 @@ const AppInner: React.FC = () => {
       return;
     }
 
-    const effectiveFacts = Array.from(
-      new Set([...verifiedFactAnswers, ...extractFactAnswerList(current.verifiedFacts)])
-    );
+    const liveView = resolveLocalizedResumeView(current);
+    const isSameLocale = current.locale === sourceSnapshot.locale;
     const detailedById = new Map(proposal.detailedUpdates.map((item) => [item.bulletId, item]));
     const selectedSet = new Set(selection.selectedBulletIds);
-    const liveBulletLookup = buildLiveBulletLookup(current);
+    const liveBulletLookup = buildLiveBulletLookup(liveView);
 
     const staleSkippedKeys = new Set<string>(selection.staleSkippedKeys ?? []);
     const confirmedDerivedSet = new Set<string>(selection.confirmedDerivedKeys ?? []);
-    const summaryExtraSources = buildSummaryExtraNumericSources(current);
+    const summaryExtraSources = buildSummaryExtraNumericSources(liveView);
     let blockedRiskCount = 0;
     let appliedCount = 0;
 
@@ -3117,16 +3159,16 @@ const AppInner: React.FC = () => {
     const riskUncheckedCount = selection.riskUncheckedCount ?? 0;
 
     // 1. Validate & resolve summary against live source snapshot + Risk Guard
-    let nextSummary = current.basics.summary;
+    let nextSummary: string | undefined;
     if (selection.applySummary) {
       const candidateSummary = (selection.editedSummary ?? proposal.polishedSummary).trim();
-      if (isBatchSummaryStale(current, proposal, sourceSnapshot)) {
+      if (!isSameLocale || isBatchSummaryStale(liveView, proposal, sourceSnapshot)) {
         staleSkippedKeys.add('__summary__');
       } else if (candidateSummary) {
         const check = verifyEditedCandidate(
-          current.basics.summary,
+          liveView.basics.summary,
           candidateSummary,
-          effectiveFacts,
+          resolveScopedVerifiedFacts(current.verifiedFacts, { section: 'basics' }, current),
           { extraNumericSources: summaryExtraSources }
         );
         const summaryAllowed =
@@ -3152,6 +3194,7 @@ const AppInner: React.FC = () => {
       const detailItem = detailedById.get(bulletId);
       const liveEntry = liveBulletLookup.get(bulletId);
       if (
+        !isSameLocale ||
         !detailItem ||
         !liveEntry ||
         isBatchBulletStale(bulletId, detailItem.originalText, liveBulletLookup, sourceSnapshot)
@@ -3164,7 +3207,12 @@ const AppInner: React.FC = () => {
         blockedRiskCount += 1;
         continue;
       }
-      const check = verifyEditedCandidate(liveEntry.text, candidateText, effectiveFacts, {
+      const scopedFacts = resolveScopedVerifiedFacts(current.verifiedFacts, {
+        section: liveEntry.section === 'experience' ? 'experience' : 'projects',
+        itemId: liveEntry.parentId,
+        bulletId,
+      }, current);
+      const check = verifyEditedCandidate(liveEntry.text, candidateText, scopedFacts, {
         techStack: liveEntry.techStack,
       });
       const bulletAllowed =
@@ -3208,30 +3256,50 @@ const AppInner: React.FC = () => {
       return;
     }
 
-    const nextDoc: ResumeDocument = normalizeResumeDocument({
-      ...current,
-      updatedAt: new Date().toISOString(),
-      basics: {
-        ...current.basics,
-        summary: nextSummary,
-      },
-      experience: current.experience.map((exp) => ({
-        ...exp,
-        bullets: exp.bullets.map((b) => {
-          const hit = verifiedBulletWrites.get(b.id);
-          return hit ? { ...b, text: hit.text, methodologyTag: hit.methodologyTag } : b;
-        }),
-      })),
-      projects: current.projects.map((proj) => ({
-        ...proj,
-        bullets: proj.bullets.map((b) => {
-          const hit = verifiedBulletWrites.get(b.id);
-          return hit ? { ...b, text: hit.text, methodologyTag: hit.methodologyTag } : b;
-        }),
-      })),
-    });
-
-    updateResumeDoc(nextDoc);
+    let nextDoc: ResumeDocument;
+    if (current.locale === 'en-US' && current.enTranslation) {
+      nextDoc = current;
+      if (nextSummary !== undefined) {
+        nextDoc = applyManualEnglishOverlayEdit(nextDoc, 'basics', (overlay) => ({
+          ...overlay,
+          basics: { ...overlay.basics, summary: nextSummary },
+        }));
+      }
+      for (const section of ['experience', 'projects'] as const) {
+        for (const entry of current[section]) {
+          const writes: Record<string, string> = {};
+          for (const bullet of entry.bullets) {
+            const hit = verifiedBulletWrites.get(bullet.id);
+            if (hit) writes[bullet.id] = hit.text;
+          }
+          if (Object.keys(writes).length === 0) continue;
+          const blockId = `${section === 'experience' ? 'exp' : 'proj'}:${entry.id}`;
+          nextDoc = applyManualEnglishOverlayEdit(nextDoc, blockId, (overlay) => ({
+            ...overlay,
+            [section]: {
+              ...overlay[section],
+              [entry.id]: {
+                ...overlay[section]?.[entry.id],
+                bullets: { ...overlay[section]?.[entry.id]?.bullets, ...writes },
+              },
+            },
+          }));
+        }
+      }
+    } else {
+      const applyBullet = (bullet: ResumeDocument['experience'][number]['bullets'][number]) => {
+        const hit = verifiedBulletWrites.get(bullet.id);
+        return hit ? { ...bullet, ...hit, text: normalizeBulletText(hit.text) } : bullet;
+      };
+      nextDoc = {
+        ...current,
+        updatedAt: new Date().toISOString(),
+        basics: nextSummary === undefined ? current.basics : { ...current.basics, summary: nextSummary },
+        experience: current.experience.map((entry) => ({ ...entry, bullets: entry.bullets.map(applyBullet) })),
+        projects: current.projects.map((entry) => ({ ...entry, bullets: entry.bullets.map(applyBullet) })),
+      };
+    }
+    updateResumeDoc(nextDoc, false);
     setPendingBatchReview(null);
     const detailParts: string[] = [];
     if (riskUncheckedCount > 0) {
@@ -3322,23 +3390,33 @@ const AppInner: React.FC = () => {
   );
 
   const handleAdoptMissingKeyword = (kw: string) => {
-    if (resumeDoc.skills.length === 0) {
-      updateResumeDoc({
-        ...resumeDoc,
-        updatedAt: new Date().toISOString(),
-        skills: [{ id: createStableId('sk'), category: '核心技能', items: [kw] }],
-      });
-    } else {
-      const first = resumeDoc.skills[0];
-      if (!first.items.some((i) => i.toLowerCase() === kw.toLowerCase())) {
-        const nextSkills = [...resumeDoc.skills];
-        nextSkills[0] = { ...first, items: [...first.items, kw] };
-        updateResumeDoc({
-          ...resumeDoc,
-          updatedAt: new Date().toISOString(),
-          skills: nextSkills,
-        });
+    const current = latestResumeDocRef.current;
+    const isEnglish = current.locale === 'en-US';
+    const first = current.skills[0] ?? {
+      id: createStableId('sk'), category: isEnglish ? 'Skills' : '核心技能', items: [],
+    };
+    const keyword = kw.toLowerCase();
+    if (isEnglish && current.enTranslation) {
+      const translated = current.enTranslation.skills?.[first.id];
+      const items = translated?.items?.some((item) => item.trim()) ? translated.items : first.items;
+      if (!items.some((item) => item.toLowerCase() === keyword)) {
+        // A new overlay group needs a structural row ID; the adopted term stays in English only.
+        const baseDoc = current.skills.length ? current : { ...current, skills: [first] };
+        const nextDoc = applyManualEnglishOverlayEdit(baseDoc, `skill:${first.id}`, (overlay) => ({
+          ...overlay,
+          skills: {
+            ...overlay.skills,
+            [first.id]: { category: current.skills.length ? translated?.category : first.category, items: [...items, kw] },
+          },
+        }));
+        updateResumeDoc(nextDoc, false);
       }
+    } else if (!first.items.some((item) => item.toLowerCase() === keyword)) {
+      updateResumeDoc({
+        ...current,
+        updatedAt: new Date().toISOString(),
+        skills: [{ ...first, items: [...first.items, kw] }, ...current.skills.slice(1)],
+      }, false);
     }
     toast.success(t('studio.toast.keywordAdded', { keyword: kw }));
   };
@@ -4102,8 +4180,6 @@ const AppInner: React.FC = () => {
     for (const prop of Object.keys(initialVars)) {
       savedInlineVars.set(prop, sheetEl.style.getPropertyValue(prop));
     }
-    const prevLineHeight = sheetEl.style.lineHeight;
-    const prevPadding = sheetEl.style.padding;
 
     const applyLevel = (level: number) => {
       const nextLayout = { ...baseLayout, compactLevel: level };
@@ -4114,11 +4190,6 @@ const AppInner: React.FC = () => {
         }
         sheetEl.style.setProperty(prop, val);
       }
-      const effDensity = getEffectiveDensityMetrics(baseLayout.density, level);
-      sheetEl.style.lineHeight = String(effDensity.lineHeight);
-      if (manifest.shell !== 'banner' && manifest.shell !== 'sidebar') {
-        sheetEl.style.padding = effDensity.pagePadding;
-      }
     };
 
     let res: ReturnType<typeof fitSheetToOnePageDom>;
@@ -4128,8 +4199,6 @@ const AppInner: React.FC = () => {
         currentCompactLevel: baseLayout.compactLevel ?? 0,
       });
     } finally {
-      sheetEl.style.lineHeight = prevLineHeight;
-      sheetEl.style.padding = prevPadding;
       for (const [prop, prevVal] of savedInlineVars.entries()) {
         if (prevVal) {
           sheetEl.style.setProperty(prop, prevVal);
@@ -4940,6 +5009,14 @@ const AppInner: React.FC = () => {
     setIsDeliveryPackOpen(true);
   };
 
+  const handleOpenHeaderEdition = () => openEditionModal({
+    trigger: activePreviewTemplateId ? 'template' : 'general',
+    templateId: activePreviewTemplateId || undefined,
+    templateName: activePreviewTemplateId ? currentTemplate.name : undefined,
+    resumeDocId: resumeDoc.id,
+    resumeAction: activePreviewTemplateId ? 'apply-template' : undefined,
+  });
+
   return (
     <div className="app-studio-shell flex h-screen flex-col overflow-hidden bg-background-full text-text-primary">
       {/* Airy Linear/Figma-style Top Bar (52px, zero language-control confusion, zero crowding at 1024/1280/1440px) */}
@@ -4948,7 +5025,7 @@ const AppInner: React.FC = () => {
         className="no-print z-30 flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-separator-border bg-background-primary-default px-3"
       >
         {/* Left: Brand (back to Landing) + Pro Pill + Quick Document / Sample Switcher */}
-        <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-2">
+        <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-2 max-sm:overflow-hidden">
           <button
             type="button"
             onClick={() => {
@@ -4957,9 +5034,10 @@ const AppInner: React.FC = () => {
             }}
             title={t('studio.header.backLanding')}
             aria-label={t('studio.header.backLanding')}
-            className="inline-flex shrink-0 cursor-pointer items-center whitespace-nowrap rounded-lg px-1 py-0.5 transition-colors hover:bg-background-secondary-hover outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+            className="inline-flex shrink-0 cursor-pointer items-center justify-center whitespace-nowrap rounded-lg px-1 py-0.5 transition-colors hover:bg-background-secondary-hover outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring max-sm:size-11 max-sm:focus-visible:ring-inset"
           >
-            <BrandWordmark size="sm" />
+            <BrandLogoMark className="size-8 sm:hidden" />
+            <BrandWordmark size="sm" className="hidden sm:inline-flex" />
           </button>
 
           <Button
@@ -4976,17 +5054,9 @@ const AppInner: React.FC = () => {
                 ? t('studio.header.editionPro')
                 : t('studio.header.editionFree')
             }
-            onClick={() =>
-              openEditionModal({
-                trigger: activePreviewTemplateId ? 'template' : 'general',
-                templateId: activePreviewTemplateId || undefined,
-                templateName: activePreviewTemplateId ? currentTemplate.name : undefined,
-                resumeDocId: resumeDoc.id,
-                resumeAction: activePreviewTemplateId ? 'apply-template' : undefined,
-              })
-            }
+            onClick={handleOpenHeaderEdition}
             className={cx(
-              'shrink-0 whitespace-nowrap rounded-full px-2.5',
+              'hidden shrink-0 whitespace-nowrap rounded-full px-2.5 sm:inline-flex',
               effectiveTier === 'pro'
                 ? 'border-status-orange-text/30 bg-status-orange-background/45 text-status-orange-text hover:bg-status-orange-background/70'
                 : 'border-accent-500/35 bg-status-blue-background/35 text-accent-600 hover:bg-status-blue-background/60'
@@ -5002,7 +5072,7 @@ const AppInner: React.FC = () => {
 
           <div
             title={quickSwitcherFullTitle}
-            className="hidden w-[164px] min-w-0 shrink-0 sm:block md:w-[196px] xl:w-[230px]"
+            className="hidden w-[164px] min-w-0 sm:block md:w-[196px] xl:w-[230px]"
           >
             <Select
               aria-label={t('studio.header.sampleSwitcher')}
@@ -5091,7 +5161,7 @@ const AppInner: React.FC = () => {
             aria-label={t('studio.header.importShort')}
             onClick={() => openImportModalFromElement(importTriggerRef.current)}
             title={t('studio.header.importTitle')}
-            className="shrink-0 whitespace-nowrap max-sm:size-8 max-sm:gap-0 max-sm:p-0"
+            className="shrink-0 whitespace-nowrap max-sm:size-11 max-sm:gap-0 max-sm:p-0"
             contentClassName="max-sm:hidden"
           >
             {t('studio.header.importShort')}
@@ -5151,10 +5221,11 @@ const AppInner: React.FC = () => {
                 ? 'Switch software UI language (EN / 中). Does not affect résumé content language.'
                 : '切换软件界面语言（中/EN），不影响简历正文语言'
             }
-            className="shrink-0 whitespace-nowrap px-2"
+            className="shrink-0 whitespace-nowrap px-2 max-sm:min-h-11 max-sm:min-w-11 max-sm:[&>svg]:hidden"
             contentClassName="px-0 text-caption-1-semibold"
           >
-            {isEn ? 'UI: EN' : '界面: 中'}
+            <span className="hidden sm:inline">{isEn ? 'UI: EN' : '界面: 中'}</span>
+            <span className="sm:hidden">{isEn ? 'EN' : '中'}</span>
           </Button>
 
           <IconButton
@@ -5176,7 +5247,7 @@ const AppInner: React.FC = () => {
                   buttonStyles.size.small,
                   buttonStyles.variant.secondary,
                   buttonStyles.iconOnlySize.small,
-                  'shrink-0 rounded-2lg'
+                  'shrink-0 rounded-2lg max-sm:size-11'
                 )}
               >
                 <RiMore2Line className="size-4" aria-hidden />
@@ -5186,6 +5257,16 @@ const AppInner: React.FC = () => {
                 placement="bottom end"
                 variant="compact"
               >
+                <DropdownItem
+                  onSelect={() => {
+                    setExportMenuOpen(false);
+                    handleOpenHeaderEdition();
+                  }}
+                  className="border border-accent-500/35 bg-status-blue-background/35 text-accent-600 sm:hidden"
+                >
+                  <RiVipCrownLine className="size-4 shrink-0" aria-hidden />
+                  <span>{t(effectiveTier === 'pro' ? 'studio.header.edition' : 'studio.header.upgradePro')}</span>
+                </DropdownItem>
                 <DropdownGroup label={t('studio.header.exportGroup')}>
                   <DropdownItem
                     onSelect={() => {
@@ -5332,7 +5413,7 @@ const AppInner: React.FC = () => {
             aria-label={t('studio.action.exportPdf')}
             title={t('studio.action.exportPdf')}
             aria-busy={isPdfExporting || undefined}
-            className="shrink-0 max-[360px]:size-8 max-[360px]:gap-0 max-[360px]:p-0"
+            className="shrink-0 max-sm:min-h-11 max-[360px]:size-11 max-[360px]:gap-0 max-[360px]:p-0"
             contentClassName="max-[360px]:hidden"
             onClick={() => handleExportPdf()}
           >
@@ -5411,13 +5492,13 @@ const AppInner: React.FC = () => {
         {/* Zone 1: 6-Item Full-Workflow Navigation Rail (Bottom bar on mobile <1024px, Left 70px rail on desktop lg+) */}
         <nav
           aria-label={t('studio.nav.modeLabel')}
-          className="no-print order-last flex shrink-0 items-center justify-between gap-1 border-t border-separator-border bg-background-primary-default px-2 py-1.5 lg:order-none lg:w-[70px] lg:flex-col lg:justify-start lg:gap-1.5 lg:overflow-y-auto lg:border-e lg:border-t-0 lg:px-1.5 lg:py-2.5"
+          className="no-print order-last grid shrink-0 grid-cols-7 items-center gap-1 border-t border-separator-border bg-background-primary-default px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] lg:order-none lg:flex lg:w-[70px] lg:flex-col lg:justify-start lg:overflow-x-hidden lg:overflow-y-auto lg:border-e lg:border-t-0 lg:px-1.5 lg:py-2.5"
         >
           <div
             ref={navRadioGroupRef}
             role="radiogroup"
             aria-label={t('studio.nav.modeLabel')}
-            className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto lg:flex-none lg:flex-col lg:gap-1.5 lg:overflow-visible"
+            className="col-span-6 grid min-w-0 grid-cols-6 items-center gap-1 lg:flex lg:w-full lg:flex-col lg:gap-1.5"
           >
             {leftNavItems.map((item, idx) => {
               const active = leftTab === item.id;
@@ -5429,7 +5510,7 @@ const AppInner: React.FC = () => {
                   {showGroupDivider ? (
                     <div
                       aria-hidden="true"
-                      className="mx-0.5 h-6 w-px shrink-0 bg-separator-border lg:mx-0 lg:my-1 lg:h-px lg:w-9"
+                      className="my-1 hidden h-px w-9 shrink-0 bg-separator-border lg:block"
                     />
                   ) : null}
                   <Button
@@ -5463,7 +5544,7 @@ const AppInner: React.FC = () => {
                       setMobilePane('workbench');
                     }}
                     className={cx(
-                      'relative flex h-12 min-w-[54px] shrink-0 flex-1 flex-col gap-0.5 rounded-xl border px-1 transition-[background-color,border-color,color,transform] duration-150 active:scale-[0.97] lg:h-[56px] lg:w-[58px] lg:min-w-0 lg:flex-none',
+                      'relative flex h-12 w-full min-w-0 flex-col gap-0.5 rounded-xl border px-1 transition-[background-color,border-color,color,transform] duration-150 active:scale-[0.97] lg:h-14 lg:shrink-0',
                       active
                         ? 'border-accent-500/30 bg-status-blue-background text-status-blue-text shadow-none hover:bg-status-blue-background/85 active:bg-status-blue-background'
                         : 'border-transparent bg-transparent text-text-secondary hover:bg-background-secondary-hover hover:text-text-primary active:bg-background-secondary-active',
@@ -5472,12 +5553,12 @@ const AppInner: React.FC = () => {
                         'max-lg:border-transparent max-lg:bg-transparent max-lg:text-text-secondary max-lg:hover:bg-background-secondary-hover max-lg:hover:text-text-primary'
                     )}
                     contentClassName={cx(
-                      'flex flex-col items-center justify-center gap-0.5 px-0',
+                      'flex w-full min-w-0 flex-col items-center justify-center gap-0.5 px-0',
                       hasBadge && 'pt-1.5'
                     )}
                   >
                     <Icon className="size-[17px] shrink-0" aria-hidden />
-                    <span className="text-caption-2-medium leading-none">{item.label}</span>
+                    <span className="w-full truncate text-caption-2-medium">{item.label}</span>
                     {hasBadge ? (
                       <span
                         data-testid={`nav-badge-${item.id}`}
@@ -5503,7 +5584,6 @@ const AppInner: React.FC = () => {
             })}
           </div>
           {/* Narrow-screen (<1024px) Pinned Preview Canvas Toggle so A4 canvas gets full height */}
-          <div aria-hidden="true" className="h-6 w-px shrink-0 bg-separator-border lg:hidden" />
           <Button
             variant="ghost"
             size="small"
@@ -5511,15 +5591,15 @@ const AppInner: React.FC = () => {
             aria-label={t('studio.nav.previewAria')}
             onClick={() => setMobilePane('preview')}
             className={cx(
-              'relative flex h-12 w-[58px] shrink-0 flex-col gap-0.5 rounded-xl border px-1 transition-[background-color,border-color,color,transform] duration-150 active:scale-[0.97] lg:hidden',
+              'relative flex h-12 w-full min-w-0 flex-col gap-0.5 rounded-xl border px-1 transition-[background-color,border-color,color,transform] duration-150 active:scale-[0.97] lg:hidden',
               mobilePane === 'preview'
                 ? 'border-accent-500/30 bg-status-blue-background text-status-blue-text hover:bg-status-blue-background/85'
                 : 'border-transparent bg-transparent text-text-secondary hover:bg-background-secondary-hover hover:text-text-primary active:bg-background-secondary-active'
             )}
-            contentClassName="flex flex-col items-center justify-center gap-0.5 px-0"
+            contentClassName="flex w-full min-w-0 flex-col items-center justify-center gap-0.5 px-0"
           >
             <RiEyeLine className="size-[17px] shrink-0" aria-hidden />
-            <span className="text-caption-2-medium leading-none">{t('studio.nav.preview')}</span>
+            <span className="w-full truncate text-caption-2-medium">{t('studio.nav.preview')}</span>
           </Button>
         </nav>
 
@@ -5612,6 +5692,7 @@ const AppInner: React.FC = () => {
                   }
                   onLocateIssue={handleLocateIssue}
                   onInsertCoachedBullet={(target, bulletText, tag) => {
+                    const current = latestResumeDocRef.current;
                     const newBullet = {
                       id: createStableId('coached'),
                       text: bulletText,
@@ -5619,17 +5700,17 @@ const AppInner: React.FC = () => {
                     };
                     if (target.section === 'experience') {
                       updateResumeDoc({
-                        ...resumeDoc,
+                        ...current,
                         updatedAt: new Date().toISOString(),
-                        experience: resumeDoc.experience.map((e) =>
+                        experience: current.experience.map((e) =>
                           e.id === target.id ? { ...e, bullets: [...e.bullets, newBullet] } : e
                         ),
                       });
                     } else {
                       updateResumeDoc({
-                        ...resumeDoc,
+                        ...current,
                         updatedAt: new Date().toISOString(),
-                        projects: resumeDoc.projects.map((p) =>
+                        projects: current.projects.map((p) =>
                           p.id === target.id ? { ...p, bullets: [...p.bullets, newBullet] } : p
                         ),
                       });
@@ -5640,9 +5721,10 @@ const AppInner: React.FC = () => {
                   byokConfig={byokConfig}
                   canUseInterviewPrep={capabilities.allowInterviewPrep}
                   onUpdateVerifiedFacts={(facts: VerifiedFact[]) => {
+                    const current = latestResumeDocRef.current;
                     updateResumeDoc(
                       {
-                        ...resumeDoc,
+                        ...current,
                         verifiedFacts: facts,
                         updatedAt: new Date().toISOString(),
                       },
@@ -5651,9 +5733,10 @@ const AppInner: React.FC = () => {
                   }}
                   onAdoptKeyword={handleAdoptMissingKeyword}
                   onUpdateInterviewPrep={(pack: InterviewPrepPack) => {
+                    const current = latestResumeDocRef.current;
                     updateResumeDoc(
                       {
-                        ...resumeDoc,
+                        ...current,
                         interviewPrep: pack,
                         updatedAt: new Date().toISOString(),
                       },
@@ -7643,7 +7726,13 @@ const AppInner: React.FC = () => {
             currentRole={resumeDoc.targetRole}
             onSaveSnapshot={handleSaveSnapshot}
             onRestoreSnapshot={(snap) => {
-              updateResumeDoc(snap.document);
+              const current = latestResumeDocRef.current;
+              const restored = snap.document;
+              const importMeta = current.id === restored.id && current.importMeta?.rawText && !restored.importMeta?.rawText
+                ? { ...(restored.importMeta ?? current.importMeta), rawText: current.importMeta.rawText }
+                : restored.importMeta;
+              resetTransientDocState();
+              updateResumeDoc({ ...restored, id: current.id, importMeta, updatedAt: new Date().toISOString() }, false);
               toast.success(t('studio.toast.snapshotRestored', { label: snap.label }));
             }}
             onDeleteSnapshot={(id) => {
