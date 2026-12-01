@@ -1,11 +1,18 @@
 import {
   normalizeBulletText,
+  type ResumeDocument,
   type ResumeLocale,
   type RoleCategory,
   type TargetProfile,
   type VerifiedFact,
 } from '../core/resumeSchema';
-import { METRIC_PLACEHOLDER_REGEX, extractNumericClaims, verifyEditedCandidate } from './aiRiskGuard';
+import {
+  METRIC_PLACEHOLDER_REGEX,
+  extractNumericClaims,
+  resolveScopedVerifiedFacts,
+  verifyEditedCandidate,
+  type FactTargetScope,
+} from './aiRiskGuard';
 import { METRIC_REGEX } from './resumeAuditEngine';
 import { computeReadableDiff, type DiffToken } from './resumeOptimizer';
 
@@ -356,15 +363,9 @@ function buildSelfVerifiedOption(params: {
     params.isEn
   );
   const sep = params.isEn ? '; ' : '；';
-  let verifiedFactText = params.rawFactPrefix
+  const verifiedFactText = params.rawFactPrefix
     ? `${params.rawFactPrefix}${sep}${params.metricPhrase}`
     : params.metricPhrase;
-
-  const audit = verifyEditedCandidate(params.originalBullet, fusedBulletText, [verifiedFactText]);
-  if (!audit.passed) {
-    // Guarantee Risk Guard closure by grounding the exact fused clause when original text carries edge syntax
-    verifiedFactText = `${verifiedFactText}${sep}${fusedBulletText}`;
-  }
 
   return {
     id: params.id,
@@ -937,22 +938,65 @@ function ensureTerminalPunctuation(text: string, isEn: boolean): string {
   return `${trimmed}${isEn ? '.' : '。'}`;
 }
 
+function resolveCoachScopedFactAnswers(params: {
+  verifiedFacts?: VerifiedFact[];
+  targetScope?: FactTargetScope;
+  bulletId?: string;
+  doc?: ResumeDocument;
+}): string[] {
+  if (!params.verifiedFacts || params.verifiedFacts.length === 0) return [];
+  if (params.targetScope) {
+    const scope: FactTargetScope = {
+      ...params.targetScope,
+      bulletId: params.targetScope.bulletId ?? params.bulletId,
+    };
+    return resolveScopedVerifiedFacts(params.verifiedFacts, scope, params.doc);
+  }
+  if (params.bulletId) {
+    if (params.doc) {
+      const expOwner = params.doc.experience.find((exp) =>
+        exp.bullets.some((b) => b.id === params.bulletId)
+      );
+      if (expOwner) {
+        return resolveScopedVerifiedFacts(
+          params.verifiedFacts,
+          { section: 'experience', itemId: expOwner.id, bulletId: params.bulletId },
+          params.doc
+        );
+      }
+      const projOwner = params.doc.projects.find((proj) =>
+        proj.bullets.some((b) => b.id === params.bulletId)
+      );
+      if (projOwner) {
+        return resolveScopedVerifiedFacts(
+          params.verifiedFacts,
+          { section: 'projects', itemId: projOwner.id, bulletId: params.bulletId },
+          params.doc
+        );
+      }
+    }
+    const expScoped = resolveScopedVerifiedFacts(params.verifiedFacts, {
+      section: 'experience',
+      bulletId: params.bulletId,
+    });
+    const projScoped = resolveScopedVerifiedFacts(params.verifiedFacts, {
+      section: 'projects',
+      bulletId: params.bulletId,
+    });
+    return Array.from(new Set([...expScoped, ...projScoped]));
+  }
+  return [];
+}
+
 function findMatchingVerifiedFactPhrase(
-  verifiedFacts: VerifiedFact[] | undefined,
-  bulletId: string | undefined,
+  scopedFactAnswers: string[],
   currentText: string
 ): string | null {
-  if (!verifiedFacts || verifiedFacts.length === 0 || !bulletId) return null;
-  const matched = verifiedFacts.filter((fact) => {
-    const ref = (fact.targetRef || '').trim();
-    if (!ref) return false;
-    return ref === bulletId || ref.endsWith(`:${bulletId}`);
-  });
-  if (matched.length === 0) return null;
+  if (scopedFactAnswers.length === 0) return null;
 
   const existingClaims = new Set(extractNumericClaims(currentText).map((c) => c.toLowerCase()));
-  for (const fact of matched) {
-    const answer = (fact.answer || '').trim();
+  for (const rawAnswer of scopedFactAnswers) {
+    const answer = (rawAnswer || '').trim();
     if (!answer) continue;
     // Prefer the derived phrase after '；' if stored in quantificationCoach format
     const segments = answer
@@ -1125,9 +1169,12 @@ function finalizeCandidate(params: {
   rationale: string;
   originalNormalized: string;
   factAnswers: string[];
+  techStack?: string[];
 }): MultiStyleLocalCandidate {
   let finalText = params.rewrittenText;
-  let audit = verifyEditedCandidate(params.originalNormalized, finalText, params.factAnswers);
+  let audit = verifyEditedCandidate(params.originalNormalized, finalText, params.factAnswers, {
+    techStack: params.techStack,
+  });
 
   // Never allow an accidental ownership escalation to escape into UI candidates
   if (
@@ -1136,7 +1183,9 @@ function finalizeCandidate(params: {
     params.fallbackSafeText !== finalText
   ) {
     finalText = params.fallbackSafeText;
-    audit = verifyEditedCandidate(params.originalNormalized, finalText, params.factAnswers);
+    audit = verifyEditedCandidate(params.originalNormalized, finalText, params.factAnswers, {
+      techStack: params.techStack,
+    });
   }
 
   return {
@@ -1163,6 +1212,8 @@ export function buildMultiStyleLocalRewrites(params: {
   techStack?: string[];
   verifiedFacts?: VerifiedFact[];
   bulletId?: string;
+  targetScope?: FactTargetScope;
+  doc?: ResumeDocument;
   locale?: ResumeLocale;
 }): MultiStyleLocalCandidate[] {
   const originalNormalized = normalizeBulletPreservingDecimal(params.bulletText || '');
@@ -1174,12 +1225,14 @@ export function buildMultiStyleLocalRewrites(params: {
   const { isEn, ownershipTier } = slots;
   const isCollaborative = ownershipTier === 'collaborative';
 
-  const factAnswers = (params.verifiedFacts || [])
-    .map((f) => (f.answer || '').trim())
-    .filter(Boolean);
+  const factAnswers = resolveCoachScopedFactAnswers({
+    verifiedFacts: params.verifiedFacts,
+    targetScope: params.targetScope,
+    bulletId: params.bulletId,
+    doc: params.doc,
+  });
   const boundFactPhrase = findMatchingVerifiedFactPhrase(
-    params.verifiedFacts,
-    params.bulletId,
+    factAnswers,
     slots.cleanedOriginal
   );
   const unusedStack = findUnusedSafeTechStack(params.techStack, slots.cleanedOriginal);
@@ -1267,6 +1320,7 @@ export function buildMultiStyleLocalRewrites(params: {
           : 'Leads with concrete deliverable and measurable outcome in XYZ order.',
         originalNormalized,
         factAnswers,
+        techStack: params.techStack,
       }),
       finalizeCandidate({
         style: 'method-car',
@@ -1278,6 +1332,7 @@ export function buildMultiStyleLocalRewrites(params: {
           : 'Highlights challenge-to-method causal structure using strong Tier-0 verbs.',
         originalNormalized,
         factAnswers,
+        techStack: params.techStack,
       }),
       finalizeCandidate({
         style: 'concise-onepage',
@@ -1287,6 +1342,7 @@ export function buildMultiStyleLocalRewrites(params: {
         rationale: 'Strips filler phrases to save line space without dropping facts or numbers.',
         originalNormalized,
         factAnswers,
+        techStack: params.techStack,
       }),
     ];
   }
@@ -1415,6 +1471,7 @@ export function buildMultiStyleLocalRewrites(params: {
           : '清理过程套话并将动作与核心交付直述前置，适合高扫读效率场景。',
       originalNormalized,
       factAnswers,
+      techStack: params.techStack,
     }),
     finalizeCandidate({
       style: 'method-car',
@@ -1426,6 +1483,7 @@ export function buildMultiStyleLocalRewrites(params: {
         : '强化「场景痛点 → 方法抓手 → 闭环结果」纵深结构，采用 Tier 0 专业执行动词。',
       originalNormalized,
       factAnswers,
+      techStack: params.techStack,
     }),
     finalizeCandidate({
       style: 'concise-onepage',
@@ -1435,6 +1493,7 @@ export function buildMultiStyleLocalRewrites(params: {
       rationale: '无损脱水过程壳子与冗余虚词，保留全部技术栈与真实数字，助力一页纸控行。',
       originalNormalized,
       factAnswers,
+      techStack: params.techStack,
     }),
   ];
 }

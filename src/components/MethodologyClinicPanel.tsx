@@ -12,6 +12,7 @@ import {
   type ResumeDocument,
   type VerifiedFact,
 } from '@/core/resumeSchema';
+import { applyManualEnglishOverlayEdit } from '@/core/bilingualTranslator';
 import { useOptionalI18n, type UiLocale } from '@/core/i18n';
 import {
   analyzeResumeProseTightening,
@@ -480,51 +481,114 @@ function ProseTighteningCard({
     return baseText;
   }
 
+  const [tighteningNotice, setTighteningNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setTighteningNotice(null);
+  }, [doc.id]);
+
   function applyBulletEdit(
     section: WidowLineCandidate['section'],
     bulletId: string,
     originalText: string,
     nextText?: string,
   ) {
-    if (!onChangeDocument || !nextText || nextText === originalText) return;
+    if (!onChangeDocument) return;
+    if (!nextText || nextText === originalText) {
+      setTighteningNotice(
+        isEn
+          ? 'Could not apply tightening: no matching wording update available.'
+          : '未能生成有效的精炼改动，请刷新或前往编辑器微调。',
+      );
+      return;
+    }
     const nowIso = new Date().toISOString();
 
-    // Preserve Chinese base bullets when editing an English overlay in en-US mode
+    // Preserve Chinese base bullets and lock the English block when editing an English overlay in en-US mode
     if (doc.locale === 'en-US' && doc.enTranslation) {
       const enParent = doc[section].find((item) => {
         const translated = doc.enTranslation?.[section]?.[item.id]?.bullets?.[bulletId];
-        return translated === originalText;
+        return (
+          translated === originalText ||
+          (typeof translated === 'string' && translated.trim() === originalText.trim())
+        );
       });
       if (enParent) {
-        const existingSectionMap = doc.enTranslation[section] ?? {};
-        const existingParentEntry = existingSectionMap[enParent.id] ?? {};
-        const existingBullets = existingParentEntry.bullets ?? {};
-        onChangeDocument({
-          ...doc,
-          enTranslation: {
-            ...doc.enTranslation,
-            translatedAt: nowIso,
-            [section]: {
-              ...existingSectionMap,
-              [enParent.id]: {
-                ...existingParentEntry,
-                bullets: {
-                  ...existingBullets,
-                  [bulletId]: nextText,
+        setTighteningNotice(null);
+        const blockPrefix = section === 'experience' ? 'exp' : 'proj';
+        const nextDoc = applyManualEnglishOverlayEdit(
+          doc,
+          `${blockPrefix}:${enParent.id}`,
+          (overlay) => {
+            const existingSectionMap = overlay[section] ?? {};
+            const existingParentEntry = existingSectionMap[enParent.id] ?? {};
+            const existingBullets = existingParentEntry.bullets ?? {};
+            return {
+              ...overlay,
+              [section]: {
+                ...existingSectionMap,
+                [enParent.id]: {
+                  ...existingParentEntry,
+                  bullets: {
+                    ...existingBullets,
+                    [bulletId]: nextText,
+                  },
                 },
               },
-            },
+            };
           },
-          updatedAt: nowIso,
-        });
+        );
+        onChangeDocument(nextDoc);
         return;
       }
+
+      // Only fall back to base bullet when the overlay truly has no translation for this bulletId
+      const fallbackParent = doc[section].find((item) => {
+        const hasOverlayBullet = Boolean(
+          doc.enTranslation?.[section]?.[item.id]?.bullets?.[bulletId]?.trim(),
+        );
+        return (
+          !hasOverlayBullet &&
+          item.bullets.some((bullet) => bullet.id === bulletId && bullet.text === originalText)
+        );
+      });
+      if (!fallbackParent) {
+        setTighteningNotice(
+          isEn
+            ? 'Could not match the target English bullet (source may have changed). Please review in Editor.'
+            : '未匹配到对应的英文要点文本（可能已被修改），请刷新或前往编辑器核对。',
+        );
+        return;
+      }
+      setTighteningNotice(null);
+      const nextItems = doc[section].map((item) =>
+        item === fallbackParent
+          ? {
+              ...item,
+              bullets: item.bullets.map((bullet) =>
+                bullet.id === bulletId && bullet.text === originalText
+                  ? { ...bullet, text: nextText }
+                  : bullet,
+              ),
+            }
+          : item,
+      );
+      onChangeDocument({ ...doc, [section]: nextItems, updatedAt: nowIso });
+      return;
     }
 
     const parent = doc[section].find(({ bullets }) => bullets.some(
       (bullet) => bullet.id === bulletId && bullet.text === originalText,
     ));
-    if (!parent) return;
+    if (!parent) {
+      setTighteningNotice(
+        isEn
+          ? 'Could not match the target bullet (source may have changed).'
+          : '未匹配到对应的要点原文（可能已被修改）。',
+      );
+      return;
+    }
+    setTighteningNotice(null);
     const nextItems = doc[section].map((item) => item === parent ? {
       ...item,
       bullets: item.bullets.map((bullet) => bullet.id === bulletId && bullet.text === originalText
@@ -536,6 +600,84 @@ function ProseTighteningCard({
 
   function applySkillCleanup() {
     if (!onChangeDocument) return;
+    if (doc.locale === 'en-US' && doc.enTranslation) {
+      let nextDoc = doc;
+      let didChange = false;
+      let baseSkillsUpdated = false;
+      const nextBaseSkills = [...doc.skills];
+
+      doc.skills.forEach((group, idx) => {
+        const replacements = new Map(
+          skillPrefixPollutions
+            .filter(({ groupId }) => groupId === group.id)
+            .map(({ rawItem, cleanedItem }) => [rawItem, cleanedItem]),
+        );
+        if (!replacements.size) return;
+
+        const enItems = nextDoc.enTranslation?.skills?.[group.id]?.items;
+        const nonEmptyEnItems = enItems?.filter((item) => item.trim()) ?? [];
+        if (nonEmptyEnItems.length > 0) {
+          const cleanedEnItems = [
+            ...new Set(nonEmptyEnItems.map((item) => replacements.get(item) ?? item)),
+          ];
+          if (
+            cleanedEnItems.length !== nonEmptyEnItems.length ||
+            cleanedEnItems.some((item, i) => item !== nonEmptyEnItems[i])
+          ) {
+            didChange = true;
+            nextDoc = applyManualEnglishOverlayEdit(
+              nextDoc,
+              `skill:${group.id}`,
+              (overlay) => {
+                const existingSkillGroup = overlay.skills?.[group.id] ?? {};
+                return {
+                  ...overlay,
+                  skills: {
+                    ...overlay.skills,
+                    [group.id]: {
+                      ...existingSkillGroup,
+                      category: existingSkillGroup.category?.trim()
+                        ? existingSkillGroup.category
+                        : group.category,
+                      items: cleanedEnItems,
+                    },
+                  },
+                };
+              },
+            );
+          }
+        } else {
+          const cleanedBaseItems = [
+            ...new Set(group.items.map((item) => replacements.get(item) ?? item)),
+          ];
+          if (
+            cleanedBaseItems.length !== group.items.length ||
+            cleanedBaseItems.some((item, i) => item !== group.items[i])
+          ) {
+            didChange = true;
+            baseSkillsUpdated = true;
+            nextBaseSkills[idx] = { ...group, items: cleanedBaseItems };
+          }
+        }
+      });
+
+      if (!didChange) {
+        setTighteningNotice(
+          isEn
+            ? 'No matching English skill items found to clean.'
+            : '未匹配到待清理的英文技能项。',
+        );
+        return;
+      }
+      setTighteningNotice(null);
+      onChangeDocument(
+        baseSkillsUpdated
+          ? { ...nextDoc, skills: nextBaseSkills, updatedAt: new Date().toISOString() }
+          : nextDoc,
+      );
+      return;
+    }
+
     const skills = doc.skills.map((group) => {
       const replacements = new Map(skillPrefixPollutions
         .filter(({ groupId }) => groupId === group.id)
@@ -543,6 +685,7 @@ function ProseTighteningCard({
       if (!replacements.size) return group;
       return { ...group, items: [...new Set(group.items.map((item) => replacements.get(item) ?? item))] };
     });
+    setTighteningNotice(null);
     onChangeDocument({ ...doc, skills, updatedAt: new Date().toISOString() });
   }
 
@@ -557,6 +700,15 @@ function ProseTighteningCard({
         className="rounded-3xl bg-background-primary-default"
       >
         <div className="flex flex-col gap-4">
+          {tighteningNotice ? (
+            <div
+              role="status"
+              className="flex items-center gap-2 rounded-xl border border-status-orange-text/30 bg-status-orange-background/40 px-3 py-2 text-caption-1-medium text-status-orange-text"
+            >
+              <RiAlertLine className="size-4 shrink-0" aria-hidden />
+              <span>{tighteningNotice}</span>
+            </div>
+          ) : null}
           {widowCandidates.length > 0 && (
             <section className="flex flex-col gap-2">
               <h5 className="text-body-2-semibold text-text-primary">{isEn ? 'Widow lines' : '孤行省行猎手'}</h5>
@@ -756,6 +908,10 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
   const interviewReqSeqRef = useRef(0);
   const activeDocIdRef = useRef<string>(doc.id);
   activeDocIdRef.current = doc.id;
+  const latestDocRef = useRef<ResumeDocument>(doc);
+  latestDocRef.current = doc;
+  const onUpdateInterviewPrepRef = useRef(onUpdateInterviewPrep);
+  onUpdateInterviewPrepRef.current = onUpdateInterviewPrep;
 
   useEffect(() => {
     setSelectedFramework(audit.recommendedMethodology || 'XYZ');
@@ -1002,7 +1158,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
   const commitInterviewPack = (pack: InterviewPrepPack, source: 'byok' | 'local') => {
     setLocalInterviewPack(pack);
     setInterviewSourceTag(source);
-    onUpdateInterviewPrep?.(pack);
+    onUpdateInterviewPrepRef.current?.(pack);
   };
 
   const handleGenerateOfflineInterviewPack = () => {
@@ -1061,7 +1217,11 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
       ) {
         return;
       }
-      const targetRole = doc.targetRole.trim() || doc.basics.headline.trim() || (isEn ? 'Target Role' : '目标岗位');
+      const currentDoc = latestDocRef.current;
+      const targetRole =
+        currentDoc.targetRole.trim() ||
+        currentDoc.basics.headline.trim() ||
+        (isEn ? 'Target Role' : '目标岗位');
       commitInterviewPack(adaptEnginePackToSchemaPack(enginePack, targetRole), 'byok');
     } catch (err) {
       if (
