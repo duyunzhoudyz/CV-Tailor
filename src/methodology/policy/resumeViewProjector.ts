@@ -50,7 +50,7 @@ function withoutSensitiveClauses(text: string, english: boolean, personal: boole
     changed = true;
     result += tail.slice(0, sensitive);
   }
-  return changed ? result.trim() : text;
+  return changed ? result.trim().replace(/[，,；;]+$/, '') : text;
 }
 const publicExam = /公考|国考|省考|选调|公务员|匿名面试|匿名材料/;
 const han = /\p{Script=Han}/u;
@@ -357,9 +357,9 @@ export function evaluateHardGateReadiness(doc: PolicyResumeDocument, policy: Res
     const match = line.matchAll(majorGate);
     for (const [phrase, labeled, chinese, englishMajor] of match) {
       const raw = labeled || chinese || englishMajor;
-      const choices = raw.replace(/^(?:(?:博士|硕士|研究生|本科|大专)(?:及以上)?(?:学历)?\s*)/, '')
-        .replace(/^(?:熟悉|掌握|具备|具有|须为|必须为|要求|限)\s*/, '')
-        .split(/(?:\s+or\s+|\s+and\s+|[、/,或与和及])/i)
+      const primary = raw.replace(/^(?:(?:博士|硕士|研究生|本科|大专)(?:及以上)?(?:学历)?\s*)/, '')
+        .replace(/^(?:熟悉|掌握|具备|具有|须为|必须为|要求|限)\s*/, '').split(/(?:\s+or\s+|[、/,或])/i);
+      const choices = [...primary, ...primary.flatMap((item) => item.split(/(?:\s+and\s+|[与和]|及(?!其))/i))]
         .map((item) => item.trim().replace(/(?:等(?:相关)?|相关)?专业$|(?:等(?:相关)?|相关)$/, '').trim().toLowerCase()).filter(Boolean);
       if (!choices.length || choices.every((choice) => /^(?:相关|对应|所学|匹配|本)$/.test(choice))) continue;
       const matched = choices.some((choice) => suppliedMajors.some((major) => major === choice ||
