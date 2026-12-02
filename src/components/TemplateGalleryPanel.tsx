@@ -127,6 +127,52 @@ const SECTION_NAME_MAP: Record<ResumeSectionKey, string> = {
   certifications: '证书荣誉',
 };
 
+const SECTION_NAME_EN_MAP: Record<ResumeSectionKey, string> = {
+  summary: 'Summary',
+  experience: 'Experience',
+  projects: 'Projects',
+  skills: 'Skills',
+  education: 'Education',
+  certifications: 'Certifications',
+};
+
+const FONT_STYLE_TAG_EN: Record<string, string> = {
+  auto: 'Recommended',
+  'modern-sans': 'Versatile',
+  'classic-serif': 'Authoritative',
+  'editorial-display': 'Editorial',
+  'humanist-sans': 'Warm & Clear',
+  'kaiti-scholar': 'Scholarly',
+  'neo-grotesk': 'Swiss Grid',
+  'mono-tech': 'Technical',
+};
+
+const FONT_PAIRING_DESC_EN: Record<string, string> = {
+  'wallstreet-modern':
+    'Authoritative serif headings paired with clean modern sans body copy for finance, consulting, and senior roles.',
+  'silicon-swiss':
+    'Crisp geometric headings paired with legible sans body text for engineering and AI architecture roles.',
+  'academic-serif':
+    'Full editorial serif typography suited for graduate research, faculty CVs, and executive dossiers.',
+  'editorial-contrast':
+    'High-contrast magazine display headings paired with warm humanist sans body text.',
+  'scholar-humanist':
+    'Scholarly calligraphic headings paired with refined humanist body text for education, culture, and brand roles.',
+};
+
+const PALETTE_GROUP_EN: Record<string, { label: string; subtitle: string }> = {
+  executive: { label: 'Executive', subtitle: 'Senior / Leadership / Consulting & Finance' },
+  tech: { label: 'Tech', subtitle: 'Engineering / AI / Infrastructure' },
+  editorial: { label: 'Editorial', subtitle: 'Publishing / Academia / Design' },
+  avantgarde: { label: 'Bold', subtitle: 'Flagship / Growth / Brand & Creative' },
+};
+
+const formatPaletteEnglishName = (id: string): string =>
+  id
+    .split('-')
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+
 const HEADING_FONT_OPTIONS = RESUME_FONT_OPTIONS.filter(
   (opt) => opt.role === 'both' || opt.role === 'heading'
 );
@@ -619,39 +665,73 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
   const activeR2Pack = R2_FONT_PACKS.find((p) => p.id === r2Runtime.packId) ?? null;
 
   const describeR2LoadStatus = (result: R2FontLoadResult | null): string => {
-    if (!r2Runtime.enabled) return '当前关闭：100% 离线系统稳态字体栈，零外网请求。';
-    if (r2Runtime.loading) return `正在按需加载切片字体（${R2_FONT_TIMEOUT_MS}ms 超时自动回退）…`;
-    if (!result) return '已开启切片字体包，选择上方字族即可按需加载。';
+    if (!r2Runtime.enabled) {
+      return isEnUi
+        ? 'Disabled: 100% offline system font stack, zero external requests.'
+        : '当前关闭：100% 离线系统稳态字体栈，零外网请求。';
+    }
+    if (r2Runtime.loading) {
+      return isEnUi
+        ? `Loading sliced web fonts (${R2_FONT_TIMEOUT_MS}ms timeout fallback)…`
+        : `正在按需加载切片字体（${R2_FONT_TIMEOUT_MS}ms 超时自动回退）…`;
+    }
+    if (!result) {
+      return isEnUi
+        ? 'Sliced font packs enabled. Pick a typeface above to load on demand.'
+        : '已开启切片字体包，选择上方字族即可按需加载。';
+    }
     if (result.status === 'loaded') {
-      return `已加载「${activeR2Pack?.labelZh ?? result.packId}」切片字体并实时同步至 A4 画布。`;
+      return isEnUi
+        ? `Loaded "${activeR2Pack?.labelEn ?? result.packId}" sliced font and synced to the A4 canvas.`
+        : `已加载「${activeR2Pack?.labelZh ?? result.packId}」切片字体并实时同步至 A4 画布。`;
     }
     switch (result.reason) {
       case 'unconfigured':
-        return '尚未配置 R2 字体域名，当前自动保持 100% 离线系统稳态栈。';
+        return isEnUi
+          ? 'No R2 font domain configured; staying on the 100% offline system font stack.'
+          : '尚未配置 R2 字体域名，当前自动保持 100% 离线系统稳态栈。';
       case 'invalid-base-url':
-        return 'R2 域名格式无效（需为合法 HTTPS 域名前缀），已自动回退系统栈。';
+        return isEnUi
+          ? 'Invalid R2 domain (must be a valid HTTPS origin prefix); fell back to system fonts.'
+          : 'R2 域名格式无效（需为合法 HTTPS 域名前缀），已自动回退系统栈。';
       case 'timeout':
-        return `切片字体加载超过 ${R2_FONT_TIMEOUT_MS}ms 已自动熔断，安全回退系统稳态栈。`;
+        return isEnUi
+          ? `Sliced font load exceeded ${R2_FONT_TIMEOUT_MS}ms and fell back safely to system fonts.`
+          : `切片字体加载超过 ${R2_FONT_TIMEOUT_MS}ms 已自动熔断，安全回退系统稳态栈。`;
       case 'offline':
-        return '当前处于离线网络环境，已安全回退系统稳态字体栈。';
+        return isEnUi
+          ? 'Offline network detected; safely fell back to the system font stack.'
+          : '当前处于离线网络环境，已安全回退系统稳态字体栈。';
       case 'stylesheet-error':
       case 'font-unavailable':
-        return '远端切片字体暂不可用，已无缝回退系统稳态字体栈。';
+        return isEnUi
+          ? 'Remote sliced fonts unavailable; seamlessly fell back to system fonts.'
+          : '远端切片字体暂不可用，已无缝回退系统稳态字体栈。';
       default:
-        return '已安全回退至本地系统稳态字体栈。';
+        return isEnUi
+          ? 'Safely fell back to the local system font stack.'
+          : '已安全回退至本地系统稳态字体栈。';
     }
   };
 
   const handleSaveR2BaseUrl = async () => {
     const trimmed = r2UrlDraft.trim();
     if (trimmed && !normalizeR2FontBaseUrl(trimmed)) {
-      setR2UrlError('请输入合法 HTTPS 域名（如 https://fonts.example.com），不能含空格或查询参数。');
+      setR2UrlError(
+        isEnUi
+          ? 'Enter a valid HTTPS origin (e.g. https://fonts.example.com) with no spaces or query params.'
+          : '请输入合法 HTTPS 域名（如 https://fonts.example.com），不能含空格或查询参数。'
+      );
       return;
     }
     setR2UrlError(null);
     const res = await updateR2FontBaseUrl(trimmed);
     if (!res.ok) {
-      setR2UrlError('R2 域名校验未通过，已保留原有系统字体配置。');
+      setR2UrlError(
+        isEnUi
+          ? 'R2 domain validation failed; kept existing system font settings.'
+          : 'R2 域名校验未通过，已保留原有系统字体配置。'
+      );
       return;
     }
     setR2UrlDraft(res.normalized);
@@ -940,7 +1020,7 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
                   )}
                   onClick={() => setCategoryFilter(cat.id)}
                 >
-                  {cat.label}
+                  {isEnUi ? cat.englishLabel : cat.label}
                 </Button>
               );
             })}
@@ -950,14 +1030,16 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
         {/* 5 Editorial Flagship Showcase (Top of Gallery, 0-Scroll First Impression) */}
         {visibleFlagships.length > 0 ? (
           <section
-            aria-label="5 套出版级旗舰系列"
+            aria-label={isEnUi ? '5 Editorial Flagship Series' : '5 套出版级旗舰系列'}
             className="space-y-2.5 rounded-2xl border border-accent-500/25 bg-background-secondary-default/75 p-3.5 shadow-2xs"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <RiAwardLine className="size-4 shrink-0 text-accent-600" aria-hidden />
                 <h3 className="text-body-medium text-text-primary">
-                  5 套出版级旗舰系列（支持真简历免费试穿）
+                  {isEnUi
+                    ? '5 Editorial Flagship Series (Live Try-On)'
+                    : '5 套出版级旗舰系列（支持真简历免费试穿）'}
                 </h3>
               </div>
               <Chip color="purple" variant="caption">
@@ -976,10 +1058,12 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
           <section className="space-y-2.5 rounded-2xl border border-border-button-default bg-background-primary-default p-3.5 shadow-2xs">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-body-medium text-text-primary">
-                精排行业与经典模板（{visibleRegularTemplates.length}）
+                {isEnUi
+                  ? `Industry & Classic Templates (${visibleRegularTemplates.length})`
+                  : `精排行业与经典模板（${visibleRegularTemplates.length}）`}
               </h3>
               <span className="text-caption-2-regular text-text-tertiary">
-                矢量 ATS 友好
+                {isEnUi ? 'Vector ATS-Friendly' : '矢量 ATS 友好'}
               </span>
             </div>
 
@@ -991,7 +1075,9 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
 
         {visibleTemplates.length === 0 ? (
           <div className="rounded-2xl border border-separator-border bg-background-primary-default p-6 text-center text-body-2-regular text-text-secondary">
-            当前筛选条件下暂无匹配模板，请切换上方分类或版本筛选。
+            {isEnUi
+              ? 'No templates match the current filter. Try switching category or tier above.'
+              : '当前筛选条件下暂无匹配模板，请切换上方分类或版本筛选。'}
           </div>
         ) : null}
       </TabPanel>
@@ -1001,7 +1087,9 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
         <section className="space-y-3 rounded-2xl border border-border-button-default bg-background-primary-default p-4 shadow-2xs">
           <div className="flex items-center gap-2">
             <RiRulerLine className="size-4 text-accent-600" />
-            <h3 className="text-body-medium text-text-primary">排版与配色</h3>
+            <h3 className="text-body-medium text-text-primary">
+              {isEnUi ? 'Layout & Colors' : '排版与配色'}
+            </h3>
           </div>
 
           <div className="space-y-3">
@@ -1012,7 +1100,9 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
                   aria-hidden
                 />
                 <span className="truncate">
-                  简历输出语言与双语翻译请在左侧「双语」面板统一切换
+                  {isEnUi
+                    ? 'Switch resume output language and bilingual translation in the Bilingual panel on the left.'
+                    : '简历输出语言与双语翻译请在左侧「双语」面板统一切换'}
                 </span>
               </div>
               {onJumpToBilingual ? (
@@ -1022,16 +1112,16 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
                   className="shrink-0"
                   onClick={onJumpToBilingual}
                 >
-                  前往双语
+                  {isEnUi ? 'Open Bilingual' : '前往双语'}
                 </Button>
               ) : null}
             </div>
 
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
-                <Label>行距密度</Label>
+                <Label>{isEnUi ? 'Line Density' : '行距密度'}</Label>
                 <SegmentedControl
-                  aria-label="版面行距密度"
+                  aria-label={isEnUi ? 'Layout line density' : '版面行距密度'}
                   selectedKeys={[doc.layout.density]}
                   onSelectionChange={(keys) => {
                     const first = Array.from(keys)[0];
@@ -1044,21 +1134,21 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
                   className="w-full"
                 >
                   <SegmentedControlItem id="compact" className="flex-1 px-1">
-                    紧凑
+                    {isEnUi ? 'Tight' : '紧凑'}
                   </SegmentedControlItem>
                   <SegmentedControlItem id="standard" className="flex-1 px-1">
-                    标准
+                    {isEnUi ? 'Standard' : '标准'}
                   </SegmentedControlItem>
                   <SegmentedControlItem id="comfortable" className="flex-1 px-1">
-                    舒展
+                    {isEnUi ? 'Relaxed' : '舒展'}
                   </SegmentedControlItem>
                 </SegmentedControl>
               </div>
 
               <div className="space-y-1">
-                <Label>正文字号</Label>
+                <Label>{isEnUi ? 'Font Size' : '正文字号'}</Label>
                 <SegmentedControl
-                  aria-label="正文字号阶梯"
+                  aria-label={isEnUi ? 'Body font size scale' : '正文字号阶梯'}
                   selectedKeys={[doc.layout.fontScale]}
                   onSelectionChange={(keys) => {
                     const first = Array.from(keys)[0];
@@ -1071,13 +1161,13 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
                   className="w-full"
                 >
                   <SegmentedControlItem id="sm" className="flex-1 px-1">
-                    小
+                    {isEnUi ? 'S' : '小'}
                   </SegmentedControlItem>
                   <SegmentedControlItem id="md" className="flex-1 px-1">
-                    中
+                    {isEnUi ? 'M' : '中'}
                   </SegmentedControlItem>
                   <SegmentedControlItem id="lg" className="flex-1 px-1">
-                    大
+                    {isEnUi ? 'L' : '大'}
                   </SegmentedControlItem>
                 </SegmentedControl>
               </div>
@@ -1088,7 +1178,9 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
           <div className="space-y-2 rounded-xl border border-separator-border bg-background-secondary-default p-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-caption-1-semibold text-text-primary">一页纸智能排版</span>
+                <span className="text-caption-1-semibold text-text-primary">
+                  {isEnUi ? 'Smart 1-Page Fit' : '一页纸智能排版'}
+                </span>
                 {hasValidPhysicalMetrics && physicalMetrics ? (
                   <Chip
                     color={isOverflowingOnePage ? 'orange' : 'lime'}
@@ -1096,17 +1188,21 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
                     className="tabular-nums"
                   >
                     {isOverflowingOnePage
-                      ? `${physicalMetrics.actualPageCount} 页 · 填充 ${physicalMetrics.actualFillPercent}%（溢出 ${physicalMetrics.overflowMm}mm）`
-                      : `${physicalMetrics.actualPageCount} 页 · 填充 ${physicalMetrics.actualFillPercent}%`}
+                      ? isEnUi
+                        ? `${physicalMetrics.actualPageCount}p · ${physicalMetrics.actualFillPercent}% fill (+${physicalMetrics.overflowMm}mm)`
+                        : `${physicalMetrics.actualPageCount} 页 · 填充 ${physicalMetrics.actualFillPercent}%（溢出 ${physicalMetrics.overflowMm}mm）`
+                      : isEnUi
+                        ? `${physicalMetrics.actualPageCount}p · ${physicalMetrics.actualFillPercent}% fill`
+                        : `${physicalMetrics.actualPageCount} 页 · 填充 ${physicalMetrics.actualFillPercent}%`}
                   </Chip>
                 ) : (
                   <Chip color="neutral" variant="caption">
-                    待测算页高
+                    {isEnUi ? 'Measuring height…' : '待测算页高'}
                   </Chip>
                 )}
                 {compactLevel > 0 ? (
                   <Chip color="blue" variant="caption" className="tabular-nums">
-                    已压缩 {compactLevel}%
+                    {isEnUi ? `Compact ${compactLevel}%` : `已压缩 ${compactLevel}%`}
                   </Chip>
                 ) : null}
               </div>
@@ -1119,7 +1215,7 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
                     leadingIcon={RiRestartLine}
                     onClick={handleResetCompact}
                   >
-                    重置
+                    {isEnUi ? 'Reset' : '重置'}
                   </Button>
                 ) : null}
                 <Button
@@ -1129,7 +1225,7 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
                   disabled={!onAutoFitOnePage}
                   onClick={() => onAutoFitOnePage?.()}
                 >
-                  一键压缩至一页
+                  {isEnUi ? 'Fit to 1 Page' : '一键压缩至一页'}
                 </Button>
               </div>
             </div>
@@ -1182,22 +1278,32 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
           <div className="space-y-2.5 border-t border-separator-border pt-3">
             <div className="flex items-center gap-1.5">
               <RiFontSize2 className="size-4 text-foreground-icon-secondary" aria-hidden />
-              <span className="text-body-2-medium text-text-primary">字体搭配</span>
-              <span className="text-caption-2-regular text-text-tertiary">标题 / 正文独立切换</span>
+              <span className="text-body-2-medium text-text-primary">
+                {isEnUi ? 'Typography' : '字体搭配'}
+              </span>
+              <span className="text-caption-2-regular text-text-tertiary">
+                {isEnUi ? 'Independent heading & body fonts' : '标题 / 正文独立切换'}
+              </span>
             </div>
 
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <Select
                 size="sm"
-                label="标题字体"
+                label={isEnUi ? 'Heading Font' : '标题字体'}
                 triggerClassName="h-8"
                 selectedKey={currentHeadingFont}
-                renderValue={() => (
-                  <span className="truncate">
-                    {HEADING_FONT_OPTIONS.find((opt) => opt.id === currentHeadingFont)?.name ||
-                      '跟随模板原配'}
-                  </span>
-                )}
+                renderValue={() => {
+                  const selectedOpt = HEADING_FONT_OPTIONS.find(
+                    (opt) => opt.id === currentHeadingFont
+                  );
+                  return (
+                    <span className="truncate">
+                      {isEnUi
+                        ? selectedOpt?.englishName || 'Template Auto'
+                        : selectedOpt?.name || '跟随模板原配'}
+                    </span>
+                  );
+                }}
                 onSelectionChange={(key) => {
                   if (key !== null) {
                     onChangeLayout({ headingFont: String(key) });
@@ -1206,11 +1312,15 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
                 className="w-full"
               >
                 {HEADING_FONT_OPTIONS.map((opt) => (
-                  <SelectItem key={opt.id} id={opt.id} textValue={opt.name}>
+                  <SelectItem
+                    key={opt.id}
+                    id={opt.id}
+                    textValue={isEnUi ? opt.englishName : opt.name}
+                  >
                     <span className="flex w-full items-center justify-between gap-2">
-                      <span className="truncate">{opt.name}</span>
+                      <span className="truncate">{isEnUi ? opt.englishName : opt.name}</span>
                       <span className="shrink-0 text-caption-2-regular text-text-tertiary">
-                        {opt.styleTag}
+                        {isEnUi ? (FONT_STYLE_TAG_EN[opt.id] ?? opt.role) : opt.styleTag}
                       </span>
                     </span>
                   </SelectItem>
@@ -1219,15 +1329,19 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
 
               <Select
                 size="sm"
-                label="正文字体"
+                label={isEnUi ? 'Body Font' : '正文字体'}
                 triggerClassName="h-8"
                 selectedKey={currentBodyFont}
-                renderValue={() => (
-                  <span className="truncate">
-                    {BODY_FONT_OPTIONS.find((opt) => opt.id === currentBodyFont)?.name ||
-                      '跟随模板原配'}
-                  </span>
-                )}
+                renderValue={() => {
+                  const selectedOpt = BODY_FONT_OPTIONS.find((opt) => opt.id === currentBodyFont);
+                  return (
+                    <span className="truncate">
+                      {isEnUi
+                        ? selectedOpt?.englishName || 'Template Auto'
+                        : selectedOpt?.name || '跟随模板原配'}
+                    </span>
+                  );
+                }}
                 onSelectionChange={(key) => {
                   if (key !== null) {
                     onChangeLayout({ bodyFont: String(key) });
@@ -1236,11 +1350,15 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
                 className="w-full"
               >
                 {BODY_FONT_OPTIONS.map((opt) => (
-                  <SelectItem key={opt.id} id={opt.id} textValue={opt.name}>
+                  <SelectItem
+                    key={opt.id}
+                    id={opt.id}
+                    textValue={isEnUi ? opt.englishName : opt.name}
+                  >
                     <span className="flex w-full items-center justify-between gap-2">
-                      <span className="truncate">{opt.name}</span>
+                      <span className="truncate">{isEnUi ? opt.englishName : opt.name}</span>
                       <span className="shrink-0 text-caption-2-regular text-text-tertiary">
-                        {opt.styleTag}
+                        {isEnUi ? (FONT_STYLE_TAG_EN[opt.id] ?? opt.role) : opt.styleTag}
                       </span>
                     </span>
                   </SelectItem>
@@ -1251,7 +1369,7 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
             <div className="space-y-1.5">
               <div className="flex items-center gap-1 text-caption-2-medium text-text-tertiary">
                 <RiSparkling2Line className="size-3.5 text-accent-600" aria-hidden />
-                <span>大师推荐字体配对</span>
+                <span>{isEnUi ? 'Curated Font Pairings' : '大师推荐字体配对'}</span>
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {CURATED_FONT_PAIRINGS.map((pairing) => {
@@ -1264,7 +1382,11 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
                       size="xs"
                       variant={isActivePairing ? 'primary' : 'secondary'}
                       aria-pressed={isActivePairing}
-                      title={pairing.description}
+                      title={
+                        isEnUi
+                          ? (FONT_PAIRING_DESC_EN[pairing.id] ?? pairing.englishName)
+                          : pairing.description
+                      }
                       className="rounded-full"
                       onClick={() =>
                         onChangeLayout({
@@ -1273,7 +1395,7 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
                         })
                       }
                     >
-                      {pairing.name}
+                      {isEnUi ? pairing.englishName : pairing.name}
                     </Button>
                   );
                 })}
@@ -1296,7 +1418,7 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
                     aria-hidden
                   />
                   <span className="truncate text-caption-1-semibold text-text-primary">
-                    出版级 R2 切片字体包
+                    {isEnUi ? 'Publication R2 Sliced Font Packs' : '出版级 R2 切片字体包'}
                   </span>
                   <Chip
                     color={
@@ -1311,12 +1433,20 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
                     variant="caption"
                   >
                     {!r2Runtime.enabled
-                      ? '离线系统稳态'
+                      ? isEnUi
+                        ? 'Offline System Stack'
+                        : '离线系统稳态'
                       : r2Runtime.loading
-                        ? '加载中…'
+                        ? isEnUi
+                          ? 'Loading…'
+                          : '加载中…'
                         : r2Runtime.result?.status === 'loaded'
-                          ? `已加载 · ${activeR2Pack?.labelZh ?? ''}`
-                          : '已回退系统栈'}
+                          ? isEnUi
+                            ? `Loaded · ${activeR2Pack?.labelEn ?? ''}`
+                            : `已加载 · ${activeR2Pack?.labelZh ?? ''}`
+                          : isEnUi
+                            ? 'System Fallback'
+                            : '已回退系统栈'}
                   </Chip>
                 </span>
                 <RiArrowDownSLine
@@ -1333,15 +1463,17 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
                       <div className="text-caption-1-medium text-text-primary">
-                        按需启用 R2 切片出版字体
+                        {isEnUi ? 'Enable R2 Sliced Fonts on Demand' : '按需启用 R2 切片出版字体'}
                       </div>
                       <p className="text-caption-2-regular text-text-tertiary">
-                        默认关闭（零外网请求）；开启后 {R2_FONT_TIMEOUT_MS}ms 超时自动熔断回退系统栈
+                        {isEnUi
+                          ? `Off by default (zero external requests); falls back to system fonts after ${R2_FONT_TIMEOUT_MS}ms.`
+                          : `默认关闭（零外网请求）；开启后 ${R2_FONT_TIMEOUT_MS}ms 超时自动熔断回退系统栈`}
                       </p>
                     </div>
                     <Switch
                       size="sm"
-                      aria-label="启用 R2 切片字体包"
+                      aria-label={isEnUi ? 'Enable R2 sliced font packs' : '启用 R2 切片字体包'}
                       isSelected={r2Runtime.enabled}
                       onChange={(checked) => {
                         void setR2FontEnabled(checked);
@@ -1363,7 +1495,7 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
                             void selectR2FontPack(pack.id as R2FontPackId);
                           }}
                         >
-                          {pack.labelZh}
+                          {isEnUi ? pack.labelEn : pack.labelZh}
                         </Button>
                       );
                     })}
@@ -1372,7 +1504,11 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
                   <div className="flex flex-wrap items-end gap-1.5">
                     <div className="min-w-[180px] flex-1">
                       <Input
-                        label="自有 Cloudflare R2 域名（可选）"
+                        label={
+                          isEnUi
+                            ? 'Custom Cloudflare R2 Domain (Optional)'
+                            : '自有 Cloudflare R2 域名（可选）'
+                        }
                         size="small"
                         type="url"
                         spellCheck={false}
@@ -1395,7 +1531,7 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
                         void handleSaveR2BaseUrl();
                       }}
                     >
-                      保存域名
+                      {isEnUi ? 'Save Domain' : '保存域名'}
                     </Button>
                     {r2Runtime.baseUrl || r2UrlDraft ? (
                       <Button
@@ -1406,7 +1542,7 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
                           void handleClearR2BaseUrl();
                         }}
                       >
-                        清空
+                        {isEnUi ? 'Clear' : '清空'}
                       </Button>
                     ) : null}
                   </div>
@@ -1424,7 +1560,9 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <RiPaletteLine className="size-4 text-foreground-icon-secondary" aria-hidden />
-                <span className="text-body-2-medium text-text-primary">出版级色板（24）</span>
+                <span className="text-body-2-medium text-text-primary">
+                  {isEnUi ? 'Editorial Color Palettes (24)' : '出版级色板（24）'}
+                </span>
               </div>
               <div className="flex items-center gap-1.5">
                 <Button
@@ -1432,18 +1570,22 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
                   variant="ghost"
                   leadingIcon={RiRestartLine}
                   disabled={isDefaultAccent}
-                  title={`恢复当前模板原配主色（${currentTpl.defaultAccent}）`}
+                  title={
+                    isEnUi
+                      ? `Reset to template default accent (${currentTpl.defaultAccent})`
+                      : `恢复当前模板原配主色（${currentTpl.defaultAccent}）`
+                  }
                   className={cx(
                     isDefaultAccent &&
                       'disabled:bg-transparent disabled:text-text-tertiary disabled:opacity-60'
                   )}
                   onClick={() => onChangeLayout({ accentColor: currentTpl.defaultAccent })}
                 >
-                  恢复原配
+                  {isEnUi ? 'Reset Default' : '恢复原配'}
                 </Button>
                 {capabilities.allowCustomBrandAccent ? (
                   <ColorWell
-                    aria-label="自定义主题色"
+                    aria-label={isEnUi ? 'Custom accent color' : '自定义主题色'}
                     value={doc.layout.accentColor}
                     swatches={COLOR_WELL_SWATCHES}
                     onChange={(color) => onChangeLayout({ accentColor: color.toString('hex') })}
@@ -1453,71 +1595,87 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
             </div>
 
             <div className="space-y-2">
-              {PALETTES_BY_GROUP.map((group) => (
-                <div
-                  key={group.id}
-                  className="flex items-center justify-between gap-2"
-                >
-                  <span
-                    className="w-16 shrink-0 text-caption-2-medium text-text-secondary"
-                    title={group.subtitle}
+              {PALETTES_BY_GROUP.map((group) => {
+                const groupEn = PALETTE_GROUP_EN[group.id];
+                return (
+                  <div
+                    key={group.id}
+                    className="flex items-center justify-between gap-2"
                   >
-                    {group.label}
-                  </span>
-                  <div className="flex flex-1 flex-wrap items-center gap-1.5">
-                    {group.palettes.map((c) => {
-                      const hexUpper = c.accent.toUpperCase();
-                      const active = displayedAccent === hexUpper;
-                      const isProLockedColor =
-                        c.tier === 'pro' &&
-                        !capabilities.allowCustomBrandAccent &&
-                        !previewTemplateId;
+                    <span
+                      className="w-16 shrink-0 text-caption-2-medium text-text-secondary"
+                      title={isEnUi ? (groupEn?.subtitle ?? group.id) : group.subtitle}
+                    >
+                      {isEnUi ? (groupEn?.label ?? group.id) : group.label}
+                    </span>
+                    <div className="flex flex-1 flex-wrap items-center gap-1.5">
+                      {group.palettes.map((c) => {
+                        const hexUpper = c.accent.toUpperCase();
+                        const active = displayedAccent === hexUpper;
+                        const isProLockedColor =
+                          c.tier === 'pro' &&
+                          !capabilities.allowCustomBrandAccent &&
+                          !previewTemplateId;
+                        const enPaletteName = formatPaletteEnglishName(c.id);
 
-                      return (
-                        <Button
-                          key={c.id}
-                          iconOnly
-                          size="xs"
-                          variant="ghost"
-                          leadingIcon={
-                            active ? RiCheckLine : isProLockedColor ? RiLockLine : undefined
-                          }
-                          title={`${c.name} · ${c.description}${isProLockedColor ? '（Pro 专属）' : ''}`}
-                          aria-label={`选择主题色：${c.name}`}
-                          aria-pressed={active}
-                          onClick={() => {
-                            if (isProLockedColor) {
-                              onOpenUpgradeModal();
-                              return;
+                        return (
+                          <Button
+                            key={c.id}
+                            iconOnly
+                            size="xs"
+                            variant="ghost"
+                            leadingIcon={
+                              active ? RiCheckLine : isProLockedColor ? RiLockLine : undefined
                             }
-                            onChangeLayout({ accentColor: c.accent });
-                          }}
-                          className={cx(
-                            'palette-swatch-hover rounded-full border p-0 text-text-white active:opacity-90',
-                            active
-                              ? 'border-text-primary ring-2 ring-accent-500/40 ring-offset-1'
-                              : 'border-border-button-default',
-                            isProLockedColor && 'opacity-80'
-                          )}
-                          style={{ backgroundColor: c.accent }}
-                        />
-                      );
-                    })}
+                            title={
+                              isEnUi
+                                ? `${enPaletteName} · ${c.accent}${isProLockedColor ? ' (Pro only)' : ''}`
+                                : `${c.name} · ${c.description}${isProLockedColor ? '（Pro 专属）' : ''}`
+                            }
+                            aria-label={
+                              isEnUi ? `Select accent color: ${enPaletteName}` : `选择主题色：${c.name}`
+                            }
+                            aria-pressed={active}
+                            onClick={() => {
+                              if (isProLockedColor) {
+                                onOpenUpgradeModal();
+                                return;
+                              }
+                              onChangeLayout({ accentColor: c.accent });
+                            }}
+                            className={cx(
+                              'palette-swatch-hover rounded-full border p-0 text-text-white active:opacity-90',
+                              active
+                                ? 'border-text-primary ring-2 ring-accent-500/40 ring-offset-1'
+                                : 'border-border-button-default',
+                              isProLockedColor && 'opacity-80'
+                            )}
+                            style={{ backgroundColor: c.accent }}
+                          />
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
 
             <div className="flex items-center justify-between gap-3 border-t border-separator-border/60 pt-2.5">
               <div className="min-w-0">
-                <div className="text-caption-1-medium text-text-primary">预览方法论徽章</div>
+                <div className="text-caption-1-medium text-text-primary">
+                  {isEnUi ? 'Preview Methodology Badges' : '预览方法论徽章'}
+                </div>
                 <p className="text-caption-2-regular text-text-tertiary">
-                  仅在屏幕预览标注 XYZ / STAR / CAR 标签，导出打印自动隐藏
+                  {isEnUi
+                    ? 'Show XYZ / STAR / CAR tags on screen only; automatically hidden when exporting or printing.'
+                    : '仅在屏幕预览标注 XYZ / STAR / CAR 标签，导出打印自动隐藏'}
                 </p>
               </div>
               <Switch
                 size="sm"
-                aria-label="预览显示方法论徽章"
+                aria-label={
+                  isEnUi ? 'Show methodology badges in preview' : '预览显示方法论徽章'
+                }
                 isSelected={doc.layout.showMethodologyBadgesInPreview}
                 onChange={(checked) =>
                   onChangeLayout({ showMethodologyBadgesInPreview: checked })
@@ -1537,9 +1695,13 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
             aria-expanded={orderOpen}
           >
             <div className="flex items-center gap-2">
-              <span className="text-body-2-medium text-text-primary">分区顺序</span>
+              <span className="text-body-2-medium text-text-primary">
+                {isEnUi ? 'Section Order' : '分区顺序'}
+              </span>
               {isTwoColumnTpl ? (
-                <span className="text-caption-1-regular text-text-tertiary">栏内生效</span>
+                <span className="text-caption-1-regular text-text-tertiary">
+                  {isEnUi ? 'Within column' : '栏内生效'}
+                </span>
               ) : null}
             </div>
             <RiArrowDownSLine
@@ -1553,7 +1715,9 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
           {orderOpen ? (
             <div className="mt-2.5 space-y-1.5">
               <p className="text-caption-2-regular text-text-tertiary">
-                支持拖拽手柄或聚焦后按 Alt+↑ / ↓ 调整模块顺序
+                {isEnUi
+                  ? 'Drag handles or focus and press Alt+↑ / ↓ to reorder sections.'
+                  : '支持拖拽手柄或聚焦后按 Alt+↑ / ↓ 调整模块顺序'}
               </p>
               <div className="divide-y divide-separator-border rounded-xl border border-separator-border bg-background-secondary-default">
                 {doc.layout.sectionOrder.map((secKey, idx) => {
@@ -1561,12 +1725,19 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
                     secKey === 'skills' || secKey === 'education' || secKey === 'certifications';
                   const isDragging = dragIndex === idx;
                   const isDragOver = overIndex === idx && dragIndex !== null && dragIndex !== idx;
+                  const sectionLabel = isEnUi
+                    ? SECTION_NAME_EN_MAP[secKey]
+                    : SECTION_NAME_MAP[secKey];
                   return (
                     <div
                       key={secKey}
                       {...getItemDragProps(idx)}
                       tabIndex={0}
-                      aria-label={`${SECTION_NAME_MAP[secKey]}，第 ${idx + 1} 项，可拖拽或按 Alt 加方向键重排`}
+                      aria-label={
+                        isEnUi
+                          ? `${sectionLabel}, item ${idx + 1}, drag or press Alt + arrow keys to reorder`
+                          : `${sectionLabel}，第 ${idx + 1} 项，可拖拽或按 Alt 加方向键重排`
+                      }
                       className={cx(
                         'flex items-center justify-between px-2.5 py-1.5 text-body-2-medium text-text-primary transition-colors outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
                         isDragging && 'opacity-50',
@@ -1579,11 +1750,17 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
                           aria-hidden
                         />
                         <span>
-                          {idx + 1}. {SECTION_NAME_MAP[secKey]}
+                          {idx + 1}. {sectionLabel}
                         </span>
                         {isTwoColumnTpl ? (
                           <Chip color={isAsideSec ? 'neutral' : 'blue'} variant="caption">
-                            {isAsideSec ? '侧栏' : '主栏'}
+                            {isEnUi
+                              ? isAsideSec
+                                ? 'Sidebar'
+                                : 'Main'
+                              : isAsideSec
+                                ? '侧栏'
+                                : '主栏'}
                           </Chip>
                         ) : null}
                       </span>
@@ -1592,14 +1769,16 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
                           size="small"
                           icon={RiArrowUpLine}
                           disabled={idx === 0}
-                          aria-label={`上移${SECTION_NAME_MAP[secKey]}`}
+                          aria-label={isEnUi ? `Move ${sectionLabel} up` : `上移${sectionLabel}`}
                           onClick={() => moveSection(idx, -1)}
                         />
                         <IconButton
                           size="small"
                           icon={RiArrowDownLine}
                           disabled={idx === doc.layout.sectionOrder.length - 1}
-                          aria-label={`下移${SECTION_NAME_MAP[secKey]}`}
+                          aria-label={
+                            isEnUi ? `Move ${sectionLabel} down` : `下移${sectionLabel}`
+                          }
                           onClick={() => moveSection(idx, 1)}
                         />
                       </div>

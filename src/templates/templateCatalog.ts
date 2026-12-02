@@ -356,15 +356,19 @@ export const RESUME_TEMPLATES: ResumeTemplateMeta[] = [
   },
 ];
 
-export const TEMPLATE_CATEGORIES: Array<{ id: TemplateCategory; label: string }> = [
-  { id: 'all', label: '全部' },
-  { id: 'signature', label: '旗舰惊艳' },
-  { id: 'tech', label: '研发/AI' },
-  { id: 'campus', label: '校招/实习' },
-  { id: 'product-biz', label: '产品/商科' },
-  { id: 'design', label: '设计' },
-  { id: 'bilingual', label: '双语/外企' },
-  { id: 'executive-academic', label: '管理/学术' },
+export const TEMPLATE_CATEGORIES: Array<{
+  id: TemplateCategory;
+  label: string;
+  englishLabel: string;
+}> = [
+  { id: 'all', label: '全部', englishLabel: 'All' },
+  { id: 'signature', label: '旗舰惊艳', englishLabel: 'Flagship' },
+  { id: 'tech', label: '研发/AI', englishLabel: 'Eng / AI' },
+  { id: 'campus', label: '校招/实习', englishLabel: 'Campus' },
+  { id: 'product-biz', label: '产品/商科', englishLabel: 'Product / Biz' },
+  { id: 'design', label: '设计', englishLabel: 'Design' },
+  { id: 'bilingual', label: '双语/外企', englishLabel: 'Bilingual' },
+  { id: 'executive-academic', label: '管理/学术', englishLabel: 'Exec / Academic' },
 ];
 
 export function getTemplateById(id: string): ResumeTemplateMeta {

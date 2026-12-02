@@ -1593,7 +1593,9 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                     ? isEn
                       ? 'ATS Structure'
                       : 'ATS 结构完整'
-                    : dim.label;
+                    : dim.key === 'quantification' && isEn
+                      ? 'Quantified Impact'
+                      : dim.label;
                 const displayValueLabel = isEn
                   ? `${dim.score} pts`
                   : `${dim.score} 分`;

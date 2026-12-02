@@ -14,7 +14,7 @@ import { EDITION_CATALOG } from '@/core/editionManager';
 import { I18nProvider, UI_LOCALE_STORAGE_KEY } from '@/core/i18n';
 import { DEFAULT_RESUME_DOCUMENT } from '@/core/sampleResumes';
 import { StandaloneAtsPage } from '@/pages/StandaloneAtsPage';
-import { RESUME_TEMPLATES, getTemplateById } from '@/templates/templateCatalog';
+import { RESUME_TEMPLATES, TEMPLATE_CATEGORIES, getTemplateById } from '@/templates/templateCatalog';
 
 afterEach(() => {
   cleanup();
@@ -372,5 +372,87 @@ describe('Wave 3 · W3-C Visual Polish, BoardUI Parity, WCAG Touch Targets & A11
     expect(executiveIvory.designHighlight).toContain('按需开启办公黑白激光省墨模式');
     expect(sidebarInk.designHighlight).toContain('默认电子投递原彩 PDF');
     expect(sidebarInk.designHighlight).toContain('按需开启办公黑白激光省墨模式');
+  });
+
+  it('[Wave 3 Final P2] TemplateGalleryPanel renders zero Chinese residue in UI: EN across category pills, flagship heading, empty state, and typography tab', () => {
+    // Preserve backwards-compatible zh-CN `label` while supplying English `englishLabel`
+    expect(TEMPLATE_CATEGORIES.length).toBe(8);
+    expect(TEMPLATE_CATEGORIES.some((c) => c.id === 'signature' && c.label === '旗舰惊艳' && c.englishLabel === 'Flagship')).toBe(true);
+    for (const cat of TEMPLATE_CATEGORIES) {
+      expect(cat.englishLabel.trim().length).toBeGreaterThan(0);
+      expect(cat.englishLabel).not.toMatch(/\p{Script=Han}/u);
+    }
+
+    const collectVisibleUiTextAndAttrs = (root: HTMLElement): string[] => {
+      const clone = root.cloneNode(true) as HTMLElement;
+      // Exclude live miniature resume previews (which display the user's resume text)
+      clone.querySelectorAll('[data-testid^="flagship-live-thumb-"]').forEach((el) => el.remove());
+      const strings: string[] = [clone.textContent || ''];
+      clone.querySelectorAll('[aria-label], [title], [placeholder]').forEach((el) => {
+        for (const attr of ['aria-label', 'title', 'placeholder'] as const) {
+          const val = el.getAttribute(attr);
+          if (val) strings.push(val);
+        }
+      });
+      return strings;
+    };
+
+    localStorage.setItem(UI_LOCALE_STORAGE_KEY, 'en-US');
+    const { container } = render(
+      <I18nProvider>
+        <TemplateGalleryPanel
+          document={DEFAULT_RESUME_DOCUMENT}
+          capabilities={EDITION_CATALOG.community}
+          onSelectTemplate={vi.fn()}
+          onPreviewProTemplate={vi.fn()}
+          onChangeLayout={vi.fn()}
+          onJumpToBilingual={vi.fn()}
+          onAutoFitOnePage={vi.fn()}
+          onOpenUpgradeModal={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    // 1. All 8 category filter pills use English labels with zero Han characters
+    for (const cat of TEMPLATE_CATEGORIES) {
+      const pill = screen.getByRole('button', { name: cat.englishLabel });
+      expect(pill).toBeInTheDocument();
+      expect(pill.textContent || '').not.toMatch(/\p{Script=Han}/u);
+    }
+
+    // 2. Flagship showcase section aria-label & heading + Industry & Classic heading are fully localized
+    const flagshipSection = screen.getByRole('region', { name: '5 Editorial Flagship Series' });
+    expect(flagshipSection).toBeInTheDocument();
+    expect(
+      within(flagshipSection).getByRole('heading', {
+        name: '5 Editorial Flagship Series (Live Try-On)',
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Industry & Classic Templates (16)' })).toBeInTheDocument();
+    expect(screen.getByText('Vector ATS-Friendly')).toBeInTheDocument();
+
+    for (const sample of collectVisibleUiTextAndAttrs(container)) {
+      expect(sample).not.toMatch(/\p{Script=Han}/u);
+    }
+
+    // 3. Empty filter state (Free + Flagship) also stays 100% English
+    fireEvent.click(screen.getByRole('radio', { name: /^Free\s+\d+$/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Flagship' }));
+    expect(
+      screen.getByText('No templates match the current filter. Try switching category or tier above.'),
+    ).toBeInTheDocument();
+    for (const sample of collectVisibleUiTextAndAttrs(container)) {
+      expect(sample).not.toMatch(/\p{Script=Han}/u);
+    }
+
+    // 4. Typography sub-tab (including expanded R2 font packs & Section Order) has zero Chinese residue
+    fireEvent.click(screen.getByRole('tab', { name: 'Layout, Color & Typography' }));
+    fireEvent.click(screen.getByRole('button', { name: /Publication R2 Sliced Font Packs/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Section Order/ }));
+    expect(screen.getByText('Editorial Color Palettes (24)')).toBeInTheDocument();
+    expect(screen.getByText('Smart 1-Page Fit')).toBeInTheDocument();
+    for (const sample of collectVisibleUiTextAndAttrs(container)) {
+      expect(sample).not.toMatch(/\p{Script=Han}/u);
+    }
   });
 });

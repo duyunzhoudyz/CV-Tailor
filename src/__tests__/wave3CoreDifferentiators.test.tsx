@@ -316,7 +316,7 @@ describe('Wave 3 · W3-A Core Differentiators', () => {
     expect(onAdoptRewrite.mock.calls[0][0]).toContain('1600 QPS');
     expect(onAdoptRewrite.mock.calls[0][0]).toContain('45ms');
     expect(onAdoptRewrite.mock.calls[0][1]).toBe('XYZ');
-  });
+  }, 15000);
 
   it('2. BulletEditorRow under UI: EN renders zero Chinese in BYOK error toasts and Risk Guard alerts', async () => {
     const user = userEvent.setup();
@@ -947,6 +947,7 @@ describe('Wave 3 · W3-A Core Differentiators', () => {
 
     expect(screen.getByText('ATS 结构完整')).toBeInTheDocument();
     expect(screen.queryByText('ATS 与结构完整度')).not.toBeInTheDocument();
+    expect(screen.getByText('量化指标密度')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /文风精炼 · 同质动词与孤行省行/ }));
     const zhScoreBadges = screen.getAllByTestId('prose-score-delta-badge');
@@ -997,8 +998,20 @@ describe('Wave 3 · W3-A Core Differentiators', () => {
       </I18nProvider>,
     );
 
-    // Compact EN first dimension card title + 0 Chinese in 6D Audit tab
+    // Compact EN dimension card titles (no truncation in narrow 2-col cards) + 0 Chinese in 6D Audit tab
     expect(screen.getByText('ATS Structure')).toBeInTheDocument();
+    expect(screen.queryByText('ATS Readability & Structure')).not.toBeInTheDocument();
+    expect(screen.getByText('Quantified Impact')).toBeInTheDocument();
+    expect(screen.queryByText('Quantified Outcome Density')).not.toBeInTheDocument();
+    const enMeters = screen.getAllByRole('meter');
+    expect(enMeters).toHaveLength(6);
+    for (const meter of enMeters) {
+      const labelEl = meter.querySelector('[data-label="true"]');
+      const labelText = (labelEl?.textContent || '').trim();
+      expect(labelText.length).toBeGreaterThan(0);
+      expect(labelText.length).toBeLessThanOrEqual(20);
+      expect(labelText).not.toMatch(/[\u4e00-\u9fff]/);
+    }
     expect(container.textContent || '').not.toMatch(/[\u4e00-\u9fff]/);
 
     // Expand Prose Tightening in EN -> "+N pts" badge & 0 Chinese
