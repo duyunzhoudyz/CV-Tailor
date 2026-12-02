@@ -13,7 +13,7 @@ import { MonthRangeField } from '@/components/form/MonthRangeField';
 import { TagInputField } from '@/components/form/TagInputField';
 import { TreeSelectField } from '@/components/form/TreeSelectField';
 import { I18nProvider, UI_LOCALE_STORAGE_KEY } from '@/core/i18n';
-import { migrateResumeDocument } from '@/core/resumeSchema';
+import { migrateResumeDocument, type ResumeDocument } from '@/core/resumeSchema';
 import { DEFAULT_RESUME_DOCUMENT } from '@/core/sampleResumes';
 import { auditResumeDocument } from '@/methodology/resumeAuditEngine';
 
@@ -267,5 +267,132 @@ describe('Wave 3 English UI and application form packs', () => {
       expect(within(dialog).getByRole('tabpanel')).toBeVisible();
       expect(dialog.querySelectorAll('.overflow-y-auto')).toHaveLength(1);
     }
+  });
+
+  it('sanitizes project URLs (http/https single-line only), omits untranslated empty overseas custom sections, and formats mixed-locale copy aria-labels', async () => {
+    const user = userEvent.setup();
+    const unsafeDoc = structuredClone(resume);
+    unsafeDoc.projects = [
+      {
+        ...unsafeDoc.projects[0],
+        id: 'proj-data',
+        name: 'DataUriProj',
+        role: 'Author',
+        link: 'data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==',
+      },
+      {
+        ...unsafeDoc.projects[0],
+        id: 'proj-newline',
+        name: 'NewlineProj',
+        role: 'Author',
+        link: 'https://github.com/example/repo\n[InjectedSection]',
+      },
+      {
+        ...unsafeDoc.projects[0],
+        id: 'proj-valid',
+        name: 'ValidProj',
+        role: 'Author',
+        link: 'https://github.com/example/valid-repo',
+      },
+    ];
+    unsafeDoc.customSections = [
+      { id: 'cs-zh-only', title: '开源贡献', items: ['主导中文社区活动'] },
+    ];
+    unsafeDoc.education = [
+      {
+        id: 'edu-1',
+        school: 'Zhejiang University',
+        degree: 'B.S.',
+        major: 'CS',
+        location: 'Hangzhou',
+        startDate: '2018.09',
+        endDate: '2022.06',
+        gpa: '3.9/4.0',
+        honors: '',
+      },
+    ];
+
+    const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
+    const view = renderEn(<QuickApplyCopyModal isOpen document={unsafeDoc} onClose={vi.fn()} />);
+
+    await user.click(screen.getByRole('tab', { name: /Projects/ }));
+    expect(screen.queryByRole('button', { name: 'Copy Project #1: Project link' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Copy Project #2: Project link' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Copy Project #3: Project link' })).toBeEnabled();
+
+    await user.click(screen.getByRole('tab', { name: /Education & skills/ }));
+    expect(screen.queryByText('Additional Information')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Copy full plain-text résumé' }));
+    const plainOverseas = copy.mock.lastCall?.[0] ?? '';
+    expect(plainOverseas).toContain('https://github.com/example/valid-repo');
+    expect(plainOverseas).not.toContain('data:text/html');
+    expect(plainOverseas).not.toContain('[InjectedSection]');
+    expect(plainOverseas).not.toContain('Additional Information');
+
+    // Switch UI to zh-CN and select Overseas mode -> mixed zh/EN aria-labels are cleanly separated
+    view.unmount();
+    localStorage.setItem(UI_LOCALE_STORAGE_KEY, 'zh-CN');
+    render(<I18nProvider><QuickApplyCopyModal isOpen document={unsafeDoc} onClose={vi.fn()} /></I18nProvider>);
+    expect(screen.getByRole('button', { name: '复制姓名' })).toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: /教育与技能/ }));
+    expect(screen.getByRole('button', { name: '复制教育背景1 GPA' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('radio', { name: /海外网申/ }));
+    await user.click(screen.getByRole('tab', { name: /基本信息/ }));
+    expect(screen.getByRole('button', { name: '复制 Full name' })).toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: /工作经历/ }));
+    expect(screen.getByRole('button', { name: '复制 工作经历1 · Employer' })).toBeInTheDocument();
+  });
+
+  it('uses fallback names in empty experience/project delete dialogs, blank defaults when doc.locale is en-US, and forwards uiLanguage to MonthRangeField', async () => {
+    const user = userEvent.setup();
+    let latestDoc: ResumeDocument = structuredClone(cleanEditorResume);
+    latestDoc.locale = 'en-US';
+    // Switch UI to zh-CN while doc.locale === 'en-US' to verify blank defaults & explicit uiLanguage prop override
+    localStorage.setItem(UI_LOCALE_STORAGE_KEY, 'zh-CN');
+
+    const onChangeDoc = vi.fn((next) => {
+      latestDoc = next;
+    });
+
+    const view = render(
+      <I18nProvider>
+        <MonthRangeField
+          startDate="2024.01"
+          endDate="至今"
+          uiLanguage="en-US"
+          onChange={vi.fn()}
+        />
+        <ResumeEditorPanel
+          document={latestDoc}
+          audit={auditResumeDocument(latestDoc)}
+          byokConfig={DEFAULT_BYOK_CONFIG}
+          initialSection="experience"
+          onChangeDocument={onChangeDoc}
+          onApplyStageStrategy={vi.fn()}
+          onRequestOpenByok={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    // MonthRangeField respects explicit uiLanguage="en-US" even when I18nProvider is zh-CN
+    expect(screen.getByRole('switch', { name: 'Present' })).toBeChecked();
+
+    // Deleting an empty experience entry uses fallback company name without raw " · "
+    await user.click(screen.getByRole('button', { name: '删除经历 未命名公司' }));
+    const expAlert = screen.getByRole('alertdialog');
+    expect(expAlert.textContent).toContain('「未命名公司」');
+    expect(expAlert.textContent).not.toContain('「 · 」');
+    await user.click(within(expAlert).getByRole('button', { name: '取消' }));
+
+    // Adding a new experience on doc.locale === 'en-US' under zh-CN UI uses blank fields instead of Chinese placeholders
+    await user.click(screen.getByRole('button', { name: '新增经历' }));
+    expect(onChangeDoc).toHaveBeenCalled();
+    expect(latestDoc.experience[0].company).toBe('');
+    expect(latestDoc.experience[0].role).toBe('');
+    expect(latestDoc.experience[0].bullets[0].text).toBe('');
+
+    view.unmount();
   });
 });

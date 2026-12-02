@@ -293,10 +293,11 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
 
   if (mode === 'experience') {
     const addExperience = () => {
+      const useBlankDefaults = isEnUi || doc.locale === 'en-US';
       const created: ExperienceItem = {
         id: createStableId('exp'),
-        company: isEnUi ? '' : '新公司名称',
-        role: isEnUi ? '' : '岗位名称',
+        company: useBlankDefaults ? '' : '新公司名称',
+        role: useBlankDefaults ? '' : '岗位名称',
         department: '',
         location: '',
         employmentType:
@@ -307,7 +308,9 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
         bullets: [
           {
             id: createStableId('b'),
-            text: isEnUi ? '' : '主导核心模块改造，通过具体技术方案与流程优化，实现 [待补充指标: 性能提升 X%]。',
+            text: useBlankDefaults
+              ? ''
+              : '主导核心模块改造，通过具体技术方案与流程优化，实现 [待补充指标: 性能提升 X%]。',
             methodologyTag: 'RAW',
           },
         ],
@@ -393,7 +396,7 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
               expDrag.dragIndex !== null &&
               expDrag.dragIndex !== expIdx;
             const expHealth = summarizeCardHealth(exp.bullets, diagMap);
-            const company = exp.company || (isEnUi ? 'Unnamed employer' : '未命名公司');
+            const company = exp.company.trim() || (isEnUi ? 'Unnamed employer' : '未命名公司');
 
             return (
               <div
@@ -519,6 +522,7 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                   label={isEnUi ? 'Date range' : '起止年月'}
                   startDate={exp.startDate}
                   endDate={exp.endDate}
+                  uiLanguage={effectiveUiLanguage}
                   onChange={(s, e) => patchExperience(expIdx, { startDate: s, endDate: e })}
                 />
 
@@ -576,7 +580,11 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                         doc={doc}
                         bullet={displayBullet}
                         diagnostic={diagMap.get(bullet.id)}
-                        contextTitle={`${localizedExp.company} · ${localizedExp.role}`}
+                        contextTitle={
+                          [localizedExp.company.trim(), localizedExp.role.trim()]
+                            .filter(Boolean)
+                            .join(' · ') || company
+                        }
                         techStack={localizedExp.techStack}
                         targetRole={doc.targetRole}
                         targetJd={doc.targetJd}
@@ -643,7 +651,7 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                 size="xs"
                 leadingIcon={RiArrowUpLine}
                 disabled={expIdx === 0}
-                aria-label={isEnUi ? `Move experience up: ${company}` : `上移经历 ${exp.company}`}
+                aria-label={isEnUi ? `Move experience up: ${company}` : `上移经历 ${company}`}
                 title={isEnUi ? 'Move experience up' : '上移此段经历'}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -657,7 +665,7 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                 size="xs"
                 leadingIcon={RiArrowDownLine}
                 disabled={expIdx === doc.experience.length - 1}
-                aria-label={isEnUi ? `Move experience down: ${company}` : `下移经历 ${exp.company}`}
+                aria-label={isEnUi ? `Move experience down: ${company}` : `下移经历 ${company}`}
                 title={isEnUi ? 'Move experience down' : '下移此段经历'}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -670,11 +678,15 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                 variant="ghost"
                 size="xs"
                 leadingIcon={RiDeleteBinLine}
-                aria-label={isEnUi ? `Delete experience: ${company}` : `删除经历 ${exp.company}`}
+                aria-label={isEnUi ? `Delete experience: ${company}` : `删除经历 ${company}`}
                 title={isEnUi ? 'Delete experience' : '删除此段经历'}
                 onClick={(e) => {
                   e.stopPropagation();
-                  setConfirmDelete({ id: exp.id, title: `${exp.company} · ${exp.role}` });
+                  const cleanRole = exp.role.trim();
+                  setConfirmDelete({
+                    id: exp.id,
+                    title: cleanRole ? `${company} · ${cleanRole}` : company,
+                  });
                 }}
                 className="bg-transparent text-foreground-icon-secondary hover:bg-status-rose-background hover:text-text-error-primary"
               />
@@ -720,10 +732,11 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
 
   // Projects mode
   const addProject = () => {
+    const useBlankDefaults = isEnUi || doc.locale === 'en-US';
     const created: ProjectItem = {
       id: createStableId('proj'),
-      name: isEnUi ? '' : '新核心项目',
-      role: isEnUi ? '' : '核心设计 / 负责人',
+      name: useBlankDefaults ? '' : '新核心项目',
+      role: useBlankDefaults ? '' : '核心设计 / 负责人',
       projectType: profile.careerStage === 'career-gap' ? 'open-source' : 'work',
       link: '',
       startDate: '2025.01',
@@ -733,7 +746,9 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
       bullets: [
         {
           id: createStableId('pb'),
-          text: isEnUi ? '' : '针对核心业务瓶颈完成架构设计与落地，达成 [待补充指标: 关键效率提升 X%]。',
+          text: useBlankDefaults
+            ? ''
+            : '针对核心业务瓶颈完成架构设计与落地，达成 [待补充指标: 关键效率提升 X%]。',
           methodologyTag: 'RAW',
         },
       ],
@@ -819,7 +834,7 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
             projDrag.dragIndex !== null &&
             projDrag.dragIndex !== projIdx;
           const projHealth = summarizeCardHealth(proj.bullets, diagMap);
-          const projectName = proj.name || (isEnUi ? 'Unnamed project' : '未命名项目');
+          const projectName = proj.name.trim() || (isEnUi ? 'Unnamed project' : '未命名项目');
 
           return (
             <div
@@ -937,6 +952,7 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                 label={isEnUi ? 'Date range' : '起止年月'}
                 startDate={proj.startDate}
                 endDate={proj.endDate}
+                uiLanguage={effectiveUiLanguage}
                 onChange={(s, e) => patchProject(projIdx, { startDate: s, endDate: e })}
               />
 
@@ -994,7 +1010,7 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                       doc={doc}
                       bullet={displayBullet}
                       diagnostic={diagMap.get(bullet.id)}
-                      contextTitle={localizedProj.name}
+                      contextTitle={localizedProj.name.trim() || projectName}
                       techStack={localizedProj.techStack}
                       targetRole={doc.targetRole}
                       targetJd={doc.targetJd}
@@ -1061,7 +1077,7 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
               size="xs"
               leadingIcon={RiArrowUpLine}
               disabled={projIdx === 0}
-              aria-label={isEnUi ? `Move project up: ${projectName}` : `上移项目 ${proj.name}`}
+              aria-label={isEnUi ? `Move project up: ${projectName}` : `上移项目 ${projectName}`}
               title={isEnUi ? 'Move project up' : '上移此项目'}
               onClick={(e) => {
                 e.stopPropagation();
@@ -1075,7 +1091,7 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
               size="xs"
               leadingIcon={RiArrowDownLine}
               disabled={projIdx === doc.projects.length - 1}
-              aria-label={isEnUi ? `Move project down: ${projectName}` : `下移项目 ${proj.name}`}
+              aria-label={isEnUi ? `Move project down: ${projectName}` : `下移项目 ${projectName}`}
               title={isEnUi ? 'Move project down' : '下移此项目'}
               onClick={(e) => {
                 e.stopPropagation();
@@ -1088,11 +1104,15 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
               variant="ghost"
               size="xs"
               leadingIcon={RiDeleteBinLine}
-              aria-label={isEnUi ? `Delete project: ${projectName}` : `删除项目 ${proj.name}`}
+              aria-label={isEnUi ? `Delete project: ${projectName}` : `删除项目 ${projectName}`}
               title={isEnUi ? 'Delete project' : '删除此项目'}
               onClick={(e) => {
                 e.stopPropagation();
-                setConfirmDelete({ id: proj.id, title: proj.name });
+                const cleanRole = proj.role.trim();
+                setConfirmDelete({
+                  id: proj.id,
+                  title: cleanRole ? `${projectName} · ${cleanRole}` : projectName,
+                });
               }}
               className="bg-transparent text-foreground-icon-secondary hover:bg-status-rose-background hover:text-text-error-primary"
             />

@@ -113,6 +113,7 @@ interface ProposalSourceSnapshot {
   bulletId: string;
   factTargetRef?: string;
   sourceTextSnapshot: string;
+  factAnswersSnapshot: string[];
 }
 
 interface TrackedByokProposal {
@@ -126,6 +127,7 @@ interface LocalMultiStyleProposal {
   activeStyle: LocalRewriteStyle;
   sourceText: string;
   sourceTextSnapshot: string;
+  factAnswersSnapshot: string[];
   docId?: string;
   bulletId: string;
   factTargetRef?: string;
@@ -136,6 +138,33 @@ const ADOPTED_FLASH_MS = 640;
 
 const EXTRA_PLACEHOLDER_REGEX =
   /(?:[\[［【]\s*(?:请补充|待补充|请填写|待填写|请确认|待确认)[^\]］】]*[\]］】]|[(（]\s*(?:请补充|待补充|请填写|待填写|请确认|待确认)[^)）]*[)）])/g;
+
+const KNOWN_CAPSULE_PROMPT_PREFIXES = [
+  '用户与业务规模：',
+  '业务与流量规模：',
+  '覆盖系统范围：',
+  '场景核心约束：',
+  '业务推进机制：',
+  '核心技术方案：',
+  '关键工程机制：',
+  '个人核心动作：',
+  '核心业务结果：',
+  '性能耗时变化：',
+  '质量稳定结果：',
+  '效率或成本收益：',
+  'Business & user scale:',
+  'System & traffic scale:',
+  'Coverage scope:',
+  'Core constraint:',
+  'Workflow mechanism:',
+  'Technical approach:',
+  'Engineering mechanism:',
+  'Personal contribution:',
+  'Business outcome:',
+  'Latency or cycle change:',
+  'Quality & stability outcome:',
+  'Efficiency or cost impact:',
+] as const;
 
 function normalizeSnapshotText(text: string): string {
   return (text || '').replace(/\s+/g, ' ').trim();
@@ -153,6 +182,69 @@ function findRemainingPlaceholders(text: string): string[] {
     if (match.trim()) found.add(match.trim());
   }
   return Array.from(found);
+}
+
+function sanitizeSlotFactInput(
+  rawDraft: string,
+  dynamicCapsulePrefixes: readonly string[],
+  joinSeparator: string
+): string | null {
+  const trimmedRaw = (rawDraft || '').trim();
+  if (!trimmedRaw) return null;
+  if (findRemainingPlaceholders(trimmedRaw).length > 0) return null;
+
+  const allPrefixes = Array.from(
+    new Set([...KNOWN_CAPSULE_PROMPT_PREFIXES, ...dynamicCapsulePrefixes].map((p) => p.trim()).filter(Boolean))
+  );
+
+  const segments = trimmedRaw.split(/[；;]+/);
+  const validSegments: string[] = [];
+
+  for (const seg of segments) {
+    const cleanSeg = seg.trim();
+    if (!cleanSeg) continue;
+    let rest = cleanSeg;
+    let stripped = true;
+    while (stripped && rest) {
+      stripped = false;
+      for (const prefix of allPrefixes) {
+        if (rest.toLowerCase().startsWith(prefix.toLowerCase())) {
+          rest = rest.slice(prefix.length).replace(/^[，,\s]+/, '').trim();
+          stripped = true;
+        }
+      }
+    }
+    if (
+      rest.length > 0 &&
+      /[\p{L}\p{N}]/u.test(rest) &&
+      !/^[^：:\r\n]{1,28}[：:]\s*$/.test(rest) &&
+      findRemainingPlaceholders(rest).length === 0
+    ) {
+      validSegments.push(cleanSeg);
+    }
+  }
+
+  if (validSegments.length === 0) return null;
+  return validSegments.join(joinSeparator).trim();
+}
+
+function resolveAuthoritativeFactAnswers(params: {
+  facts: VerifiedFact[];
+  scope: FactTargetScope;
+  doc?: ResumeDocument;
+  strictScopeOnly: boolean;
+}): string[] {
+  const { facts, scope, doc, strictScopeOnly } = params;
+  if (facts.length === 0) return [];
+  const scoped = resolveScopedVerifiedFacts(facts, scope, doc);
+  if (strictScopeOnly) {
+    return scoped;
+  }
+  const targetRefLess = facts
+    .filter((f) => !(f.targetRef && f.targetRef.trim()))
+    .map((f) => (f.answer || '').trim())
+    .filter(Boolean);
+  return Array.from(new Set([...scoped, ...targetRefLess]));
 }
 
 function deduplicateRiskWarnings(messages: string[]): string[] {
@@ -417,7 +509,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
     const [quantDrawerOpen, setQuantDrawerOpen] = useState(false);
     const [slotFactDraft, setSlotFactDraft] = useState('');
     const [slotFactPlaceholder, setSlotFactPlaceholder] = useState('');
-    const [localSlotFacts, setLocalSlotFacts] = useState<VerifiedFact[]>([]);
+    const [withdrawnFactBlocked, setWithdrawnFactBlocked] = useState(false);
     const slotFactInputRef = useRef<HTMLInputElement | null>(null);
     const [quantDimension, setQuantDimension] = useState<QuantDimension>('efficiency');
     const [quantMode, setQuantMode] = useState<MetricCalcMode>('before-after');
@@ -446,6 +538,11 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
       [bullet.id, targetScope, factTargetRef, diagnostic?.section]
     );
 
+    const authoritativeVerifiedFacts = useMemo(
+      () => (doc ? (doc.verifiedFacts ?? []) : (verifiedFacts ?? [])),
+      [doc, verifiedFacts]
+    );
+
     const abortControllerRef = useRef<AbortController | null>(null);
     const flashTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     const latestBulletTextRef = useRef(bullet.text);
@@ -460,6 +557,8 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
     latestFactTargetRef.current = factTargetRef;
     const latestTargetScopeRef = useRef(resolvedTargetScope);
     latestTargetScopeRef.current = resolvedTargetScope;
+    const latestAuthoritativeFactsRef = useRef(authoritativeVerifiedFacts);
+    latestAuthoritativeFactsRef.current = authoritativeVerifiedFacts;
 
     // Abort any in-flight request & clear state when switching bullet/document identity or unmounting
     useEffect(() => {
@@ -475,7 +574,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
       setQuantDrawerOpen(false);
       setSlotFactDraft('');
       setSlotFactPlaceholder('');
-      setLocalSlotFacts([]);
+      setWithdrawnFactBlocked(false);
       setQuantBeforeCommitted(undefined);
       setQuantBeforeDraft(undefined);
       setQuantAfterCommitted(undefined);
@@ -492,6 +591,11 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
         }
       };
     }, [bullet.id, docId, factTargetRef]);
+
+    useEffect(() => {
+      setRiskConfirmed(false);
+      setWithdrawnFactBlocked(false);
+    }, [authoritativeVerifiedFacts]);
 
     // Sync framework preference without wiping an open rewrite reference diff during manual character edits
     useEffect(() => {
@@ -532,9 +636,20 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
       [bullet.text, targetProfile.roleCategory, isEnUi, isEnLocale]
     );
 
-    const mergedVerifiedFacts = useMemo(
-      () => [...(verifiedFacts ?? []), ...localSlotFacts],
-      [verifiedFacts, localSlotFacts]
+    const activeCapsulePrefixes = useMemo(
+      () =>
+        slotDiagnosis.slotList.flatMap((s) => s.capsules.map((c) => c.promptPrefix)),
+      [slotDiagnosis]
+    );
+
+    const validatedSlotFact = useMemo(
+      () =>
+        sanitizeSlotFactInput(
+          slotFactDraft,
+          activeCapsulePrefixes,
+          isEnUi || isEnLocale ? '; ' : '；'
+        ),
+      [slotFactDraft, activeCapsulePrefixes, isEnUi, isEnLocale]
     );
 
     const effectiveFactTargetRef = useMemo(() => {
@@ -757,7 +872,11 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
     };
 
     const handleSynthesizeSlotRewrite = () => {
-      const cleanFact = slotFactDraft.trim();
+      const cleanFact = sanitizeSlotFactInput(
+        slotFactDraft,
+        activeCapsulePrefixes,
+        isEnUi || isEnLocale ? '; ' : '；'
+      );
       if (!cleanFact) return;
       const questionLabel = isEnUi
         ? `STAR/XYZ Evidence Slot (${slotDiagnosis.missingSlots.join(', ') || 'verified'})`
@@ -769,8 +888,9 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
         targetRef: effectiveFactTargetRef,
         createdAt: new Date().toISOString(),
       };
-      const nextFacts = [...mergedVerifiedFacts, factEntry];
-      setLocalSlotFacts((prev) => [...prev, factEntry]);
+      // Transiently include the newly entered fact ONLY for this immediate synthesis pass;
+      // subsequent verification strictly reads authoritative `doc.verifiedFacts`.
+      const synthesisFacts = [...latestAuthoritativeFactsRef.current, factEntry];
       onAppendVerifiedFact?.({
         targetRef: effectiveFactTargetRef,
         factText: cleanFact,
@@ -778,13 +898,14 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
       });
 
       setErrorState(null);
+      setWithdrawnFactBlocked(false);
       clearByokProposalState();
       const currentText = latestBulletTextRef.current;
       const candidates = buildMultiStyleLocalRewrites({
         bulletText: currentText,
         targetProfile,
         techStack,
-        verifiedFacts: nextFacts,
+        verifiedFacts: synthesisFacts,
         bulletId: bullet.id,
         targetScope: resolvedTargetScope,
         doc,
@@ -796,11 +917,18 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
           framework === 'CAR' || framework === 'STAR' ? 'method-car' : 'impact-xyz';
         const initialStyle =
           candidates.find((c) => c.style === preferredStyle)?.style ?? candidates[0].style;
+        const factAnswersAtSynthesis = resolveAuthoritativeFactAnswers({
+          facts: synthesisFacts,
+          scope: resolvedTargetScope,
+          doc,
+          strictScopeOnly: true,
+        });
         setLocalProposal({
           candidates,
           activeStyle: initialStyle,
           sourceText: currentText,
           sourceTextSnapshot: normalizeSnapshotText(currentText),
+          factAnswersSnapshot: factAnswersAtSynthesis,
           docId: latestDocIdRef.current,
           bulletId: bullet.id,
           factTargetRef: latestFactTargetRef.current,
@@ -851,15 +979,27 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
       const controller = new AbortController();
       abortControllerRef.current = controller;
 
+      const currentFacts = latestAuthoritativeFactsRef.current;
+      const currentScope = latestTargetScopeRef.current;
+      const currentDoc = latestDocRef.current;
+      const factAnswersAtRequest = resolveAuthoritativeFactAnswers({
+        facts: currentFacts,
+        scope: currentScope,
+        doc: currentDoc,
+        strictScopeOnly: Boolean(targetScope || latestFactTargetRef.current),
+      });
+
       const requestSnapshot: ProposalSourceSnapshot = {
         docId: latestDocIdRef.current,
         bulletId: latestBulletIdRef.current,
         factTargetRef: latestFactTargetRef.current,
         sourceTextSnapshot: normalizeSnapshotText(latestBulletTextRef.current),
+        factAnswersSnapshot: factAnswersAtRequest,
       };
 
       setLoading(true);
       setErrorState(null);
+      setWithdrawnFactBlocked(false);
       setLocalProposal(null);
       setIsEditingProposal(false);
       setProposalDraftText('');
@@ -878,9 +1018,9 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
           targetProfile,
           diagnosticIssues: issues,
           missingJdKeywords,
-          verifiedFacts: mergedVerifiedFacts,
-          targetScope: latestTargetScopeRef.current,
-          doc: latestDocRef.current,
+          verifiedFacts: currentFacts,
+          targetScope: currentScope,
+          doc: currentDoc,
           signal: controller.signal,
           bypassCache,
         });
@@ -933,13 +1073,15 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
 
     const runLocalSuggestion = () => {
       setErrorState(null);
+      setWithdrawnFactBlocked(false);
       clearByokProposalState();
       const currentText = latestBulletTextRef.current;
+      const currentFacts = latestAuthoritativeFactsRef.current;
       const candidates = buildMultiStyleLocalRewrites({
         bulletText: currentText,
         targetProfile,
         techStack,
-        verifiedFacts: mergedVerifiedFacts,
+        verifiedFacts: currentFacts,
         bulletId: bullet.id,
         targetScope: resolvedTargetScope,
         doc,
@@ -953,11 +1095,18 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
         framework === 'CAR' || framework === 'STAR' ? 'method-car' : 'impact-xyz';
       const initialStyle =
         candidates.find((c) => c.style === preferredStyle)?.style ?? candidates[0].style;
+      const factAnswersAtSynthesis = resolveAuthoritativeFactAnswers({
+        facts: currentFacts,
+        scope: resolvedTargetScope,
+        doc,
+        strictScopeOnly: Boolean(targetScope || factTargetRef),
+      });
       setLocalProposal({
         candidates,
         activeStyle: initialStyle,
         sourceText: currentText,
         sourceTextSnapshot: normalizeSnapshotText(currentText),
+        factAnswersSnapshot: factAnswersAtSynthesis,
         docId: latestDocIdRef.current,
         bulletId: bullet.id,
         factTargetRef: latestFactTargetRef.current,
@@ -1003,22 +1152,79 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
           trackedProposal.snapshot.sourceTextSnapshot !== currentNormalizedBullet)
     );
 
-    const verifiedFactAnswers = useMemo(() => {
-      if (mergedVerifiedFacts.length === 0) return [];
-      const scoped = resolveScopedVerifiedFacts(mergedVerifiedFacts, resolvedTargetScope, doc);
-      if (targetScope || factTargetRef || localSlotFacts.length > 0) {
-        return scoped;
-      }
-      const targetRefLess = mergedVerifiedFacts
-        .filter((f) => !(f.targetRef && f.targetRef.trim()))
-        .map((f) => (f.answer || '').trim())
-        .filter(Boolean);
-      return Array.from(new Set([...scoped, ...targetRefLess]));
-    }, [mergedVerifiedFacts, targetScope, factTargetRef, localSlotFacts.length, resolvedTargetScope, doc]);
+    const verifiedFactAnswers = useMemo(
+      () =>
+        resolveAuthoritativeFactAnswers({
+          facts: authoritativeVerifiedFacts,
+          scope: resolvedTargetScope,
+          doc,
+          strictScopeOnly: Boolean(targetScope || factTargetRef),
+        }),
+      [authoritativeVerifiedFacts, resolvedTargetScope, doc, targetScope, factTargetRef]
+    );
+
+    const liveLocalCandidateAudit = useMemo(() => {
+      if (!localProposal || !activeLocalCandidate) return null;
+      return verifyEditedCandidate(
+        localProposal.sourceText,
+        activeLocalCandidate.rewrittenText,
+        verifiedFactAnswers,
+        {
+          techStack,
+        }
+      );
+    }, [localProposal, activeLocalCandidate, verifiedFactAnswers, techStack]);
+
+    const isLocalFactWithdrawn = Boolean(
+      localProposal &&
+        activeLocalCandidate &&
+        ((activeLocalCandidate.riskClean && liveLocalCandidateAudit && !liveLocalCandidateAudit.passed) ||
+          withdrawnFactBlocked)
+    );
+    const liveLocalRiskClean = Boolean(
+      activeLocalCandidate?.riskClean && liveLocalCandidateAudit?.passed
+    );
 
     const proposalBaselineText =
       proposal?.originalText || trackedProposal?.snapshot.sourceTextSnapshot || bullet.text;
     const effectiveProposalText = editedProposalText ?? proposal?.rewrittenText ?? '';
+
+    const isByokFactWithdrawn = useMemo(() => {
+      if (!trackedProposal || !proposal) return false;
+      const snapshotFacts = trackedProposal.snapshot.factAnswersSnapshot;
+      if (snapshotFacts.length === 0) return false;
+      const auditAtSynthesis = verifyEditedCandidate(
+        proposalBaselineText,
+        effectiveProposalText,
+        snapshotFacts,
+        {
+          techStack,
+          targetJd,
+          roleCategory: targetProfile.roleCategory,
+        }
+      );
+      const auditNow = verifyEditedCandidate(
+        proposalBaselineText,
+        effectiveProposalText,
+        verifiedFactAnswers,
+        {
+          techStack,
+          targetJd,
+          roleCategory: targetProfile.roleCategory,
+        }
+      );
+      if (auditAtSynthesis.passed && !auditNow.passed) return true;
+      return auditNow.unverifiedNumbers.length > auditAtSynthesis.unverifiedNumbers.length;
+    }, [
+      trackedProposal,
+      proposal,
+      proposalBaselineText,
+      effectiveProposalText,
+      verifiedFactAnswers,
+      techStack,
+      targetJd,
+      targetProfile.roleCategory,
+    ]);
 
     const effectiveProposalGuard = useMemo(() => {
       if (!proposal) {
@@ -1152,7 +1358,44 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
       const finalText = effectiveProposalText.trim();
       if (!finalText) return;
       if (findRemainingPlaceholders(finalText).length > 0) return;
-      if (proposalHasRiskWarnings && !riskConfirmed) return;
+
+      // Re-verify against latest authoritative doc.verifiedFacts & resolvedTargetScope right before write
+      const latestDoc = latestDocRef.current;
+      const latestFacts = latestDoc
+        ? (latestDoc.verifiedFacts ?? [])
+        : latestAuthoritativeFactsRef.current;
+      const latestFactAnswers = resolveAuthoritativeFactAnswers({
+        facts: latestFacts,
+        scope: latestTargetScopeRef.current,
+        doc: latestDoc,
+        strictScopeOnly: Boolean(targetScope || latestFactTargetRef.current),
+      });
+      const liveAudit = verifyEditedCandidate(proposalBaselineText, finalText, latestFactAnswers, {
+        techStack,
+        targetJd,
+        roleCategory: targetProfile.roleCategory,
+      });
+      if (trackedProposal.snapshot.factAnswersSnapshot.length > 0) {
+        const snapshotAudit = verifyEditedCandidate(
+          proposalBaselineText,
+          finalText,
+          trackedProposal.snapshot.factAnswersSnapshot,
+          {
+            techStack,
+            targetJd,
+            roleCategory: targetProfile.roleCategory,
+          }
+        );
+        if (
+          (snapshotAudit.passed && !liveAudit.passed) ||
+          liveAudit.unverifiedNumbers.length > snapshotAudit.unverifiedNumbers.length
+        ) {
+          setWithdrawnFactBlocked(true);
+          setRiskConfirmed(false);
+          return;
+        }
+      }
+      if ((proposalHasRiskWarnings || !liveAudit.passed) && !riskConfirmed) return;
 
       if (onAdoptRewrite) {
         onAdoptRewrite(finalText, proposal.frameworkApplied);
@@ -1174,6 +1417,30 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
       const finalText = activeLocalCandidate.rewrittenText.trim();
       if (!finalText || !activeLocalCandidate.riskClean) return;
       if (findRemainingPlaceholders(finalText).length > 0) return;
+
+      // Re-verify against latest authoritative doc.verifiedFacts & resolvedTargetScope right before write
+      const latestDoc = latestDocRef.current;
+      const latestFacts = latestDoc
+        ? (latestDoc.verifiedFacts ?? [])
+        : latestAuthoritativeFactsRef.current;
+      const latestFactAnswers = resolveAuthoritativeFactAnswers({
+        facts: latestFacts,
+        scope: latestTargetScopeRef.current,
+        doc: latestDoc,
+        strictScopeOnly: Boolean(targetScope || latestFactTargetRef.current),
+      });
+      const liveAudit = verifyEditedCandidate(
+        localProposal.sourceText,
+        finalText,
+        latestFactAnswers,
+        {
+          techStack,
+        }
+      );
+      if (!liveAudit.passed) {
+        setWithdrawnFactBlocked(true);
+        return;
+      }
 
       if (onAdoptRewrite) {
         onAdoptRewrite(finalText, localProposal.framework);
@@ -1569,7 +1836,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                       variant="secondary"
                       size="xs"
                       leadingIcon={RiMagicLine}
-                      disabled={!slotFactDraft.trim()}
+                      disabled={!validatedSlotFact}
                       onClick={handleSynthesizeSlotRewrite}
                       className="shrink-0"
                     >
@@ -1964,10 +2231,15 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
-                {activeLocalCandidate.riskClean ? (
+                {liveLocalRiskClean && !isLocalFactWithdrawn ? (
                   <Chip color="lime" variant="caption" className="gap-1">
                     <RiShieldCheckLine className="size-3 shrink-0" aria-hidden />
                     <span>{isEnUi ? 'Scope Locked · Risk Clean' : '零越权 · Risk Clean'}</span>
+                  </Chip>
+                ) : isLocalFactWithdrawn ? (
+                  <Chip color="orange" variant="caption" className="gap-1">
+                    <RiShieldFlashLine className="size-3 shrink-0" aria-hidden />
+                    <span>{isEnUi ? 'Fact Withdrawn · Regenerate' : '事实已撤回 · 需重新合成'}</span>
                   </Chip>
                 ) : (
                   <Chip color="orange" variant="caption" className="gap-1">
@@ -2004,6 +2276,29 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                   className="shrink-0"
                 >
                   {isEnUi ? 'Regenerate' : '基于最新内容重新生成'}
+                </Button>
+              </div>
+            ) : isLocalFactWithdrawn ? (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-status-rose-text/30 bg-status-rose-background/45 px-2.5 py-2 text-caption-1-medium text-status-rose-text"
+              >
+                <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <RiShieldFlashLine className="size-4 shrink-0" aria-hidden />
+                  <span>
+                    {isEnUi
+                      ? 'A verified fact used by this rewrite was removed or withdrawn. Regenerate from current facts before applying.'
+                      : '所依赖的已核实事实已被删除或撤销，请基于最新事实重新合成后再采纳'}
+                  </span>
+                </div>
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  leadingIcon={RiRefreshLine}
+                  onClick={runLocalSuggestion}
+                  className="shrink-0"
+                >
+                  {isEnUi ? 'Regenerate' : '重新合成'}
                 </Button>
               </div>
             ) : null}
@@ -2050,7 +2345,8 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                 leadingIcon={RiCheckLine}
                 disabled={
                   isLocalProposalStale ||
-                  !activeLocalCandidate.riskClean ||
+                  isLocalFactWithdrawn ||
+                  !liveLocalRiskClean ||
                   !activeLocalCandidate.rewrittenText.trim() ||
                   localRemainingPlaceholders.length > 0
                 }
@@ -2068,7 +2364,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
               'space-y-2 rounded-xl border bg-background-primary-default p-3 text-caption-1-regular shadow-xs',
               isProposalStale
                 ? 'border-status-orange-text/45'
-                : proposalHasRemainingPlaceholders || proposalHasRiskWarnings
+                : isByokFactWithdrawn || proposalHasRemainingPlaceholders || proposalHasRiskWarnings
                   ? 'border-status-rose-text/40'
                   : 'border-accent-500/35'
             )}
@@ -2097,9 +2393,36 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                   {isEnUi ? 'Regenerate' : '基于最新内容重新生成'}
                 </Button>
               </div>
+            ) : isByokFactWithdrawn || withdrawnFactBlocked ? (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-status-rose-text/30 bg-status-rose-background/45 px-2.5 py-2 text-caption-1-medium text-status-rose-text"
+              >
+                <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <RiShieldFlashLine className="size-4 shrink-0" aria-hidden />
+                  <span>
+                    {isEnUi
+                      ? 'A verified fact used by this rewrite was removed or withdrawn. Regenerate from current facts before applying.'
+                      : '所依赖的已核实事实已被删除或撤销，请基于最新事实重新合成后再采纳'}
+                  </span>
+                </div>
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  leadingIcon={RiRefreshLine}
+                  disabled={loading || !bullet.text.trim()}
+                  onClick={() => runByokOptimize(true)}
+                  className="shrink-0"
+                >
+                  {isEnUi ? 'Regenerate' : '重新合成'}
+                </Button>
+              </div>
             ) : null}
 
-            {!isProposalStale && (proposalHasRemainingPlaceholders || proposalHasRiskWarnings) ? (
+            {!isProposalStale &&
+            !isByokFactWithdrawn &&
+            !withdrawnFactBlocked &&
+            (proposalHasRemainingPlaceholders || proposalHasRiskWarnings) ? (
               <div
                 role="alert"
                 className="flex flex-wrap items-start justify-between gap-2 rounded-xl border border-status-rose-text/30 bg-status-rose-background/45 px-2.5 py-2 text-caption-1-regular text-status-rose-text"
@@ -2344,7 +2667,11 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
               </div>
             ) : null}
 
-            {!isProposalStale && proposalHasRiskWarnings && !isEditingProposal ? (
+            {!isProposalStale &&
+            !isByokFactWithdrawn &&
+            !withdrawnFactBlocked &&
+            proposalHasRiskWarnings &&
+            !isEditingProposal ? (
               <div className="rounded-lg border border-status-orange-text/25 bg-status-orange-background/35 px-2.5 py-2">
                 <Checkbox
                   size="sm"
@@ -2365,13 +2692,21 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                 {isEnUi ? 'Dismiss' : '关闭参考'}
               </Button>
               <Button
-                variant={proposalHasRiskWarnings && !isProposalStale ? 'danger' : 'primary'}
+                variant={
+                  proposalHasRiskWarnings && !isProposalStale && !isByokFactWithdrawn
+                    ? 'danger'
+                    : 'primary'
+                }
                 size="xs"
                 leadingIcon={
-                  proposalHasRiskWarnings && !isProposalStale ? RiShieldFlashLine : RiCheckLine
+                  proposalHasRiskWarnings && !isProposalStale && !isByokFactWithdrawn
+                    ? RiShieldFlashLine
+                    : RiCheckLine
                 }
                 disabled={
                   isProposalStale ||
+                  isByokFactWithdrawn ||
+                  withdrawnFactBlocked ||
                   isEditingProposal ||
                   !effectiveProposalText.trim() ||
                   proposalHasRemainingPlaceholders ||
@@ -2379,7 +2714,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                 }
                 onClick={handleAdoptProposal}
               >
-                {proposalHasRiskWarnings && !isProposalStale
+                {proposalHasRiskWarnings && !isProposalStale && !isByokFactWithdrawn
                   ? isEnUi
                     ? 'Confirm & Apply'
                     : '确认无误并采纳'

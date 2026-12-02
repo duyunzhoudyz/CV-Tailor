@@ -734,12 +734,286 @@ export function buildSimulatedInterleavedLines(
   return lines;
 }
 
-const EEO_AGE_REGEX =
-  /(?:年龄\s*[:：]?\s*\d{2}|\b\d{2}\s*岁\b|出生(?:年月|日期)|\b(?:age|dob|date\s+of\s+birth)\s*[:：]\s*\d)/i;
-const EEO_GENDER_REGEX =
-  /(?:性别\s*[:：]?\s*[男女]|(?:^|[\s｜|·/，,（(])(?:性别男|性别女|男\s*[/｜|·]\s*\d{2}\s*岁|女\s*[/｜|·]\s*\d{2}\s*岁)(?:$|[\s｜|·/，,）)])|\bgender\s*[:：]\s*(?:male|female|man|woman)\b)/i;
-const EEO_POLITICAL_MARITAL_REGEX =
-  /(?:政治面貌|中共党员|预备党员|共青团员|群众|婚育状况|已婚|未婚|已育|未育|民族\s*[:：]\s*[\u4e00-\u9fff]+|\b(?:marital\s+status|political\s+(?:affiliation|status))\b)/i;
+const PRODUCT_DEMOGRAPHIC_ZH_CONTEXT_REGEX =
+  /(?:用户|目标|受众|客群|人群|群体|消费者|客户|患者|儿童|青少年|少儿|幼儿|老人|长者|老年|学生|学员|受访|样本|画像|面向|针对|覆盖|触达|服务|洞察|调研|统计|平均|主力)/;
+
+const PRODUCT_AGE_SUFFIX_ZH_REGEX =
+  /^\s*(?:[-~～—–至到]\s*\d|(?:以上|以下|左右)?\s*(?:用户|受众|客群|人群|群体|消费者|客户|患者|儿童|青少年|少儿|幼儿|老人|长者|老年|学生|学员|女性|男性|家庭|样本|群体|阶段|区间|占比|转化))/;
+
+const PRODUCT_DEMOGRAPHIC_EN_PREFIX_REGEX =
+  /\b(?:user|users|target|customer|customers|client|clients|audience|audiences|demographic|demographics|patient|patients|student|students|child|children|kid|kids|teen|teens|adult|adults|senior|seniors|population|cohort|segment|group|groups|average|avg|median|mean|minimum|maximum|min|max|under|over|below|above|between|of|school|legal|working|voting|retirement)\s*$/i;
+
+function hasEeoAgeOrDobRisk(corpus: string): boolean {
+  if (!corpus) return false;
+  const clauses = corpus.split(/[\r\n。！？；;]+/);
+
+  for (const rawClause of clauses) {
+    const clause = rawClause.trim();
+    if (!clause) continue;
+
+    // 1. Explicit birth date / DOB labels (CN & EN, including "Date of birth:" with or without trailing digits on same token)
+    const zhDobMatch = clause.match(/出生(?:年月|日期)|生于\s*(?:19|20)\d{2}/);
+    if (zhDobMatch && zhDobMatch.index !== undefined) {
+      const before = clause.slice(0, zhDobMatch.index);
+      if (!PRODUCT_DEMOGRAPHIC_ZH_CONTEXT_REGEX.test(before)) {
+        return true;
+      }
+    }
+    if (
+      /\b(?:date\s+of\s+birth|birth\s*date)\s*[:：]/i.test(clause) ||
+      /\b(?:date\s+of\s+birth|dob|birth\s*date)\s*(?:[:：=-]|\bis\b)\s*(?:\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b)/i.test(
+        clause,
+      )
+    ) {
+      return true;
+    }
+
+    // 2. Chinese explicit "年龄" label (excluding demographic/range phrases like "目标用户年龄25-35" / "用户年龄")
+    const zhAgeLabelRe = /(?:个人|本人)?年龄\s*[:：]?\s*([1-6]\d)(?!\d)/g;
+    let zhLabelMatch: RegExpExecArray | null;
+    while ((zhLabelMatch = zhAgeLabelRe.exec(clause)) !== null) {
+      const before = clause.slice(0, zhLabelMatch.index);
+      const after = clause.slice(zhLabelMatch.index + zhLabelMatch[0].length);
+      if (PRODUCT_DEMOGRAPHIC_ZH_CONTEXT_REGEX.test(before)) continue;
+      if (PRODUCT_AGE_SUFFIX_ZH_REGEX.test(after)) continue;
+      return true;
+    }
+
+    // 3. Chinese standalone personal age "27岁 / 前端工程师", "27岁，中共党员", "本人 26 岁" (no ASCII \b bug after 岁)
+    const zhSuiRe = /(?:^|[｜|·/，,（(\s]|(?:本人|现年|今年)\s*)([1-6]\d)\s*岁/g;
+    let suiMatch: RegExpExecArray | null;
+    while ((suiMatch = zhSuiRe.exec(clause)) !== null) {
+      const numStart = suiMatch.index;
+      // Check sub-segment since last personal field delimiter (｜ | · /) or start of clause
+      const subBefore = clause.slice(0, numStart);
+      const localLeft = subBefore.split(/[｜|·/]/).pop() ?? subBefore;
+      const after = clause.slice(suiMatch.index + suiMatch[0].length);
+      if (/\d\s*[-~～—–至到]\s*$/.test(subBefore)) continue;
+      if (PRODUCT_DEMOGRAPHIC_ZH_CONTEXT_REGEX.test(localLeft)) continue;
+      if (PRODUCT_AGE_SUFFIX_ZH_REGEX.test(after)) continue;
+      return true;
+    }
+
+    // 4. English "Age 27" / "Age: 27" (colon optional; excludes "target user age 25-35", "average age 28", etc.)
+    const enAgeRe = /\bage\s*(?:[:：=-]\s*|\s+is\s+|\s+)([1-6]\d)\b/gi;
+    let enMatch: RegExpExecArray | null;
+    while ((enMatch = enAgeRe.exec(clause)) !== null) {
+      const before = clause.slice(0, enMatch.index);
+      const localLeft = before.split(/[｜|·/,()[\]]/).pop() ?? before;
+      const after = clause.slice(enMatch.index + enMatch[0].length);
+      if (PRODUCT_DEMOGRAPHIC_EN_PREFIX_REGEX.test(localLeft)) continue;
+      if (/^\s*(?:[-–—~]|\bto\b)\s*\d/i.test(after)) continue;
+      if (/^\s*(?:%|years?\s+old\s+(?:users?|customers?|patients?|children|adults|cohort|audience|segment))/i.test(after)) {
+        continue;
+      }
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function hasEeoGenderRisk(corpus: string): boolean {
+  if (!corpus) return false;
+  if (
+    /\b(?:gender|sex)\s*[:：]\s*(?:male|female|man|woman|non[- ]?binary|enby|nb|trans(?:gender)?|agender|genderqueer|genderfluid|fluid|intersex|other|prefer\s+not\s+to\s+(?:say|disclose)|[mf]\b)/i.test(
+      corpus,
+    )
+  ) {
+    return true;
+  }
+  const clauses = corpus.split(/[\r\n。！？；;]+/);
+  for (const rawClause of clauses) {
+    const clause = rawClause.trim();
+    if (!clause) continue;
+    const zhLabelMatch = clause.match(/性别\s*[:：]?\s*(?:男|女|非二元)/);
+    if (zhLabelMatch && zhLabelMatch.index !== undefined) {
+      const before = clause.slice(0, zhLabelMatch.index);
+      const localLeft = before.split(/[｜|·/，,]/).pop() ?? before;
+      if (!PRODUCT_DEMOGRAPHIC_ZH_CONTEXT_REGEX.test(localLeft)) {
+        return true;
+      }
+    }
+    if (
+      /(?:^|[｜|·/，,（(])\s*(?:性别男|性别女|(?:男|女)\s*[/｜|·]\s*(?:[1-6]\d\s*岁|汉族|中共党员|预备党员|共青团员|群众|已婚|未婚|本科|硕士|博士))/.test(
+        clause,
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasEeoPoliticalMaritalRisk(corpus: string): boolean {
+  if (!corpus) return false;
+  // 1. Standalone sensitive party/league memberships & explicit personal status labels
+  if (
+    /(?:中共党员|中国共产党党员|中共预备党员|预备党员|共青团员|民主党派|政治面貌\s*[:：]?|婚姻状况\s*[:：]?|婚育状况\s*[:：]?|婚否\s*[:：]?|民族\s*[:：]\s*[\u4e00-\u9fff]+|\b(?:marital\s+status|political\s+(?:affiliation|status))\b)/i.test(
+      corpus,
+    )
+  ) {
+    return true;
+  }
+
+  // 2. "群众" ONLY in standalone personal-attribute slot context (never in "深入群众调研", "服务群众", "人民群众")
+  if (/(?:^|[\r\n｜|·/，,；;（(])\s*群众\s*(?=$|[\r\n｜|·/，,；;）)])/.test(corpus)) {
+    return true;
+  }
+
+  // 3. "已婚 | 未婚 | 已育 | 未育" ONLY in personal self-description/field context (never "已婚用户转化率", "未婚人群")
+  const clauses = corpus.split(/[\r\n。！？；;]+/);
+  for (const rawClause of clauses) {
+    const clause = rawClause.trim();
+    if (!clause) continue;
+    if (/(?:(?:婚姻|婚育|婚否)\s*[:：]?\s*(?:已婚|未婚|离异|已育|未育)|本人\s*(?:已婚|未婚|已育|未育))/.test(clause)) {
+      return true;
+    }
+    const fourCharMatch = clause.match(/(?:已婚已育|已婚未育|未婚未育)/);
+    if (fourCharMatch && fourCharMatch.index !== undefined) {
+      const before = clause.slice(0, fourCharMatch.index);
+      const localLeft = before.split(/[｜|·/，,]/).pop() ?? before;
+      const after = clause.slice(fourCharMatch.index + fourCharMatch[0].length);
+      if (
+        !PRODUCT_DEMOGRAPHIC_ZH_CONTEXT_REGEX.test(localLeft) &&
+        !/^\s*(?:用户|人群|客群|群体|女性|男性|家庭|妈妈|宝妈|消费者|客户|样本|受访|占比|比例|转化)/.test(after)
+      ) {
+        return true;
+      }
+    }
+    if (
+      /(?:^|[｜|·/，,（(])\s*(?:已婚|未婚|已育|未育)(?:\s*[/｜|·]\s*(?:已育|未育))?\s*(?=$|[｜|·/，,）)])/.test(
+        clause,
+      )
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function collectVisibleRenderedTextsForEeo(
+  rawDoc: ResumeDocument,
+  effectiveDoc: ResumeDocument,
+  orderedSet: Set<ResumeSectionKey>,
+): string[] {
+  const collectFromDocView = (view: ResumeDocument): string[] => [
+    view.basics.fullName,
+    view.basics.headline,
+    view.basics.location,
+    view.basics.yearsOfExperience || '',
+    ...(orderedSet.has('summary') ? [view.basics.summary] : []),
+    ...(orderedSet.has('experience')
+      ? view.experience.flatMap((exp) => [
+          exp.company,
+          exp.role,
+          exp.department || '',
+          exp.location || '',
+          ...exp.bullets.map((b) => b.text),
+        ])
+      : []),
+    ...(orderedSet.has('projects')
+      ? view.projects.flatMap((proj) => [
+          proj.name,
+          proj.role,
+          proj.summary || '',
+          ...proj.bullets.map((b) => b.text),
+        ])
+      : []),
+    ...(orderedSet.has('education')
+      ? view.education.flatMap((ed) => [
+          ed.school,
+          ed.degree,
+          ed.major,
+          ed.location || '',
+          ed.gpa || '',
+          ed.honors || '',
+        ])
+      : []),
+    ...(orderedSet.has('skills')
+      ? view.skills.flatMap((sk) => [sk.category, ...sk.items])
+      : []),
+    ...(orderedSet.has('certifications') ? view.certifications : []),
+    ...(view.customSections || [])
+      .filter((cs) => cs.items.some((item) => item.trim().length > 0))
+      .flatMap((cs) => [cs.title, ...cs.items]),
+  ];
+
+  if (rawDoc.locale === 'en-US') {
+    return collectFromDocView(effectiveDoc);
+  }
+
+  if (rawDoc.locale !== 'bilingual' || !rawDoc.enTranslation) {
+    return collectFromDocView(rawDoc);
+  }
+
+  // Bilingual mode renders BOTH non-empty Chinese base text AND non-empty English overlay text simultaneously!
+  const en = rawDoc.enTranslation;
+  const bilingualOverlayFragments: string[] = [
+    en.basics?.fullName || '',
+    en.basics?.headline || '',
+    en.basics?.location || '',
+    en.basics?.yearsOfExperience || '',
+    ...(orderedSet.has('summary') ? [en.basics?.summary || ''] : []),
+    ...(orderedSet.has('experience')
+      ? rawDoc.experience.flatMap((exp) => {
+          const tr = en.experience?.[exp.id];
+          if (!tr) return [];
+          return [
+            tr.company || '',
+            tr.role || '',
+            tr.department || '',
+            tr.location || '',
+            ...exp.bullets.map((b) => tr.bullets?.[b.id] || ''),
+          ];
+        })
+      : []),
+    ...(orderedSet.has('projects')
+      ? rawDoc.projects.flatMap((proj) => {
+          const tr = en.projects?.[proj.id];
+          if (!tr) return [];
+          return [
+            tr.name || '',
+            tr.role || '',
+            tr.summary || '',
+            ...proj.bullets.map((b) => tr.bullets?.[b.id] || ''),
+          ];
+        })
+      : []),
+    ...(orderedSet.has('education')
+      ? rawDoc.education.flatMap((ed) => {
+          const tr = en.education?.[ed.id];
+          if (!tr) return [];
+          return [
+            tr.school || '',
+            tr.degree || '',
+            tr.major || '',
+            tr.location || '',
+            tr.gpa || '',
+            tr.honors || '',
+          ];
+        })
+      : []),
+    ...(orderedSet.has('skills')
+      ? rawDoc.skills.flatMap((sk) => {
+          const tr = en.skills?.[sk.id];
+          return tr ? [tr.category || '', ...(tr.items || [])] : [];
+        })
+      : []),
+    ...(orderedSet.has('certifications') ? en.certifications || [] : []),
+    ...(rawDoc.customSections || []).flatMap((cs) => {
+      const tr = en.customSections?.[cs.id];
+      const hasAnyVisibleItem =
+        cs.items.some((item) => item.trim().length > 0) ||
+        (tr?.items || []).some((item) => item.trim().length > 0);
+      if (!hasAnyVisibleItem || !tr) return [];
+      return [tr.title || '', ...(tr.items || [])];
+    }),
+  ];
+
+  return [...collectFromDocView(rawDoc), ...bilingualOverlayFragments];
+}
 
 /**
  * Evaluates portal-specific ATS rules across Domestic (Beisen / Moka / Boss) vs.
@@ -834,28 +1108,55 @@ export function evaluateAtsPortalTrack(
       }
     }
 
-    // 2. Full-time vs. Internship tenure separation (campus vs. social-hire layered check)
+    // 2. Full-time vs. Internship vs. Part-Time/Freelance tenure separation (campus vs. social-hire layered check)
     const stage = doc.targetProfile?.careerStage || 'employed-active';
     const isCampus = stage === 'campus-intern' || stage === 'campus-grad';
-    const untaggedInternRoles = doc.experience.filter(
-      (exp) =>
-        exp.employmentType !== 'internship' &&
-        /(?:实习|\bintern(?:ship)?\b)/i.test(`${exp.role} ${exp.department || ''}`),
-    );
-    const taggedInternCount = doc.experience.filter(
-      (exp) =>
-        exp.employmentType === 'internship' ||
-        /(?:实习|\bintern(?:ship)?\b)/i.test(`${exp.role} ${exp.department || ''}`),
-    ).length;
-    const fullTimeCount = doc.experience.length - taggedInternCount;
+    const internTitleRegex = /(?:实习|\bintern(?:ship)?\b)/i;
+    let fullTimeCount = 0;
+    let taggedInternCount = 0;
+    let partTimeCount = 0;
+    let freelanceCount = 0;
+    const untaggedInternRoles: typeof doc.experience = [];
+
+    for (const exp of doc.experience) {
+      const empType = exp.employmentType ?? 'full-time';
+      const looksInternByTitle = internTitleRegex.test(`${exp.role} ${exp.department || ''}`);
+      if (empType === 'internship') {
+        taggedInternCount += 1;
+      } else if (looksInternByTitle) {
+        untaggedInternRoles.push(exp);
+        taggedInternCount += 1;
+      } else if (empType === 'part-time') {
+        partTimeCount += 1;
+      } else if (empType === 'freelance') {
+        freelanceCount += 1;
+      } else {
+        fullTimeCount += 1;
+      }
+    }
+
+    const partTimeOrFreelanceCount = partTimeCount + freelanceCount;
     const campusHasFullTime = isCampus && fullTimeCount > 0;
     const socialMixedWithoutYoe =
       !isCampus &&
       fullTimeCount > 0 &&
-      taggedInternCount > 0 &&
+      (taggedInternCount > 0 || partTimeOrFreelanceCount > 0) &&
       !(doc.basics.yearsOfExperience || '').trim();
 
     if (untaggedInternRoles.length > 0) {
+      const mismatchedType = untaggedInternRoles[0].employmentType ?? 'full-time';
+      const mismatchedLabelEn =
+        mismatchedType === 'part-time'
+          ? 'part-time'
+          : mismatchedType === 'freelance'
+            ? 'freelance'
+            : 'full-time';
+      const mismatchedLabelZh =
+        mismatchedType === 'part-time'
+          ? '兼职'
+          : mismatchedType === 'freelance'
+            ? '自由职业'
+            : '全职';
       trackScore -= 16;
       checks.push({
         id: 'domestic-tenure-separation',
@@ -865,8 +1166,8 @@ export function evaluateAtsPortalTrack(
         status: 'warn',
         badge: isEn ? 'Untagged internship' : '实习/全职混标',
         detail: isEn
-          ? `"${untaggedInternRoles[0].company}" mentions internship in title but is marked full-time; switch employmentType to Internship so social-hire tenure isn't miscalculated.`
-          : `「${untaggedInternRoles[0].company}」头衔含实习字样但用工性质仍标为全职，建议切换为「实习」以防国内网申误算社招工龄或引发背调歧义。`,
+          ? `"${untaggedInternRoles[0].company}" mentions internship in title but is marked ${mismatchedLabelEn}; switch employmentType to Internship so social-hire tenure isn't miscalculated.`
+          : `「${untaggedInternRoles[0].company}」头衔含实习字样但用工性质仍标为${mismatchedLabelZh}，建议切换为「实习」以防国内网申误算社招工龄或引发背调歧义。`,
       });
     } else if (campusHasFullTime) {
       trackScore -= 12;
@@ -883,6 +1184,16 @@ export function evaluateAtsPortalTrack(
       });
     } else if (socialMixedWithoutYoe) {
       trackScore -= 10;
+      const nonFullTimeEn = [
+        ...(taggedInternCount > 0 ? [`internship (${taggedInternCount})`] : []),
+        ...(partTimeCount > 0 ? [`part-time (${partTimeCount})`] : []),
+        ...(freelanceCount > 0 ? [`freelance (${freelanceCount})`] : []),
+      ].join(' / ');
+      const nonFullTimeZh = [
+        ...(taggedInternCount > 0 ? [`${taggedInternCount} 段实习`] : []),
+        ...(partTimeCount > 0 ? [`${partTimeCount} 段兼职`] : []),
+        ...(freelanceCount > 0 ? [`${freelanceCount} 段自由职业`] : []),
+      ].join('、');
       checks.push({
         id: 'domestic-tenure-separation',
         label: isEn
@@ -891,10 +1202,18 @@ export function evaluateAtsPortalTrack(
         status: 'warn',
         badge: isEn ? 'Clarify full-time YoE' : '建议明示全职年限',
         detail: isEn
-          ? `Contains both full-time (${fullTimeCount}) and internship (${taggedInternCount}) stints without explicit Years of Experience in Basics; add full-time YoE to prevent Moka/Boss tenure confusion.`
-          : `同时包含 ${fullTimeCount} 段全职与 ${taggedInternCount} 段实习经历，建议在基础信息写明「全职 X 年经验」，防止社招机筛将实习计入或漏算年限。`,
+          ? `Contains both full-time (${fullTimeCount}) and ${nonFullTimeEn} stints without explicit Years of Experience in Basics; add full-time YoE to prevent Moka/Boss tenure confusion.`
+          : `同时包含 ${fullTimeCount} 段全职与 ${nonFullTimeZh}经历，建议在基础信息写明「全职 X 年经验」，防止社招机筛将非全职经历计入或漏算年限。`,
       });
     } else {
+      const extraBreakdownEn =
+        partTimeOrFreelanceCount > 0
+          ? `, ${partTimeCount} part-time, and ${freelanceCount} freelance`
+          : '';
+      const extraBreakdownZh =
+        partTimeOrFreelanceCount > 0
+          ? `、${partTimeCount} 段兼职与 ${freelanceCount} 段自由职业`
+          : '';
       checks.push({
         id: 'domestic-tenure-separation',
         label: isEn
@@ -903,8 +1222,8 @@ export function evaluateAtsPortalTrack(
         status: 'pass',
         badge: isEn ? 'Cleanly separated' : '全职/实习清晰剥离',
         detail: isEn
-          ? `${isCampus ? 'Campus track' : 'Experienced track'}: ${fullTimeCount} full-time and ${taggedInternCount} internship role(s) cleanly typed for domestic ATS tenure calculation.`
-          : `${isCampus ? '校招/实习分层' : '社招全职分层'}：已清晰区分 ${fullTimeCount} 段全职与 ${taggedInternCount} 段实习经历，国内网申工龄核算无歧义。`,
+          ? `${isCampus ? 'Campus track' : 'Experienced track'}: ${fullTimeCount} full-time${partTimeOrFreelanceCount > 0 ? `, ${taggedInternCount} internship${extraBreakdownEn}` : ` and ${taggedInternCount} internship`} role(s) cleanly typed for domestic ATS tenure calculation.`
+          : `${isCampus ? '校招/实习分层' : '社招全职分层'}：已清晰区分 ${fullTimeCount} 段全职${partTimeOrFreelanceCount > 0 ? `、${taggedInternCount} 段实习${extraBreakdownZh}` : `与 ${taggedInternCount} 段实习`}经历，国内网申工龄核算无歧义。`,
       });
     }
 
@@ -983,30 +1302,23 @@ export function evaluateAtsPortalTrack(
   const hasVisibleAvatar = Boolean(
     rawDoc.basics.hasAvatar && rawDoc.layout.showAvatar !== false,
   );
-  const personalScanCorpus = [
-    rawDoc.basics.headline,
-    rawDoc.basics.summary,
-    rawDoc.basics.location,
-    rawDoc.basics.yearsOfExperience || '',
-    doc.basics.headline,
-    doc.basics.summary,
-    rawDoc.unmappedNotes || '',
-    ...(doc.customSections || []).flatMap((cs) => [cs.title, ...cs.items]),
-    ...doc.certifications,
-    ...doc.education.flatMap((ed) => [ed.honors || '']),
-  ].join(' \n ');
+  const personalScanCorpus = collectVisibleRenderedTextsForEeo(
+    rawDoc,
+    doc,
+    orderedSet,
+  ).join(' \n ');
 
   const eeoHits: string[] = [];
   if (hasVisibleAvatar) {
     eeoHits.push(isEn ? 'avatar photo (hasAvatar)' : '头像照片（hasAvatar）');
   }
-  if (EEO_AGE_REGEX.test(personalScanCorpus)) {
+  if (hasEeoAgeOrDobRisk(personalScanCorpus)) {
     eeoHits.push(isEn ? 'age / birth date' : '年龄/出生日期');
   }
-  if (EEO_GENDER_REGEX.test(personalScanCorpus)) {
+  if (hasEeoGenderRisk(personalScanCorpus)) {
     eeoHits.push(isEn ? 'gender' : '性别');
   }
-  if (EEO_POLITICAL_MARITAL_REGEX.test(personalScanCorpus)) {
+  if (hasEeoPoliticalMaritalRisk(personalScanCorpus)) {
     eeoHits.push(isEn ? 'political / marital / ethnicity info' : '政治面貌/婚育/民族');
   }
 

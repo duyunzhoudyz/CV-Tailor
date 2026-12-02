@@ -140,6 +140,23 @@ function formatLocalizedDateRange(
   return start || end;
 }
 
+function sanitizeSingleLineProjectUrl(raw: string | undefined, locale: CopyLocale): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  if (/[\r\n\u0000-\u001F\u007F\s]/.test(trimmed)) return '';
+  if (locale === 'overseas' && !englishReady(trimmed)) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return '';
+    }
+    if (!parsed.hostname) return '';
+    return trimmed;
+  } catch {
+    return '';
+  }
+}
+
 function resolveTargetHeadline(doc: ResumeDocument, locale: CopyLocale): string {
   const zhHeadline = (doc.targetRole || doc.basics.headline || '').trim();
   const enHeadline = (doc.enTranslation?.basics?.headline || '').trim();
@@ -282,7 +299,7 @@ function resolveQuickApplyData(
       name: resolveLocalizedStr(proj.name, enProj?.name, contentLocale),
       role: resolveLocalizedStr(proj.role, enProj?.role, contentLocale),
       dateRange: formatLocalizedDateRange(proj.startDate, proj.endDate, contentLocale),
-      link: (proj.link || '').trim(),
+      link: sanitizeSingleLineProjectUrl(proj.link, contentLocale),
       summary,
       techStack: resolveLocalizedStack(proj.techStack, enProj?.techStack, contentLocale),
       bullets,
@@ -338,7 +355,11 @@ function resolveQuickApplyData(
         body: items.join('\n'),
       };
     })
-    .filter((section) => section.items.length > 0 || section.title.trim());
+    .filter((section) =>
+      mode === 'overseas'
+        ? section.items.length > 0
+        : section.items.length > 0 || Boolean(section.title.trim())
+    );
 
   return {
     locale,
@@ -358,9 +379,10 @@ function buildDomesticGreeting(resolved: ResolvedQuickApplyData): string {
     ...resolved.experience.flatMap((entry) => entry.techStack),
     ...resolved.projects.flatMap((entry) => entry.techStack),
   ])].slice(0, 3);
+  const statelessPlaceholderRegex = new RegExp(METRIC_PLACEHOLDER_REGEX.source);
   const evidence = [...resolved.experience, ...resolved.projects]
     .flatMap((entry) => entry.bullets)
-    .filter((bullet) => !bullet.match(METRIC_PLACEHOLDER_REGEX))
+    .filter((bullet) => !statelessPlaceholderRegex.test(bullet))
     .flatMap((bullet) => bullet.split(/(?<=[。！？!?])|(?<=\.)\s+|[\r\n]+/))
     .map((sentence) => sentence.trim())
     .filter((sentence) => /\d/.test(sentence) && CONTRACT_METRIC_REGEX.test(sentence));
@@ -567,9 +589,31 @@ interface CopyFieldRowProps {
   isCopied: boolean;
   onCopy: (key: string, value: string) => void;
   isEn: boolean;
+  englishFields?: boolean;
   scope?: string;
   copyName?: string;
   valueLanguage?: ResumeLocale;
+}
+
+function formatCopyButtonAriaLabel(params: {
+  action: string;
+  scope?: string;
+  copyName: string;
+  isEn: boolean;
+  englishFields: boolean;
+}): string {
+  const { action, scope, copyName, isEn, englishFields } = params;
+  if (isEn) {
+    return `${action} ${scope ? `${scope}: ` : ''}${copyName}`;
+  }
+  if (englishFields) {
+    return `${action} ${scope ? `${scope} · ` : ''}${copyName}`;
+  }
+  const prefix = `${action}${scope ?? ''}`;
+  if (/[A-Za-z0-9]$/.test(prefix) && /^[A-Za-z0-9]/.test(copyName)) {
+    return `${prefix} ${copyName}`;
+  }
+  return `${prefix}${copyName}`;
 }
 
 const CopyFieldRow: React.FC<CopyFieldRowProps> = ({
@@ -581,6 +625,7 @@ const CopyFieldRow: React.FC<CopyFieldRowProps> = ({
   isCopied,
   onCopy,
   isEn,
+  englishFields = false,
   scope,
   copyName = label,
   valueLanguage,
@@ -588,6 +633,13 @@ const CopyFieldRow: React.FC<CopyFieldRowProps> = ({
   const trimmed = value.trim();
   const isEmpty = !trimmed;
   const action = isEn ? (isCopied ? 'Copied' : 'Copy') : (isCopied ? '已复制' : '复制');
+  const ariaLabel = formatCopyButtonAriaLabel({
+    action,
+    scope,
+    copyName,
+    isEn,
+    englishFields,
+  });
   return (
     <div className="flex items-start justify-between gap-3 rounded-xl border border-separator-border bg-background-primary-default p-3">
       <div className="min-w-0 flex-1">
@@ -609,7 +661,7 @@ const CopyFieldRow: React.FC<CopyFieldRowProps> = ({
         size="xs"
         leadingIcon={isCopied ? RiCheckLine : RiFileCopy2Line}
         disabled={isEmpty}
-        aria-label={isEn ? `${action} ${scope ? `${scope}: ` : ''}${copyName}` : `${action}${scope ?? ''}${copyName}`}
+        aria-label={ariaLabel}
         onClick={() => onCopy(fieldKey, trimmed)}
         className="shrink-0"
       >
@@ -816,7 +868,7 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                   valueLanguage="zh-CN"
                   multiline
                   isCopied={copiedKey === 'domestic-greeting'}
-                  isEn={isEn}
+                  isEn={isEn} englishFields={englishFields}
                   onCopy={handleCopy}
                 />
               ) : null}
@@ -829,7 +881,7 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                     value={field.value}
                     ltr={field.ltr}
                     isCopied={copiedKey === field.key}
-                    isEn={isEn}
+                    isEn={isEn} englishFields={englishFields}
                     onCopy={handleCopy}
                   />
                 ))}
@@ -840,7 +892,7 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                 value={resolved.basics.summary}
                 multiline
                 isCopied={copiedKey === 'basics-summary'}
-                isEn={isEn}
+                isEn={isEn} englishFields={englishFields}
                 onCopy={handleCopy}
               />
             </TabPanel>
@@ -880,7 +932,7 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                           label={englishFields ? 'Employer' : '公司名'}
                           value={exp.company}
                           isCopied={copiedKey === `exp-${exp.id}-company`}
-                          isEn={isEn}
+                          isEn={isEn} englishFields={englishFields}
                           onCopy={handleCopy}
                           scope={tagPrefix}
                         />
@@ -889,7 +941,7 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                           label={englishFields ? 'Job title' : '职位'}
                           value={exp.role}
                           isCopied={copiedKey === `exp-${exp.id}-role`}
-                          isEn={isEn}
+                          isEn={isEn} englishFields={englishFields}
                           onCopy={handleCopy}
                           scope={tagPrefix}
                         />
@@ -899,7 +951,7 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                           value={exp.dateRange}
                           ltr
                           isCopied={copiedKey === `exp-${exp.id}-date`}
-                          isEn={isEn}
+                          isEn={isEn} englishFields={englishFields}
                           onCopy={handleCopy}
                           scope={tagPrefix}
                         />
@@ -909,7 +961,7 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                             label={englishFields ? 'Department' : '部门'}
                             value={exp.department}
                             isCopied={copiedKey === `exp-${exp.id}-dept`}
-                            isEn={isEn}
+                            isEn={isEn} englishFields={englishFields}
                             onCopy={handleCopy}
                             scope={tagPrefix}
                           />
@@ -920,7 +972,7 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                             label={englishFields ? 'Work location' : '工作城市'}
                             value={exp.location}
                             isCopied={copiedKey === `exp-${exp.id}-location`}
-                            isEn={isEn}
+                            isEn={isEn} englishFields={englishFields}
                             onCopy={handleCopy}
                             scope={tagPrefix}
                           />
@@ -932,7 +984,7 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                         value={exp.responsibilities}
                         multiline
                         isCopied={copiedKey === `exp-${exp.id}-duties`}
-                        isEn={isEn}
+                        isEn={isEn} englishFields={englishFields}
                         onCopy={handleCopy}
                         scope={tagPrefix}
                         copyName={englishFields ? 'Responsibilities' : '整段工作职责'}
@@ -980,7 +1032,7 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                           label={englishFields ? 'Project name' : '项目名'}
                           value={proj.name}
                           isCopied={copiedKey === `proj-${proj.id}-name`}
-                          isEn={isEn}
+                          isEn={isEn} englishFields={englishFields}
                           onCopy={handleCopy}
                           scope={tagPrefix}
                         />
@@ -989,7 +1041,7 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                           label={englishFields ? 'Role' : '角色'}
                           value={proj.role}
                           isCopied={copiedKey === `proj-${proj.id}-role`}
-                          isEn={isEn}
+                          isEn={isEn} englishFields={englishFields}
                           onCopy={handleCopy}
                           scope={tagPrefix}
                         />
@@ -999,7 +1051,7 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                           value={proj.dateRange}
                           ltr
                           isCopied={copiedKey === `proj-${proj.id}-date`}
-                          isEn={isEn}
+                          isEn={isEn} englishFields={englishFields}
                           onCopy={handleCopy}
                           scope={tagPrefix}
                         />
@@ -1009,7 +1061,7 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                           value={techStackText}
                           ltr
                           isCopied={copiedKey === `proj-${proj.id}-stack`}
-                          isEn={isEn}
+                          isEn={isEn} englishFields={englishFields}
                           onCopy={handleCopy}
                           scope={tagPrefix}
                         />
@@ -1020,7 +1072,7 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                             value={proj.link}
                             ltr
                             isCopied={copiedKey === `proj-${proj.id}-link`}
-                            isEn={isEn}
+                            isEn={isEn} englishFields={englishFields}
                             onCopy={handleCopy}
                             scope={tagPrefix}
                           />
@@ -1032,7 +1084,7 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                         value={proj.fullDescription}
                         multiline
                         isCopied={copiedKey === `proj-${proj.id}-desc`}
-                        isEn={isEn}
+                        isEn={isEn} englishFields={englishFields}
                         onCopy={handleCopy}
                         scope={tagPrefix}
                       />
@@ -1072,7 +1124,7 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                         label={englishFields ? 'Institution' : '院校'}
                         value={edu.school}
                         isCopied={copiedKey === `edu-${edu.id}-school`}
-                        isEn={isEn}
+                        isEn={isEn} englishFields={englishFields}
                         onCopy={handleCopy}
                         scope={tagPrefix}
                       />
@@ -1081,7 +1133,7 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                         label={englishFields ? 'Degree' : '学位'}
                         value={edu.degree}
                         isCopied={copiedKey === `edu-${edu.id}-degree`}
-                        isEn={isEn}
+                        isEn={isEn} englishFields={englishFields}
                         onCopy={handleCopy}
                         scope={tagPrefix}
                       />
@@ -1090,7 +1142,7 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                         label={englishFields ? 'Field of study' : '专业'}
                         value={edu.major}
                         isCopied={copiedKey === `edu-${edu.id}-major`}
-                        isEn={isEn}
+                        isEn={isEn} englishFields={englishFields}
                         onCopy={handleCopy}
                         scope={tagPrefix}
                       />
@@ -1100,7 +1152,7 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                         value={edu.dateRange}
                         ltr
                         isCopied={copiedKey === `edu-${edu.id}-date`}
-                        isEn={isEn}
+                        isEn={isEn} englishFields={englishFields}
                         onCopy={handleCopy}
                         scope={tagPrefix}
                       />
@@ -1110,7 +1162,7 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                           label={englishFields ? 'Location' : '所在城市'}
                           value={edu.location}
                           isCopied={copiedKey === `edu-${edu.id}-location`}
-                          isEn={isEn}
+                          isEn={isEn} englishFields={englishFields}
                           onCopy={handleCopy}
                           scope={tagPrefix}
                         />
@@ -1121,7 +1173,7 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                         value={edu.gpa}
                         ltr
                         isCopied={copiedKey === `edu-${edu.id}-gpa`}
-                        isEn={isEn}
+                        isEn={isEn} englishFields={englishFields}
                         onCopy={handleCopy}
                         scope={tagPrefix}
                       />
@@ -1130,7 +1182,7 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                         label={englishFields ? 'Honors' : '荣誉'}
                         value={edu.honors}
                         isCopied={copiedKey === `edu-${edu.id}-honors`}
-                        isEn={isEn}
+                        isEn={isEn} englishFields={englishFields}
                         onCopy={handleCopy}
                         scope={tagPrefix}
                       />
@@ -1168,7 +1220,7 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                         label={group.category}
                         value={group.line}
                         isCopied={copiedKey === `skill-${group.id}`}
-                        isEn={isEn}
+                        isEn={isEn} englishFields={englishFields}
                         onCopy={handleCopy}
                         scope={isEn ? 'Skill group' : '技能分组'}
                       />
@@ -1203,7 +1255,7 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                     value={allCertificationsPlainText}
                     multiline
                     isCopied={copiedKey === 'certifications-body'}
-                    isEn={isEn}
+                    isEn={isEn} englishFields={englishFields}
                     onCopy={handleCopy}
                   />
                 </div>
@@ -1232,7 +1284,7 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                       value={section.body}
                       multiline
                       isCopied={copiedKey === `custom-${section.id}`}
-                      isEn={isEn}
+                      isEn={isEn} englishFields={englishFields}
                       onCopy={handleCopy}
                       scope={isEn ? 'Additional section' : '自定义分节'}
                     />

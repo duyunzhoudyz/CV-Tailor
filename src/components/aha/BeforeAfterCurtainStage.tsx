@@ -1072,10 +1072,16 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
             } as React.CSSProperties
           }
         >
-          {/* Clipped paper sheet container so the draggable handle knob is never clipped at 0%/100% */}
+          {/* Clipped paper sheet container with color-agnostic CSS alpha mask so clipped A4 prose fades cleanly on ivory & dark-sidebar templates */}
           <div
+            aria-hidden="true"
+            data-testid="hero-curtain-bottom-fade"
             className="pointer-events-none absolute inset-0 overflow-hidden rounded-xl"
-            style={{ backgroundColor: '#ffffff' }}
+            style={{
+              maskImage: 'linear-gradient(to bottom, #000 calc(100% - 5rem), transparent 100%)',
+              WebkitMaskImage:
+                'linear-gradient(to bottom, #000 calc(100% - 5rem), transparent 100%)',
+            }}
           >
             {/* Base Layer: After (Flagship Publication Edition) */}
             <div
@@ -1104,7 +1110,6 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
               data-testid="hero-curtain-before-layer"
               className="pointer-events-none absolute inset-0 overflow-hidden"
               style={{
-                backgroundColor: '#ffffff',
                 clipPath: 'inset(0 calc(100% - var(--split-pct, 46%)) 0 0)',
                 willChange: isDragging ? 'clip-path' : 'auto',
               }}
@@ -1124,17 +1129,6 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
                 />
               </div>
             </div>
-
-            {/* Soft bottom paper fade-out veil so clipped A4 prose finishes cleanly instead of a hard crop */}
-            <div
-              aria-hidden="true"
-              data-testid="hero-curtain-bottom-fade"
-              className="pointer-events-none absolute inset-x-0 bottom-0 z-[5] h-20"
-              style={{
-                background:
-                  'linear-gradient(to bottom, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, 0.72) 58%, rgba(255, 255, 255, 0.98) 100%)',
-              }}
-            />
           </div>
 
           {/* 2px precision vertical line tracking --split-pct directly on compositor */}
