@@ -161,7 +161,8 @@ export default defineConfig(({ command, mode, isPreview }) => {
         output: {
           manualChunks(id) {
             if (id.includes('pdfjs-dist')) return 'parser-pdf';
-            if (id.includes('mammoth') || id.includes('jszip')) return 'parser-docx';
+            if (id.includes('/node_modules/mammoth/')) return 'parser-docx-import';
+            if (id.includes('/node_modules/jszip/')) return 'vendor-jszip';
             if (id.includes('react-aria-components') || id.includes('@internationalized')) {
               return 'ui-aria';
             }

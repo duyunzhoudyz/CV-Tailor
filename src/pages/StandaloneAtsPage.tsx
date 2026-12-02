@@ -113,24 +113,36 @@ const TryOnFlagshipCard = React.memo<TryOnFlagshipCardProps>(
 
     const scale = Math.max(0.24, Math.min(0.48, boxWidth / A4_BASE_WIDTH_PX));
     const previewHeight = Math.round(boxWidth * A4_ASPECT_RATIO * 0.86);
+    const templateLabel = isEn ? template.englishCode : template.name;
+    const cardButtonLabel = isEn
+      ? `${templateLabel} · ${craftTag}${selected ? ' (Selected)' : ''}`
+      : `${templateLabel} · ${craftTag}${selected ? '（已选试穿）' : ''}`;
 
     return (
-      <button
-        type="button"
-        onClick={onSelect}
-        aria-pressed={selected}
-        data-testid={`ats-tryon-card-${template.id}`}
+      <div
         className={cx(
-          'group flex min-w-0 cursor-pointer flex-col overflow-hidden rounded-3xl border-2 bg-background-primary-default text-start shadow-card transition-[border-color,box-shadow,transform] duration-200 motion-reduce:transition-none outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
+          'group relative flex min-w-0 flex-col overflow-hidden rounded-3xl border-2 bg-background-primary-default text-start shadow-card transition-[border-color,box-shadow,transform] duration-200 motion-reduce:transition-none has-[>button:focus-visible]:ring-2 has-[>button:focus-visible]:ring-border-focus-ring',
           selected
             ? 'border-accent-500 ring-2 ring-accent-500/20'
             : 'border-border-button-default hover:border-border-button-hover [@media(hover:hover)_and_(pointer:fine)]:hover:-translate-y-0.5',
         )}
       >
+        <button
+          type="button"
+          onClick={onSelect}
+          aria-pressed={selected}
+          aria-label={cardButtonLabel}
+          data-testid={`ats-tryon-card-${template.id}`}
+          className="absolute inset-0 z-10 cursor-pointer rounded-3xl outline-none"
+        >
+          <span className="sr-only">{cardButtonLabel}</span>
+        </button>
+
         {/* User's own real resume rendered live in this flagship template — 100% clean unobstructed paper */}
         <div
           ref={previewRef}
-          className="relative w-full overflow-hidden border-b border-separator-border bg-background-tertiary-default/55"
+          aria-hidden="true"
+          className="pointer-events-none relative w-full overflow-hidden border-b border-separator-border bg-background-tertiary-default/55"
           style={{ height: `${previewHeight}px`, colorScheme: 'only light' }}
         >
           <div
@@ -151,7 +163,7 @@ const TryOnFlagshipCard = React.memo<TryOnFlagshipCardProps>(
           </div>
         </div>
 
-        <div className="flex flex-1 flex-col justify-between gap-2 p-4">
+        <div className="pointer-events-none flex flex-1 flex-col justify-between gap-2 p-4">
           <div>
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-1.5">
@@ -161,7 +173,7 @@ const TryOnFlagshipCard = React.memo<TryOnFlagshipCardProps>(
                   style={{ backgroundColor: template.defaultAccent }}
                 />
                 <span className="truncate text-body-semibold text-text-primary">
-                  {isEn ? template.englishCode : template.name}
+                  {templateLabel}
                 </span>
               </div>
               {selected ? (
@@ -195,7 +207,7 @@ const TryOnFlagshipCard = React.memo<TryOnFlagshipCardProps>(
             </Chip>
           </div>
         </div>
-      </button>
+      </div>
     );
   },
 );
@@ -288,7 +300,7 @@ const ATS_COPY: Record<UiLocale, AtsCopy> = {
     loadSampleButton: '一键加载示例简历 + JD 体验',
     resetButton: '重新检测另一份',
     resumeCardTitle: '1. 输入你的简历',
-    resumeCardDesc: '支持 PDF、Word (.docx)、JSON 或直接粘贴纯文本，文件绝不上传服务器。',
+    resumeCardDesc: '支持 PDF、Word (.docx)、JSON 或直接粘贴纯文本（最大 10\u00A0MB），文件绝不上传服务器。',
     tabUpload: '上传文件（PDF / DOCX / JSON）',
     tabUploadShort: '上传文件',
     tabPaste: '粘贴简历文本',
@@ -368,14 +380,14 @@ const ATS_COPY: Record<UiLocale, AtsCopy> = {
     loadSampleButton: 'Load sample résumé + JD',
     resetButton: 'Check another résumé',
     resumeCardTitle: '1. Provide your résumé',
-    resumeCardDesc: 'Drop a PDF, Word (.docx), or JSON file, or paste plain text. Nothing leaves your browser.',
+    resumeCardDesc: 'Drop a PDF, Word (.docx), or JSON file (up to 10\u00A0MB), or paste plain text. Nothing leaves your browser.',
     tabUpload: 'Upload file (PDF / DOCX / JSON)',
     tabUploadShort: 'Upload file',
     tabPaste: 'Paste résumé text',
     tabPasteShort: 'Paste text',
     uploadPromptPrefix: 'Drag a PDF, DOCX, or JSON here, or',
     uploadSelectAction: 'choose a file',
-    uploadSupportedPrefix: 'Supported formats: ',
+    uploadSupportedPrefix: 'Supported formats:',
     pasteLabel: 'Paste résumé text',
     pasteHint: 'Include contact info, experience, skills, and education (at least 20 characters).',
     jdCardTitle: '2. Target job description (optional)',
@@ -455,6 +467,10 @@ const GRADE_CHIP_COLOR: Record<ResumeAuditReport['grade'], ChipColor> = {
   B: 'yellow',
   C: 'rose',
 };
+
+function formatPlaceholderEllipsis(raw: string): string {
+  return `${raw.replace(/[。.…]+$/, '')}…`;
+}
 
 function getMeterTone(score: number): MeterTone {
   if (score >= 85) return 'success';
@@ -1118,7 +1134,8 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
                       rows={7}
                       value={pastedText}
                       onChange={setPastedText}
-                      placeholder={`${t('ats.pastePlaceholder')}…`}
+                      fieldClassName="border border-border-button-default"
+                      placeholder={formatPlaceholderEllipsis(t('ats.pastePlaceholder'))}
                     />
                     <div className="flex flex-wrap items-center justify-end gap-2">
                       <Button
@@ -1167,7 +1184,8 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
                     rows={8}
                     value={jdText}
                     onChange={setJdText}
-                    placeholder={`${t('ats.jdPlaceholder')}…`}
+                    fieldClassName="border border-border-button-default"
+                    placeholder={formatPlaceholderEllipsis(t('ats.jdPlaceholder'))}
                   />
                 </div>
 

@@ -264,7 +264,7 @@ export const BentoWorkflowSection: React.FC<BentoWorkflowSectionProps> = ({ loca
                   <span className="flex size-8 items-center justify-center rounded-xl border border-separator-border bg-background-secondary-default text-accent-600">
                     <RiGitBranchLine className="size-4" aria-hidden="true" />
                   </span>
-                  <span className="font-mono text-caption-2-semibold tracking-wide text-text-tertiary uppercase">
+                  <span className="font-mono text-caption-2-semibold text-text-tertiary uppercase">
                     01 · MASTER-TO-TAILORED
                   </span>
                 </div>
@@ -276,7 +276,7 @@ export const BentoWorkflowSection: React.FC<BentoWorkflowSectionProps> = ({ loca
               <h3 className="mt-4 text-title-3-semibold text-text-primary">
                 {copy.bentoMasterTitle}
               </h3>
-              <p className="mt-1.5 text-body-2-regular leading-relaxed text-text-secondary">
+              <p className="mt-1.5 text-body-2-regular text-text-secondary">
                 {copy.bentoMasterDesc}
               </p>
 
@@ -389,7 +389,7 @@ export const BentoWorkflowSection: React.FC<BentoWorkflowSectionProps> = ({ loca
                   <span className="flex size-8 items-center justify-center rounded-xl border border-separator-border bg-background-secondary-default text-accent-600">
                     <RiMagicLine className="size-4" aria-hidden="true" />
                   </span>
-                  <span className="font-mono text-caption-2-semibold tracking-wide text-text-tertiary uppercase">
+                  <span className="font-mono text-caption-2-semibold text-text-tertiary uppercase">
                     02 · 4D MINING &amp; RECAST
                   </span>
                 </div>
@@ -401,7 +401,7 @@ export const BentoWorkflowSection: React.FC<BentoWorkflowSectionProps> = ({ loca
               <h3 className="mt-4 text-title-3-semibold text-text-primary">
                 {copy.bentoMiningTitle}
               </h3>
-              <p className="mt-1.5 text-body-2-regular leading-relaxed text-text-secondary">
+              <p className="mt-1.5 text-body-2-regular text-text-secondary">
                 {copy.bentoMiningDesc}
               </p>
 
@@ -438,7 +438,7 @@ export const BentoWorkflowSection: React.FC<BentoWorkflowSectionProps> = ({ loca
                       aria-pressed={selected}
                       onClick={() => setRecastStyle(style.key)}
                       className={cx(
-                        'relative cursor-pointer rounded-lg px-2 py-1.5 text-caption-2-semibold transition-colors outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
+                        'relative inline-flex min-h-6 max-sm:min-h-8 cursor-pointer items-center justify-center rounded-lg px-2 py-1.5 text-caption-2-semibold transition-colors outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
                         selected
                           ? 'text-text-primary'
                           : 'text-text-secondary hover:text-text-primary',
@@ -477,7 +477,7 @@ export const BentoWorkflowSection: React.FC<BentoWorkflowSectionProps> = ({ loca
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ duration: 0.16, ease: EDITORIAL_EASE_OUT }}
                   data-testid="bento-recast-output"
-                  className="mt-2 text-body-2-medium leading-relaxed text-text-primary"
+                  className="mt-2 text-body-2-medium text-text-primary"
                 >
                   {isEn ? activeRecast.resultEn : activeRecast.resultZh}
                 </motion.p>
@@ -516,7 +516,7 @@ export const BentoWorkflowSection: React.FC<BentoWorkflowSectionProps> = ({ loca
                   <span className="flex size-8 items-center justify-center rounded-xl border border-separator-border bg-background-secondary-default text-accent-600">
                     <RiRuler2Line className="size-4" aria-hidden="true" />
                   </span>
-                  <span className="font-mono text-caption-2-semibold tracking-wide text-text-tertiary uppercase">
+                  <span className="font-mono text-caption-2-semibold text-text-tertiary uppercase">
                     03 · 297MM PREPRESS
                   </span>
                 </div>
@@ -526,7 +526,7 @@ export const BentoWorkflowSection: React.FC<BentoWorkflowSectionProps> = ({ loca
                   aria-pressed={fittedOnePage}
                   data-testid="bento-pagination-toggle"
                   onClick={() => setFittedOnePage((prev) => !prev)}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border-button-default bg-background-secondary-default px-3 py-1 text-caption-1-semibold text-status-blue-text transition-colors hover:border-accent-500 hover:bg-background-primary-default outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                  className="inline-flex min-h-6 max-sm:min-h-8 cursor-pointer items-center gap-1.5 rounded-full border border-border-button-default bg-background-secondary-default px-3 py-1 text-caption-1-semibold text-status-blue-text transition-colors hover:border-accent-500 hover:bg-background-primary-default outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
                 >
                   <RiContractUpDownLine className="size-3.5" aria-hidden="true" />
                   <span>
@@ -544,7 +544,7 @@ export const BentoWorkflowSection: React.FC<BentoWorkflowSectionProps> = ({ loca
               <h3 className="mt-4 text-title-3-semibold text-text-primary">
                 {copy.bentoPaginationTitle}
               </h3>
-              <p className="mt-1.5 text-body-2-regular leading-relaxed text-text-secondary">
+              <p className="mt-1.5 text-body-2-regular text-text-secondary">
                 {copy.bentoPaginationDesc}
               </p>
 
@@ -649,76 +649,77 @@ export const BentoWorkflowSection: React.FC<BentoWorkflowSectionProps> = ({ loca
             as="article"
             className="flex flex-col justify-between bg-background-primary-default p-6 sm:p-7 lg:col-span-7"
           >
-            <div>
-              <div className="flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex items-center gap-2.5">
-                  <span className="flex size-8 items-center justify-center rounded-xl border border-separator-border bg-background-secondary-default text-accent-600">
-                    <RiFileSearchLine className="size-4" aria-hidden="true" />
-                  </span>
-                  <span className="font-mono text-caption-2-semibold tracking-wide text-text-tertiary uppercase">
-                    04 · DUAL X-RAY &amp; DELIVERY
-                  </span>
+            <div className="flex flex-1 flex-col justify-between gap-4">
+              <div className="flex flex-1 flex-col">
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2.5">
+                    <span className="flex size-8 items-center justify-center rounded-xl border border-separator-border bg-background-secondary-default text-accent-600">
+                      <RiFileSearchLine className="size-4" aria-hidden="true" />
+                    </span>
+                    <span className="font-mono text-caption-2-semibold text-text-tertiary uppercase">
+                      04 · DUAL X-RAY &amp; DELIVERY
+                    </span>
+                  </div>
+
+                  {/* Real 3-Tab Switcher with Motion layoutId Slider */}
+                  <div
+                    role="tablist"
+                    aria-label={copy.bentoXrayTitle}
+                    onKeyDown={handleXrayTablistKeyDown}
+                    className="inline-flex flex-wrap items-center gap-0.5 rounded-xl border border-separator-border bg-segmented-control-background p-1"
+                  >
+                    {XRAY_TABS.map((tab, idx) => {
+                      const selected = xrayTab === tab.key;
+                      return (
+                        <button
+                          key={tab.key}
+                          ref={(node) => {
+                            xrayTabRefs.current[idx] = node;
+                          }}
+                          id={`bento-xray-tab-${tab.key}`}
+                          type="button"
+                          role="tab"
+                          aria-selected={selected}
+                          aria-controls="bento-xray-panel"
+                          tabIndex={selected ? 0 : -1}
+                          onClick={() => setXrayTab(tab.key)}
+                          className={cx(
+                            'relative inline-flex min-h-6 max-sm:min-h-8 cursor-pointer items-center justify-center rounded-lg px-2.5 py-1 text-caption-2-semibold transition-colors outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
+                            selected
+                              ? 'text-text-primary'
+                              : 'text-text-secondary hover:text-text-primary',
+                          )}
+                        >
+                          {selected ? (
+                            <motion.span
+                              layoutId={prefersReduced ? undefined : 'bento-xray-pill'}
+                              transition={EDITORIAL_SPRING_PILL}
+                              aria-hidden="true"
+                              className="pointer-events-none absolute inset-0 rounded-lg bg-segmented-control-selected-background shadow-2xs"
+                            />
+                          ) : null}
+                          <span className="relative z-10">{isEn ? tab.en : tab.zh}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
-                {/* Real 3-Tab Switcher with Motion layoutId Slider */}
+                <h3 className="mt-4 text-title-3-semibold text-text-primary">
+                  {copy.bentoXrayTitle}
+                </h3>
+                <p className="mt-1.5 text-body-2-regular text-text-secondary">
+                  {copy.bentoXrayDesc}
+                </p>
+
+                {/* Dynamic Interactive Tab Panel */}
                 <div
-                  role="tablist"
-                  aria-label={copy.bentoXrayTitle}
-                  onKeyDown={handleXrayTablistKeyDown}
-                  className="inline-flex flex-wrap items-center gap-0.5 rounded-xl border border-separator-border bg-segmented-control-background p-1"
+                  id="bento-xray-panel"
+                  role="tabpanel"
+                  aria-labelledby={`bento-xray-tab-${xrayTab}`}
+                  tabIndex={0}
+                  className="mt-5 flex flex-1 flex-col justify-between rounded-2xl border border-separator-border bg-background-secondary-default/65 p-4 outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
                 >
-                  {XRAY_TABS.map((tab, idx) => {
-                    const selected = xrayTab === tab.key;
-                    return (
-                      <button
-                        key={tab.key}
-                        ref={(node) => {
-                          xrayTabRefs.current[idx] = node;
-                        }}
-                        id={`bento-xray-tab-${tab.key}`}
-                        type="button"
-                        role="tab"
-                        aria-selected={selected}
-                        aria-controls="bento-xray-panel"
-                        tabIndex={selected ? 0 : -1}
-                        onClick={() => setXrayTab(tab.key)}
-                        className={cx(
-                          'relative cursor-pointer rounded-lg px-2.5 py-1 text-caption-2-semibold transition-colors outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
-                          selected
-                            ? 'text-text-primary'
-                            : 'text-text-secondary hover:text-text-primary',
-                        )}
-                      >
-                        {selected ? (
-                          <motion.span
-                            layoutId={prefersReduced ? undefined : 'bento-xray-pill'}
-                            transition={EDITORIAL_SPRING_PILL}
-                            aria-hidden="true"
-                            className="pointer-events-none absolute inset-0 rounded-lg bg-segmented-control-selected-background shadow-2xs"
-                          />
-                        ) : null}
-                        <span className="relative z-10">{isEn ? tab.en : tab.zh}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <h3 className="mt-4 text-title-3-semibold text-text-primary">
-                {copy.bentoXrayTitle}
-              </h3>
-              <p className="mt-1.5 text-body-2-regular leading-relaxed text-text-secondary">
-                {copy.bentoXrayDesc}
-              </p>
-
-              {/* Dynamic Interactive Tab Panel */}
-              <div
-                id="bento-xray-panel"
-                role="tabpanel"
-                aria-labelledby={`bento-xray-tab-${xrayTab}`}
-                tabIndex={0}
-                className="mt-5 rounded-2xl border border-separator-border bg-background-secondary-default/65 p-4 outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
-              >
                 {xrayTab === 'hr6s' ? (
                   <motion.div
                     key="hr6s"
@@ -851,7 +852,7 @@ export const BentoWorkflowSection: React.FC<BentoWorkflowSectionProps> = ({ loca
                           aria-pressed={maskedPreview}
                           onClick={() => setMaskedPreview((prev) => !prev)}
                           className={cx(
-                            'inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-caption-2-semibold transition-colors outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
+                            'inline-flex min-h-6 max-sm:min-h-8 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-caption-2-semibold transition-colors outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
                             maskedPreview
                               ? 'border-accent-500 bg-status-blue-background/75 text-status-blue-text'
                               : 'border-border-button-default bg-background-primary-default text-text-secondary hover:text-text-primary',
@@ -957,6 +958,36 @@ export const BentoWorkflowSection: React.FC<BentoWorkflowSectionProps> = ({ loca
                       </div>
                     </motion.div>
                   ) : null}
+                </div>
+              </div>
+
+              {/* Bottom X-Ray & Local Delivery Status Footer (balances Card 04 height with Card 03) */}
+              <div
+                data-testid="bento-xray-status-footer"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-separator-border bg-background-secondary-default/65 px-3.5 py-2.5 text-caption-1-regular text-text-secondary"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <RiShieldCheckLine
+                    className="size-4 shrink-0 text-status-lime-text"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">
+                    {xrayTab === 'hr6s'
+                      ? isEn
+                        ? '6s focus heatmap + 6-dimension audit run 100% deterministically in browser'
+                        : 'HR 6 秒视线热区与 6 维确定性评分均纯本地即时生成，无需 AI 密钥'
+                      : xrayTab === 'ats'
+                        ? isEn
+                          ? 'Real CMap linear stream check flags garbled glyphs before you apply'
+                          : '导出前即刻核验 PDF CMap 编码与线性阅读流，杜绝招聘系统乱码串栏'
+                        : isEn
+                          ? 'Offline ZIP bundles .docx, diff receipt, cover letter & Q&A locally'
+                          : '浏览器本地一键封装 .docx、变更回执、求职信与追问提纲，零云端留存'}
+                  </span>
+                </div>
+                <Chip color="lime" variant="caption" className="shrink-0 rounded-full py-0.5">
+                  {copy.bentoXrayBadge}
+                </Chip>
               </div>
             </div>
           </SpotlightSurface>

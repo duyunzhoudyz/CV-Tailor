@@ -1,4 +1,3 @@
-import JSZip from 'jszip';
 import {
   DEFAULT_TARGET_PROFILE,
   ResumeDocument,
@@ -2153,6 +2152,7 @@ export async function exportToDocxBlob(
     : `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>`;
 
+  const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
   const fileOptions = { date: new Date('2000-01-01T00:00:00Z'), createFolders: false };
   zip.file(

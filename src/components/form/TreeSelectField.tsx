@@ -24,6 +24,7 @@ import { Popover, PopoverTrigger } from '@/components/base/popover/popover';
 import { TreeView, TreeViewItem } from '@/components/base/tree-view/tree-view';
 import { ScrollFade, useScrollFade } from '@/components/foundations/scroll-fade/scroll-fade';
 import { cx } from '@/utils/cx';
+import { useOptionalI18n } from '@/core/i18n';
 import type { TreeOption } from '@/methodology/careerProfiles';
 
 export interface TreeSelectFieldProps {
@@ -37,6 +38,89 @@ export interface TreeSelectFieldProps {
   /** Optional resume roleCategory (e.g. 'backend', 'ai-algorithm') to pin and auto-expand the matching skill domain first. */
   preferredRoleCategory?: string;
   className?: string;
+}
+
+// Display labels only: selecting a leaf still stores the original ATS skill string.
+const ENGLISH_SKILL_GROUPS: Readonly<Partial<Record<string, string>>> = {
+  'cat-frontend': 'Frontend and Cross-Platform Development',
+  'sub-fe-core': 'Languages and Core Frameworks',
+  'sub-fe-build': 'Build Tooling and Performance',
+  'sub-fe-graphics': 'Graphics and Multimedia',
+  'sub-fe-cross': 'Cross-Platform Apps and Mini Apps',
+  'sub-fe-quality': 'Testing, Accessibility and Standards',
+  'cat-backend': 'Backend and Distributed Systems',
+  'sub-be-lang': 'Languages and Web Frameworks',
+  'sub-be-distributed': 'Distributed Systems and Microservices',
+  'sub-be-db': 'Databases and Storage Engines',
+  'sub-be-mq': 'Middleware and Message Queues',
+  'sub-be-highperf': 'Concurrency and Reliability',
+  'cat-ai': 'AI, LLMs and Algorithm Engineering',
+  'sub-ai-llm-train': 'LLM Pretraining and Fine-Tuning',
+  'sub-ai-infer': 'Inference and AI Infrastructure',
+  'sub-ai-agent': 'RAG, Agents and AI Applications',
+  'sub-ai-multimodal': 'Multimodal AI, Vision, NLP and Speech',
+  'sub-ai-ml': 'ML, Search, Ads and Recommendations',
+  'sub-ai-mlops': 'MLOps and Model Governance',
+  'cat-data': 'Data Engineering, Analytics and BI',
+  'sub-data-warehouse': 'Warehouses, Lakehouses and Streaming',
+  'sub-data-bi': 'Business Intelligence and Visualization',
+  'sub-data-stats': 'Statistics, Causal Inference and A/B Tests',
+  'sub-data-gov': 'Orchestration, Integration and Governance',
+  'cat-cloud-sec': 'Cloud, DevOps, SRE and Security',
+  'sub-cloud-k8s': 'Containers and Service Meshes',
+  'sub-cloud-vendor': 'Public Cloud, Serverless and Edge',
+  'sub-cloud-iac': 'IaC, CI/CD and Platform Engineering',
+  'sub-cloud-obs': 'Observability and Site Reliability',
+  'sub-cloud-sec': 'Network and Application Security',
+  'cat-qa': 'Quality Assurance and Test Engineering',
+  'sub-qa-auto': 'Web, Mobile and API Automation',
+  'sub-qa-perf': 'Load and Reliability Testing',
+  'sub-qa-shift': 'Contract, Chaos and Specialized Testing',
+  'sub-qa-process': 'Quality Systems and Engineering Productivity',
+  'cat-product': 'Product Management and Growth',
+  'sub-pm-b2b': 'B2B SaaS and Enterprise Products',
+  'sub-pm-growth': 'Consumer Products, PLG and Growth',
+  'sub-pm-ai': 'AI Product Design and Evaluation',
+  'sub-pm-monetize': 'Monetization, Pricing and Market Strategy',
+  'sub-pm-exec': 'Requirements, Prototyping and Projects',
+  'cat-design': 'UI/UX, Visual and Brand Design',
+  'sub-des-ui': 'UI Design and Design Systems',
+  'sub-des-motion': 'Interactive Prototypes and Motion',
+  'sub-des-3d-ai': '3D, Visual Design and Generative AI',
+  'sub-des-brand-uxr': 'Visual Identity and User Research',
+  'cat-marketing': 'Operations, Marketing and Media Growth',
+  'sub-mkt-user': 'Customer Lifecycle and Owned Channels',
+  'sub-mkt-content': 'Content and Social Media Growth',
+  'sub-mkt-paid': 'Performance Marketing and Paid Media',
+  'sub-mkt-seo': 'SEO, SEM and Search Growth',
+  'sub-mkt-ecom-b2b': 'E-commerce, Livestreaming and B2B',
+  'cat-finance-legal': 'Finance, Consulting, Accounting and Legal',
+  'sub-fin-ib': 'Investment Banking, Research and Valuation',
+  'sub-fin-consult': 'Strategy Consulting and Business Analysis',
+  'sub-fin-quant': 'Quantitative Finance, Risk and Fintech',
+  'sub-fin-tools': 'Financial Data and Accounting Systems',
+  'sub-fin-audit-legal': 'Audit, Tax and Corporate Law',
+  'cat-hardware': 'Hardware, Embedded Systems and Robotics',
+  'sub-hw-embedded': 'MCUs, RTOS and Embedded Linux',
+  'sub-hw-chip': 'IC Design and FPGA Development',
+  'sub-hw-pcb': 'Circuits, PCBs and Hardware Testing',
+  'sub-hw-iot': 'Industrial Communication and IoT',
+  'sub-hw-robotics': 'Robotics, SLAM and Autonomous Driving',
+  'cat-research-bio': 'Research, Biomedicine and Clinical Work',
+  'sub-res-ebm': 'Evidence-Based Research and Reviews',
+  'sub-res-biostat': 'Biostatistics and Scientific Computing',
+  'sub-res-clinical': 'Clinical Trials and Regulatory Compliance',
+  'sub-res-bioinfo': 'Bioinformatics and Laboratory Skills',
+  'sub-res-writing': 'Academic Writing, Grants and IP',
+  'cat-management-general': 'Management, Collaboration and Credentials',
+  'sub-mgmt-lead': 'Leadership, Strategy and Project Governance',
+  'sub-mgmt-collab': 'Collaboration and Productivity Tools',
+  'sub-mgmt-lang': 'Business Languages and Cross-Cultural Communication',
+  'sub-mgmt-cert': 'Professional Certifications and Credentials',
+};
+
+function skillGroupLabel(node: TreeOption, isEn: boolean): string {
+  return isEn ? ENGLISH_SKILL_GROUPS[node.id] ?? node.label : node.label;
 }
 
 // Bypass per-row motion height-auto measurement for large 600+ skill taxonomies
@@ -197,6 +281,7 @@ function filterTreeBySelected(
 function filterTreeByTokens(
   nodes: TreeOption[],
   tokens: string[],
+  isEn: boolean,
   ancestorText = ''
 ): { nodes: TreeOption[]; leafCount: number; branchIds: string[] } {
   const result: TreeOption[] = [];
@@ -204,9 +289,9 @@ function filterTreeByTokens(
   const branchIds: string[] = [];
 
   for (const node of nodes) {
-    const combinedText = ancestorText
-      ? `${ancestorText} ${node.label.toLowerCase()}`
-      : node.label.toLowerCase();
+    const englishLabel = isEn ? ENGLISH_SKILL_GROUPS[node.id] : undefined;
+    const nodeText = englishLabel ? `${node.label} ${englishLabel}` : node.label;
+    const combinedText = `${ancestorText} ${nodeText.toLowerCase()}`;
     const selfOrPathMatched = tokens.every((tok) => combinedText.includes(tok));
 
     if (isBranchNode(node)) {
@@ -218,7 +303,7 @@ function filterTreeByTokens(
         branchIds.push(node.id, ...subBranches);
         leafCount += subLeafCount;
       } else {
-        const filteredChildren = filterTreeByTokens(node.children!, tokens, combinedText);
+        const filteredChildren = filterTreeByTokens(node.children!, tokens, isEn, combinedText);
         if (filteredChildren.nodes.length > 0) {
           result.push({ ...node, children: filteredChildren.nodes });
           branchIds.push(node.id, ...filteredChildren.branchIds);
@@ -243,7 +328,7 @@ function filterTreeByTokens(
 export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
   label,
   hint,
-  placeholder = '输入技能名按回车添加，或右侧从技能树勾选',
+  placeholder,
   treeOptions,
   values,
   onChange,
@@ -251,6 +336,7 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
   preferredRoleCategory,
   className,
 }) => {
+  const isEn = useOptionalI18n()?.locale === 'en-US';
   const preferredDomainId = useMemo(
     () => resolvePreferredDomainId(preferredRoleCategory, treeOptions),
     [preferredRoleCategory, treeOptions]
@@ -283,6 +369,7 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
 
   const treeFade = useScrollFade();
   const railFade = useScrollFade();
+  const selectedFade = useScrollFade();
 
   const selectedSet = useMemo(
     () => new Set(values.map((v) => v.trim().toLowerCase())),
@@ -341,7 +428,7 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
       };
     }
 
-    const filtered = filterTreeByTokens(workingNodes, queryTokens);
+    const filtered = filterTreeByTokens(workingNodes, queryTokens, isEn);
     const autoIds =
       filtered.leafCount <= AUTO_EXPAND_ALL_LEAF_THRESHOLD
         ? filtered.branchIds
@@ -353,7 +440,7 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
       matchedBranchIds: filtered.branchIds,
       autoExpandBranchIds: autoIds,
     };
-  }, [domainScopedTree, onlySelected, selectedSet, isSearching, queryTokens, allScopedBranchIds]);
+  }, [domainScopedTree, onlySelected, selectedSet, isSearching, queryTokens, allScopedBranchIds, isEn]);
 
   const { statsMap, totalLeafCount } = useMemo(() => {
     const map = new Map<string, NodeStats>();
@@ -444,6 +531,7 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
     setTreeOpen(false);
     treeFade.reset();
     railFade.reset();
+    selectedFade.reset();
     setSearchQuery('');
     setOnlySelected(false);
     setActiveDomainId('all');
@@ -494,7 +582,7 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
           <TreeViewItem
             key={node.id}
             id={node.id}
-            label={node.label}
+            label={skillGroupLabel(node, isEn)}
             className={depth === 0 ? 'text-body-2-medium' : undefined}
             onAction={() => toggleBranchExpanded(node.id)}
             trailingContent={
@@ -519,7 +607,7 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
                 key={placeholderId}
                 id={placeholderId}
                 label=""
-                textValue={`${node.label} 已折叠`}
+                textValue={isEn ? `${skillGroupLabel(node, true)} collapsed` : `${node.label} 已折叠`}
                 icon={null}
                 isDisabled
                 aria-hidden="true"
@@ -536,7 +624,7 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
           key={node.id}
           id={node.id}
           label={node.label}
-          textValue={`${node.label}，${checked ? '已选' : '未选'}`}
+          textValue={isEn ? `${node.label}, ${checked ? 'selected' : 'not selected'}` : `${node.label}，${checked ? '已选' : '未选'}`}
           icon={checked ? RiCheckboxFill : RiCheckboxBlankLine}
           iconClassName={
             checked
@@ -560,13 +648,13 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
                 toggleItem(node.label);
               }}
               className={cx(
-                'cursor-pointer rounded-md px-1.5 py-0.5 text-caption-2-semibold transition-colors outline-none',
+                'cursor-pointer rounded-md px-1.5 py-0.5 text-caption-2-semibold transition-colors outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
                 checked
                   ? 'bg-status-blue-background text-accent-600'
                   : 'text-text-tertiary hover:bg-background-secondary-hover hover:text-text-primary'
               )}
             >
-              {checked ? '已选' : '选择'}
+              {isEn ? (checked ? 'Selected' : 'Select') : (checked ? '已选' : '选择')}
             </button>
           }
           onAction={() => toggleItem(node.label)}
@@ -590,8 +678,8 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
             size="small"
             value={draft}
             onChange={setDraft}
-            placeholder={placeholder}
-            aria-label={typeof label === 'string' ? label : '添加技能标签'}
+            placeholder={placeholder ?? (isEn ? 'Add skill, press Enter…' : '输入技能回车…')}
+            aria-label={typeof label === 'string' ? label : isEn ? 'Add a skill' : '添加技能标签'}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === 'Enter') {
@@ -608,7 +696,7 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
           onClick={handleCommitDraft}
           disabled={!draft.trim()}
         >
-          添加
+          {isEn ? 'Add' : '添加'}
         </Button>
         <PopoverTrigger
           isOpen={treeOpen}
@@ -624,13 +712,13 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
             variant="secondary"
             size="small"
             leadingIcon={RiNodeTree}
-            aria-label="打开技能树选择器"
+            aria-label={isEn ? 'Open skill tree' : '打开技能树选择器'}
             className="shrink-0"
           >
-            技能树
+            {isEn ? 'Skill tree' : '技能树'}
           </Button>
           <Popover
-            aria-label="技能分类树选择器"
+            aria-label={isEn ? 'Skill picker' : '技能分类树选择器'}
             placement="bottom end"
             className="w-[min(92vw,680px)] max-w-[calc(100vw-24px)] overflow-hidden p-0"
             dialogClassName="flex flex-col gap-0 p-0"
@@ -639,16 +727,16 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
             <div className="flex flex-col gap-2 border-b border-separator-border bg-background-primary-default px-3.5 py-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-body-2-semibold text-text-primary">
-                  按领域分类勾选标准 ATS 技能
+                  {isEn ? 'Browse ATS skills by domain' : '按领域分类勾选标准 ATS 技能'}
                 </span>
                 <div className="flex shrink-0 items-center gap-2">
                   <span className="text-caption-1-medium text-text-secondary tabular-nums">
-                    已选 {values.length} 项
+                    {isEn ? `${values.length} selected` : `已选 ${values.length} 项`}
                   </span>
                   <IconButton
                     size="small"
                     icon={RiCloseLine}
-                    aria-label="关闭技能树选择器"
+                    aria-label={isEn ? 'Close skill picker' : '关闭技能树选择器'}
                     onClick={closeTreePopover}
                   />
                 </div>
@@ -657,9 +745,9 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
               <SearchField
                 size="small"
                 shape="rounded"
-                aria-label="搜索技能或分类"
-                placeholder="搜索技能、框架或领域（如 React / vLLM / 金融）"
-                clearLabel="清空搜索"
+                aria-label={isEn ? 'Search skills or categories' : '搜索技能或分类'}
+                placeholder={isEn ? 'Search skills or domains, e.g. React or Finance' : '搜索技能、框架或领域（如 React / vLLM / 金融）'}
+                clearLabel={isEn ? 'Clear search' : '清空搜索'}
                 value={searchQuery}
                 onChange={setSearchQuery}
               />
@@ -668,16 +756,16 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
                 <span className="text-caption-1-regular text-text-secondary tabular-nums">
                   {isSearching ? (
                     <>
-                      命中{' '}
+                      {isEn ? 'Found' : '命中'}{' '}
                       <span className="text-caption-1-semibold text-accent-600">
                         {matchedLeafCount}
                       </span>{' '}
-                      项技能
+                      {isEn ? 'skills' : '项技能'}
                     </>
                   ) : onlySelected ? (
-                    `当前已选筛选 · 显示 ${matchedLeafCount} 项`
+                    isEn ? `${matchedLeafCount} selected skills in view` : `当前已选筛选 · 显示 ${matchedLeafCount} 项`
                   ) : (
-                    `共 ${orderedTreeOptions.length} 大类 · ${fullLeafCount} 项技能`
+                    isEn ? `${orderedTreeOptions.length} domains · ${fullLeafCount} skills` : `共 ${orderedTreeOptions.length} 大类 · ${fullLeafCount} 项技能`
                   )}
                 </span>
                 <div className="flex flex-wrap items-center gap-1">
@@ -698,7 +786,7 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
                       treeFade.reset();
                     }}
                   >
-                    仅看已选 ({values.length})
+                    {isEn ? `Selected only (${values.length})` : `仅看已选 (${values.length})`}
                   </Button>
                   <Button
                     variant="ghost"
@@ -706,7 +794,7 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
                     disabled={allExpanded || totalLeafCount === 0}
                     onClick={handleExpandAll}
                   >
-                    {isSearching || onlySelected ? '全部展开' : '展开当前领域'}
+                    {isSearching || onlySelected ? (isEn ? 'Expand all' : '全部展开') : (isEn ? 'Expand current domain' : '展开当前领域')}
                   </Button>
                   <Button
                     variant="ghost"
@@ -714,7 +802,7 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
                     disabled={allCollapsed}
                     onClick={handleCollapseAll}
                   >
-                    全部收起
+                    {isEn ? 'Collapse all' : '全部收起'}
                   </Button>
                 </div>
               </div>
@@ -722,7 +810,7 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
 
             {/* Narrow-Screen Horizontal Domain Pill Strip */}
             <div
-              aria-label="快速切换技能领域"
+              aria-label={isEn ? 'Switch skill domain' : '快速切换技能领域'}
               className="flex items-center gap-1 overflow-x-auto border-b border-separator-border bg-background-secondary-default/55 px-3 py-2 sm:hidden"
             >
               <button
@@ -736,7 +824,7 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
                     : 'border-border-button-default bg-background-primary-default text-text-secondary'
                 )}
               >
-                全部领域
+                {isEn ? 'All domains' : '全部领域'}
               </button>
               {orderedTreeOptions.map((domain) => {
                 const domainStats = fullDomainStatsMap.get(domain.id) ?? { total: 0, selected: 0 };
@@ -754,7 +842,7 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
                         : 'border-border-button-default bg-background-primary-default text-text-secondary'
                     )}
                   >
-                    <span>{domain.label}</span>
+                    <span>{skillGroupLabel(domain, isEn)}</span>
                     {domainStats.selected > 0 ? (
                       <span className="tabular-nums text-accent-600">({domainStats.selected})</span>
                     ) : null}
@@ -767,7 +855,7 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
             <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
               {/* Left 13-Domain Navigation Rail (Desktop / Wide Screens) */}
               <nav
-                aria-label="技能大类快捷导航"
+                aria-label={isEn ? 'Skill domains' : '技能大类快捷导航'}
                 className="relative hidden w-[196px] shrink-0 border-e border-separator-border bg-background-secondary-default/50 sm:flex sm:flex-col"
               >
                 <div
@@ -785,7 +873,7 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
                         : 'text-text-secondary hover:bg-background-primary-default/75 hover:text-text-primary'
                     )}
                   >
-                    <span className="truncate">全部领域</span>
+                    <span className="truncate">{isEn ? 'All domains' : '全部领域'}</span>
                     <span className="shrink-0 text-caption-2-medium text-text-tertiary tabular-nums">
                       {orderedTreeOptions.length}
                     </span>
@@ -803,7 +891,7 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
                         key={domain.id}
                         type="button"
                         aria-pressed={active}
-                        title={domain.label}
+                        title={skillGroupLabel(domain, isEn)}
                         onClick={() => handleSelectDomainRail(domain.id)}
                         className={cx(
                           'flex w-full cursor-pointer items-center justify-between gap-1.5 rounded-xl px-2.5 py-1.5 text-start text-caption-1-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
@@ -813,10 +901,10 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
                         )}
                       >
                         <span className="flex min-w-0 items-center gap-1">
-                          <span className="truncate">{domain.label}</span>
+                          <span className="truncate">{skillGroupLabel(domain, isEn)}</span>
                           {isPinned ? (
                             <span className="shrink-0 rounded bg-status-blue-background px-1 py-0.5 text-caption-2-semibold text-accent-600">
-                              本岗
+                              {isEn ? 'For this role' : '本岗'}
                             </span>
                           ) : null}
                         </span>
@@ -853,8 +941,8 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
                     >
                       <span className="text-body-2-regular text-text-secondary">
                         {onlySelected && !isSearching
-                          ? '当前筛选范围内暂无已选技能'
-                          : `未找到与「${searchQuery.trim()}」匹配的技能`}
+                          ? (isEn ? 'No selected skills in this view' : '当前筛选范围内暂无已选技能')
+                          : (isEn ? `No skills match “${searchQuery.trim()}”` : `未找到与「${searchQuery.trim()}」匹配的技能`)}
                       </span>
                       <div className="flex flex-wrap items-center justify-center gap-1.5">
                         {searchQuery.trim() ? (
@@ -867,7 +955,7 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
                               setSearchQuery('');
                             }}
                           >
-                            直接添加「{searchQuery.trim()}」
+                            {isEn ? `Add “${searchQuery.trim()}”` : `直接添加「${searchQuery.trim()}」`}
                           </Button>
                         ) : null}
                         {isSearching ? (
@@ -876,7 +964,7 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
                             size="xs"
                             onClick={() => setSearchQuery('')}
                           >
-                            清空搜索
+                            {isEn ? 'Clear search' : '清空搜索'}
                           </Button>
                         ) : null}
                         {onlySelected ? (
@@ -885,7 +973,7 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
                             size="xs"
                             onClick={() => setOnlySelected(false)}
                           >
-                            显示全部技能
+                            {isEn ? 'Show all skills' : '显示全部技能'}
                           </Button>
                         ) : null}
                       </div>
@@ -893,7 +981,7 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
                   ) : (
                     <CollectionRendererContext.Provider value={INSTANT_TREE_RENDERER}>
                       <TreeView
-                        aria-label="技能树"
+                        aria-label={isEn ? 'Skill tree' : '技能树'}
                         size="sm"
                         selectionMode="none"
                         disabledKeys={collapsedPlaceholderKeys}
@@ -917,22 +1005,27 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
             <div className="flex flex-col gap-2 border-t border-separator-border bg-background-secondary-default/65 px-3.5 py-2.5">
               {values.length > 0 ? (
                 <div className="flex items-start justify-between gap-2">
-                  <div
-                    aria-label="当前已选技能托盘"
-                    className="flex max-h-16 flex-1 flex-wrap items-center gap-1 overflow-y-auto"
-                  >
-                    {values.map((skill) => (
-                      <button
-                        key={skill}
-                        type="button"
-                        aria-label={`移除已选技能 ${skill}`}
-                        onClick={() => toggleItem(skill)}
-                        className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-accent-500/30 bg-status-blue-background/75 px-2 py-0.5 text-caption-2-medium text-accent-600 transition-colors hover:bg-status-blue-background outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
-                      >
-                        <span className="max-w-[140px] truncate">{skill}</span>
-                        <RiCloseLine className="size-3 shrink-0" aria-hidden />
-                      </button>
-                    ))}
+                  <div className="relative min-w-0 flex-1">
+                    <div
+                      role="group"
+                      aria-label={isEn ? 'Selected skills' : '当前已选技能托盘'}
+                      onScroll={selectedFade.onScroll}
+                      className="flex max-h-16 flex-wrap items-center gap-1 overflow-y-auto overscroll-contain"
+                    >
+                      {values.map((skill) => (
+                        <button
+                          key={skill}
+                          type="button"
+                          aria-label={isEn ? `Remove selected skill ${skill}` : `移除已选技能 ${skill}`}
+                          onClick={() => toggleItem(skill)}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-accent-500/30 bg-status-blue-background/75 px-2 py-0.5 text-caption-2-medium text-accent-600 transition-colors hover:bg-status-blue-background outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                        >
+                          <span className="max-w-[140px] truncate">{skill}</span>
+                          <RiCloseLine className="size-3 shrink-0" aria-hidden />
+                        </button>
+                      ))}
+                    </div>
+                    <ScrollFade progress={selectedFade.progress} surfaceClassName="from-background-secondary-default" />
                   </div>
                   <Button
                     variant="ghost"
@@ -942,16 +1035,17 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
                     onClick={() => {
                       onChange([]);
                       setOnlySelected(false);
+                      selectedFade.reset();
                     }}
                   >
-                    清空已选
+                    {isEn ? 'Clear selection' : '清空已选'}
                   </Button>
                 </div>
               ) : null}
 
               <div className="flex items-center justify-between gap-2">
                 <span className="text-caption-2-regular text-text-secondary">
-                  点击左侧勾选框多选技能，支持关键词搜索与回车自定义添加
+                  {isEn ? 'Select multiple skills, search by keyword, or press Enter in the input to add your own.' : '点击左侧勾选框多选技能，支持关键词搜索与回车自定义添加'}
                 </span>
                 <Button
                   variant="primary"
@@ -959,7 +1053,7 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
                   onClick={closeTreePopover}
                   className="shrink-0"
                 >
-                  完成
+                  {isEn ? 'Done' : '完成'}
                 </Button>
               </div>
             </div>
@@ -969,7 +1063,7 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
 
       {values.length > 0 ? (
         <TagGroup
-          aria-label={typeof label === 'string' ? `${label}已选列表` : '已选标签'}
+          aria-label={isEn ? (typeof label === 'string' ? `${label}: selected skills` : 'Selected skill tags') : (typeof label === 'string' ? `${label}已选列表` : '已选标签')}
           size="small"
           items={values.map((v) => ({ id: v, name: v }))}
           onRemove={(keys) => {
@@ -987,7 +1081,7 @@ export const TreeSelectField: React.FC<TreeSelectFieldProps> = ({
 
       {unusedSuggestions.length > 0 ? (
         <div className="flex flex-wrap items-center gap-1 pt-0.5">
-          <span className="text-caption-1-medium text-text-tertiary">缺失 JD 词快捷采纳：</span>
+          <span className="text-caption-1-medium text-text-tertiary">{isEn ? 'Add missing JD keywords:' : '缺失 JD 词快捷采纳：'}</span>
           {unusedSuggestions.slice(0, 5).map((kw) => (
             <Button
               key={kw}

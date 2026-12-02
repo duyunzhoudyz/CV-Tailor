@@ -126,7 +126,7 @@ export const RESUME_TEMPLATES: ResumeTemplateMeta[] = [
     targetPersonas: '设计工程 / 资深社招 / 品牌',
     atsCompatibility: '高',
     recommendedSectionOrder: ['summary', 'experience', 'projects', 'skills', 'education', 'certifications'],
-    designHighlight: '48mm 浅蓝灰侧栏 + 3.5mm 深海蓝装订竖条，打印省墨锐利',
+    designHighlight: '48mm 浅蓝灰侧栏 + 3.5mm 深海蓝装订竖条，默认电子投递原彩 PDF，导出时可按需开启办公黑白激光省墨模式',
   },
   {
     id: 'geek-sample-programmer',
@@ -338,7 +338,7 @@ export const RESUME_TEMPLATES: ResumeTemplateMeta[] = [
     targetPersonas: 'VP / 总监 / 投行合伙人 / 业务一号位',
     atsCompatibility: '极高',
     recommendedSectionOrder: ['summary', 'experience', 'projects', 'education', 'certifications', 'skills'],
-    designHighlight: '克制象牙双线权威眉栏 + 纯黑量化排版，打印自动转省墨白底',
+    designHighlight: '克制象牙双线权威眉栏 + 纯黑量化排版，默认电子投递原彩 PDF，导出时可按需开启办公黑白激光省墨模式',
   },
   {
     id: 'kinetic-tech-pro',

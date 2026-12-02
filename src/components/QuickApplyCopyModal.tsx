@@ -12,9 +12,12 @@ import { Modal, ModalFooter, ModalHeader } from '@/components/base/modal/modal';
 import { Tab, TabList, TabPanel, Tabs } from '@/components/base/tabs/tabs';
 import { Button } from '@/components/base/buttons/button';
 import { Chip } from '@/components/base/badges/chip';
+import { Radio, RadioGroup } from '@/components/base/radio/radio';
 import { toast } from '@/components/base/toast/toast';
 import { ScrollFade, useScrollFade } from '@/components/foundations/scroll-fade/scroll-fade';
-import type { ResumeDocument, ResumeLocale } from '@/core/resumeSchema';
+import { useOptionalI18n } from '@/core/i18n';
+import { normalizeDateToken, type ResumeDocument, type ResumeLocale } from '@/core/resumeSchema';
+import { CONTRACT_METRIC_REGEX, METRIC_PLACEHOLDER_REGEX } from '@/methodology/methodologyContract';
 import { cx } from '@/utils/cx';
 
 export interface QuickApplyCopyModalProps {
@@ -23,15 +26,29 @@ export interface QuickApplyCopyModalProps {
   onClose: () => void;
 }
 
-const CLIPBOARD_ERROR_MESSAGE = '复制失败，当前浏览器限制了剪贴板权限，请手动选中复制';
+const CLIPBOARD_ERROR_MESSAGE = {
+  'zh-CN': '复制失败，当前浏览器限制了剪贴板权限，请手动选中复制',
+  'en-US': 'Clipboard access was blocked. Select the text and copy it manually.',
+};
+const HAN_TEXT = /\p{Script=Han}/u;
+const GREETING_LIMIT = 120;
+type QuickApplyMode = 'domestic' | 'overseas';
+// The overseas pack is stricter than the existing plain-text export: missing translations
+// leave fields empty instead of silently passing Chinese or bilingual values to the form.
+type CopyLocale = ResumeLocale | 'overseas';
+
+function englishReady(value: string): boolean {
+  return !HAN_TEXT.test(value);
+}
 
 function resolveLocalizedStr(
   zh: string | undefined,
   en: string | undefined,
-  locale: ResumeLocale
+  locale: CopyLocale
 ): string {
   const cZh = (zh || '').trim();
   const cEn = (en || '').trim();
+  if (locale === 'overseas') return englishReady(cEn) && cEn ? cEn : englishReady(cZh) ? cZh : '';
   if (locale === 'en-US') return cEn || cZh;
   if (locale === 'bilingual') {
     if (cZh && cEn && cEn.toLowerCase() !== cZh.toLowerCase()) {
@@ -45,10 +62,11 @@ function resolveLocalizedStr(
 function resolveLocalizedParagraph(
   zh: string | undefined,
   en: string | undefined,
-  locale: ResumeLocale
+  locale: CopyLocale
 ): string {
   const cZh = (zh || '').trim();
   const cEn = (en || '').trim();
+  if (locale === 'overseas') return englishReady(cEn) && cEn ? cEn : englishReady(cZh) ? cZh : '';
   if (locale === 'en-US') return cEn || cZh;
   if (locale === 'bilingual') {
     if (cZh && cEn && cEn.toLowerCase() !== cZh.toLowerCase()) {
@@ -62,10 +80,14 @@ function resolveLocalizedParagraph(
 function resolveLocalizedStack(
   zh: string[] | undefined,
   en: string[] | undefined,
-  locale: ResumeLocale
+  locale: CopyLocale
 ): string[] {
   const zhItems = (zh || []).map((s) => s.trim()).filter(Boolean);
   const enItems = (en || []).map((s) => s.trim()).filter(Boolean);
+  if (locale === 'overseas') {
+    const englishItems = enItems.filter(englishReady);
+    return englishItems.length ? englishItems : zhItems.filter(englishReady);
+  }
   if (locale === 'en-US') return enItems.length > 0 ? enItems : zhItems;
   if (locale !== 'bilingual' || enItems.length === 0) return zhItems;
   const seen = new Set(zhItems.map((s) => s.toLowerCase()));
@@ -82,7 +104,7 @@ function resolveLocalizedStack(
 function resolveLocalizedListByIndex(
   zh: string[] | undefined,
   en: string[] | undefined,
-  locale: ResumeLocale
+  locale: CopyLocale
 ): string[] {
   const zhItems = zh || [];
   const enItems = en || [];
@@ -95,20 +117,22 @@ function resolveLocalizedListByIndex(
   return result;
 }
 
-function resolveLocalizedDate(raw: string | undefined, locale: ResumeLocale): string {
+function resolveLocalizedDate(raw: string | undefined, locale: CopyLocale): string {
   const trimmed = (raw || '').trim();
-  if (trimmed === '至今' || /^present$/i.test(trimmed)) {
-    if (locale === 'en-US') return 'Present';
+  const canonical = normalizeDateToken(trimmed);
+  if (canonical === '至今') {
+    if (locale === 'en-US' || locale === 'overseas') return 'Present';
     if (locale === 'bilingual') return '至今 / Present';
     return trimmed === '至今' ? '至今' : trimmed;
   }
+  if (locale === 'overseas') return englishReady(canonical) ? canonical : '';
   return trimmed;
 }
 
 function formatLocalizedDateRange(
   startDate: string | undefined,
   endDate: string | undefined,
-  locale: ResumeLocale
+  locale: CopyLocale
 ): string {
   const start = resolveLocalizedDate(startDate, locale);
   const end = resolveLocalizedDate(endDate, locale);
@@ -116,7 +140,7 @@ function formatLocalizedDateRange(
   return start || end;
 }
 
-function resolveTargetHeadline(doc: ResumeDocument, locale: ResumeLocale): string {
+function resolveTargetHeadline(doc: ResumeDocument, locale: CopyLocale): string {
   const zhHeadline = (doc.targetRole || doc.basics.headline || '').trim();
   const enHeadline = (doc.enTranslation?.basics?.headline || '').trim();
   if (locale === 'en-US') return enHeadline || zhHeadline;
@@ -164,6 +188,7 @@ interface ResolvedQuickApplyData {
     name: string;
     role: string;
     dateRange: string;
+    link: string;
     summary: string;
     techStack: string[];
     bullets: string[];
@@ -194,42 +219,47 @@ interface ResolvedQuickApplyData {
   }>;
 }
 
-function resolveQuickApplyData(doc: ResumeDocument): ResolvedQuickApplyData {
-  const locale: ResumeLocale = doc.locale || 'zh-CN';
+function resolveQuickApplyData(
+  doc: ResumeDocument,
+  mode?: QuickApplyMode | null,
+): ResolvedQuickApplyData {
+  const locale: ResumeLocale =
+    mode === 'overseas' ? 'en-US' : mode === 'domestic' ? 'zh-CN' : doc.locale || 'zh-CN';
+  const contentLocale = mode === 'overseas' ? 'overseas' : locale;
   const en = doc.enTranslation;
   const defaultSkillCat = getDefaultSkillCategory(locale);
   const defaultCustomTitle = getDefaultCustomSectionTitle(locale);
 
   const basics = {
-    fullName: resolveLocalizedStr(doc.basics.fullName, en?.basics?.fullName, locale),
-    targetHeadline: resolveTargetHeadline(doc, locale),
+    fullName: resolveLocalizedStr(doc.basics.fullName, en?.basics?.fullName, contentLocale),
+    targetHeadline: resolveTargetHeadline(doc, contentLocale),
     phone: (doc.basics.phone || '').trim(),
     email: (doc.basics.email || '').trim(),
-    location: resolveLocalizedStr(doc.basics.location, en?.basics?.location, locale),
+    location: resolveLocalizedStr(doc.basics.location, en?.basics?.location, contentLocale),
     yearsOfExperience: resolveLocalizedStr(
       doc.basics.yearsOfExperience,
       en?.basics?.yearsOfExperience,
-      locale
+      contentLocale
     ),
     github: (doc.basics.github || '').trim(),
     website: (doc.basics.website || '').trim(),
-    summary: resolveLocalizedParagraph(doc.basics.summary, en?.basics?.summary, locale),
+    summary: resolveLocalizedParagraph(doc.basics.summary, en?.basics?.summary, contentLocale),
   };
 
   const experience = doc.experience.map((exp) => {
     const enExp = en?.experience?.[exp.id];
     const bullets = exp.bullets
-      .map((b) => resolveLocalizedParagraph(b.text, enExp?.bullets?.[b.id], locale))
+      .map((b) => resolveLocalizedParagraph(b.text, enExp?.bullets?.[b.id], contentLocale))
       .filter(Boolean);
     const responsibilities = bullets.map((text, idx) => `${idx + 1}. ${text}`).join('\n');
     return {
       id: exp.id,
-      company: resolveLocalizedStr(exp.company, enExp?.company, locale),
-      role: resolveLocalizedStr(exp.role, enExp?.role, locale),
-      department: resolveLocalizedStr(exp.department, enExp?.department, locale),
-      location: resolveLocalizedStr(exp.location, enExp?.location, locale),
-      dateRange: formatLocalizedDateRange(exp.startDate, exp.endDate, locale),
-      techStack: resolveLocalizedStack(exp.techStack, enExp?.techStack, locale),
+      company: resolveLocalizedStr(exp.company, enExp?.company, contentLocale),
+      role: resolveLocalizedStr(exp.role, enExp?.role, contentLocale),
+      department: resolveLocalizedStr(exp.department, enExp?.department, contentLocale),
+      location: resolveLocalizedStr(exp.location, enExp?.location, contentLocale),
+      dateRange: formatLocalizedDateRange(exp.startDate, exp.endDate, contentLocale),
+      techStack: resolveLocalizedStack(exp.techStack, enExp?.techStack, contentLocale),
       bullets,
       responsibilities,
     };
@@ -237,9 +267,9 @@ function resolveQuickApplyData(doc: ResumeDocument): ResolvedQuickApplyData {
 
   const projects = doc.projects.map((proj) => {
     const enProj = en?.projects?.[proj.id];
-    const summary = resolveLocalizedParagraph(proj.summary, enProj?.summary, locale);
+    const summary = resolveLocalizedParagraph(proj.summary, enProj?.summary, contentLocale);
     const bullets = proj.bullets
-      .map((b) => resolveLocalizedParagraph(b.text, enProj?.bullets?.[b.id], locale))
+      .map((b) => resolveLocalizedParagraph(b.text, enProj?.bullets?.[b.id], contentLocale))
       .filter(Boolean);
     const fullDescription = [
       summary,
@@ -249,11 +279,12 @@ function resolveQuickApplyData(doc: ResumeDocument): ResolvedQuickApplyData {
       .join('\n');
     return {
       id: proj.id,
-      name: resolveLocalizedStr(proj.name, enProj?.name, locale),
-      role: resolveLocalizedStr(proj.role, enProj?.role, locale),
-      dateRange: formatLocalizedDateRange(proj.startDate, proj.endDate, locale),
+      name: resolveLocalizedStr(proj.name, enProj?.name, contentLocale),
+      role: resolveLocalizedStr(proj.role, enProj?.role, contentLocale),
+      dateRange: formatLocalizedDateRange(proj.startDate, proj.endDate, contentLocale),
+      link: (proj.link || '').trim(),
       summary,
-      techStack: resolveLocalizedStack(proj.techStack, enProj?.techStack, locale),
+      techStack: resolveLocalizedStack(proj.techStack, enProj?.techStack, contentLocale),
       bullets,
       fullDescription,
     };
@@ -263,21 +294,21 @@ function resolveQuickApplyData(doc: ResumeDocument): ResolvedQuickApplyData {
     const enEdu = en?.education?.[edu.id];
     return {
       id: edu.id,
-      school: resolveLocalizedStr(edu.school, enEdu?.school, locale),
-      degree: resolveLocalizedStr(edu.degree, enEdu?.degree, locale),
-      major: resolveLocalizedStr(edu.major, enEdu?.major, locale),
-      location: resolveLocalizedStr(edu.location, enEdu?.location, locale),
-      dateRange: formatLocalizedDateRange(edu.startDate, edu.endDate, locale),
-      gpa: resolveLocalizedStr(edu.gpa, enEdu?.gpa, locale),
-      honors: resolveLocalizedStr(edu.honors, enEdu?.honors, locale),
+      school: resolveLocalizedStr(edu.school, enEdu?.school, contentLocale),
+      degree: resolveLocalizedStr(edu.degree, enEdu?.degree, contentLocale),
+      major: resolveLocalizedStr(edu.major, enEdu?.major, contentLocale),
+      location: resolveLocalizedStr(edu.location, enEdu?.location, contentLocale),
+      dateRange: formatLocalizedDateRange(edu.startDate, edu.endDate, contentLocale),
+      gpa: resolveLocalizedStr(edu.gpa, enEdu?.gpa, contentLocale),
+      honors: resolveLocalizedStr(edu.honors, enEdu?.honors, contentLocale),
     };
   });
 
   const skills = doc.skills
     .map((group) => {
       const enSkill = en?.skills?.[group.id];
-      const category = resolveLocalizedStr(group.category, enSkill?.category, locale);
-      const items = resolveLocalizedStack(group.items, enSkill?.items, locale);
+      const category = resolveLocalizedStr(group.category, enSkill?.category, contentLocale);
+      const items = resolveLocalizedStack(group.items, enSkill?.items, contentLocale);
       const displayCategory = category || defaultSkillCat;
       return {
         id: group.id,
@@ -286,20 +317,20 @@ function resolveQuickApplyData(doc: ResumeDocument): ResolvedQuickApplyData {
         line: `${displayCategory}: ${items.join(', ')}`,
       };
     })
-    .filter((group) => group.category.trim() || group.items.length > 0);
+    .filter((group) => mode !== 'overseas' || group.items.length > 0);
 
   const certifications = resolveLocalizedListByIndex(
     doc.certifications,
     en?.certifications,
-    locale
+    contentLocale
   );
 
   const customSections = (doc.customSections || [])
     .map((section) => {
       const enSection = en?.customSections?.[section.id];
       const title =
-        resolveLocalizedStr(section.title, enSection?.title, locale) || defaultCustomTitle;
-      const items = resolveLocalizedListByIndex(section.items, enSection?.items, locale);
+        resolveLocalizedStr(section.title, enSection?.title, contentLocale) || defaultCustomTitle;
+      const items = resolveLocalizedListByIndex(section.items, enSection?.items, contentLocale);
       return {
         id: section.id,
         title,
@@ -319,6 +350,31 @@ function resolveQuickApplyData(doc: ResumeDocument): ResolvedQuickApplyData {
     certifications,
     customSections,
   };
+}
+
+function buildDomesticGreeting(resolved: ResolvedQuickApplyData): string {
+  const skills = [...new Set([
+    ...resolved.skills.flatMap((group) => group.items),
+    ...resolved.experience.flatMap((entry) => entry.techStack),
+    ...resolved.projects.flatMap((entry) => entry.techStack),
+  ])].slice(0, 3);
+  const evidence = [...resolved.experience, ...resolved.projects]
+    .flatMap((entry) => entry.bullets)
+    .filter((bullet) => !bullet.match(METRIC_PLACEHOLDER_REGEX))
+    .flatMap((bullet) => bullet.split(/(?<=[。！？!?])|(?<=\.)\s+|[\r\n]+/))
+    .map((sentence) => sentence.trim())
+    .filter((sentence) => /\d/.test(sentence) && CONTRACT_METRIC_REGEX.test(sentence));
+
+  // Prefer an intact evidence sentence. Cutting a number or its context can change the claim.
+  let skillsOnly = '';
+  for (let count = skills.length; count >= 0; count -= 1) {
+    const intro = count ? `您好！我的核心技能：${skills.slice(0, count).join('、')}。` : '您好！';
+    if (intro.length > GREETING_LIMIT) continue;
+    const result = evidence.find((sentence) => intro.length + sentence.length <= GREETING_LIMIT);
+    if (result) return intro + result;
+    if (count && !skillsOnly) skillsOnly = intro;
+  }
+  return skillsOnly;
 }
 
 /**
@@ -360,7 +416,10 @@ export function buildSkillsPlainText(doc: ResumeDocument): string {
 }
 
 export function buildFullPlainTextResume(doc: ResumeDocument): string {
-  const resolved = resolveQuickApplyData(doc);
+  return formatFullPlainTextResume(resolveQuickApplyData(doc));
+}
+
+function formatFullPlainTextResume(resolved: ResolvedQuickApplyData): string {
   const { locale } = resolved;
   const sections: string[] = [];
 
@@ -460,7 +519,7 @@ export function buildFullPlainTextResume(doc: ResumeDocument): string {
       const header = [proj.name, proj.role, proj.dateRange].filter(Boolean).join(' | ');
       const stack =
         proj.techStack.length > 0 ? `${labels.techStack}: ${proj.techStack.join(', ')}` : '';
-      return [header, stack, proj.fullDescription].filter(Boolean).join('\n');
+      return [header, proj.link, stack, proj.fullDescription].filter(Boolean).join('\n');
     });
     sections.push(`${labels.projectsSection}\n${projBlocks.join('\n\n')}`);
   }
@@ -507,7 +566,10 @@ interface CopyFieldRowProps {
   ltr?: boolean;
   isCopied: boolean;
   onCopy: (key: string, value: string) => void;
-  copyAriaLabel?: string;
+  isEn: boolean;
+  scope?: string;
+  copyName?: string;
+  valueLanguage?: ResumeLocale;
 }
 
 const CopyFieldRow: React.FC<CopyFieldRowProps> = ({
@@ -518,15 +580,20 @@ const CopyFieldRow: React.FC<CopyFieldRowProps> = ({
   ltr = false,
   isCopied,
   onCopy,
-  copyAriaLabel,
+  isEn,
+  scope,
+  copyName = label,
+  valueLanguage,
 }) => {
   const trimmed = value.trim();
   const isEmpty = !trimmed;
+  const action = isEn ? (isCopied ? 'Copied' : 'Copy') : (isCopied ? '已复制' : '复制');
   return (
     <div className="flex items-start justify-between gap-3 rounded-xl border border-separator-border bg-background-primary-default p-3">
       <div className="min-w-0 flex-1">
         <div className="text-caption-1-medium text-text-tertiary">{label}</div>
         <div
+          lang={!isEmpty ? valueLanguage : undefined}
           dir={ltr ? 'ltr' : undefined}
           className={cx(
             'mt-1 text-body-2-regular',
@@ -534,7 +601,7 @@ const CopyFieldRow: React.FC<CopyFieldRowProps> = ({
             isEmpty ? 'text-text-placeholder' : 'text-text-primary'
           )}
         >
-          {isEmpty ? '未填写' : trimmed}
+          {isEmpty ? (isEn ? 'Not provided' : '未填写') : trimmed}
         </div>
       </div>
       <Button
@@ -542,25 +609,32 @@ const CopyFieldRow: React.FC<CopyFieldRowProps> = ({
         size="xs"
         leadingIcon={isCopied ? RiCheckLine : RiFileCopy2Line}
         disabled={isEmpty}
-        aria-label={copyAriaLabel || (isCopied ? `已复制${label}` : `复制${label}`)}
+        aria-label={isEn ? `${action} ${scope ? `${scope}: ` : ''}${copyName}` : `${action}${scope ?? ''}${copyName}`}
         onClick={() => onCopy(fieldKey, trimmed)}
         className="shrink-0"
       >
-        {isCopied ? '已复制' : '复制'}
+        {action}
       </Button>
     </div>
   );
 };
 
 /**
- * Web Quick-Apply Structured Field Copy Panel aligned with Beisen / Moka / enterprise portal forms.
+ * Structured copy with independent UI and application-form languages.
  */
 export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
   isOpen,
   document: doc,
   onClose,
 }) => {
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const uiLocale = useOptionalI18n()?.locale;
+  const isEn = uiLocale === 'en-US';
+  const [selectedMode, setSelectedMode] = useState<QuickApplyMode | null>(null);
+  // Standalone callers without an app locale continue using the résumé's locale for values.
+  const mode = selectedMode ?? (uiLocale ? (isEn ? 'overseas' : 'domestic') : null);
+  const englishFields = mode === 'overseas';
+  const [copyStatus, setCopyStatus] = useState<{ key: string; mode: QuickApplyMode | null } | null>(null);
+  const copiedKey = copyStatus?.mode === mode ? copyStatus.key : null;
   const isMountedRef = useRef(true);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -581,21 +655,30 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
     const ok = await copyTextToClipboard(value);
     if (!isMountedRef.current) return;
     if (!ok) {
-      toast.error(CLIPBOARD_ERROR_MESSAGE);
+      toast.error(CLIPBOARD_ERROR_MESSAGE[uiLocale ?? 'zh-CN']);
       return;
     }
-    setCopiedKey(key);
+    setCopyStatus({ key, mode });
     if (timerRef.current) {
       clearTimeout(timerRef.current);
     }
     timerRef.current = setTimeout(() => {
       if (!isMountedRef.current) return;
-      setCopiedKey((current) => (current === key ? null : current));
+      setCopyStatus(null);
     }, 2000);
-  }, []);
+  }, [mode, uiLocale]);
 
-  const resolved = useMemo(() => resolveQuickApplyData(doc), [doc]);
-  const fullPlainText = useMemo(() => buildFullPlainTextResume(doc), [doc]);
+  const resetScroll = () => {
+    if (scrollContainerRef.current) scrollContainerRef.current.scrollTop = 0;
+    scrollFade.reset();
+  };
+
+  const resolved = useMemo(() => resolveQuickApplyData(doc, mode), [doc, mode]);
+  const greeting = useMemo(
+    () => mode === 'domestic' ? buildDomesticGreeting(resolved) : '',
+    [mode, resolved],
+  );
+  const fullPlainText = useMemo(() => formatFullPlainTextResume(resolved), [resolved]);
   const allSkillsPlainText = useMemo(
     () => resolved.skills.map((s) => s.line).join('\n'),
     [resolved.skills]
@@ -607,26 +690,26 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
 
   const basicFields = useMemo(
     () => [
-      { key: 'basics-fullName', label: '姓名', value: resolved.basics.fullName, ltr: false },
-      { key: 'basics-phone', label: '手机号', value: resolved.basics.phone, ltr: true },
-      { key: 'basics-email', label: '电子邮箱', value: resolved.basics.email, ltr: true },
-      { key: 'basics-location', label: '现居城市', value: resolved.basics.location, ltr: false },
+      { key: 'basics-fullName', label: englishFields ? 'Full name' : '姓名', value: resolved.basics.fullName, ltr: false },
+      { key: 'basics-phone', label: englishFields ? 'Phone number' : '手机号', value: resolved.basics.phone, ltr: true },
+      { key: 'basics-email', label: englishFields ? 'Email' : '电子邮箱', value: resolved.basics.email, ltr: true },
+      { key: 'basics-location', label: englishFields ? 'Current location' : '现居城市', value: resolved.basics.location, ltr: false },
       {
         key: 'basics-years',
-        label: '工作年限/届别',
+        label: englishFields ? 'Years of experience' : '工作年限/届别',
         value: resolved.basics.yearsOfExperience,
         ltr: false,
       },
       {
         key: 'basics-target',
-        label: '求职意向',
+        label: englishFields ? 'Target role' : '求职意向',
         value: resolved.basics.targetHeadline,
         ltr: false,
       },
       { key: 'basics-github', label: 'GitHub', value: resolved.basics.github, ltr: true },
-      { key: 'basics-website', label: '个人主页', value: resolved.basics.website, ltr: true },
+      { key: 'basics-website', label: englishFields ? 'Website' : '个人主页', value: resolved.basics.website, ltr: true },
     ],
-    [resolved.basics]
+    [englishFields, resolved.basics]
   );
 
   const educationSkillsCount =
@@ -645,56 +728,75 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
       className="max-h-[88vh]"
     >
       <ModalHeader
-        title="网申字段一键复制"
-        description="按北森、Moka 与大厂官网常见网申表顺序拆解字段，点击即复制纯文本，免去手动清洗格式"
+        title={isEn ? 'Quick apply copy' : '网申字段一键复制'}
+        description={isEn
+          ? 'Choose an application form pack, then copy individual fields or the entire résumé as plain text.'
+          : '选择网申表单语言包，一键复制单项字段或整份纯文本简历。'}
         icon={RiClipboardLine}
-        closeLabel="关闭网申复制面板"
+        closeLabel={isEn ? 'Close quick apply copy' : '关闭网申复制面板'}
       >
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-separator-border bg-background-secondary-default px-3 py-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Chip color="blue" variant="caption">北森 / Moka / 官网直填</Chip>
-            <span className="text-caption-1-regular text-text-secondary">
-              纯文本零富文本残留 · 单项复制高亮提示 2 秒
-            </span>
-          </div>
+          <RadioGroup
+            aria-label={isEn ? 'Application form pack' : '网申表单语言包'}
+            orientation="horizontal"
+            value={mode ?? ''}
+            onChange={(value) => {
+              setSelectedMode(value === 'overseas' ? 'overseas' : 'domestic');
+              setCopyStatus(null);
+              resetScroll();
+            }}
+            className="flex-row flex-wrap gap-x-4 gap-y-2"
+          >
+            <Radio value="domestic" size="sm">
+              {isEn ? 'Domestic (Beisen, Moka, BOSS Zhipin)' : '国内网申（北森、Moka、BOSS直聘）'}
+            </Radio>
+            <Radio value="overseas" size="sm">
+              {isEn ? 'Overseas (Workday, Greenhouse, Lever)' : '海外网申（Workday、Greenhouse、Lever）'}
+            </Radio>
+          </RadioGroup>
           <Button
             variant={copiedKey === 'full-plain-resume' ? 'primary' : 'secondary'}
             size="small"
             leadingIcon={copiedKey === 'full-plain-resume' ? RiCheckLine : RiFileCopy2Line}
+            disabled={!fullPlainText}
             onClick={() => handleCopy('full-plain-resume', fullPlainText)}
           >
-            {copiedKey === 'full-plain-resume' ? '已复制' : '一键复制整份纯文本简历'}
+            {copiedKey === 'full-plain-resume'
+              ? (isEn ? 'Copied' : '已复制')
+              : (isEn ? 'Copy full plain-text résumé' : '一键复制整份纯文本简历')}
           </Button>
         </div>
+        {mode === 'overseas' ? (
+          <p className="mt-2 text-caption-1-regular text-text-secondary">
+            {isEn
+              ? 'Only English-ready values are shown. Add missing translations in your résumé.'
+              : '仅显示可用于英文表单的值；未显示的内容请先在简历中补充英文翻译。'}
+          </p>
+        ) : null}
       </ModalHeader>
 
       <Tabs
         defaultSelectedKey="basics"
-        onSelectionChange={() => {
-          if (scrollContainerRef.current) {
-            scrollContainerRef.current.scrollTop = 0;
-          }
-          scrollFade.reset();
-        }}
+        onSelectionChange={resetScroll}
         className="min-h-0 flex-1 gap-0 overflow-hidden"
       >
         <div className="shrink-0 px-4">
-          <TabList aria-label="网申表单字段分组">
+          <TabList aria-label={isEn ? 'Application fields' : '网申表单字段分组'}>
             <Tab id="basics" icon={RiUser3Line}>
-              基本信息
+              {isEn ? 'Personal details' : '基本信息'}
             </Tab>
             <Tab id="experience" icon={RiBriefcase4Line} count={resolved.experience.length}>
-              工作经历
+              {isEn ? 'Experience' : '工作经历'}
             </Tab>
             <Tab id="projects" icon={RiFolder3Line} count={resolved.projects.length}>
-              项目经历
+              {isEn ? 'Projects' : '项目经历'}
             </Tab>
             <Tab
               id="education-skills"
               icon={RiGraduationCapLine}
               count={educationSkillsCount}
             >
-              教育与技能
+              {isEn ? 'Education & skills' : '教育与技能'}
             </Tab>
           </TabList>
         </div>
@@ -706,6 +808,18 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
             className="h-full max-h-[52vh] overflow-y-auto overscroll-contain px-4 py-3"
           >
             <TabPanel id="basics" className="space-y-2.5">
+              {mode === 'domestic' ? (
+                <CopyFieldRow
+                  fieldKey="domestic-greeting"
+                  label={isEn ? 'BOSS Zhipin / Lagou greeting (up to 120 characters)' : 'BOSS直聘 / 拉勾打招呼（120 字以内）'}
+                  value={greeting}
+                  valueLanguage="zh-CN"
+                  multiline
+                  isCopied={copiedKey === 'domestic-greeting'}
+                  isEn={isEn}
+                  onCopy={handleCopy}
+                />
+              ) : null}
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 {basicFields.map((field) => (
                   <CopyFieldRow
@@ -715,16 +829,18 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                     value={field.value}
                     ltr={field.ltr}
                     isCopied={copiedKey === field.key}
+                    isEn={isEn}
                     onCopy={handleCopy}
                   />
                 ))}
               </div>
               <CopyFieldRow
                 fieldKey="basics-summary"
-                label="个人优势"
+                label={englishFields ? 'Professional summary' : '个人优势'}
                 value={resolved.basics.summary}
                 multiline
                 isCopied={copiedKey === 'basics-summary'}
+                isEn={isEn}
                 onCopy={handleCopy}
               />
             </TabPanel>
@@ -732,11 +848,11 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
             <TabPanel id="experience" className="space-y-3">
               {resolved.experience.length === 0 ? (
                 <div className="rounded-2xl border border-separator-border bg-background-secondary-default p-6 text-center text-body-2-regular text-text-tertiary">
-                  当前简历暂无工作经历，请先在编辑区补充。
+                  {isEn ? 'No work experience yet. Add a role in the editor.' : '当前简历暂无工作经历，请先在编辑区补充。'}
                 </div>
               ) : (
                 resolved.experience.map((exp, idx) => {
-                  const tagPrefix = `工作经历${idx + 1}`;
+                  const tagPrefix = isEn ? `Experience #${idx + 1}` : `工作经历${idx + 1}`;
                   return (
                     <div
                       key={exp.id}
@@ -745,10 +861,10 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2">
                           <Chip color="blue" variant="caption">
-                            工作 #{idx + 1}
+                            {isEn ? 'Role' : '工作'} #{idx + 1}
                           </Chip>
                           <span className="text-body-medium text-text-primary">
-                            {exp.company || '未命名公司'}
+                            {exp.company || (isEn ? 'Unnamed employer' : '未命名公司')}
                           </span>
                         </div>
                         <span
@@ -761,58 +877,65 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                       <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                         <CopyFieldRow
                           fieldKey={`exp-${exp.id}-company`}
-                          label="公司名"
+                          label={englishFields ? 'Employer' : '公司名'}
                           value={exp.company}
                           isCopied={copiedKey === `exp-${exp.id}-company`}
+                          isEn={isEn}
                           onCopy={handleCopy}
-                          copyAriaLabel={`复制${tagPrefix}公司名`}
+                          scope={tagPrefix}
                         />
                         <CopyFieldRow
                           fieldKey={`exp-${exp.id}-role`}
-                          label="职位"
+                          label={englishFields ? 'Job title' : '职位'}
                           value={exp.role}
                           isCopied={copiedKey === `exp-${exp.id}-role`}
+                          isEn={isEn}
                           onCopy={handleCopy}
-                          copyAriaLabel={`复制${tagPrefix}职位`}
+                          scope={tagPrefix}
                         />
                         <CopyFieldRow
                           fieldKey={`exp-${exp.id}-date`}
-                          label="起止时间"
+                          label={englishFields ? 'Dates' : '起止时间'}
                           value={exp.dateRange}
                           ltr
                           isCopied={copiedKey === `exp-${exp.id}-date`}
+                          isEn={isEn}
                           onCopy={handleCopy}
-                          copyAriaLabel={`复制${tagPrefix}起止时间`}
+                          scope={tagPrefix}
                         />
                         {exp.department ? (
                           <CopyFieldRow
                             fieldKey={`exp-${exp.id}-dept`}
-                            label="部门"
+                            label={englishFields ? 'Department' : '部门'}
                             value={exp.department}
                             isCopied={copiedKey === `exp-${exp.id}-dept`}
+                            isEn={isEn}
                             onCopy={handleCopy}
-                            copyAriaLabel={`复制${tagPrefix}部门`}
+                            scope={tagPrefix}
                           />
                         ) : null}
                         {exp.location ? (
                           <CopyFieldRow
                             fieldKey={`exp-${exp.id}-location`}
-                            label="工作城市"
+                            label={englishFields ? 'Work location' : '工作城市'}
                             value={exp.location}
                             isCopied={copiedKey === `exp-${exp.id}-location`}
+                            isEn={isEn}
                             onCopy={handleCopy}
-                            copyAriaLabel={`复制${tagPrefix}工作城市`}
+                            scope={tagPrefix}
                           />
                         ) : null}
                       </div>
                       <CopyFieldRow
                         fieldKey={`exp-${exp.id}-duties`}
-                        label="整段工作职责（纯文本要点，可直接粘贴至网申大文本框）"
+                        label={englishFields ? 'Responsibilities (plain-text bullets)' : '整段工作职责（纯文本要点，可直接粘贴至网申大文本框）'}
                         value={exp.responsibilities}
                         multiline
                         isCopied={copiedKey === `exp-${exp.id}-duties`}
+                        isEn={isEn}
                         onCopy={handleCopy}
-                        copyAriaLabel={`复制${tagPrefix}整段工作职责`}
+                        scope={tagPrefix}
+                        copyName={englishFields ? 'Responsibilities' : '整段工作职责'}
                       />
                     </div>
                   );
@@ -823,12 +946,12 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
             <TabPanel id="projects" className="space-y-3">
               {resolved.projects.length === 0 ? (
                 <div className="rounded-2xl border border-separator-border bg-background-secondary-default p-6 text-center text-body-2-regular text-text-tertiary">
-                  当前简历暂无项目经历，请先在编辑区补充。
+                  {isEn ? 'No projects yet. Add a project in the editor.' : '当前简历暂无项目经历，请先在编辑区补充。'}
                 </div>
               ) : (
                 resolved.projects.map((proj, idx) => {
                   const techStackText = proj.techStack.join(', ');
-                  const tagPrefix = `项目经历${idx + 1}`;
+                  const tagPrefix = isEn ? `Project #${idx + 1}` : `项目经历${idx + 1}`;
 
                   return (
                     <div
@@ -838,10 +961,10 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2">
                           <Chip color="purple" variant="caption">
-                            项目 #{idx + 1}
+                            {isEn ? 'Project' : '项目'} #{idx + 1}
                           </Chip>
                           <span className="text-body-medium text-text-primary">
-                            {proj.name || '未命名项目'}
+                            {proj.name || (isEn ? 'Unnamed project' : '未命名项目')}
                           </span>
                         </div>
                         <span
@@ -854,47 +977,64 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                         <CopyFieldRow
                           fieldKey={`proj-${proj.id}-name`}
-                          label="项目名"
+                          label={englishFields ? 'Project name' : '项目名'}
                           value={proj.name}
                           isCopied={copiedKey === `proj-${proj.id}-name`}
+                          isEn={isEn}
                           onCopy={handleCopy}
-                          copyAriaLabel={`复制${tagPrefix}项目名`}
+                          scope={tagPrefix}
                         />
                         <CopyFieldRow
                           fieldKey={`proj-${proj.id}-role`}
-                          label="角色"
+                          label={englishFields ? 'Role' : '角色'}
                           value={proj.role}
                           isCopied={copiedKey === `proj-${proj.id}-role`}
+                          isEn={isEn}
                           onCopy={handleCopy}
-                          copyAriaLabel={`复制${tagPrefix}角色`}
+                          scope={tagPrefix}
                         />
                         <CopyFieldRow
                           fieldKey={`proj-${proj.id}-date`}
-                          label="起止时间"
+                          label={englishFields ? 'Dates' : '起止时间'}
                           value={proj.dateRange}
                           ltr
                           isCopied={copiedKey === `proj-${proj.id}-date`}
+                          isEn={isEn}
                           onCopy={handleCopy}
-                          copyAriaLabel={`复制${tagPrefix}起止时间`}
+                          scope={tagPrefix}
                         />
                         <CopyFieldRow
                           fieldKey={`proj-${proj.id}-stack`}
-                          label="技术栈"
+                          label={englishFields ? 'Tech stack' : '技术栈'}
                           value={techStackText}
                           ltr
                           isCopied={copiedKey === `proj-${proj.id}-stack`}
+                          isEn={isEn}
                           onCopy={handleCopy}
-                          copyAriaLabel={`复制${tagPrefix}技术栈`}
+                          scope={tagPrefix}
                         />
+                        {proj.link ? (
+                          <CopyFieldRow
+                            fieldKey={`proj-${proj.id}-link`}
+                            label={englishFields ? 'Project link' : '项目链接'}
+                            value={proj.link}
+                            ltr
+                            isCopied={copiedKey === `proj-${proj.id}-link`}
+                            isEn={isEn}
+                            onCopy={handleCopy}
+                            scope={tagPrefix}
+                          />
+                        ) : null}
                       </div>
                       <CopyFieldRow
                         fieldKey={`proj-${proj.id}-desc`}
-                        label="整段项目描述"
+                        label={englishFields ? 'Project description' : '整段项目描述'}
                         value={proj.fullDescription}
                         multiline
                         isCopied={copiedKey === `proj-${proj.id}-desc`}
+                        isEn={isEn}
                         onCopy={handleCopy}
-                        copyAriaLabel={`复制${tagPrefix}整段项目描述`}
+                        scope={tagPrefix}
                       />
                     </div>
                   );
@@ -904,7 +1044,7 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
 
             <TabPanel id="education-skills" className="space-y-3">
               {resolved.education.map((edu, idx) => {
-                const tagPrefix = `教育背景${idx + 1}`;
+                const tagPrefix = isEn ? `Education #${idx + 1}` : `教育背景${idx + 1}`;
                 return (
                   <div
                     key={edu.id}
@@ -913,10 +1053,10 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <Chip color="lime" variant="caption">
-                          教育 #{idx + 1}
+                          {isEn ? 'Education' : '教育'} #{idx + 1}
                         </Chip>
                         <span className="text-body-medium text-text-primary">
-                          {edu.school || '未填写院校'}
+                          {edu.school || (isEn ? 'Unnamed institution' : '未填写院校')}
                         </span>
                       </div>
                       <span
@@ -929,45 +1069,50 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                       <CopyFieldRow
                         fieldKey={`edu-${edu.id}-school`}
-                        label="院校"
+                        label={englishFields ? 'Institution' : '院校'}
                         value={edu.school}
                         isCopied={copiedKey === `edu-${edu.id}-school`}
+                        isEn={isEn}
                         onCopy={handleCopy}
-                        copyAriaLabel={`复制${tagPrefix}院校`}
+                        scope={tagPrefix}
                       />
                       <CopyFieldRow
                         fieldKey={`edu-${edu.id}-degree`}
-                        label="学位"
+                        label={englishFields ? 'Degree' : '学位'}
                         value={edu.degree}
                         isCopied={copiedKey === `edu-${edu.id}-degree`}
+                        isEn={isEn}
                         onCopy={handleCopy}
-                        copyAriaLabel={`复制${tagPrefix}学位`}
+                        scope={tagPrefix}
                       />
                       <CopyFieldRow
                         fieldKey={`edu-${edu.id}-major`}
-                        label="专业"
+                        label={englishFields ? 'Field of study' : '专业'}
                         value={edu.major}
                         isCopied={copiedKey === `edu-${edu.id}-major`}
+                        isEn={isEn}
                         onCopy={handleCopy}
-                        copyAriaLabel={`复制${tagPrefix}专业`}
+                        scope={tagPrefix}
                       />
                       <CopyFieldRow
                         fieldKey={`edu-${edu.id}-date`}
-                        label="时间"
+                        label={englishFields ? 'Dates' : '时间'}
                         value={edu.dateRange}
                         ltr
                         isCopied={copiedKey === `edu-${edu.id}-date`}
+                        isEn={isEn}
                         onCopy={handleCopy}
-                        copyAriaLabel={`复制${tagPrefix}时间`}
+                        scope={tagPrefix}
                       />
                       {edu.location ? (
                         <CopyFieldRow
                           fieldKey={`edu-${edu.id}-location`}
-                          label="所在城市"
+                          label={englishFields ? 'Location' : '所在城市'}
                           value={edu.location}
                           isCopied={copiedKey === `edu-${edu.id}-location`}
+                          isEn={isEn}
                           onCopy={handleCopy}
-                          copyAriaLabel={`复制${tagPrefix}所在城市`}
+                          scope={tagPrefix}
                         />
                       ) : null}
                       <CopyFieldRow
@@ -976,16 +1121,18 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                         value={edu.gpa}
                         ltr
                         isCopied={copiedKey === `edu-${edu.id}-gpa`}
+                        isEn={isEn}
                         onCopy={handleCopy}
-                        copyAriaLabel={`复制${tagPrefix}GPA`}
+                        scope={tagPrefix}
                       />
                       <CopyFieldRow
                         fieldKey={`edu-${edu.id}-honors`}
-                        label="荣誉"
+                        label={englishFields ? 'Honors' : '荣誉'}
                         value={edu.honors}
                         isCopied={copiedKey === `edu-${edu.id}-honors`}
+                        isEn={isEn}
                         onCopy={handleCopy}
-                        copyAriaLabel={`复制${tagPrefix}荣誉`}
+                        scope={tagPrefix}
                       />
                     </div>
                   </div>
@@ -995,9 +1142,9 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
               <div className="space-y-2.5 rounded-2xl border border-separator-border bg-background-secondary-default p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <Chip color="neutral" variant="caption">专业技能纯文本分组</Chip>
+                    <Chip color="neutral" variant="caption">{isEn ? 'Skill groups' : '专业技能纯文本分组'}</Chip>
                     <span className="text-caption-1-regular text-text-secondary">
-                      共 {resolved.skills.length} 组
+                      {isEn ? `${resolved.skills.length} groups` : `共 ${resolved.skills.length} 组`}
                     </span>
                   </div>
                   <Button
@@ -1007,11 +1154,11 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                     disabled={!allSkillsPlainText}
                     onClick={() => handleCopy('skills-all', allSkillsPlainText)}
                   >
-                    {copiedKey === 'skills-all' ? '已复制' : '一键复制全部技能'}
+                    {copiedKey === 'skills-all' ? (isEn ? 'Copied' : '已复制') : (isEn ? 'Copy all skills' : '一键复制全部技能')}
                   </Button>
                 </div>
                 {resolved.skills.length === 0 ? (
-                  <p className="text-body-2-regular text-text-tertiary">暂无技能分组</p>
+                  <p className="text-body-2-regular text-text-tertiary">{isEn ? 'No skill groups yet' : '暂无技能分组'}</p>
                 ) : (
                   <div className="space-y-2">
                     {resolved.skills.map((group) => (
@@ -1021,8 +1168,9 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                         label={group.category}
                         value={group.line}
                         isCopied={copiedKey === `skill-${group.id}`}
+                        isEn={isEn}
                         onCopy={handleCopy}
-                        copyAriaLabel={`复制技能分组${group.category}`}
+                        scope={isEn ? 'Skill group' : '技能分组'}
                       />
                     ))}
                   </div>
@@ -1033,9 +1181,9 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                 <div className="space-y-2.5 rounded-2xl border border-separator-border bg-background-secondary-default p-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <Chip color="orange" variant="caption">证书与荣誉</Chip>
+                      <Chip color="orange" variant="caption">{isEn ? 'Certifications & honors' : '证书与荣誉'}</Chip>
                       <span className="text-caption-1-regular text-text-secondary">
-                        共 {resolved.certifications.length} 项
+                        {isEn ? `${resolved.certifications.length} items` : `共 ${resolved.certifications.length} 项`}
                       </span>
                     </div>
                     <Button
@@ -1046,17 +1194,17 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                       }
                       onClick={() => handleCopy('certifications-all', allCertificationsPlainText)}
                     >
-                      {copiedKey === 'certifications-all' ? '已复制' : '一键复制全部证书'}
+                      {copiedKey === 'certifications-all' ? (isEn ? 'Copied' : '已复制') : (isEn ? 'Copy all certifications' : '一键复制全部证书')}
                     </Button>
                   </div>
                   <CopyFieldRow
                     fieldKey="certifications-body"
-                    label="证书列表"
+                    label={englishFields ? 'Certification list' : '证书列表'}
                     value={allCertificationsPlainText}
                     multiline
                     isCopied={copiedKey === 'certifications-body'}
+                    isEn={isEn}
                     onCopy={handleCopy}
-                    copyAriaLabel="复制证书列表"
                   />
                 </div>
               ) : null}
@@ -1071,7 +1219,7 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <Chip color="neutral" variant="caption">
-                          扩展分节 #{idx + 1}
+                          {isEn ? 'Additional section' : '扩展分节'} #{idx + 1}
                         </Chip>
                         <span className="text-body-medium text-text-primary">
                           {section.title}
@@ -1084,8 +1232,9 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
                       value={section.body}
                       multiline
                       isCopied={copiedKey === `custom-${section.id}`}
+                      isEn={isEn}
                       onCopy={handleCopy}
-                      copyAriaLabel={`复制自定义分节${section.title}`}
+                      scope={isEn ? 'Additional section' : '自定义分节'}
                     />
                   </div>
                 ))}
@@ -1097,7 +1246,7 @@ export const QuickApplyCopyModal: React.FC<QuickApplyCopyModalProps> = ({
 
       <ModalFooter>
         <Button variant="secondary" onClick={onClose}>
-          完成关闭
+          {isEn ? 'Done' : '完成关闭'}
         </Button>
       </ModalFooter>
     </Modal>

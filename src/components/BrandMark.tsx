@@ -82,7 +82,7 @@ export const BrandWordmark: React.FC<BrandWordmarkProps> = ({
           aria-hidden="true"
           decoding="async"
           draggable={false}
-          className={cx('block w-auto shrink-0 object-contain dark:hidden', logoHeightClass)}
+          className={cx('theme-logo-light block w-auto shrink-0 object-contain', logoHeightClass)}
         />
         <img
           src={resolveBrandAssetUrl('brand/cv-tailor-horizontal-white.svg')}
@@ -90,7 +90,7 @@ export const BrandWordmark: React.FC<BrandWordmarkProps> = ({
           aria-hidden="true"
           decoding="async"
           draggable={false}
-          className={cx('hidden w-auto shrink-0 object-contain dark:block', logoHeightClass)}
+          className={cx('theme-logo-dark w-auto shrink-0 object-contain', logoHeightClass)}
         />
         <span className="sr-only">
           <span translate="no">{BRAND_NAME_EN}</span> {BRAND_NAME_ZH}
@@ -142,7 +142,7 @@ export const BrandVerticalLockup: React.FC<BrandVerticalLockupProps> = ({
         aria-hidden="true"
         decoding="async"
         draggable={false}
-        className={cx('block w-auto shrink-0 object-contain dark:hidden', heightClass)}
+        className={cx('theme-logo-light block w-auto shrink-0 object-contain', heightClass)}
       />
       <img
         src={resolveBrandAssetUrl('brand/cv-tailor-vertical-white.svg')}
@@ -150,7 +150,7 @@ export const BrandVerticalLockup: React.FC<BrandVerticalLockupProps> = ({
         aria-hidden="true"
         decoding="async"
         draggable={false}
-        className={cx('hidden w-auto shrink-0 object-contain dark:block', heightClass)}
+        className={cx('theme-logo-dark w-auto shrink-0 object-contain', heightClass)}
       />
       <span className="sr-only">
         <span translate="no">{BRAND_NAME_EN}</span> {BRAND_NAME_ZH}

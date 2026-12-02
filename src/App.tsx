@@ -1,4 +1,5 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useDeferredValue, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { Header, ListBoxSection } from 'react-aria-components';
 import { z } from 'zod';
 import {
@@ -87,6 +88,8 @@ import {
 import { navigateToRoute, useAppRoute } from './core/appRouter';
 import { I18nProvider, type UiLocale, useI18n, useOptionalI18n } from './core/i18n';
 import {
+  ACTIVE_RESUME_KEY,
+  DOC_ITEM_PREFIX,
   type ActiveResumeSaveOptions,
   type CommitRecoveryResult,
   CorruptBackupRecord,
@@ -100,6 +103,7 @@ import {
   deleteAvatarBlob,
   deleteResumeDocumentById,
   ensureDefaultMasterIndex,
+  getResumeRevision,
   listResumeDocuments,
   loadActiveResume,
   loadAvatarBlob,
@@ -113,7 +117,7 @@ import {
   saveSnapshotsSafe,
 } from './core/storageRepository';
 import { RESUME_TEMPLATES, getTemplateById } from './templates/templateCatalog';
-import { ResumeSheetRenderer } from './templates/ResumeSheetRenderer';
+import { ResumeSheetRenderer, type CanvasSelectTarget } from './templates/ResumeSheetRenderer';
 import {
   A4_HEIGHT_MM,
   A4_WIDTH_MM,
@@ -173,6 +177,7 @@ import {
   RiFileSearchLine,
   RiFileTextLine,
   RiFileWord2Line,
+  RiFullscreenLine,
   RiGlobalLine,
   RiHistoryLine,
   RiKey2Line,
@@ -215,6 +220,7 @@ import {
 } from '@/components/base/segmented-control/segmented-control';
 import { Slider } from '@/components/base/slider/slider';
 import { Chip } from '@/components/base/badges/chip';
+import { Switch } from '@/components/base/switch/switch';
 import { ProgressBar } from '@/components/base/progress/progress';
 import { Modal, ModalBody, ModalFooter, ModalHeader } from '@/components/base/modal/modal';
 import { Skeleton } from '@/components/base/skeleton/skeleton';
@@ -229,8 +235,9 @@ const LandingPage = lazy(() =>
 const StandaloneAtsPage = lazy(() =>
   import('./pages/StandaloneAtsPage').then((m) => ({ default: m.StandaloneAtsPage }))
 );
+const loadBatchJdQueueModal = () => import('./components/BatchJdQueueModal');
 const BatchJdQueueModal = lazy(() =>
-  import('./components/BatchJdQueueModal').then((m) => ({ default: m.BatchJdQueueModal }))
+  loadBatchJdQueueModal().then((m) => ({ default: m.BatchJdQueueModal }))
 );
 
 const AtsXrayInspector = lazy(() =>
@@ -271,8 +278,9 @@ const SnapshotDrawer = lazy(() =>
 const DocumentHubDrawer = lazy(() =>
   import('./components/DocumentHubDrawer').then((m) => ({ default: m.DocumentHubDrawer }))
 );
+const loadEnglishTranslationModal = () => import('./components/EnglishTranslationModal');
 const EnglishTranslationModal = lazy(() =>
-  import('./components/EnglishTranslationModal').then((m) => ({
+  loadEnglishTranslationModal().then((m) => ({
     default: m.EnglishTranslationModal,
   }))
 );
@@ -286,11 +294,21 @@ const ProExportDecisionSheet = lazy(() =>
     default: m.ProExportDecisionSheet,
   }))
 );
+const loadJobDeliveryPackModal = () => import('./components/aha/JobDeliveryPackModal');
 const JobDeliveryPackModal = lazy(() =>
-  import('./components/aha/JobDeliveryPackModal').then((m) => ({
+  loadJobDeliveryPackModal().then((m) => ({
     default: m.JobDeliveryPackModal,
   }))
 );
+
+// Hover and focus are speculative. A later open can still report a load failure.
+function preheatModal(load: () => Promise<unknown>) {
+  return () => { void load().catch(() => {}); };
+}
+
+const preheatBatchJdQueue = preheatModal(loadBatchJdQueueModal);
+const preheatEnglishTranslation = preheatModal(loadEnglishTranslationModal);
+const preheatJobDeliveryPack = preheatModal(loadJobDeliveryPackModal);
 
 type LeftWorkspaceTab = 'editor' | 'clinic' | 'templates' | 'jobs' | 'bilingual' | 'delivery';
 type RightPreviewMode = 'a4-paper' | 'ats-xray' | 'recruiter-skim';
@@ -309,7 +327,9 @@ type PreviewLayoutPatch = Partial<
 const STORAGE_LICENSE_KEY = 'rmp_license_state_v1';
 const STORAGE_WORKBENCH_WIDTH_KEY = 'rmp_workbench_width_v1';
 const STORAGE_THEME_KEY = 'rmp_ui_theme_v1';
+const STORAGE_INK_SAFE_PRINT_KEY = 'rmp_print_ink_safe_v1';
 const LICENSE_RENEWAL_LEAD_MS = 5 * 60 * 1000;
+const LICENSE_CLOCK_JUMP_TOLERANCE_MS = 5_000;
 const MAX_SAFE_TIMEOUT_MS = 2_147_483_647;
 const MAX_UNDO_HISTORY = 40;
 const A4_BASE_WIDTH_PX = 794;
@@ -320,28 +340,6 @@ const MAX_ZOOM_PERCENT = 160;
 const TONAL_SOFT_ACTIVE_CLASS =
   'border-accent-500/30 bg-status-blue-background text-status-blue-text shadow-none hover:border-accent-500/45 hover:bg-status-blue-background/85 active:scale-[0.97] transition-[background-color,border-color,color,transform] duration-150';
 
-const FLAGSHIP_TRYON_CRAFT_LABELS: Record<string, { zh: string; en: string }> = {
-  'executive-ivory-pro': {
-    zh: '象牙双线权威眉栏 · 打印省墨',
-    en: 'Ivory Double-Rule Header · Print Safe',
-  },
-  'deedy-modern-pro': {
-    zh: '30/70 智能配重双栏',
-    en: '30/70 Balanced Dual-Col',
-  },
-  'kinetic-tech-pro': {
-    zh: '深空工程师横幅 · 科技轴线',
-    en: 'Deep-Space Header · Tech Rail',
-  },
-  'editorial-monograph-pro': {
-    zh: '出版双横线 · 24mm 轻墨导览',
-    en: 'Editorial Rules · 24mm Margin Guide',
-  },
-  'atelier-swiss-pro': {
-    zh: '瑞士三栏头 · 01–06 建筑网格',
-    en: '3-Col Swiss Header · 01–06 Grid',
-  },
-};
 
 function hasCustomSectionOrder(doc: ResumeDocument): boolean {
   const baseOrder = getTemplateById(doc.layout.templateId).recommendedSectionOrder;
@@ -679,8 +677,21 @@ function isSameResumeSnapshot(a: ResumeDocument, b: ResumeDocument): boolean {
   );
 }
 
+function readActiveStorageRevision(docId: string) {
+  try {
+    return {
+      docId,
+      primary: localStorage.getItem(ACTIVE_RESUME_KEY),
+      indexed: localStorage.getItem(DOC_ITEM_PREFIX + docId),
+    };
+  } catch {
+    return null;
+  }
+}
+
 function describeStorageWriteIssue(res: CompatibleStorageWriteResult): StorageAlertState | null {
   if (!res.ok) {
+    if (res.error === 'CONFLICT') return { severity: 'warning', code: 'CONFLICT' };
     if (res.error === 'QUOTA_EXCEEDED') {
       return {
         severity: 'error',
@@ -736,6 +747,7 @@ function formatStorageAlertMessage(
     if (issue.code === 'STORAGE_UNAVAILABLE') return t('studio.storage.unavailable');
     return t('studio.storage.writeFailed');
   }
+  if (issue.code === 'CONFLICT') return t('studio.storage.revisionConflict');
   if (issue.code === 'INDEX_SYNC_FAILED') return t('studio.storage.indexSyncFailed');
   if (issue.code === 'LAST_GOOD_SKIPPED') return t('studio.storage.lastGoodSkipped');
   const sep = uiLocale === 'en-US' ? ', ' : '、';
@@ -1498,6 +1510,7 @@ const AppInner: React.FC = () => {
   const [storageAlertBanner, setStorageAlertBanner] = useState<StorageAlertState | null>(null);
   const lastStorageAlertKeyRef = useRef<string | null>(null);
   const resumeDoc = docHistory.present;
+  const deferredResumeDoc = useDeferredValue(resumeDoc);
   const undoStackLength = docHistory.past.length;
   const redoStackLength = docHistory.future.length;
 
@@ -1639,10 +1652,43 @@ const AppInner: React.FC = () => {
   const [exportFallbackTemplateId, setExportFallbackTemplateId] = useState<string | null>(null);
   const [privacyMask, setPrivacyMask] = useState(false);
   const [printPrivacyOverride, setPrintPrivacyOverride] = useState<boolean | null>(null);
+  const [printDocumentOverride, setPrintDocumentOverride] = useState<{
+    document: ResumeDocument;
+    templateId: string;
+  } | null>(null);
+  const [inkSafePrint, setInkSafePrint] = useState(() => {
+    try {
+      return localStorage.getItem(STORAGE_INK_SAFE_PRINT_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_INK_SAFE_PRINT_KEY, String(inkSafePrint));
+    } catch {
+      // Keep the preference for this session if storage is unavailable.
+    }
+  }, [inkSafePrint]);
   const [highlightMetrics, setHighlightMetrics] = useState(true);
   const [physicalMetrics, setPhysicalMetrics] = useState<PhysicalPageMetrics | null>(null);
   const [isOnePageFitting, setIsOnePageFitting] = useState(false);
   const [justConvergedOnePage, setJustConvergedOnePage] = useState(false);
+  const [openProseTightening, setOpenProseTightening] = useState(false);
+  const focusProseTightening = useCallback((clinic: HTMLDivElement | null) => {
+    if (!clinic || !openProseTightening) return;
+    const title = tRef.current('studio.clinic.proseTighteningTitle');
+    const trigger = Array.from(clinic.querySelectorAll<HTMLButtonElement>('button[aria-expanded]'))
+      .find((button) => button.textContent?.includes(title));
+    if (!trigger) return;
+    const frame = requestAnimationFrame(() => {
+      if (trigger.getAttribute('aria-expanded') === 'false') trigger.click();
+      trigger.focus({ preventScroll: true });
+      trigger.scrollIntoView?.({ block: 'center' });
+      setOpenProseTightening(false);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [openProseTightening]);
   const onePageConvergeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoFitRafRef = useRef<number | null>(null);
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
@@ -1723,6 +1769,8 @@ const AppInner: React.FC = () => {
       // Storage errors cannot keep the current tab in Pro.
     }
   }, [applyLicenseState]);
+  const licenseClockAnchorRef = useRef({ wallMs: Date.now(), monotonicMs: performance.now() });
+  const warnedClockTokenRef = useRef<string | undefined>(undefined);
   const lastLicenseVerifyAtRef = useRef(0);
   const licenseVerifyInFlightRef = useRef(false);
   const pendingLicenseRecheckRef = useRef<'scheduled' | 'online' | null>(null);
@@ -1849,7 +1897,29 @@ const AppInner: React.FC = () => {
 
   const clearExpiredPurchase = useCallback((state: LicenseState, now: number) => {
     const deadline = getPurchaseExpiryMs(state);
-    if (deadline === null || now < deadline) return false;
+    if (deadline === null || now < deadline) {
+      if (state.deviceToken && warnedClockTokenRef.current === state.deviceToken) {
+        licenseClockAnchorRef.current = { wallMs: now, monotonicMs: performance.now() };
+      }
+      warnedClockTokenRef.current = undefined;
+      return false;
+    }
+    const licenseClockAnchor = licenseClockAnchorRef.current;
+    const estimatedNow = licenseClockAnchor.wallMs + Math.max(0, performance.now() - licenseClockAnchor.monotonicMs);
+    const wallClockOnly = licenseClockAnchor.wallMs >= deadline ||
+      (estimatedNow < deadline && now - estimatedNow > LICENSE_CLOCK_JUMP_TOLERANCE_MS);
+    if (wallClockOnly && state.deviceToken && !state.deviceToken.startsWith('local.')) {
+      // An explicit time ignores the wall clock. The verifier still checks the signature and stored clock floors.
+      const checked = verifyBootLicenseState({ ...state, tier: 'pro' }, { nowSec: 0 });
+      if (checked.deviceToken) {
+        if (state.tier !== 'community') setLicenseState({ ...state, tier: 'community' }, state);
+        if (warnedClockTokenRef.current !== state.deviceToken) {
+          warnedClockTokenRef.current = state.deviceToken;
+          toast.info(tRef.current('studio.toast.licenseClockAhead'));
+        }
+        return true;
+      }
+    }
     setLicenseState({ ...state, tier: 'community', deviceToken: undefined }, state);
     bootLicenseToastSentRef.current = true;
     toast.error(tRef.current('studio.toast.licenseExpired'));
@@ -1904,7 +1974,8 @@ const AppInner: React.FC = () => {
       }
 
       if (!tokenBeingChecked) return;
-      if ((trigger === 'boot' || trigger === 'visibility') && shouldSkipRecentLicenseVerify(tokenBeingChecked)) return;
+      if (current.tier === 'pro' && (trigger === 'boot' || trigger === 'visibility') &&
+          shouldSkipRecentLicenseVerify(tokenBeingChecked)) return;
 
       licenseVerifyInFlightRef.current = true;
       lastLicenseVerifyAtRef.current = now;
@@ -2017,17 +2088,20 @@ const AppInner: React.FC = () => {
           schedule(targetMs);
           return;
         }
-        if (clearExpiredPurchase(licenseState, now)) return;
         runOnlineLicenseCheck('scheduled');
-        schedule(now < effectiveDeadlineMs ? effectiveDeadlineMs : purchaseDeadline);
+        if (now < purchaseDeadline) {
+          schedule(now < effectiveDeadlineMs ? effectiveDeadlineMs : purchaseDeadline);
+        }
       }, Math.min(Math.max(0, targetMs - Date.now()), MAX_SAFE_TIMEOUT_MS));
     };
 
-    schedule(leadTargetMs > now && leadTargetMs < effectiveDeadlineMs
-      ? leadTargetMs
-      : effectiveDeadlineMs > now ? effectiveDeadlineMs : purchaseDeadline);
+    if (now < purchaseDeadline) {
+      schedule(leadTargetMs > now && leadTargetMs < effectiveDeadlineMs
+        ? leadTargetMs
+        : effectiveDeadlineMs > now ? effectiveDeadlineMs : purchaseDeadline);
+    }
     return () => clearTimeout(timerId);
-  }, [licenseState, clearExpiredPurchase, runOnlineLicenseCheck]);
+  }, [licenseState, runOnlineLicenseCheck]);
 
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const sheetConvergeRef = useRef<(() => PhysicalPageMetrics | null) | null>(null);
@@ -2037,6 +2111,8 @@ const AppInner: React.FC = () => {
   docHistoryRef.current = docHistory;
   const pendingSaveDocRef = useRef<ResumeDocument | null>(null);
   const lastCommittedDocRef = useRef<ResumeDocument>(initialLoad.doc);
+  const [initialActiveRevision] = useState(() => readActiveStorageRevision(initialLoad.doc.id));
+  const activeStorageRevisionRef = useRef(initialActiveRevision);
   const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const deletedDocIdsRef = useRef<Set<string>>(new Set());
   const saveWriteFailureNotifiedRef = useRef(false);
@@ -2085,7 +2161,9 @@ const AppInner: React.FC = () => {
       if (lastStorageAlertKeyRef.current === alertKey) return;
       lastStorageAlertKeyRef.current = alertKey;
       const message = formatStorageAlertMessage(issue, uiLocaleRef.current, tRef.current);
-      if (issue.severity === 'error') {
+      if (issue.code === 'CONFLICT') {
+        toast.info(message, { id: STORAGE_ALERT_TOAST_ID, duration: Infinity });
+      } else if (issue.severity === 'error') {
         toast.error(message, { id: STORAGE_ALERT_TOAST_ID, duration: Infinity });
       } else {
         notifyWarningToast(message, { id: STORAGE_ALERT_TOAST_ID, duration: Infinity });
@@ -2093,6 +2171,59 @@ const AppInner: React.FC = () => {
     },
     []
   );
+
+  const getActiveSaveConflict = useCallback((replacingDocId?: string): Extract<StorageWriteResult, { ok: false }> | undefined => {
+    const saved = activeStorageRevisionRef.current;
+    if (!saved) return;
+    const current = readActiveStorageRevision(saved.docId);
+    if (!current) return { ok: false, error: 'STORAGE_UNAVAILABLE' };
+    if (saved.indexed === current.indexed) {
+      if (saved.primary === current.primary) return;
+      if (replacingDocId) {
+        // Explicit deletion can replace a primary slot that holds the same copy as the library.
+        const active = readRecoverableActiveResume();
+        const indexed = loadResumeDocumentById(replacingDocId);
+        if (active?.source === 'active' && active.doc.id === replacingDocId && indexed &&
+            getResumeRevision(active.doc) === getResumeRevision(indexed)) return;
+      }
+    }
+    return {
+      ok: false,
+      error: 'CONFLICT',
+      reason: 'conflict',
+      latestDoc: saved.indexed !== current.indexed
+        ? loadResumeDocumentById(saved.docId)
+        : readRecoverableActiveResume()?.doc ?? null,
+    };
+  }, []);
+
+  const saveActiveWithRevision = useCallback((
+    doc: ResumeDocument,
+    options?: ActiveResumeSaveOptions,
+    replacingDocId?: string,
+  ) => {
+    const conflict = getActiveSaveConflict(replacingDocId);
+    if (conflict) return conflict;
+    const saved = activeStorageRevisionRef.current;
+    let expectedRevision: string | null | undefined;
+    // The repository compares both copies against one revision. Keep the checks for
+    // index-only startup, recovery, and partially synced saves on their own baselines.
+    if (saved?.docId === doc.id) {
+      const primary = saved.primary === null ? null : readRecoverableActiveResume();
+      const indexed = saved.indexed === null ? null : loadResumeDocumentById(doc.id);
+      if (saved.primary === null && saved.indexed === null) {
+        expectedRevision = null;
+      } else if (primary?.source === 'active' && primary.doc.id === doc.id) {
+        const primaryRevision = getResumeRevision(primary.doc);
+        if (saved.indexed === null || (indexed && getResumeRevision(indexed) === primaryRevision)) {
+          expectedRevision = primaryRevision;
+        }
+      }
+    }
+    const result = saveActiveResume(doc, { ...options, expectedRevision });
+    if (result.ok) activeStorageRevisionRef.current = readActiveStorageRevision(doc.id);
+    return result;
+  }, [getActiveSaveConflict]);
 
   const commitActiveDocNow = useCallback(
     (
@@ -2106,12 +2237,12 @@ const AppInner: React.FC = () => {
         }
         return { ok: true };
       }
-      const res = saveActiveResume(doc, options);
+      const res = saveActiveWithRevision(doc, options);
       if (res.ok) markActiveDocCommitted(doc);
       reportStorageWriteResult(res, reportOptions);
       return res;
     },
-    [markActiveDocCommitted, reportStorageWriteResult]
+    [markActiveDocCommitted, reportStorageWriteResult, saveActiveWithRevision]
   );
 
   const flushPendingActiveSave = useCallback(
@@ -2127,7 +2258,7 @@ const AppInner: React.FC = () => {
         pendingSaveDocRef.current = null;
         return null;
       }
-      const res = saveActiveResume(dirty);
+      const res = saveActiveWithRevision(dirty);
       if (res.ok) {
         markActiveDocCommitted(dirty);
         reportStorageWriteResult(res, { silentToast: options?.silent });
@@ -2141,7 +2272,7 @@ const AppInner: React.FC = () => {
       }
       return res;
     },
-    [cancelAutosaveTimer, markActiveDocCommitted, reportStorageWriteResult]
+    [cancelAutosaveTimer, markActiveDocCommitted, reportStorageWriteResult, saveActiveWithRevision]
   );
 
   // Commit deferred cold-backup/healing and register default master index once Studio is entered (StrictMode-safe).
@@ -2190,6 +2321,7 @@ const AppInner: React.FC = () => {
         ) {
           latestResumeDocRef.current = latestLoad.doc;
           lastCommittedDocRef.current = latestLoad.doc;
+          activeStorageRevisionRef.current = readActiveStorageRevision(latestLoad.doc.id);
           dispatchDoc({ type: 'RESET', next: latestLoad.doc });
           const matchedPreset = SAMPLE_PRESETS.find((p) => p.document.id === latestLoad.doc.id);
           setActivePresetId(matchedPreset ? matchedPreset.id : 'custom-imported');
@@ -2214,6 +2346,7 @@ const AppInner: React.FC = () => {
       });
       if (pendingSaveDocRef.current === null) {
         lastCommittedDocRef.current = latestResumeDocRef.current;
+        activeStorageRevisionRef.current = readActiveStorageRevision(latestResumeDocRef.current.id);
       }
       setDocIndex(initializedIndex);
       if (initializedIndex.length > 0) {
@@ -2370,8 +2503,7 @@ const AppInner: React.FC = () => {
               basics: { ...current.basics, hasAvatar: false },
             };
             dispatchDoc({ type: 'RESET', next: fixedDoc });
-            const avatarFixRes = saveActiveResume(fixedDoc);
-            reportStorageWriteResult(avatarFixRes);
+            commitActiveDocNow(fixedDoc);
           }
           return;
         }
@@ -2383,7 +2515,7 @@ const AppInner: React.FC = () => {
           });
         }
       });
-  }, [reportStorageWriteResult]);
+  }, [commitActiveDocNow]);
 
   useEffect(() => {
     if (appRoute !== 'studio') return;
@@ -2454,7 +2586,7 @@ const AppInner: React.FC = () => {
         pendingSaveDocRef.current = null;
         return;
       }
-      const res = saveActiveResume(dirty);
+      const res = saveActiveWithRevision(dirty);
       if (res.ok) {
         lastCommittedDocRef.current = dirty;
         pendingSaveDocRef.current = null;
@@ -2469,7 +2601,7 @@ const AppInner: React.FC = () => {
       pdfExportInFlightRef.current = false;
       flushNow();
     };
-  }, [cancelAutosaveTimer, reportStorageWriteResult]);
+  }, [cancelAutosaveTimer, reportStorageWriteResult, saveActiveWithRevision]);
 
   useEffect(() => {
     if (!snapshotsDidMountRef.current) {
@@ -2495,8 +2627,12 @@ const AppInner: React.FC = () => {
   const exportTemplateId = isSavedTemplateProLocked ? 'ats-standard' : savedTemplate.id;
   const exportTemplate = getTemplateById(exportTemplateId);
 
-  const normalizedDoc = useMemo(() => normalizeResumeDocument(resumeDoc), [resumeDoc]);
-  const auditReport = useMemo(() => auditResumeDocument(normalizedDoc), [normalizedDoc]);
+  const auditSourceDoc = deferredResumeDoc.id === resumeDoc.id ? deferredResumeDoc : resumeDoc;
+  const deferredNormalizedDoc = useMemo(() => normalizeResumeDocument(auditSourceDoc), [auditSourceDoc]);
+  const auditReport = useMemo(
+    () => auditResumeDocument(deferredNormalizedDoc, { uiLocale }),
+    [deferredNormalizedDoc, uiLocale]
+  );
   const highPriorityIssueCount = useMemo(
     () => auditReport.actionableChecklist.filter((item) => item.severity === 'high').length,
     [auditReport.actionableChecklist]
@@ -2531,10 +2667,6 @@ const AppInner: React.FC = () => {
     }
     return null;
   }, [docIndex, masterDocument, resumeDoc.id, snapshots]);
-  const contentFingerprint = useMemo(
-    () => getResumeContentFingerprint(normalizedDoc),
-    [normalizedDoc]
-  );
   const freeExportAccentColor = useMemo(
     () => resolveFreeExportAccentColor(resumeDoc, exportTemplate),
     [exportTemplate, resumeDoc]
@@ -2542,29 +2674,50 @@ const AppInner: React.FC = () => {
   const effectiveDisplayTemplateId =
     exportFallbackTemplateId || activePreviewTemplateId || resumeDoc.layout.templateId;
   const currentTemplate = getTemplateById(effectiveDisplayTemplateId);
+  const currentTemplateName = uiLocale === 'en-US' ? currentTemplate.englishCode : currentTemplate.name;
+  const showTryOnDock = Boolean(activePreviewTemplateId) && previewMode === 'a4-paper';
+  const useTryOnToolsMenu = showTryOnDock && previewStageWidth < 580;
+  const compactPreviewButtons = showTryOnDock || previewStageWidth < 560;
+  const showsSavedProTryOn = isSavedTemplateProLocked && !previewTemplateId;
+  const previewDoc = isOnePageFitting || deferredResumeDoc.id !== resumeDoc.id ||
+    deferredResumeDoc.layout !== resumeDoc.layout || deferredResumeDoc.locale !== resumeDoc.locale
+    ? resumeDoc
+    : deferredResumeDoc;
+  const contentFingerprint = useMemo(() => getResumeContentFingerprint(previewDoc), [previewDoc]);
   const effectiveRenderDoc = useMemo<ResumeDocument>(() => {
-    if (!activePreviewTemplateId || !previewLayoutPatch || exportFallbackTemplateId) {
-      return resumeDoc;
+    if (printDocumentOverride?.document.id === previewDoc.id &&
+        printDocumentOverride.templateId === effectiveDisplayTemplateId) {
+      return printDocumentOverride.document;
     }
-    return {
-      ...resumeDoc,
-      layout: {
-        ...resumeDoc.layout,
-        ...previewLayoutPatch,
-      },
-    };
-  }, [activePreviewTemplateId, exportFallbackTemplateId, previewLayoutPatch, resumeDoc]);
+    if (!activePreviewTemplateId || !previewLayoutPatch || exportFallbackTemplateId) return previewDoc;
+    return { ...previewDoc, layout: { ...previewDoc.layout, ...previewLayoutPatch } };
+  }, [activePreviewTemplateId, effectiveDisplayTemplateId, exportFallbackTemplateId, previewDoc, previewLayoutPatch, printDocumentOverride]);
   const effectivePrintPrivacyMask = printPrivacyOverride ?? privacyMask;
   const renderedSheetDoc = useMemo<ResumeDocument>(() => {
     if (!effectivePrintPrivacyMask) return effectiveRenderDoc;
     return buildRedactedPrintDocument(effectiveRenderDoc);
   }, [effectivePrintPrivacyMask, effectiveRenderDoc]);
+  const compareSheetDoc = useMemo(() => {
+    if (!isTryOnCompareMode || !effectivePrintPrivacyMask) return previewDoc;
+    return buildRedactedPrintDocument(previewDoc);
+  }, [effectivePrintPrivacyMask, isTryOnCompareMode, previewDoc]);
+  const handleSelectCanvasBlock = useCallback((target: CanvasSelectTarget) => {
+    setLeftTab('editor');
+    setMobilePane('workbench');
+    setEditorSection(target.section);
+    setFocusTarget({ section: target.section, itemId: target.itemId, seq: ++focusSeqRef.current });
+  }, []);
   const effectiveDisplayAccent = exportFallbackTemplateId
     ? freeExportAccentColor
     : activePreviewTemplateId
       ? previewAccentColor || previewLayoutPatch?.accentColor || currentTemplate.defaultAccent
       : resumeDoc.layout.accentColor || currentTemplate.defaultAccent;
   const currentCompactLevel = effectiveRenderDoc.layout.compactLevel ?? 0;
+  const isMeasuredPreview = physicalMetrics && physicalMetrics.measured !== false && physicalMetrics.contentHeightPx > 0;
+  const canFitPreviewOnePage = Boolean(isMeasuredPreview && physicalMetrics.actualPageCount > 1);
+  const previewFillLabel = isMeasuredPreview
+    ? `${physicalMetrics.actualFillPercent}% · ${physicalMetrics.actualPageCount} ${t('studio.preview.pageUnit')}`
+    : `${auditReport.estimatedPageFillPercent}%`;
   const autoBalanceFlag = effectiveRenderDoc.layout.autoBalanceOnePage === false ? '0' : '1';
   const canvasTransitionKey = `${effectiveDisplayTemplateId}|${effectiveDisplayAccent}|${Math.round(currentCompactLevel)}|${autoBalanceFlag}|${effectiveRenderDoc.layout.density}|${effectiveRenderDoc.layout.fontScale}`;
   const effectiveSectionOrderKey = effectiveRenderDoc.layout.sectionOrder.join(',');
@@ -2606,8 +2759,8 @@ const AppInner: React.FC = () => {
   useEffect(() => {
     const prev = prevAuditScoreRef.current;
     const nextScore = auditReport.overallScore;
-    if (!prev || prev.docId !== resumeDoc.id) {
-      prevAuditScoreRef.current = { docId: resumeDoc.id, score: nextScore };
+    if (!prev || prev.docId !== deferredNormalizedDoc.id) {
+      prevAuditScoreRef.current = { docId: deferredNormalizedDoc.id, score: nextScore };
       setScoreDeltaBadge(null);
       return;
     }
@@ -2622,8 +2775,8 @@ const AppInner: React.FC = () => {
         }, 2500);
       }
     }
-    prevAuditScoreRef.current = { docId: resumeDoc.id, score: nextScore };
-  }, [resumeDoc.id, auditReport.overallScore]);
+    prevAuditScoreRef.current = { docId: deferredNormalizedDoc.id, score: nextScore };
+  }, [deferredNormalizedDoc.id, auditReport.overallScore]);
 
   // Exit 50/50 split compare automatically whenever try-on ends or user leaves A4 paper view
   useEffect(() => {
@@ -2860,9 +3013,10 @@ const AppInner: React.FC = () => {
       toast.error(t('studio.toast.docSwitchBlockedUnindexed'));
       return;
     }
-    const result = saveActiveResume(target, { lastGood: 'required' });
+    const result = saveActiveWithRevision(target, { lastGood: 'required' });
     if (!result.ok) {
-      reportStorageWriteResult(result, { silentToast: true });
+      reportStorageWriteResult(result, { silentToast: result.error !== 'CONFLICT' });
+      if (result.error === 'CONFLICT') return;
       toast.error(
         result.error === 'QUOTA_EXCEEDED'
           ? t('studio.toast.docSwitchQuotaFull')
@@ -2968,15 +3122,24 @@ const AppInner: React.FC = () => {
   };
 
   const handleSetMasterRole = (docId: string) => {
+    const conflict = getActiveSaveConflict();
+    if (conflict) {
+      reportStorageWriteResult(conflict);
+      return;
+    }
     const currentList = listResumeDocuments();
     for (const meta of currentList) {
       if (meta.id !== docId && meta.role !== 'master') continue;
-      const docToUpdate =
-        meta.id === resumeDoc.id ? resumeDoc : loadResumeDocumentById(meta.id);
+      const docToUpdate = loadResumeDocumentById(meta.id);
       if (!docToUpdate) continue;
-      saveResumeDocumentById(meta.id, docToUpdate, {
+      const result = saveResumeDocumentById(meta.id, docToUpdate, {
         role: meta.id === docId ? 'master' : 'tailored',
-      });
+      }, undefined, { expectedRevision: getResumeRevision(docToUpdate) });
+      if (!result.ok) {
+        reportStorageWriteResult(result);
+        return;
+      }
+      if (meta.id === resumeDoc.id) activeStorageRevisionRef.current = readActiveStorageRevision(meta.id);
     }
     setDocIndex(listResumeDocuments());
     toast.success(t('studio.toast.masterRoleSwitched'));
@@ -3002,9 +3165,10 @@ const AppInner: React.FC = () => {
       return;
     }
     if (nextActive) {
-      const result = saveActiveResume(nextActive, { lastGood: 'required' });
-      if (result.ok !== true) {
-        reportStorageWriteResult(result, { silentToast: true });
+      const result = saveActiveWithRevision(nextActive, { lastGood: 'required' }, deletingActive ? undefined : docId);
+      if (!result.ok) {
+        reportStorageWriteResult(result, { silentToast: result.error !== 'CONFLICT' });
+        if (result.error === 'CONFLICT') return;
         toast.error(
           result.error === 'QUOTA_EXCEEDED'
             ? t('studio.toast.docDeleteQuotaFull')
@@ -3016,7 +3180,7 @@ const AppInner: React.FC = () => {
     }
     if (!deleteResumeDocumentById(docId)) {
       if (nextActive) {
-        const rollbackRes = saveActiveResume(resumeDoc);
+        const rollbackRes = saveActiveWithRevision(resumeDoc);
         reportStorageWriteResult(rollbackRes, { silentToast: true });
       }
       toast.error(t('studio.toast.docDeleteIndexFailed'));
@@ -3160,13 +3324,14 @@ const AppInner: React.FC = () => {
       });
       return;
     }
+    const doc = normalizeResumeDocument(latestResumeDocRef.current);
     const snap: StoredSnapshot = {
       id: createStableId('snap'),
       label: customLabel,
       savedAt: new Date().toISOString(),
-      fingerprint: contentFingerprint,
-      overallScore: auditReport.overallScore,
-      document: stripHeavyImportTextForSnapshot(normalizedDoc),
+      fingerprint: getResumeContentFingerprint(doc),
+      overallScore: auditResumeDocument(doc, { uiLocale }).overallScore,
+      document: stripHeavyImportTextForSnapshot(doc),
     };
     setSnapshots((prev) => [snap, ...prev]);
     toast.success(t('studio.toast.snapshotSaved', { label: customLabel }));
@@ -3934,6 +4099,7 @@ const AppInner: React.FC = () => {
       return false;
     }
     deletedDocIdsRef.current.delete(doc.id);
+    activeStorageRevisionRef.current = readActiveStorageRevision(doc.id);
     markActiveDocCommitted(doc);
     resetTransientDocState();
     setActivePresetId(params.presetId ?? 'custom-imported');
@@ -4290,8 +4456,8 @@ const AppInner: React.FC = () => {
         return null;
       }
 
-      const preDeriveSaveRes = saveActiveResume(latestResumeDocRef.current);
-      reportStorageWriteResult(preDeriveSaveRes);
+      const preDeriveSaveRes = commitActiveDocNow(latestResumeDocRef.current);
+      if (!preDeriveSaveRes.ok && preDeriveSaveRes.error === 'CONFLICT') return null;
       const occupiedIds = new Set(quota.liveIndex.map((d) => d.id));
       let targetId = tailoredDoc.id.trim();
       while (!targetId || occupiedIds.has(targetId)) {
@@ -4330,13 +4496,13 @@ const AppInner: React.FC = () => {
       cloneAvatarForDerivedDoc(sourceMaster.id, finalDoc);
       return { docId: finalDoc.id, created: true };
     },
-    [checkCanCreateNewDocument, cloneAvatarForDerivedDoc, masterDocument, reportStorageWriteResult, t]
+    [checkCanCreateNewDocument, cloneAvatarForDerivedDoc, commitActiveDocNow, masterDocument, t]
   );
 
   const executeDocxExport = useCallback(
     (options?: { forceFreeFallback?: boolean; overrideRedacted?: boolean; overrideDoc?: ResumeDocument }) => {
       setExportMenuOpen(false);
-      const sourceDoc = options?.overrideDoc ?? resumeDoc;
+      const sourceDoc = options?.overrideDoc ?? latestResumeDocRef.current;
       const allowProNow = getEffectiveCapabilities(licenseStateRef.current).allowProTemplates;
       const savedTpl = getTemplateById(sourceDoc.layout.templateId);
       const mustFallbackFree =
@@ -4390,7 +4556,7 @@ const AppInner: React.FC = () => {
           toast.error(t('studio.toast.docxExportFailed'));
         });
     },
-    [exportTemplateId, privacyMask, resumeDoc, t, triggerPeakEndCard]
+    [exportTemplateId, privacyMask, t, triggerPeakEndCard]
   );
 
   const handleExportDocx = useCallback(() => {
@@ -4470,6 +4636,7 @@ const AppInner: React.FC = () => {
         const nextMetrics = sheetConvergeRef.current();
         if (nextMetrics && verifiedVersionKey === metricsVersionKeyRef.current) {
           handlePhysicalMetricsChange(nextMetrics, verifiedVersionKey);
+          return nextMetrics;
         }
         return;
       }
@@ -4490,6 +4657,7 @@ const AppInner: React.FC = () => {
       );
       if (verifiedVersionKey === metricsVersionKeyRef.current) {
         handlePhysicalMetricsChange(converged.metrics, verifiedVersionKey);
+        return converged.metrics;
       }
     },
     [
@@ -4501,19 +4669,28 @@ const AppInner: React.FC = () => {
   );
 
   const handleAutoFitOnePage = useCallback(() => {
-    const sheetEl = sheetRef.current;
-    if (!sheetEl) {
+    if (pdfExportInFlightRef.current) return;
+    if (!sheetRef.current) {
       toast.info(t('studio.toast.onePageNeedSheetView'));
       return;
     }
 
-    setIsOnePageFitting(true);
-    const activeTpl = getTemplateById(activePreviewTemplateId || resumeDoc.layout.templateId);
+    // The fitter probes the live DOM and needs the latest text before measuring.
+    flushSync(() => setIsOnePageFitting(true));
+    const sheetEl = sheetRef.current;
+    if (!sheetEl) {
+      setIsOnePageFitting(false);
+      return;
+    }
+    const liveDoc = latestResumeDocRef.current;
+    const activeTpl = getTemplateById(activePreviewTemplateId || liveDoc.layout.templateId);
     const manifest = getTemplateManifest(activeTpl.id);
-    const baseLayout = effectiveRenderDoc.layout;
+    const baseLayout = activePreviewTemplateId && previewLayoutPatch
+      ? { ...liveDoc.layout, ...previewLayoutPatch }
+      : liveDoc.layout;
     const accentOverride = activePreviewTemplateId
       ? previewAccentColor || previewLayoutPatch?.accentColor || activeTpl.defaultAccent
-      : resumeDoc.layout.accentColor;
+      : liveDoc.layout.accentColor;
     const pageHeightPx =
       physicalMetrics?.pageHeightPx && physicalMetrics.pageHeightPx > 0
         ? physicalMetrics.pageHeightPx
@@ -4570,10 +4747,10 @@ const AppInner: React.FC = () => {
       } else {
         updateResumeDoc(
           {
-            ...resumeDoc,
+            ...liveDoc,
             updatedAt: new Date().toISOString(),
             layout: {
-              ...resumeDoc.layout,
+              ...liveDoc.layout,
               compactLevel: res.compactLevel,
             },
           },
@@ -4583,7 +4760,7 @@ const AppInner: React.FC = () => {
     }
 
     // 下一帧重跑全量收敛与物理分页并刷新度量，执行前严格核验画布、文档与模板身份防跨帧样式污染
-    const expectedDocId = sheetEl.dataset.docId || resumeDoc.id;
+    const expectedDocId = sheetEl.dataset.docId || liveDoc.id;
     const expectedTemplateId = sheetEl.dataset.templateId || activeTpl.id;
     const expectedSheetEl = sheetEl;
     const nextSyncedLayout: TemplateLayoutCssInput = {
@@ -4599,6 +4776,44 @@ const AppInner: React.FC = () => {
       expectedSheetEl,
       preferConvergeHandle: true,
     };
+    const showOverflowGuidance = (overflowMm: number) => {
+      setJustConvergedOnePage(false);
+      toast.info(t('studio.toast.onePageReadabilityFloor', { mm: Math.round(overflowMm) }), {
+        id: 'studio-one-page-overflow',
+        actions: [{
+          label: t('studio.clinic.openProseTightening'),
+          onClick: () => {
+            setLeftTab('clinic');
+            setMobilePane('workbench');
+            setOpenProseTightening(true);
+          },
+        }],
+      });
+    };
+    if (!res.fitted) {
+      showOverflowGuidance(res.remainingOverflowPx / (physicalMetrics?.pxPerMm || DEFAULT_PX_PER_MM));
+    }
+
+    const syncAndReportFit = () => {
+      const metrics = syncPaginationBeforePrint(syncOptions);
+      if (!res.fitted || latestResumeDocRef.current.id !== expectedDocId ||
+          effectiveDisplayTemplateIdRef.current !== expectedTemplateId) return;
+      if (metrics && metrics.actualPageCount > 1) {
+        showOverflowGuidance(metrics.overflowMm);
+        return;
+      }
+      if (res.compactLevel === 0) {
+        toast.info(t('studio.toast.onePageAlreadyFits'));
+        return;
+      }
+      setJustConvergedOnePage(true);
+      if (onePageConvergeTimerRef.current !== null) clearTimeout(onePageConvergeTimerRef.current);
+      onePageConvergeTimerRef.current = setTimeout(() => {
+        onePageConvergeTimerRef.current = null;
+        setJustConvergedOnePage(false);
+      }, 3000);
+      toast.success(t('studio.toast.onePageFitted', { level: res.compactLevel }));
+    };
     if (autoFitRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(autoFitRafRef.current);
       autoFitRafRef.current = null;
@@ -4606,54 +4821,35 @@ const AppInner: React.FC = () => {
     if (typeof requestAnimationFrame === 'function') {
       autoFitRafRef.current = requestAnimationFrame(() => {
         autoFitRafRef.current = null;
-        syncPaginationBeforePrint(syncOptions);
+        syncAndReportFit();
       });
     } else {
-      syncPaginationBeforePrint(syncOptions);
-    }
-
-    if (res.fitted && res.compactLevel === 0) {
-      toast.info(t('studio.toast.onePageAlreadyFits'));
-    } else if (res.fitted) {
-      setJustConvergedOnePage(true);
-      if (onePageConvergeTimerRef.current !== null) {
-        clearTimeout(onePageConvergeTimerRef.current);
-      }
-      onePageConvergeTimerRef.current = setTimeout(() => {
-        onePageConvergeTimerRef.current = null;
-        setJustConvergedOnePage(false);
-      }, 3000);
-      toast.success(t('studio.toast.onePageFitted', { level: res.compactLevel }));
-    } else {
-      setJustConvergedOnePage(false);
-      notifyWarningToast(
-        t('studio.toast.onePageReadabilityFloor', {
-          mm: Math.round(res.remainingOverflowPx / (physicalMetrics?.pxPerMm || DEFAULT_PX_PER_MM)),
-        })
-      );
+      syncAndReportFit();
     }
   }, [
     a4Scale,
     activePreviewTemplateId,
-    effectiveRenderDoc.layout,
     physicalMetrics,
     previewAccentColor,
-    previewLayoutPatch?.accentColor,
-    resumeDoc,
+    previewLayoutPatch,
     syncPaginationBeforePrint,
     t,
     updateResumeDoc,
   ]);
+  const autoFitOnePageRef = useRef(handleAutoFitOnePage);
+  autoFitOnePageRef.current = handleAutoFitOnePage;
+  const fitOnePageFromCanvas = useCallback(() => autoFitOnePageRef.current(), []);
 
   const handleExportSourceJson = useCallback(() => {
+    const doc = normalizeResumeDocument(latestResumeDocRef.current);
     triggerBrowserDownload(
-      `${resumeDoc.basics.fullName || 'resume'}.resumemaker.json`,
-      JSON.stringify(normalizedDoc, null, 2),
+      `${doc.basics.fullName || 'resume'}.resumemaker.json`,
+      JSON.stringify(doc, null, 2),
       'application/json;charset=utf-8'
     );
     setExportMenuOpen(false);
     toast.success(t('studio.toast.exportedSourceJson'));
-  }, [normalizedDoc, resumeDoc.basics.fullName, t]);
+  }, [t]);
 
   const handleExportJsonResume = useCallback(() => {
     triggerBrowserDownload(
@@ -4703,7 +4899,6 @@ const AppInner: React.FC = () => {
       }
 
       pdfExportInFlightRef.current = true;
-      setIsPdfExporting(true);
 
       const targetDoc = options?.overrideDoc ?? latestResumeDocRef.current;
       const allowProNow = getEffectiveCapabilities(licenseStateRef.current).allowProTemplates;
@@ -4720,7 +4915,7 @@ const AppInner: React.FC = () => {
         : options?.overrideTemplateId || targetDoc.layout.templateId;
       const frozenTargetTemplate = getTemplateById(frozenTargetTemplateId);
       const frozenTargetManifest = getTemplateManifest(frozenTargetTemplate.id);
-      const frozenExportLayout: TemplateLayoutCssInput =
+      const frozenExportLayout: ResumeDocument['layout'] =
         !frozenNeedsFreeFallback && !options?.overrideDoc && activePreviewTemplateId && previewLayoutPatch
           ? { ...targetDoc.layout, ...previewLayoutPatch }
           : targetDoc.layout;
@@ -4731,15 +4926,19 @@ const AppInner: React.FC = () => {
           : targetDoc.layout.accentColor || frozenTargetTemplate.defaultAccent;
       const needsViewSwitch = previewMode !== 'a4-paper';
 
-      // P1-N1: 每次 PDF 导出无条件锁定渲染脱敏覆盖态直至 finally 释放，防止等待字体期间切换脱敏导致实名泄漏
-      setPrintPrivacyOverride(frozenRedacted);
+      // The print channel clones this sheet. Commit the frozen document and privacy state before it reads the DOM.
+      flushSync(() => {
+        setIsPdfExporting(true);
+        setPrintPrivacyOverride(frozenRedacted);
+        setPrintDocumentOverride({
+          document: frozenExportLayout === targetDoc.layout ? targetDoc : { ...targetDoc, layout: frozenExportLayout },
+          templateId: frozenTargetTemplateId,
+        });
+        if (frozenNeedsFreeFallback) setExportFallbackTemplateId(frozenTargetTemplateId);
+        if (needsViewSwitch) setPreviewMode('a4-paper');
+      });
       if (frozenNeedsFreeFallback) {
-        // Keep previewTemplateId / previewAccentColor / previewLayoutPatch intact so exiting print restores try-on!
-        setExportFallbackTemplateId(frozenTargetTemplateId);
         toast.info(t('studio.toast.pdfFreeFallback', { name: frozenTargetTemplate.name }));
-      }
-      if (needsViewSwitch) {
-        setPreviewMode('a4-paper');
       }
 
       const waitFrames = (frames: number) =>
@@ -4802,6 +5001,7 @@ const AppInner: React.FC = () => {
             expectedDocId: frozenDocId,
             expectedTemplateId: frozenTargetTemplateId,
             expectedPrivacyMask: frozenRedacted,
+            inkSafePrint,
             beforeClone: () => {
               const allowProAtPrint = getEffectiveCapabilities(
                 licenseStateRef.current
@@ -4855,6 +5055,7 @@ const AppInner: React.FC = () => {
           toast.info(t('studio.export.pdfUnavailable'));
         } finally {
           setPrintPrivacyOverride(null);
+          setPrintDocumentOverride(null);
           setExportFallbackTemplateId(null);
           pdfExportInFlightRef.current = false;
           setIsPdfExporting(false);
@@ -4866,6 +5067,7 @@ const AppInner: React.FC = () => {
       effectivePrintPrivacyMask,
       exportTemplateId,
       freeExportAccentColor,
+      inkSafePrint,
       isSavedTemplateProLocked,
       previewAccentColor,
       previewLayoutPatch,
@@ -5354,6 +5556,11 @@ const AppInner: React.FC = () => {
     setIsDeliveryPackOpen(true);
   };
 
+  const openBilingualPanel = () => {
+    setLeftTab('bilingual');
+    setMobilePane('workbench');
+  };
+
   const handleOpenHeaderEdition = () => openEditionModal({
     trigger: activePreviewTemplateId ? 'template' : 'general',
     templateId: activePreviewTemplateId || undefined,
@@ -5613,15 +5820,20 @@ const AppInner: React.FC = () => {
                   <span>{t(effectiveTier === 'pro' ? 'studio.header.edition' : 'studio.header.upgradePro')}</span>
                 </DropdownItem>
                 <DropdownGroup label={t('studio.header.exportGroup')}>
-                  <DropdownItem
-                    onSelect={() => {
-                      setExportMenuOpen(false);
-                      openDeliveryPackModal('receipt');
-                    }}
-                  >
-                    <RiArchiveLine className="size-4 text-accent-600" />
-                    <span>{t('studio.header.deliveryPack')} (.zip)</span>
-                  </DropdownItem>
+                  <div onMouseEnter={preheatJobDeliveryPack} onFocus={preheatJobDeliveryPack}>
+                    <DropdownItem
+                      onSelect={() => {
+                        setExportMenuOpen(false);
+                        openDeliveryPackModal('receipt');
+                      }}
+                    >
+                      <RiArchiveLine className="size-4 text-accent-600" aria-hidden />
+                      <span>{t('studio.header.deliveryPack')} (.zip)</span>
+                    </DropdownItem>
+                  </div>
+                  <Switch size="sm" isSelected={inkSafePrint} onChange={setInkSafePrint} className="rounded-xl px-2 py-1.5">
+                    {t('studio.export.inkSafePrint')}
+                  </Switch>
                   <DropdownItem onSelect={handleExportDocx}>
                     <RiFileWord2Line className="size-4 text-accent-600" />
                     <span>{t('studio.header.exportWord')}</span>
@@ -5994,7 +6206,7 @@ const AppInner: React.FC = () => {
             }
           >
             {leftTab === 'clinic' ? (
-              <div className="space-y-3">
+              <div ref={focusProseTightening} className="space-y-3">
                 {isBatchRunning && batchStreamStatus ? (
                   <div
                     role="status"
@@ -6022,9 +6234,10 @@ const AppInner: React.FC = () => {
                   isBatchRunning={isBatchRunning}
                   onRunBatchRewrite={handleRunBatchRewrite}
                   onExportAuditReport={() => {
+                    const doc = normalizeResumeDocument(latestResumeDocRef.current);
                     triggerBrowserDownload(
-                      `${resumeDoc.basics.fullName || 'resume'}-audit-report.md`,
-                      exportAuditReportToMarkdown(normalizedDoc, auditReport),
+                      `${doc.basics.fullName || 'resume'}-audit-report.md`,
+                      exportAuditReportToMarkdown(doc, auditResumeDocument(doc, { uiLocale })),
                       'text/markdown;charset=utf-8'
                     );
                     toast.success(t('studio.toast.exportedAuditReport'));
@@ -6497,6 +6710,8 @@ const AppInner: React.FC = () => {
                     size="xs"
                     leadingIcon={RiStackLine}
                     onClick={() => setIsBatchJdModalOpen(true)}
+                    onMouseEnter={preheatBatchJdQueue}
+                    onFocus={preheatBatchJdQueue}
                     className="w-full"
                   >
                     {isEn ? 'Open Batch JD Queue' : '多 JD 批量胜率队列'}
@@ -6519,10 +6734,11 @@ const AppInner: React.FC = () => {
                     variant="secondary"
                     size="xs"
                     leadingIcon={RiFileCopy2Line}
+                    aria-label={t('studio.jobs.openDocsAndDiffAria')}
                     onClick={() => setIsDocHubOpen(true)}
                     className="w-full"
                   >
-                    {isEn ? 'Manage All Résumés & Diff' : '管理全部简历与跨版本 Diff'}
+                    {t('studio.jobs.openDocsAndDiff')}
                   </Button>
                 </div>
               </div>
@@ -6878,6 +7094,8 @@ const AppInner: React.FC = () => {
                     leadingIcon={RiTranslate2}
                     disabled={isTranslating}
                     onClick={() => setIsEnglishModalOpen(true)}
+                    onMouseEnter={preheatEnglishTranslation}
+                    onFocus={preheatEnglishTranslation}
                     className="w-full border-accent-500/40 bg-status-blue-background/35 text-status-blue-text hover:border-accent-500/55 hover:bg-status-blue-background/55"
                   >
                     {isTranslating
@@ -7097,6 +7315,8 @@ const AppInner: React.FC = () => {
                   size="small"
                   leadingIcon={RiArchiveLine}
                   onClick={() => openDeliveryPackModal('receipt')}
+                  onMouseEnter={preheatJobDeliveryPack}
+                  onFocus={preheatJobDeliveryPack}
                   className="w-full border-accent-500/40 bg-status-blue-background/35 text-status-blue-text hover:border-accent-500/55 hover:bg-status-blue-background/55"
                 >
                   {isEn ? 'Open Job Delivery Pack' : '打开岗位投递包'}
@@ -7283,58 +7503,48 @@ const AppInner: React.FC = () => {
             mobilePane === 'preview' ? 'flex' : 'hidden'
           )}
         >
-          {/* Compact Stage Toolbar (Container-width adaptive: Slider on >=680px, compact ± on <680px incl. 390px, max 2 rows) */}
-          <div className="no-print flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-separator-border bg-background-primary-default/90 px-2.5 py-1.5 backdrop-blur-xs sm:px-3.5">
+          <div
+            data-testid="preview-stage-toolbar"
+            className={cx(
+              'no-print flex shrink-0 items-center justify-between gap-x-2 gap-y-1.5 border-b border-separator-border bg-background-primary-default/90 px-2.5 py-1.5 backdrop-blur-xs sm:px-3.5',
+              !showTryOnDock && 'flex-wrap'
+            )}
+          >
             <div className="flex min-w-0 items-center gap-1.5">
               <span
-                title={currentTemplate.name}
-                className="max-w-[96px] truncate text-body-2-medium text-text-primary xl:max-w-[144px]"
+                title={currentTemplateName}
+                className="min-w-0 truncate text-body-2-medium text-text-primary"
               >
-                {currentTemplate.name}
+                {currentTemplateName}
               </span>
-              {activePreviewTemplateId ? (
-                <Chip color="orange" variant="caption">
-                  {t('studio.preview.proTryOn')}
-                </Chip>
-              ) : null}
               <Chip
                 color={
-                  (physicalMetrics &&
-                  physicalMetrics.measured !== false &&
-                  physicalMetrics.contentHeightPx > 0
+                  (isMeasuredPreview
                     ? physicalMetrics.actualFillPercent <= 100 && physicalMetrics.actualFillPercent >= 70
                     : auditReport.pageFitStatus === 'ideal-one-page')
                     ? 'lime'
-                    : (physicalMetrics &&
-                        physicalMetrics.measured !== false &&
-                        physicalMetrics.contentHeightPx > 0
-                          ? physicalMetrics.actualFillPercent < 70
-                          : auditReport.pageFitStatus === 'underfilled')
+                    : (isMeasuredPreview ? physicalMetrics.actualFillPercent < 70 : auditReport.pageFitStatus === 'underfilled')
                       ? 'neutral'
                       : 'orange'
                 }
                 variant="caption"
                 className="shrink-0"
+                title={previewFillLabel}
               >
-                {physicalMetrics &&
-                physicalMetrics.measured !== false &&
-                physicalMetrics.contentHeightPx > 0
-                  ? `${physicalMetrics.actualFillPercent}% · ${physicalMetrics.actualPageCount} ${uiLocale === 'en-US' ? 'p' : '页'}`
-                  : `${auditReport.estimatedPageFillPercent}%`}
+                {useTryOnToolsMenu && isMeasuredPreview
+                  ? `${physicalMetrics.actualPageCount} ${t('studio.preview.pageUnit')}`
+                  : previewFillLabel}
               </Chip>
-              {previewMode === 'a4-paper' &&
-              ((physicalMetrics &&
-                physicalMetrics.measured !== false &&
-                physicalMetrics.actualPageCount > 1) ||
-                currentCompactLevel > 0) ? (
+              {previewMode === 'a4-paper' && !useTryOnToolsMenu && (canFitPreviewOnePage || currentCompactLevel > 0) ? (
                 <div className="flex shrink-0 items-center gap-1">
-                  {physicalMetrics &&
-                  physicalMetrics.measured !== false &&
-                  physicalMetrics.actualPageCount > 1 ? (
+                  {canFitPreviewOnePage ? (
                     <Button
                       variant="secondary"
                       size="xs"
                       leadingIcon={RiContractUpDownLine}
+                      aria-label={t('studio.preview.fitOnePage')}
+                      title={t('studio.preview.fitOnePage')}
+                      iconOnly={showTryOnDock}
                       onClick={handleAutoFitOnePage}
                       className="shrink-0 border-accent-500/35 bg-status-blue-background/40 text-status-blue-text hover:bg-status-blue-background/65"
                     >
@@ -7346,6 +7556,9 @@ const AppInner: React.FC = () => {
                       variant="ghost"
                       size="xs"
                       leadingIcon={RiRestartLine}
+                      aria-label={t('studio.preview.resetFit')}
+                      title={t('studio.preview.resetFit')}
+                      iconOnly={showTryOnDock}
                       onClick={handleResetCompactLevel}
                       className="shrink-0"
                     >
@@ -7356,46 +7569,74 @@ const AppInner: React.FC = () => {
               ) : null}
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
-              {/* Lightweight read-only/jump capsule for résumé content language — clearly distinct from software UI language */}
-              <button
-                type="button"
-                data-testid="canvas-content-locale-pill"
-                onClick={() => {
-                  setLeftTab('bilingual');
-                  setMobilePane('workbench');
-                }}
-                title={
-                  isEn
-                    ? 'Current A4 résumé content language — click to open Bilingual panel'
-                    : '当前简历正文输出语言，点击前往左侧「双语」面板切换或精译'
-                }
-                aria-label={
-                  isEn
-                    ? `${contentLocaleBadgeLabel} — open Bilingual panel`
-                    : `${contentLocaleBadgeLabel}（点击前往左侧双语面板）`
-                }
-                className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-separator-border bg-background-secondary-default px-2 text-caption-2-medium text-text-secondary transition-colors hover:border-border-button-hover hover:bg-background-secondary-hover hover:text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
-              >
-                <RiTranslate2 className="size-3 shrink-0 text-accent-600" aria-hidden />
-                <span>{contentLocaleBadgeLabel}</span>
-              </button>
+            <div className={cx('flex items-center gap-1.5', !showTryOnDock && 'flex-wrap')}>
+              {useTryOnToolsMenu ? (
+                <Dropdown>
+                  <DropdownTrigger
+                    aria-label={t('studio.preview.tools')}
+                    className={cx(buttonStyles.base, buttonStyles.size.xs, buttonStyles.variant.secondary, buttonStyles.iconOnlySize.xs, 'shrink-0')}
+                  >
+                    <RiMore2Line className="size-3.5" aria-hidden />
+                  </DropdownTrigger>
+                  <DropdownPopover aria-label={t('studio.preview.tools')} placement="bottom end" variant="compact">
+                    <DropdownItem onSelect={openBilingualPanel}>
+                      <RiTranslate2 className="size-4 shrink-0" aria-hidden />
+                      {contentLocaleBadgeLabel}
+                    </DropdownItem>
+                    <DropdownItem selected={privacyMask} onSelect={() => setPrivacyMask((value) => !value)}>
+                      <RiEyeOffLine className="size-4 shrink-0" aria-hidden />
+                      {t('studio.preview.mask')}
+                    </DropdownItem>
+                    <DropdownItem selected={highlightMetrics} onSelect={() => setHighlightMetrics((value) => !value)}>
+                      <RiSparkling2Line className="size-4 shrink-0" aria-hidden />
+                      {t('studio.preview.metrics')}
+                    </DropdownItem>
+                    {canFitPreviewOnePage ? (
+                      <DropdownItem onSelect={handleAutoFitOnePage}>{t('studio.preview.fitOnePage')}</DropdownItem>
+                    ) : null}
+                    {currentCompactLevel > 0 ? (
+                      <DropdownItem onSelect={handleResetCompactLevel}>{t('studio.preview.resetFit')}</DropdownItem>
+                    ) : null}
+                  </DropdownPopover>
+                </Dropdown>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="canvas-content-locale-pill"
+                  onClick={openBilingualPanel}
+                  title={
+                    isEn
+                      ? 'Current A4 résumé content language — click to open Bilingual panel'
+                      : '当前简历正文输出语言，点击前往左侧「双语」面板切换或精译'
+                  }
+                  aria-label={
+                    isEn
+                      ? `${contentLocaleBadgeLabel} — open Bilingual panel`
+                      : `${contentLocaleBadgeLabel}（点击前往左侧双语面板）`
+                  }
+                  className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-separator-border bg-background-secondary-default px-2 text-caption-2-medium text-text-secondary transition-colors hover:border-border-button-hover hover:bg-background-secondary-hover hover:text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                >
+                  <RiTranslate2 className="size-3 shrink-0 text-accent-600" aria-hidden />
+                  <span className={showTryOnDock ? 'sr-only' : undefined}>{contentLocaleBadgeLabel}</span>
+                </button>
+              )}
 
-              {previewMode === 'a4-paper' ? (
+              {previewMode === 'a4-paper' && !useTryOnToolsMenu ? (
                 <>
                   <Button
                     variant="secondary"
                     size="xs"
                     leadingIcon={privacyMask ? RiEyeOffLine : RiEyeLine}
                     aria-label={privacyMask ? t('studio.preview.masked') : t('studio.preview.mask')}
+                    title={privacyMask ? t('studio.preview.masked') : t('studio.preview.mask')}
                     aria-pressed={privacyMask}
                     onClick={() => setPrivacyMask((v) => !v)}
                     className={cx(
                       'shrink-0 active:scale-[0.97]',
                       privacyMask && TONAL_SOFT_ACTIVE_CLASS,
-                      previewStageWidth < 560 && 'size-6 gap-0 p-0'
+                      compactPreviewButtons && 'size-6 gap-0 p-0'
                     )}
-                    contentClassName={previewStageWidth < 560 ? 'hidden' : undefined}
+                    contentClassName={compactPreviewButtons ? 'hidden' : undefined}
                   >
                     {privacyMask ? t('studio.preview.masked') : t('studio.preview.mask')}
                   </Button>
@@ -7406,86 +7647,92 @@ const AppInner: React.FC = () => {
                     aria-label={
                       highlightMetrics ? t('studio.preview.metrics') : t('studio.preview.plain')
                     }
+                    title={highlightMetrics ? t('studio.preview.metrics') : t('studio.preview.plain')}
                     aria-pressed={highlightMetrics}
                     onClick={() => setHighlightMetrics((v) => !v)}
                     className={cx(
                       'shrink-0 active:scale-[0.97]',
                       highlightMetrics && TONAL_SOFT_ACTIVE_CLASS,
-                      previewStageWidth < 560 && 'size-6 gap-0 p-0'
+                      compactPreviewButtons && 'size-6 gap-0 p-0'
                     )}
-                    contentClassName={previewStageWidth < 560 ? 'hidden' : undefined}
+                    contentClassName={compactPreviewButtons ? 'hidden' : undefined}
                   >
                     {highlightMetrics ? t('studio.preview.metrics') : t('studio.preview.plain')}
                   </Button>
-                  <div className="flex shrink-0 items-center gap-1">
-                    {previewStageWidth >= 680 ? (
-                      <div className="flex w-[76px] items-center 2xl:w-[96px]">
-                        <Slider
-                          aria-label={t('studio.preview.zoomLabel')}
-                          thumbLabel={t('studio.preview.zoomLabel')}
-                          showTooltip={false}
-                          minValue={MIN_ZOOM_PERCENT}
-                          maxValue={MAX_ZOOM_PERCENT}
-                          step={5}
-                          value={zoomPercent}
-                          onChange={(val) => {
-                            setIsAutoFitZoom(false);
-                            setZoomPercent(val);
-                          }}
-                        />
-                      </div>
-                    ) : (
-                      <Button
-                        variant="secondary"
-                        size="xs"
-                        iconOnly
-                        leadingIcon={RiSubtractLine}
-                        aria-label={t('studio.preview.zoomOut')}
-                        disabled={zoomPercent <= MIN_ZOOM_PERCENT}
-                        onClick={() => {
+                </>
+              ) : null}
+              {previewMode === 'a4-paper' ? (
+                <div className="flex shrink-0 items-center gap-1">
+                  {previewStageWidth >= 680 ? (
+                    <div className="flex w-[76px] items-center 2xl:w-[96px]">
+                      <Slider
+                        aria-label={t('studio.preview.zoomLabel')}
+                        thumbLabel={t('studio.preview.zoomLabel')}
+                        showTooltip={false}
+                        minValue={MIN_ZOOM_PERCENT}
+                        maxValue={MAX_ZOOM_PERCENT}
+                        step={5}
+                        value={zoomPercent}
+                        onChange={(val) => {
                           setIsAutoFitZoom(false);
-                          setZoomPercent((prev) => Math.max(MIN_ZOOM_PERCENT, prev - 5));
+                          setZoomPercent(val);
                         }}
-                        className="shrink-0"
                       />
-                    )}
-                    <span className="w-9 shrink-0 text-center font-mono text-caption-1-medium text-text-secondary tabular-nums">
-                      {zoomPercent}%
-                    </span>
-                    {previewStageWidth < 680 ? (
-                      <Button
-                        variant="secondary"
-                        size="xs"
-                        iconOnly
-                        leadingIcon={RiAddLine}
-                        aria-label={t('studio.preview.zoomIn')}
-                        disabled={zoomPercent >= MAX_ZOOM_PERCENT}
-                        onClick={() => {
-                          setIsAutoFitZoom(false);
-                          setZoomPercent((prev) => Math.min(MAX_ZOOM_PERCENT, prev + 5));
-                        }}
-                        className="shrink-0"
-                      />
-                    ) : null}
+                    </div>
+                  ) : (
                     <Button
                       variant="secondary"
                       size="xs"
-                      aria-pressed={isAutoFitZoom}
-                      onClick={handleFitPreviewToStage}
-                      title={
-                        isEn
-                          ? 'Auto-fit full A4 page to viewport height & width'
-                          : '自动适高完整展示整张 A4 纸张'
-                      }
-                      className={cx(
-                        'shrink-0 active:scale-[0.97]',
-                        isAutoFitZoom && TONAL_SOFT_ACTIVE_CLASS
-                      )}
-                    >
-                      {t('studio.preview.fitStage')}
-                    </Button>
-                  </div>
-                </>
+                      iconOnly
+                      leadingIcon={RiSubtractLine}
+                      aria-label={t('studio.preview.zoomOut')}
+                      disabled={zoomPercent <= MIN_ZOOM_PERCENT}
+                      onClick={() => {
+                        setIsAutoFitZoom(false);
+                        setZoomPercent((prev) => Math.max(MIN_ZOOM_PERCENT, prev - 5));
+                      }}
+                      className="shrink-0"
+                    />
+                  )}
+                  <span className="w-9 shrink-0 text-center font-mono text-caption-1-medium text-text-secondary tabular-nums">
+                    {zoomPercent}%
+                  </span>
+                  {previewStageWidth < 680 ? (
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      iconOnly
+                      leadingIcon={RiAddLine}
+                      aria-label={t('studio.preview.zoomIn')}
+                      disabled={zoomPercent >= MAX_ZOOM_PERCENT}
+                      onClick={() => {
+                        setIsAutoFitZoom(false);
+                        setZoomPercent((prev) => Math.min(MAX_ZOOM_PERCENT, prev + 5));
+                      }}
+                      className="shrink-0"
+                    />
+                  ) : null}
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    leadingIcon={showTryOnDock ? RiFullscreenLine : undefined}
+                    iconOnly={showTryOnDock}
+                    aria-label={t('studio.preview.fitStage')}
+                    aria-pressed={isAutoFitZoom}
+                    onClick={handleFitPreviewToStage}
+                    title={
+                      isEn
+                        ? 'Auto-fit full A4 page to viewport height & width'
+                        : '自动适高完整展示整张 A4 纸张'
+                    }
+                    className={cx(
+                      'shrink-0 active:scale-[0.97]',
+                      isAutoFitZoom && TONAL_SOFT_ACTIVE_CLASS
+                    )}
+                  >
+                    {t('studio.preview.fitStage')}
+                  </Button>
+                </div>
               ) : null}
 
               <SegmentedControl
@@ -7498,16 +7745,16 @@ const AppInner: React.FC = () => {
                 }}
               >
                 <SegmentedControlItem id="a4-paper" className="gap-1 px-2 py-0.5 text-caption-1-medium">
-                  <RiEyeLine className="size-3.5" />
-                  <span>{t('studio.preview.sheet')}</span>
+                  <RiEyeLine className="size-3.5" aria-hidden />
+                  <span className={showTryOnDock ? 'sr-only' : undefined}>{t('studio.preview.sheet')}</span>
                 </SegmentedControlItem>
                 <SegmentedControlItem
                   id="ats-xray"
                   aria-label={t('studio.preview.atsXray')}
                   className="gap-1 px-2 py-0.5 text-caption-1-medium"
                 >
-                  <RiFileSearchLine className="size-3.5" />
-                  <span>
+                  <RiFileSearchLine className="size-3.5" aria-hidden />
+                  <span className={showTryOnDock ? 'sr-only' : undefined}>
                     {previewStageWidth < 580
                       ? t('studio.preview.atsXrayShort')
                       : t('studio.preview.atsXray')}
@@ -7518,8 +7765,8 @@ const AppInner: React.FC = () => {
                   aria-label={isEn ? '6s HR Skim' : 'HR 6秒视线'}
                   className="gap-1 px-2 py-0.5 text-caption-1-medium"
                 >
-                  <RiTimerFlashLine className="size-3.5" />
-                  <span>
+                  <RiTimerFlashLine className="size-3.5" aria-hidden />
+                  <span className={showTryOnDock ? 'sr-only' : undefined}>
                     {previewStageWidth < 580
                       ? isEn
                         ? '6s HR'
@@ -7533,103 +7780,19 @@ const AppInner: React.FC = () => {
             </div>
           </div>
 
-          {activePreviewTemplateId && previewMode === 'a4-paper' ? (
-            <div
-              data-testid="pro-tryon-capsule"
-              className="no-print flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-accent-500/20 bg-background-primary-default px-3.5 py-2 text-caption-1-medium text-text-primary shadow-2xs"
-            >
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <Chip color="orange" variant="caption" className="shrink-0">
-                  <span className="inline-flex items-center gap-1">
-                    <RiVipCrownLine className="size-3" aria-hidden />
-                    {uiLocale === 'en-US' ? 'Flagship Preview' : '旗舰试穿'}
-                  </span>
-                </Chip>
-                <span className="min-w-0 truncate text-body-2-medium text-text-primary">
-                  {isSavedTemplateProLocked && !previewTemplateId
-                    ? `当前文档原为 Pro「${currentTemplate.name}」（降级后保留布局，导出自动回退免费模板）`
-                    : `${currentTemplate.name}`}
-                </span>
-                <Chip color="blue" variant="caption" className="hidden shrink-0 sm:inline-flex">
-                  {FLAGSHIP_TRYON_CRAFT_LABELS[currentTemplate.id]
-                    ? uiLocale === 'en-US'
-                      ? FLAGSHIP_TRYON_CRAFT_LABELS[currentTemplate.id].en
-                      : FLAGSHIP_TRYON_CRAFT_LABELS[currentTemplate.id].zh
-                    : currentTemplate.designHighlight}
-                </Chip>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <Button
-                  variant="secondary"
-                  size="xs"
-                  leadingIcon={RiArrowLeftRightLine}
-                  aria-pressed={isTryOnCompareMode}
-                  onClick={() => setIsTryOnCompareMode((prev) => !prev)}
-                  className={cx('active:scale-[0.97]', isTryOnCompareMode && TONAL_SOFT_ACTIVE_CLASS)}
-                >
-                  {isTryOnCompareMode
-                    ? t('studio.preview.exitCompare')
-                    : t('studio.preview.compareFree')}
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => {
-                    setIsTryOnCompareMode(false);
-                    setPreviewLayoutPatch(null);
-                    if (previewTemplateId) {
-                      setPreviewTemplateId(null);
-                      setPreviewAccentColor(null);
-                      return;
-                    }
-                    if (isSavedTemplateProLocked) {
-                      updateResumeDoc(
-                        {
-                          ...resumeDoc,
-                          updatedAt: new Date().toISOString(),
-                          layout: {
-                            ...resumeDoc.layout,
-                            templateId: 'ats-standard',
-                          },
-                        },
-                        false
-                      );
-                    }
-                  }}
-                >
-                  {isSavedTemplateProLocked && !previewTemplateId
-                    ? t('studio.preview.switchFreeTemplate')
-                    : t('studio.preview.exitTryOn')}
-                </Button>
-                <Button
-                  variant="primary"
-                  size="xs"
-                  onClick={() =>
-                    openEditionModal({
-                      trigger: 'template',
-                      templateId: currentTemplate.id,
-                      templateName: currentTemplate.name,
-                      resumeDocId: resumeDoc.id,
-                      resumeAction: 'apply-template',
-                    })
-                  }
-                >
-                  {isEn ? 'Keep layout · from ¥8.8' : '保留此版式 · ¥8.8起'}
-                </Button>
-              </div>
-            </div>
-          ) : null}
-
           {/* Independently Scrollable Centered Paper Viewport with BoardUI ScrollFade */}
           <div className="relative flex min-h-0 flex-1 overflow-hidden">
             <div
               ref={previewViewportRef}
               onScroll={previewScrollFade.onScroll}
-              className="print-sheet-scroll-container flex min-h-0 flex-1 overflow-auto p-2.5 sm:p-6"
+              className={cx(
+                'print-sheet-scroll-container flex min-h-0 flex-1 overflow-auto p-2.5 sm:p-6',
+                showTryOnDock && 'scroll-pb-24'
+              )}
             >
               {previewMode === 'a4-paper' ? (
                 <div
-                  className="a4-preview-scale-outer"
+                  className={cx('a4-preview-scale-outer', showTryOnDock && 'mb-24 sm:mb-14')}
                   style={
                     {
                       '--a4-scale': String(a4Scale),
@@ -7662,19 +7825,11 @@ const AppInner: React.FC = () => {
                           ? undefined
                           : physicalMetrics?.overflowMm
                       }
-                      onOnePageFit={handleAutoFitOnePage}
+                      onOnePageFit={fitOnePageFromCanvas}
                       isOnePageFitting={isOnePageFitting}
                       justConvergedOnePage={justConvergedOnePage}
-                      onSelectCanvasBlock={(target) => {
-                        setLeftTab('editor');
-                        setMobilePane('workbench');
-                        setEditorSection(target.section);
-                        setFocusTarget({
-                          section: target.section,
-                          itemId: target.itemId,
-                          seq: ++focusSeqRef.current,
-                        });
-                      }}
+                      onSelectCanvasBlock={handleSelectCanvasBlock}
+                      inkSafePrint={inkSafePrint}
                       onPhysicalMetricsChange={handlePhysicalMetricsChange}
                     />
 
@@ -7694,11 +7849,7 @@ const AppInner: React.FC = () => {
                           }}
                         >
                           <ResumeSheetRenderer
-                            document={
-                              effectivePrintPrivacyMask
-                                ? buildRedactedPrintDocument(resumeDoc)
-                                : resumeDoc
-                            }
+                            document={compareSheetDoc}
                             privacyMask={effectivePrintPrivacyMask}
                             highlightMetrics={highlightMetrics}
                             previewTemplateId={exportTemplateId}
@@ -7712,7 +7863,7 @@ const AppInner: React.FC = () => {
                           {t('studio.preview.compareFreeLabel')}
                         </span>
                         <span className="absolute end-3 top-3 inline-flex items-center rounded-full bg-accent-600 px-2.5 py-1 text-caption-2-semibold text-text-white shadow-sm">
-                          {t('studio.preview.compareProLabel', { name: currentTemplate.name })}
+                          {t('studio.preview.compareProLabel', { name: currentTemplateName })}
                         </span>
 
                         <div
@@ -7780,6 +7931,75 @@ const AppInner: React.FC = () => {
               }
               className="no-print"
             />
+            {showTryOnDock ? (
+              <div className="no-print pointer-events-none absolute inset-x-0 bottom-3 z-40 flex justify-center px-2">
+                <div
+                  role="group"
+                  aria-label={t('studio.preview.proTryOn')}
+                  aria-describedby={showsSavedProTryOn ? 'saved-pro-tryon-description' : undefined}
+                  data-testid="pro-tryon-capsule"
+                  className="pointer-events-auto flex w-fit max-w-full flex-wrap items-center justify-center gap-x-3 gap-y-1.5 rounded-3xl border border-border-button-default bg-background-primary-default/85 px-3 py-2 shadow-md backdrop-blur-md"
+                >
+                  <span
+                    className="min-w-0 truncate text-caption-1-semibold text-text-primary"
+                    title={showsSavedProTryOn ? t('studio.preview.downgradedTryOn') : currentTemplateName}
+                  >
+                    {t('studio.preview.tryOnWithName', { name: currentTemplateName })}
+                  </span>
+                  {showsSavedProTryOn ? (
+                    <span id="saved-pro-tryon-description" className="sr-only">{t('studio.preview.downgradedTryOn')}</span>
+                  ) : null}
+                  <div className="flex flex-wrap items-center justify-center gap-1">
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      leadingIcon={RiArrowLeftRightLine}
+                      aria-pressed={isTryOnCompareMode}
+                      onClick={() => setIsTryOnCompareMode((prev) => !prev)}
+                      className={cx(isTryOnCompareMode && TONAL_SOFT_ACTIVE_CLASS)}
+                    >
+                      {t(isTryOnCompareMode ? 'studio.preview.exitCompare' : 'studio.preview.compareFree')}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => {
+                        setIsTryOnCompareMode(false);
+                        setPreviewLayoutPatch(null);
+                        if (previewTemplateId) {
+                          setPreviewTemplateId(null);
+                          setPreviewAccentColor(null);
+                        } else if (isSavedTemplateProLocked) {
+                          const doc = latestResumeDocRef.current;
+                          updateResumeDoc({
+                            ...doc,
+                            updatedAt: new Date().toISOString(),
+                            layout: { ...doc.layout, templateId: 'ats-standard' },
+                          }, false);
+                        }
+                      }}
+                    >
+                      {t(showsSavedProTryOn
+                        ? 'studio.preview.switchFreeTemplate'
+                        : 'studio.preview.exitTryOn')}
+                    </Button>
+                    <Button
+                      size="xs"
+                      onClick={() => openEditionModal({
+                        trigger: 'template',
+                        templateId: currentTemplate.id,
+                        templateName: currentTemplateName,
+                        resumeDocId: resumeDoc.id,
+                        resumeAction: 'apply-template',
+                      })}
+                    >
+                      {t('studio.preview.keepAndUpgrade')}
+                      <span className="sr-only">{t('studio.preview.keepFlagship')}</span>
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            ) : null}
           </div>
         </section>
       </main>

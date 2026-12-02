@@ -111,21 +111,21 @@ Requirements:
 - 5+ years building production React, TypeScript, and Monorepo frontend architectures;
 - Experience with WCAG accessibility, Zod validation, and developer tooling is a plus.`;
 
-const SAMPLE_BULK_JDS_EN = `# 岗位：ByteDance - Senior Frontend Architect (AI Workbench)
+const SAMPLE_BULK_JDS_EN = `# Role: ByteDance - Senior Frontend Architect (AI Workbench)
 Responsibilities:
 1. Architect enterprise AI document workbenches using TypeScript, React 19, Vite, and Web Workers with measurable LCP/INP gains.
 2. Build multi-model SSE streaming pipelines, Zod structured validation, and Vitest CI/CD quality gates.
 Requirements:
 - 4+ years in TypeScript, React, Monorepo engineering, and browser performance tuning.
 ---
-# 岗位：Linear - Staff Product Engineer (Design Systems)
+# Role: Linear - Staff Product Engineer (Design Systems)
 Responsibilities:
 1. Own WCAG-compliant component primitives, keyboard-first workflows, and rendering performance at scale.
 2. Collaborate across product squads to standardize tokens, automated tests, and release pipelines.
 Requirements:
 - Strong TypeScript, React, Monorepo, and Core Web Vitals optimization track record.
 ---
-# 岗位：Anthropic - Full-Stack AI Application Engineer
+# Role: Anthropic - Full-Stack AI Application Engineer
 Responsibilities:
 1. Build production LLM evaluation harnesses, RAG retrieval pipelines, and prompt debugging tools.
 2. Reduce streaming latency (TTFT), enforce schema validation, and ship reliable developer workflows.
@@ -711,7 +711,7 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
       <ModalHeader
         icon={RiStackLine}
         title={t('batch.title')}
-        description={`${t('batch.description')} · ${copy.localOnlyBadge}`}
+        description={`${t('batch.description').replace(/[。.]$/, '')} · ${copy.localOnlyBadge}`}
         closeLabel={copy.closeLabel}
       />
 
@@ -806,14 +806,16 @@ export const BatchJdQueueModal: React.FC<BatchJdQueueModalProps> = ({
               <TabPanel id="bulk" className="space-y-2.5 pt-1">
                 <Textarea
                   label={t('batch.input')}
-                  hint={t('batch.inputHint')}
+                  hint={locale === 'en-US'
+                    ? 'Separate descriptions with --- or === on its own line, or use a “# Role: Job title” heading.'
+                    : t('batch.inputHint')}
                   rows={5}
                   value={bulkInput}
                   onChange={setBulkInput}
                   placeholder={
                     locale === 'zh-CN'
                       ? '# 岗位：公司 - 职位名\n粘贴 JD 要求…\n---\n# 岗位：另一家公司 - 职位名\n…'
-                      : '# 岗位: Company - Role\nPaste JD details…\n---\n# 岗位: Next Company - Role\n…'
+                      : '# Role: Company - Role\nPaste JD details…\n---\n# Role: Next Company - Role\n…'
                   }
                 />
                 <div className="flex flex-wrap items-center justify-between gap-2">

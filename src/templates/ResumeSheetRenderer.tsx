@@ -2615,7 +2615,7 @@ const CustomSectionsList: React.FC<{
   );
 };
 
-export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
+export const ResumeSheetRenderer = React.memo(function ResumeSheetRenderer({
   document: doc,
   sheetRef,
   convergeRef,
@@ -2635,7 +2635,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
   inkSafePrint = false,
   onSelectCanvasBlock,
   onPhysicalMetricsChange,
-}) => {
+}: ResumeSheetRendererProps) {
   const r2Runtime = useR2FontRuntime();
   const effectiveTemplateId = previewTemplateId || doc.layout.templateId;
   const template = getTemplateById(effectiveTemplateId);
@@ -4187,4 +4187,6 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
       </div>
     </A4PageCanvas>
   );
-};
+});
+
+ResumeSheetRenderer.displayName = 'ResumeSheetRenderer';

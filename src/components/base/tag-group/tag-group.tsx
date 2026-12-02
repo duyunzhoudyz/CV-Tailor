@@ -125,9 +125,12 @@ export function Tag({ color = "neutral", icon: Icon, className, children, ...pro
             <AriaButton
               slot="remove"
               className={cx(
-                "flex shrink-0 cursor-pointer items-center justify-center rounded-md opacity-60 outline-none",
+                "relative flex shrink-0 cursor-pointer items-center justify-center rounded-md opacity-60 outline-none",
                 "transition-[opacity,background-color] duration-150 ease-out hover:bg-current/15 hover:opacity-100",
-                size === "small" ? "size-4" : "size-5",
+                "focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-border-focus-ring",
+                size === "small"
+                  ? "size-4 after:absolute after:-inset-1 after:content-['']"
+                  : "size-5 after:absolute after:-inset-0.5 after:content-['']",
               )}
             >
               <RiCloseLine aria-hidden className={size === "small" ? "size-3" : "size-3.5"} />

@@ -74,10 +74,10 @@ export const LandingFooter: React.FC<LandingFooterProps> = ({
               <span className="inline-flex items-center gap-1.5 rounded-full border border-separator-border bg-background-secondary-default/90 px-3 py-1 font-mono text-caption-2-semibold text-accent-600">
                 {copy.closingEyebrow}
               </span>
-              <h2 className="mt-5 text-title-1-semibold tracking-[-0.025em] text-text-primary [text-wrap:balance] sm:text-display-3-semibold">
+              <h2 className="mt-5 text-title-1-semibold text-text-primary [text-wrap:balance] sm:text-display-3-semibold">
                 {copy.closingTitle}
               </h2>
-              <p className="mx-auto mt-3.5 max-w-xl text-body-regular leading-relaxed text-text-secondary sm:text-headline-regular">
+              <p className="mx-auto mt-3.5 max-w-xl text-body-regular text-text-secondary sm:text-headline-regular">
                 {copy.closingSubtitle}
               </p>
 
@@ -120,7 +120,7 @@ export const LandingFooter: React.FC<LandingFooterProps> = ({
                   className="sm:hidden"
                 />
               </div>
-              <p className="max-w-sm text-body-2-regular leading-relaxed text-text-secondary">
+              <p className="max-w-sm text-body-2-regular text-text-secondary">
                 {locale === 'en-US' ? 'CV-Tailor' : 'CV-Tailor（简小匠）'} · {tagline}
               </p>
               <div className="flex flex-wrap items-center gap-3 text-caption-1-medium text-text-secondary">
@@ -149,7 +149,7 @@ export const LandingFooter: React.FC<LandingFooterProps> = ({
 
             {/* Column 2: Product Anchors */}
             <div className="md:col-span-2">
-              <h2 className="text-caption-1-semibold tracking-wide text-text-primary uppercase">
+              <h2 className="text-caption-1-semibold text-text-primary uppercase">
                 {copy.footerNavTitle}
               </h2>
               <ul className="mt-3 space-y-2 text-body-2-regular text-text-secondary">
@@ -190,7 +190,7 @@ export const LandingFooter: React.FC<LandingFooterProps> = ({
 
             {/* Column 3: Open Source & Deployment */}
             <div className="md:col-span-2">
-              <h2 className="text-caption-1-semibold tracking-wide text-text-primary uppercase">
+              <h2 className="text-caption-1-semibold text-text-primary uppercase">
                 {copy.footerResourcesTitle}
               </h2>
               <ul className="mt-3 space-y-2 text-body-2-regular text-text-secondary">
@@ -231,7 +231,7 @@ export const LandingFooter: React.FC<LandingFooterProps> = ({
 
             {/* Column 4: Security Disclosure */}
             <div className="md:col-span-3">
-              <h2 className="text-caption-1-semibold tracking-wide text-text-primary uppercase">
+              <h2 className="text-caption-1-semibold text-text-primary uppercase">
                 {copy.footerSecurityTitle}
               </h2>
               <div className="mt-3 space-y-2 text-body-2-regular text-text-secondary">
@@ -271,7 +271,7 @@ export const LandingFooter: React.FC<LandingFooterProps> = ({
               {copy.footerLicense}
             </span>
             <span dir="ltr" className="font-mono text-caption-2-medium text-text-secondary">
-              https://cv-tailor.win
+              {BRAND_SITE_URL}
             </span>
           </div>
         </div>

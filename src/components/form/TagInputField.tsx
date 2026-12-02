@@ -6,6 +6,7 @@ import { Input } from '@/components/base/input/input';
 import { Button } from '@/components/base/buttons/button';
 import { Tag, TagGroup } from '@/components/base/tag-group/tag-group';
 import { cx } from '@/utils/cx';
+import { useOptionalI18n } from '@/core/i18n';
 
 export interface TagInputFieldProps {
   label?: React.ReactNode;
@@ -24,12 +25,13 @@ export interface TagInputFieldProps {
 export const TagInputField: React.FC<TagInputFieldProps> = ({
   label,
   hint,
-  placeholder = '输入内容后按回车或点击添加',
+  placeholder,
   values,
   onChange,
   presets = [],
   className,
 }) => {
+  const isEn = useOptionalI18n()?.locale === 'en-US';
   const [draft, setDraft] = useState('');
 
   const addValue = (raw: string) => {
@@ -58,8 +60,8 @@ export const TagInputField: React.FC<TagInputFieldProps> = ({
             size="small"
             value={draft}
             onChange={setDraft}
-            placeholder={placeholder}
-            aria-label={typeof label === 'string' ? label : '输入条目'}
+            placeholder={placeholder ?? (isEn ? 'Type and press Enter…' : '输入内容后按回车或点击添加')}
+            aria-label={typeof label === 'string' ? label : isEn ? 'Add an item' : '输入条目'}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 e.preventDefault();
@@ -75,13 +77,13 @@ export const TagInputField: React.FC<TagInputFieldProps> = ({
           onClick={commitDraft}
           disabled={!draft.trim()}
         >
-          添加
+          {isEn ? 'Add' : '添加'}
         </Button>
       </div>
 
       {values.length > 0 ? (
         <TagGroup
-          aria-label={typeof label === 'string' ? `${label}列表` : '条目列表'}
+          aria-label={isEn ? (typeof label === 'string' ? `${label} list` : 'Items') : (typeof label === 'string' ? `${label}列表` : '条目列表')}
           size="small"
           items={values.map((v) => ({ id: v, name: v }))}
           onRemove={(keys) => {
@@ -103,7 +105,7 @@ export const TagInputField: React.FC<TagInputFieldProps> = ({
 
       {remainingPresets.length > 0 ? (
         <div className="flex flex-wrap items-center gap-1 pt-0.5">
-          <span className="text-caption-1-medium text-text-tertiary">常用快捷添加：</span>
+          <span className="text-caption-1-medium text-text-tertiary">{isEn ? 'Suggestions:' : '常用快捷添加：'}</span>
           {remainingPresets.slice(0, 5).map((preset) => (
             <Button
               key={preset}

@@ -86,29 +86,51 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
         <div className="editorial-hero-glow absolute inset-0" />
       </div>
 
-      <div className="relative mx-auto max-w-7xl px-4 pt-8 pb-14 sm:px-6 sm:pt-12 lg:px-8 lg:pt-14 lg:pb-20">
+      <div className="relative mx-auto max-w-7xl px-4 pt-4 pb-10 sm:px-6 sm:pt-5 lg:px-8 lg:pt-5 lg:pb-14">
         {/* TOP HALF: Centered Monumental Editorial Typography */}
-        <div className="mx-auto flex max-w-4xl flex-col items-center text-center">
-          {/* Illuminated Top Status Badge */}
+        <div className="mx-auto flex max-w-5xl flex-col items-center text-center">
+          {/* Illuminated Top Status Badge (single-line compact on mobile) */}
           <motion.div
             initial={enterInitial}
             animate={enterAnimate}
             transition={{ duration: 0.36, ease: EDITORIAL_EASE_OUT }}
-            className="inline-flex max-w-full items-center gap-2 rounded-full border border-separator-border bg-background-primary-default/90 px-3.5 py-1.5 shadow-xs backdrop-blur-sm"
+            className="inline-flex max-w-full items-center gap-2 rounded-full border border-separator-border bg-background-primary-default/90 px-3 py-1 whitespace-nowrap shadow-xs backdrop-blur-sm"
           >
             <StatusDot color="green" />
-            <span className="text-caption-1-semibold text-text-primary">{copy.heroBadge}</span>
+            <span
+              data-testid="hero-badge-mobile"
+              className="truncate text-caption-1-semibold text-text-primary sm:hidden"
+            >
+              {locale === 'en-US'
+                ? 'Publication-Grade A4 · Local MIT'
+                : '出版级 A4 简历工坊 · 本地 MIT'}
+            </span>
+            <span className="hidden text-caption-1-semibold text-text-primary sm:inline">
+              {copy.heroBadge}
+            </span>
           </motion.div>
 
-          {/* Monumental Tight-Tracked Display Headline */}
+          {/* Monumental Editorial Display Headline (BoardUI Composite Type Scale) */}
           <motion.h1
             initial={enterInitial}
             animate={enterAnimate}
             transition={{ duration: 0.44, delay: 0.05, ease: EDITORIAL_EASE_OUT }}
-            className="mt-5 text-[2.5rem] leading-[1.08] font-semibold tracking-[-0.035em] text-text-primary [text-wrap:balance] sm:text-[3.5rem] sm:leading-[1.06] lg:text-[4.5rem] lg:leading-[1.05]"
+            className={cx(
+              'mt-3 text-display-3-semibold text-text-primary [text-wrap:balance] sm:text-display-2-semibold',
+              locale === 'zh-CN' && 'xl:text-display-1-semibold',
+            )}
           >
-            <span className="block">{copy.heroTitleLine1}</span>
-            <span className="editorial-headline-gradient mt-1 block">{copy.heroTitleLine2}</span>
+            <span className={cx('block', locale === 'zh-CN' && 'lg:inline')}>
+              {copy.heroTitleLine1}
+            </span>
+            <span
+              className={cx(
+                'editorial-headline-gradient block',
+                locale === 'zh-CN' ? 'mt-0.5 lg:mt-0 lg:inline' : 'mt-0.5',
+              )}
+            >
+              {copy.heroTitleLine2}
+            </span>
           </motion.h1>
 
           {/* Refined Editorial Lede */}
@@ -116,7 +138,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
             initial={enterInitial}
             animate={enterAnimate}
             transition={{ duration: 0.44, delay: 0.1, ease: EDITORIAL_EASE_OUT }}
-            className="mt-4 max-w-2xl text-body-regular leading-relaxed text-text-secondary sm:text-title-3-regular"
+            className="mt-2 max-w-3xl text-body-regular text-text-secondary sm:text-headline-regular"
           >
             {copy.heroSubtitle}
           </motion.p>
@@ -126,14 +148,14 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
             initial={enterInitial}
             animate={enterAnimate}
             transition={{ duration: 0.44, delay: 0.14, ease: EDITORIAL_EASE_OUT }}
-            className="mt-6 flex flex-wrap items-center justify-center gap-3"
+            className="mt-3.5 flex flex-wrap items-center justify-center gap-2.5 sm:gap-3"
           >
             <Button
               variant="primary"
               size="medium"
               trailingIcon={RiArrowRightLine}
               onClick={() => onEnterStudio()}
-              className="h-11 rounded-xl px-6 shadow-md"
+              className="h-10 rounded-xl px-5 shadow-md"
             >
               {heroPrimaryLabel}
             </Button>
@@ -142,7 +164,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
               size="medium"
               leadingIcon={RiFileSearchLine}
               onClick={onOpenAts}
-              className="h-11 rounded-xl px-5"
+              className="h-10 rounded-xl px-5"
             >
               {copy.heroSecondaryAts}
             </Button>
@@ -153,7 +175,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
             initial={enterInitial}
             animate={enterAnimate}
             transition={{ duration: 0.42, delay: 0.18, ease: EDITORIAL_EASE_OUT }}
-            className="mt-3.5 inline-flex flex-wrap items-center justify-center gap-1.5 text-caption-1-medium text-text-secondary"
+            className="mt-2 inline-flex flex-wrap items-center justify-center gap-1.5 text-caption-1-medium text-text-secondary"
           >
             <RiLock2Line
               className="size-3.5 shrink-0 text-status-lime-text"
@@ -162,34 +184,32 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
             <span>{copy.heroTrustLine}</span>
           </motion.p>
 
-          {/* 4 Realistic Candidate Preset Quick-Launch Capsules */}
+          {/* 4 Realistic Candidate Preset Quick-Launch Capsules (Compact Inline Strip) */}
           <motion.div
             initial={enterInitial}
             animate={enterAnimate}
             transition={{ duration: 0.42, delay: 0.22, ease: EDITORIAL_EASE_OUT }}
-            className="mt-5 flex flex-col items-center gap-2"
+            className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5 sm:gap-2"
           >
             <span className="text-caption-1-medium text-text-secondary">{copy.heroPresetsLabel}</span>
-            <div className="flex flex-wrap items-center justify-center gap-2">
-              {SAMPLE_PRESETS.map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => onEnterStudio({ sampleId: preset.id })}
-                  className="group inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border-button-default bg-background-primary-default/90 px-3.5 py-1.5 text-caption-1-medium text-text-primary shadow-2xs transition-colors duration-150 hover:border-accent-500 hover:bg-background-secondary-default outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
-                >
-                  <span>
-                    {locale === 'en-US'
-                      ? SAMPLE_PRESET_LABELS_EN[preset.id] || preset.id
-                      : preset.label.split('（')[0]}
-                  </span>
-                  <RiArrowRightUpLine
-                    className="size-3.5 text-foreground-icon-secondary transition-transform duration-150 motion-reduce:transition-none [@media(hover:hover)_and_(pointer:fine)]:group-hover:translate-x-0.5 [@media(hover:hover)_and_(pointer:fine)]:group-hover:-translate-y-0.5 [@media(hover:hover)_and_(pointer:fine)]:group-hover:text-status-blue-text"
-                    aria-hidden="true"
-                  />
-                </button>
-              ))}
-            </div>
+            {SAMPLE_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => onEnterStudio({ sampleId: preset.id })}
+                className="group inline-flex min-h-6 max-sm:min-h-8 cursor-pointer items-center gap-1 rounded-full border border-border-button-default bg-background-primary-default/90 px-2.5 py-1 text-caption-1-medium text-text-primary shadow-2xs transition-colors duration-150 hover:border-accent-500 hover:bg-background-secondary-default outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+              >
+                <span>
+                  {locale === 'en-US'
+                    ? SAMPLE_PRESET_LABELS_EN[preset.id] || preset.id
+                    : preset.label.split('（')[0]}
+                </span>
+                <RiArrowRightUpLine
+                  className="size-3.5 text-foreground-icon-secondary transition-transform duration-150 motion-reduce:transition-none [@media(hover:hover)_and_(pointer:fine)]:group-hover:translate-x-0.5 [@media(hover:hover)_and_(pointer:fine)]:group-hover:-translate-y-0.5 [@media(hover:hover)_and_(pointer:fine)]:group-hover:text-status-blue-text"
+                  aria-hidden="true"
+                />
+              </button>
+            ))}
           </motion.div>
         </div>
 
@@ -198,17 +218,17 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
           initial={prefersReduced ? false : { opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.52, delay: 0.24, ease: EDITORIAL_EASE_OUT }}
-          className="relative mx-auto mt-9 max-w-6xl lg:mt-10"
+          className="relative mx-auto mt-4 max-w-6xl lg:mt-5"
         >
           {/* Outer Architectural Double-Bezel Frame with Pressroom Registration Marks */}
-          <div className="relative rounded-[28px] border border-separator-border bg-background-secondary-default/70 p-2 shadow-xl sm:p-3">
+          <div className="relative rounded-[28px] border border-separator-border bg-background-secondary-default/70 p-2 shadow-xl sm:p-2.5">
             <RegistrationCross className="absolute -start-[5.5px] -top-[5.5px] hidden sm:block" />
             <RegistrationCross className="absolute -end-[5.5px] -top-[5.5px] hidden sm:block" />
             <RegistrationCross className="absolute -start-[5.5px] -bottom-[5.5px] hidden sm:block" />
             <RegistrationCross className="absolute -end-[5.5px] -bottom-[5.5px] hidden sm:block" />
 
             {/* Subtle Top Pressroom Calibration Strip */}
-            <div className="mb-2 flex items-center justify-between px-2.5 pt-0.5 font-mono text-caption-2-medium text-text-secondary">
+            <div className="mb-1.5 flex items-center justify-between px-2.5 pt-0.5 font-mono text-caption-2-medium text-text-secondary">
               <span className="truncate">{copy.heroBezelSpec}</span>
               <span className="hidden shrink-0 tabular-nums sm:inline">
                 60 FPS · ZERO FABRICATION
@@ -278,11 +298,11 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                   <div className="min-w-0">
                     <p className="text-body-2-semibold text-text-primary">{copy.dropStripTitle}</p>
                     <p className="mt-0.5 text-caption-1-regular text-text-secondary">
-                      {copy.dropStripSub}
+                      {copy.dropStripSub.replace(/10 MB/g, '10\u00A0MB')}
                     </p>
                     {dropError ? (
                       <p role="alert" className="mt-1 text-caption-1-medium text-text-error-primary">
-                        {dropError}
+                        {dropError.replace(/10 MB/g, '10\u00A0MB')}
                       </p>
                     ) : null}
                   </div>
