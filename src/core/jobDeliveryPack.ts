@@ -7,6 +7,7 @@ import {
 import { buildLocalInterviewPrepPack } from '../methodology/interviewPrepEngine';
 import { analyzeJdGapWithMaster, isExperienceEvidence, type JdGapAnalysisReport, type MasterEvidenceMatch } from '../methodology/jdGapAnalyzer';
 import { resolveLocalizedResumeView } from '../methodology/localizedView';
+import { buildChannelDraftCard, resolvePolicySync } from '../methodology/policy';
 import type { ResumeAuditResult } from '../methodology/resumeOptimizer';
 import { getTemplateById } from '../templates/templateCatalog';
 import {
@@ -16,7 +17,7 @@ import {
   exportToDocxBlob,
   maskDocumentForPrivacy,
 } from './importExport';
-import type { ResumeDocument, VerifiedFact } from './resumeSchema';
+import { channelDossierFields, sanitizeResumeForVisibility, type ResumeDocument, type VerifiedFact } from './resumeSchema';
 import { diffResumeDocuments } from './versionDiff';
 
 interface JobDeliveryPackParams {
@@ -28,6 +29,7 @@ interface JobDeliveryPackParams {
   audit: ResumeAuditResult;
   jdGap: JdGapAnalysisReport;
   redacted?: boolean;
+  allowOptInIds?: readonly string[];
 }
 
 export interface JobDeliveryPackPreview {
@@ -45,6 +47,7 @@ export interface JobDeliveryPackPreview {
   }>;
   readonly coverLetterMarkdown: string;
   readonly interviewPrepMarkdown: string;
+  readonly channelDraftMarkdown?: string;
   readonly readinessWarnings: readonly string[];
   readonly includedFiles: ReadonlyArray<Readonly<{ filename: string; description: string; format: 'docx' | 'md' }>>;
   readonly pdfExportNote: string;
@@ -52,6 +55,7 @@ export interface JobDeliveryPackPreview {
 
 const PDF_EXPORT_NOTE = 'ZIP 仅含 1 份 DOCX 和 3 份 Markdown，不含 PDF；矢量 PDF 请走打印通道单独导出。';
 const PDF_EXPORT_NOTE_EN = 'This ZIP contains one DOCX and three Markdown files. Export a vector PDF separately using Print.';
+const CHANNEL_DRAFT_FILENAME = '04-channel-draft.md';
 const APPLICATION_MOTIVATION = '[待填：目标公司与岗位动机]';
 const previewSourceParamsMap = new WeakMap<JobDeliveryPackPreview, JobDeliveryPackParams>();
 
@@ -388,6 +392,74 @@ function countUnverifiedAddedNumbersAgainstBaseline(params: {
   return unverifiedCount;
 }
 
+const CHANNEL_FIELD_LABELS: Record<string, string> = {
+  fullName: '姓名', targetRole: '投递岗位', education: '教育背景', degree: '学历／学位', major: '专业',
+  fullTimeExperience: '全职经历', statedExperience: '自述工作年限', professionalTitles: '专业技术职称',
+  practiceQualifications: '执业资格', politicalStatus: '政治面貌', nativePlace: '籍贯／生源地',
+  ethnicity: '民族', birthDate: '出生年月', gender: '性别', maritalStatus: '婚育状况',
+  photoSpecNote: '证件照规格', expectedSalary: '期望薪资', earliestStartDate: '最快到岗时间',
+  licenseNo: '证照编号',
+};
+
+function buildChannelDeliveryDetails({ currentDoc: doc, allowOptInIds, redacted }: JobDeliveryPackParams, md: (text: string) => string) {
+  if (!doc.audienceProfile && !doc.extensionBlocks?.length) return { receiptLines: [] };
+  const chosenTrack = doc.audienceProfile?.submissionTrack;
+  const dossierEntries = doc.extensionBlocks?.filter(({ kind }) => kind === 'channel-dossier').flatMap(({ entries }) => entries) ?? [];
+  const hasValue = (value: unknown) => value !== undefined && (Array.isArray(value)
+    ? value.some((item) => String(item).trim()) : Boolean(String(value).trim()));
+  const channelTracks = ['cn-institutional', 'cn-platform-card'] as const;
+  const channelTrack = chosenTrack === 'cn-institutional' || chosenTrack === 'cn-platform-card' ? chosenTrack
+    : channelTracks.find((track) => dossierEntries.some(({ fields }) => channelDossierFields[track].some((key) => hasValue(fields[key]))));
+  const policy = resolvePolicySync({ ...doc.audienceProfile, careerStage: doc.targetProfile?.careerStage });
+  const projected = sanitizeResumeForVisibility(doc, { purpose: 'public-export', track: policy.track.id });
+  const counts = new Map<string, number>();
+  for (const block of doc.extensionBlocks ?? []) {
+    const publicBlock = projected.extensionBlocks?.find(({ id }) => id === block.id);
+    for (const { id, fields } of block.entries) {
+      const publicFields = publicBlock?.entries.find((entry) => entry.id === id)?.fields;
+      for (const [key, value] of Object.entries(fields)) {
+        if (!hasValue(value) || publicFields?.[key] !== undefined) continue;
+        const label = /^licenseNo$/i.test(key) ? CHANNEL_FIELD_LABELS.licenseNo : Object.hasOwn(CHANNEL_FIELD_LABELS, key)
+          ? CHANNEL_FIELD_LABELS[key] : '其他受保护字段';
+        counts.set(label, (counts.get(label) ?? 0) + 1);
+      }
+    }
+  }
+  const count = [...counts.values()].reduce((sum, n) => sum + n, 0);
+  const en = doc.locale === 'en-US';
+  const receiptLines = en ? [
+    '', '## Submission Track and Privacy Isolation', '',
+    `- Submission track: ${policy.track.id}`,
+    `- Structured fields withheld from DOCX: ${count}.`,
+  ] : [
+    '', '## 当前投递轨道与隐私隔离清单', '',
+    `- 当前投递轨道：${policy.track.label}（${policy.track.id}）`,
+    `- 已阻止写入 DOCX 的结构化私密或隐藏字段：${count} 项`,
+    ...[...counts].map(([label, total]) => `  - ${label}：${total} 项`),
+  ];
+  if (!channelTrack) return { receiptLines };
+  const channelPolicy = channelTrack === policy.track.id ? policy
+    : resolvePolicySync({ ...doc.audienceProfile, careerStage: doc.targetProfile?.careerStage, submissionTrack: channelTrack });
+  const card = buildChannelDraftCard(doc, channelPolicy, { allowOptInIds: redacted ? undefined : allowOptInIds });
+  const channelText = redacted ? md : escapeInlineMarkdown;
+  receiptLines.push(en
+    ? `- Separate channel draft: ${card.track}. Authorized channel fields are isolated from the DOCX.`
+    : `- 渠道草稿：${channelPolicy.track.label}。已授权的渠道字段仅写入独立草稿。`);
+  return {
+    receiptLines,
+    channelDraftMarkdown: [
+      `# ${channelText(card.title)}`, '',
+      ...Object.entries(card.fields).map(([key, value]) => `- ${CHANNEL_FIELD_LABELS[key] ?? key}：${channelText(value)}`),
+      ...(card.tags.length ? [`- 实证标签：${card.tags.map(channelText).join('、')}`] : []),
+      ...(card.greeting ? ['', '## 招呼语', '', channelText(card.greeting)] : []),
+      ...(card.summary ? ['', '## 报名陈述', '', channelText(card.summary)] : []),
+      ...(card.timeline?.length ? ['', '## 学习与工作时间轴', '', ...card.timeline.map(({ label, startDate, endDate }) =>
+        `- ${channelText(label)}：${[startDate, endDate].map(channelText).join(' — ')}`)] : []),
+      '', '## 投递前核对', '', ...card.hints.map((hint) => `- ${channelText(hint)}`), '',
+    ].join('\n'),
+  };
+}
+
 export function buildJobDeliveryPackPreview(params: JobDeliveryPackParams): JobDeliveryPackPreview {
   const { currentDoc, baselineDoc, masterDoc, activeTemplateId, audit, jdGap, redacted = false } = params;
   const isEn = currentDoc.locale === 'en-US';
@@ -476,7 +548,11 @@ export function buildJobDeliveryPackPreview(params: JobDeliveryPackParams): JobD
       )
     : rawAdoptedBullets;
 
-  const pdfExportNote = isEn ? PDF_EXPORT_NOTE_EN : PDF_EXPORT_NOTE;
+  const { receiptLines, channelDraftMarkdown } = buildChannelDeliveryDetails(params, md);
+  const pdfExportNote = channelDraftMarkdown
+    ? (isEn ? 'This ZIP contains one DOCX and four Markdown files. Export a vector PDF separately using Print.'
+      : 'ZIP 含 1 份 DOCX 和 4 份 Markdown。矢量 PDF 请走打印通道单独导出。')
+    : (isEn ? PDF_EXPORT_NOTE_EN : PDF_EXPORT_NOTE);
   const changeReceiptMarkdown = (isEn ? [
     '# Tailored Résumé Change Receipt', '',
     `- Application target: ${md(targetLabel)}`,
@@ -508,6 +584,7 @@ export function buildJobDeliveryPackPreview(params: JobDeliveryPackParams): JobD
     unverifiedAddedNumberCount !== null
       ? `- Integrity & privacy audit: ${unverifiedAddedNumberCount} unverified added number${unverifiedAddedNumberCount === 1 ? '' : 's'} vs. baseline, ${placeholderCount} unfilled placeholder${placeholderCount === 1 ? '' : 's'} · Local-first privacy architecture.`
       : `- Integrity & privacy audit: No baseline provided — summarized verified facts & placeholder scan (${placeholderCount} unfilled placeholder${placeholderCount === 1 ? '' : 's'}) · Local-first privacy architecture.`,
+    ...receiptLines,
     '', pdfExportNote, '',
   ] : [
     '# 岗位定向变更回执', '',
@@ -540,6 +617,7 @@ export function buildJobDeliveryPackPreview(params: JobDeliveryPackParams): JobD
     unverifiedAddedNumberCount !== null
       ? `- 可信与隐私核查：较基线新增未核实数字 ${unverifiedAddedNumberCount} 处，待补充占位符 ${placeholderCount} 处 · 本地隐私优先（零静默上传）。`
       : `- 可信与隐私核查：未提供基线，已按当前已核实事实汇总（待补充占位符 ${placeholderCount} 处） · 本地隐私优先（零静默上传）。`,
+    ...receiptLines,
     '', pdfExportNote, '',
   ]).join('\n');
 
@@ -639,8 +717,11 @@ export function buildJobDeliveryPackPreview(params: JobDeliveryPackParams): JobD
 
   const preview = Object.freeze({
     targetLabel, activeTemplateId, activeTemplateName, redacted, changeReceiptMarkdown, changeSummary,
-    coverLetterMarkdown, interviewPrepMarkdown, readinessWarnings: Object.freeze(readinessWarnings),
-    includedFiles: Object.freeze(deliveryFiles(buildSafeExportBasename(currentDoc, redacted), isEn).map((file) => Object.freeze(file))),
+    coverLetterMarkdown, interviewPrepMarkdown, channelDraftMarkdown, readinessWarnings: Object.freeze(readinessWarnings),
+    includedFiles: Object.freeze([
+      ...deliveryFiles(buildSafeExportBasename(currentDoc, redacted), isEn),
+      ...(channelDraftMarkdown ? [{ filename: CHANNEL_DRAFT_FILENAME, description: isEn ? 'Channel application draft' : '渠道专属投递草稿', format: 'md' as const }] : []),
+    ].map((file) => Object.freeze(file))),
     pdfExportNote,
   });
   previewSourceParamsMap.set(preview, params);
@@ -693,6 +774,9 @@ export async function exportJobDeliveryPackZip(
   zip.file(receiptFile.filename, scrub(receipt), fileOptions);
   zip.file(letterFile.filename, scrub(effectivePack.coverLetterMarkdown), fileOptions);
   zip.file(interviewFile.filename, scrub(effectivePack.interviewPrepMarkdown), fileOptions);
+  if (effectivePack.channelDraftMarkdown && (!redacted || effectivePack.redacted)) {
+    zip.file(CHANNEL_DRAFT_FILENAME, scrub(effectivePack.channelDraftMarkdown), fileOptions);
+  }
   return {
     blob: await zip.generateAsync({ type: 'blob', mimeType: 'application/zip', compression: 'DEFLATE' }),
     filename: `${basename}-Delivery-Pack.zip`,

@@ -6,6 +6,7 @@ import {
   RoleCategory,
   normalizeResumeDocument,
   parseDateToMonthIndex,
+  sanitizeResumeForVisibility,
 } from '../core/resumeSchema';
 import {
   ROLE_CATEGORY_PROFILES,
@@ -24,6 +25,7 @@ import {
   isMostlyEnglishBullet,
   stripBulletOpeningContextPrefix,
 } from './methodologyContract';
+import { resolvePolicySync } from './policy';
 import {
   extractTechTermsFromText,
   matchTechTermWithDetail,
@@ -494,6 +496,28 @@ export function extractJdKeywords(jdText: string, roleCategory?: RoleCategory): 
   });
 }
 
+function collectExtensionEvidence(doc: ResumeDocument) {
+  if (!doc.extensionBlocks?.length) return [];
+  const { extensionBlocks } = sanitizeResumeForVisibility(doc, { purpose: 'public-export', track: doc.audienceProfile?.submissionTrack });
+  return (extensionBlocks ?? []).flatMap((block) => block.entries.flatMap(({ fields }) => {
+    const parts: string[] = [];
+    let quantified = false;
+    for (const [key, value] of Object.entries(fields)) {
+      if (value === undefined || typeof value === 'boolean') continue;
+      const text = (Array.isArray(value) ? value.join(' / ') : String(value)).trim();
+      if (!text) continue;
+      if (!/^(?:year|status|(?:issue|start|end)Date|validUntil|doi|link|url)$/i.test(key)) {
+        const isQuantity = /count$|^(?:volume|caseVolume|procedures|teamSize|headcount|budget|budgetRange|sampleSize)$/i.test(key);
+        quantified ||= METRIC_REGEX.test(text) || /\d[\d,.]*\s*(?:例|台|人次|cases?\b|procedures?\b)/i.test(text) ||
+          (isQuantity && /\d/.test(text));
+        parts.push(block.kind === 'leadership-scope' && /^teamSize$/i.test(key) && /^\d+$/.test(text) ? `team of ${text}` : text);
+      }
+    }
+    const text = stripNonHeldCredentialClauses(parts.join(' · '), block.kind === 'credentials');
+    return text ? [{ kind: block.kind, text, quantified }] : [];
+  }));
+}
+
 export function buildEvidenceCorporaFromResume(doc: ResumeDocument): {
   fullCorpus: string;
   experienceCorpus: string;
@@ -502,6 +526,7 @@ export function buildEvidenceCorporaFromResume(doc: ResumeDocument): {
   skillListCorpus: string;
   summaryProseCorpus: string;
 } {
+  const extensionEvidence = collectExtensionEvidence(doc);
   const experienceProseParts = [
     ...doc.experience.flatMap((e) => [
       stripNonHeldCredentialClauses(e.company),
@@ -515,6 +540,7 @@ export function buildEvidenceCorporaFromResume(doc: ResumeDocument): {
       stripNonHeldCredentialClauses(p.summary),
       ...p.bullets.map((b) => stripNonHeldCredentialClauses(b.text)),
     ]),
+    ...extensionEvidence.filter(({ kind }) => kind !== 'credentials').map(({ text }) => text),
   ].filter(Boolean);
 
   const experienceTechStackParts = [
@@ -527,6 +553,7 @@ export function buildEvidenceCorporaFromResume(doc: ResumeDocument): {
   const skillListParts = [
     ...doc.skills.flatMap((s) => [s.category, ...s.items].map((item) => stripNonHeldCredentialClauses(item))),
     ...doc.certifications.map((cert) => stripNonHeldCredentialClauses(cert, true)),
+    ...extensionEvidence.filter(({ kind }) => kind === 'credentials').map(({ text }) => text),
   ].filter(Boolean);
 
   const summaryProseParts = [
@@ -864,6 +891,12 @@ export function auditResumeDocument(
   const isEnUi = options?.uiLocale === 'en-US';
   const doc = normalizeResumeDocument(resolveLocalizedResumeView(rawDoc));
   const profile = doc.targetProfile || DEFAULT_TARGET_PROFILE;
+  const unlimitedCv = doc.layout.preferredPageLimit === 'unlimited-cv';
+  const policy = doc.audienceProfile || unlimitedCv
+    ? resolvePolicySync({ ...doc.audienceProfile, careerStage: profile.careerStage })
+    : undefined;
+  const allowMultiPage = unlimitedCv || policy?.track.penalizeMultiPage === false;
+  const exemptNeutralVerbs = policy?.track.exemptNeutralVerbs;
   const stageProfile = getCareerStageProfile(profile.careerStage);
   const roleProfile = getRoleCategoryProfile(profile.roleCategory);
   const columnPolicy = getContractColumnLengthPolicy(doc.layout.templateId);
@@ -969,12 +1002,14 @@ export function auditResumeDocument(
     // Match weak verbs strictly at sentence start (allowing optional context/adverb prefix like "在日常项目开发过程中主要")
     const openingLead = stripBulletOpeningContextPrefix(lowerTrimmed);
     const hasMetric = METRIC_REGEX.test(trimmed);
-    const weakVerbMatched = WEAK_OPENING_PATTERNS.find((w) => {
+    const neutralOpening = exemptNeutralVerbs?.some((verb) =>
+      lowerTrimmed.startsWith(verb) || openingLead.startsWith(verb));
+    const weakVerbMatched = neutralOpening ? undefined : WEAK_OPENING_PATTERNS.find((w) => {
       const lw = w.toLowerCase();
       return lowerTrimmed.startsWith(lw) || openingLead.startsWith(lw);
     });
     const startsWithWeakVerb = Boolean(weakVerbMatched);
-    const hasActionVerb = combinedStrongVerbs.some((v) => {
+    const hasActionVerb = Boolean(neutralOpening) || combinedStrongVerbs.some((v) => {
       const lv = v.toLowerCase();
       if (BANNED_AI_BUZZWORDS.includes(lv as (typeof BANNED_AI_BUZZWORDS)[number])) return false;
       if (/^[a-z]/.test(lv)) {
@@ -1215,6 +1250,7 @@ export function auditResumeDocument(
     ...(doc.customSections || []).flatMap((cs) => [cs.title, ...cs.items]),
   ].join(' ');
   const isPublicSectorContext =
+    policy?.track.id === 'cn-institutional' ||
     PUBLIC_SECTOR_ORG_OR_ROLE_REGEX.test(institutionalContextText) ||
     PUBLIC_SECTOR_JD_PARTY_REGEX.test(`${doc.targetRole} ${doc.targetJd}`);
   const activeRedundantPatterns = isPublicSectorContext
@@ -1745,23 +1781,24 @@ export function auditResumeDocument(
 
   // 2. Quantification Score (adapted to stage + role threshold)
   const totalBulletsCount = bulletDiagnostics.length;
-  const quantifiedCount = bulletDiagnostics.filter((b) => b.hasMetric).length;
-  const quantificationRatio = totalBulletsCount > 0 ? quantifiedCount / totalBulletsCount : 0;
-  const quantificationScore =
-    totalBulletsCount === 0
-      ? 25
-      : Math.min(100, Math.round((quantificationRatio / Math.max(0.45, effectiveQuantTarget + 0.08)) * 92 + 8));
-
+  const extensionEvidence = collectExtensionEvidence(doc);
+  const totalEvidenceCount = totalBulletsCount + extensionEvidence.length;
+  const quantifiedCount = bulletDiagnostics.filter((b) => b.hasMetric).length +
+    extensionEvidence.filter(({ quantified }) => quantified).length;
+  const quantificationRatio = totalEvidenceCount > 0 ? quantifiedCount / totalEvidenceCount : 0;
+  const quantificationScore = totalEvidenceCount === 0
+    ? 25
+    : Math.min(100, Math.round((quantificationRatio / Math.max(0.45, effectiveQuantTarget + 0.08)) * 92 + 8));
   const targetPercent = Math.round(effectiveQuantTarget * 100);
-  if (totalBulletsCount > 0 && quantificationRatio < effectiveQuantTarget) {
+  if (totalEvidenceCount > 0 && quantificationRatio < effectiveQuantTarget) {
     const firstUnquantified = bulletDiagnostics.find((b) => !b.hasMetric);
     checklist.push({
       id: 'quant-low',
       severity: 'high',
       module: isEnUi ? 'Quantified Outcomes' : '量化成果',
       message: isEnUi
-        ? `Only ${quantifiedCount}/${totalBulletsCount} bullets (${Math.round(quantificationRatio * 100)}%) contain verifiable metrics, below the ${targetPercent}% target for "${stageDisplayLabel} · ${roleDisplayLabel}".`
-        : `当前仅 ${quantifiedCount}/${totalBulletsCount} 条经历含有效量化指标（${Math.round(quantificationRatio * 100)}%），低于「${stageProfile.shortLabel} · ${roleProfile.label}」建议线 ${targetPercent}%`,
+        ? `Only ${quantifiedCount}/${totalEvidenceCount} ${extensionEvidence.length ? 'evidence entries' : 'bullets'} (${Math.round(quantificationRatio * 100)}%) contain verifiable metrics, below the ${targetPercent}% target for "${stageDisplayLabel} · ${roleDisplayLabel}".`
+        : `当前仅 ${quantifiedCount}/${totalEvidenceCount} 条${extensionEvidence.length ? '实证' : '经历'}含有效量化指标（${Math.round(quantificationRatio * 100)}%），低于「${stageProfile.shortLabel} · ${roleProfile.label}」建议线 ${targetPercent}%`,
       fixHint: isEnUi
         ? `Jump to unquantified bullets and add concrete proof (${roleKpiHint}).`
         : `点击定位待优化条目，补充「${roleProfile.kpiPlaceholderHint}」。`,
@@ -1860,7 +1897,8 @@ export function auditResumeDocument(
     doc.skills.length * 2.8 +
     doc.education.length * 4.2 +
     (doc.certifications.length > 0 ? 4 + doc.certifications.length * 1.6 : 0) +
-    (doc.customSections || []).reduce((sum, cs) => sum + 3 + cs.items.length * 1.8, 0);
+    (doc.customSections || []).reduce((sum, cs) => sum + 3 + cs.items.length * 1.8, 0) +
+    extensionEvidence.reduce((sum, entry) => sum + Math.max(2.2, Math.ceil(entry.text.length / 42) * 2.1), 0);
 
   const estimatedPageFillPercent = Math.round(
     rawUnits * densityMultiplier * fontScaleMultiplier * bilingualMultiplier
@@ -1890,7 +1928,7 @@ export function auditResumeDocument(
         : '可补充核心项目细节要点，或在「模板与印前」切换为「舒展行距」。',
       targetRef: { section: 'layout' },
     });
-  } else if (estimatedPageFillPercent > maxAllowedFill) {
+  } else if (!allowMultiPage && estimatedPageFillPercent > maxAllowedFill) {
     pageFitStatus = 'overflow-risk';
     layoutScore = 72;
     checklist.push({
@@ -2101,16 +2139,16 @@ export function auditResumeDocument(
       score: quantificationScore,
       weight: weights.quantification,
       summary: isEnUi
-        ? totalBulletsCount === 0
+        ? totalEvidenceCount === 0
           ? `No bullets yet · Target >= ${targetPercent}% · Score ${quantificationScore}`
-          : `Quantified ${rawQuantPercent}% (${quantifiedCount}/${totalBulletsCount} bullets) · Target >= ${targetPercent}% · Score ${quantificationScore}`
-        : totalBulletsCount === 0
+          : `Quantified ${rawQuantPercent}% (${quantifiedCount}/${totalEvidenceCount} ${extensionEvidence.length ? 'evidence entries' : 'bullets'}) · Target >= ${targetPercent}% · Score ${quantificationScore}`
+        : totalEvidenceCount === 0
           ? `暂无经历要点 · 目标 ≥ ${targetPercent}% · 折合 ${quantificationScore} 分`
-          : `原始量化率 ${rawQuantPercent}%（${quantifiedCount}/${totalBulletsCount} 条）· 目标 ≥ ${targetPercent}% · 折合 ${quantificationScore} 分`,
+          : `原始量化率 ${rawQuantPercent}%（${quantifiedCount}/${totalEvidenceCount} 条）· 目标 ≥ ${targetPercent}% · 折合 ${quantificationScore} 分`,
       rawPercent: rawQuantPercent,
       targetPercent,
       quantifiedCount,
-      totalCount: totalBulletsCount,
+      totalCount: totalEvidenceCount,
     },
     {
       key: 'verbs',
@@ -2132,9 +2170,13 @@ export function auditResumeDocument(
       label: isEnUi ? 'A4 Layout Balance' : 'A4 版面均衡度',
       score: layoutScore,
       weight: weights.layout,
-      summary: isEnUi
-        ? `Estimated A4 capacity ${estimatedPageFillPercent}% (ceiling ${maxAllowedFill}%)`
-        : `预计容量占比 ${estimatedPageFillPercent}%（上限 ${maxAllowedFill}%）`,
+      summary: allowMultiPage
+        ? policy?.track.mode === 'card' && !unlimitedCv
+          ? (isEnUi ? 'Platform card mode: no page-count penalty' : '平台卡片模式，不扣多页分')
+          : (isEnUi ? 'Long CV mode: single-page compression is disabled' : '长 CV 多页模式，已解除单页压缩限制')
+        : isEnUi
+          ? `Estimated A4 capacity ${estimatedPageFillPercent}% (ceiling ${maxAllowedFill}%)`
+          : `预计容量占比 ${estimatedPageFillPercent}%（上限 ${maxAllowedFill}%）`,
     },
     {
       key: 'jdAlignment',

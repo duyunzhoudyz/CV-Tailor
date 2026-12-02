@@ -9,12 +9,15 @@ import {
   ResumeLocale,
   ResumeSectionKey,
   SkillGroup,
+  sanitizeResumeForVisibility,
+  type ExtensionBlock,
 } from '../core/resumeSchema';
 import {
   createResumePrivacyRedactor,
   createResumePrivacyRedactorWithOptions,
   maskEmployerName,
 } from '../core/importExport';
+import { resolvePolicySync } from '../methodology/policy';
 import { getTemplateById } from './templateCatalog';
 import {
   resolveFontStack,
@@ -2384,15 +2387,80 @@ const SectionBody: React.FC<{
   }
 };
 
+const EXTENSION_TITLES = {
+  publications: ['论文与代表作', 'Publications'],
+  credentials: ['执业资格与认证', 'Credentials'],
+  'clinical-practice': ['临床实践', 'Clinical Practice'],
+  portfolio: ['作品集', 'Portfolio'],
+  'leadership-scope': ['管理幅度', 'Leadership Scope'],
+} as const;
+
+const EXTENSION_METADATA = {
+  venue: ['期刊／会议', 'Venue'], year: ['年份', 'Year'], authorRole: ['作者角色', 'Author role'],
+  status: ['状态', 'Status'], issuer: ['颁发机构', 'Issuer'], issueDate: ['签发日期', 'Issue date'],
+  validUntil: ['有效期至', 'Valid until'], scope: ['范围', 'Scope'], department: ['科室', 'Department'],
+  role: ['角色', 'Role'], procedureCount: ['操作例数', 'Procedure count'], caseCount: ['病例数', 'Case count'],
+  teamSize: ['团队规模', 'Team size'], budget: ['预算', 'Budget'], budgetRange: ['预算范围', 'Budget range'],
+  contribution: ['个人贡献', 'Contribution'], category: ['类别', 'Category'],
+} as const satisfies Record<string, readonly [string, string]>;
+
+const ExtensionSection: React.FC<{ block: ExtensionBlock; ctx: RenderContext }> = ({ block, ctx }) => {
+  if (block.kind === 'channel-dossier') return null;
+  const language = ctx.locale === 'en-US' ? 1 : 0;
+  const entries = block.entries.flatMap(({ id, fields }) => {
+    const anchorText = fields.title ?? fields.name;
+    const title = typeof anchorText === 'string' ? ctx.redactText(cleanText(anchorText)).trim() : '';
+    const metadata: Array<{ key: string; value: string; label?: string }> = [];
+    let link: string | undefined;
+    for (const [key, value] of Object.entries(fields)) {
+      if (value === undefined || key === 'title' || key === 'name') continue;
+      if (key === 'link' || key === 'url') {
+        if (!ctx.privacyMask && typeof value === 'string' && URL.canParse(value) && /^https?:\/\//i.test(value.trim())) link ??= value.trim();
+        continue;
+      }
+      const text = ctx.redactText(cleanText(Array.isArray(value) ? value.join(' / ') : String(value))).trim();
+      if (!text) continue;
+      const labels = EXTENSION_METADATA[key as keyof typeof EXTENSION_METADATA];
+      metadata.push({ key, value: text, label: (Object.hasOwn(EXTENSION_METADATA, key) ? labels[language] : undefined) });
+    }
+    return title || metadata.length || link ? [{ id, title, metadata, link }] : [];
+  });
+  if (!entries.length) return null;
+  const title = ctx.redactText(cleanText(block.title)).trim() || EXTENSION_TITLES[block.kind][language];
+  return (
+    <section data-resume-section={`block-${block.id}`}>
+      <SectionHeading title={title} ctx={ctx} />
+      <ul role="list" className="flex flex-col" style={{ gap: 'var(--rs-gap-item)' }}>
+        {entries.map(({ id, title, metadata, link }) => (
+          <li key={id} className="break-inside-avoid wrap-anywhere" data-resume-item="avoid" style={{ fontSize: 'var(--rs-fs-body)' }}>
+            {title && <strong>{title}</strong>}
+            {metadata.length > 0 && (
+              <p className={cx(title && 'mt-0.5')} style={{ color: 'var(--sheet-muted)', fontSize: 'var(--rs-fs-meta)' }}>
+                {metadata.map(({ key, value, label }, index) => (
+                  <React.Fragment key={key}>
+                    {index > 0 ? ' · ' : null}{label ? `${label}: ` : null}{value}
+                  </React.Fragment>
+                ))}
+              </p>
+            )}
+            {link && <a href={link} className="underline focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+              style={{ color: ctx.metricHighlightColor, fontSize: 'var(--rs-fs-meta)' }}>{link}</a>}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+};
+
 const CustomSectionsList: React.FC<{
   ctx: RenderContext;
+  customId?: string;
   swissMode?: boolean;
   layoutMode?: 'default' | 'swiss' | 'editorial' | 'atelier';
   startNumber?: number;
-}> = ({ ctx, swissMode = false, layoutMode, startNumber = 1 }) => {
+}> = ({ ctx, customId, swissMode = false, layoutMode, startNumber = 1 }) => {
   const en = ctx.doc.enTranslation;
-  const active = (ctx.doc.customSections || []).filter((cs) => cs.items.length > 0);
-  if (active.length === 0) return null;
+  const active = (ctx.doc.customSections || []).filter((cs) => cs.items.length > 0 && (customId === undefined || cs.id === customId));
   const effectiveMode = layoutMode ?? (swissMode ? 'swiss' : 'default');
   const inkColor = ctx.isMonochromeMbb ? '#000000' : '#1E293B';
   const HeadingTag = ctx.thumbnailMode ? 'div' : 'h2';
@@ -2602,19 +2670,22 @@ const CustomSectionsList: React.FC<{
           </section>
         );
       })}
+      {customId === undefined && ctx.doc.extensionBlocks?.map((block) => (
+        <ExtensionSection key={block.id} block={block} ctx={ctx} />
+      ))}
     </>
   );
 };
 
 export const ResumeSheetRenderer = React.memo(function ResumeSheetRenderer({
-  document: doc,
+  document: rawDoc,
   sheetRef,
   convergeRef,
   highlightMetrics = true,
   privacyMask = false,
   previewTemplateId,
   previewAccentColor,
-  avatarUrl = null,
+  avatarUrl: candidateAvatarUrl = null,
   r2FontPackId,
   r2FontLoadState,
   transitionKey,
@@ -2628,9 +2699,22 @@ export const ResumeSheetRenderer = React.memo(function ResumeSheetRenderer({
   onPhysicalMetricsChange,
 }: ResumeSheetRendererProps) {
   const r2Runtime = useR2FontRuntime();
+  const track = rawDoc.audienceProfile?.submissionTrack;
+  const hasSlots = Boolean(rawDoc.layout.sectionSlots?.length);
+  const doc = React.useMemo(() => {
+    const projected = hasSlots || rawDoc.extensionBlocks?.length
+      ? sanitizeResumeForVisibility(rawDoc, { purpose: 'a4-pdf', track }) : rawDoc;
+    if (rawDoc.layout.preferredPageLimit !== 'unlimited-cv' && track !== 'academic-clinical-cv') return projected;
+    return { ...projected, layout: { ...projected.layout, autoBalanceOnePage: false } };
+  }, [rawDoc, hasSlots, track]);
+  const avatarUrl = track === 'international-en' && !resolvePolicySync({ submissionTrack: track }).showAvatar
+    ? null : candidateAvatarUrl;
   const effectiveTemplateId = previewTemplateId || doc.layout.templateId;
   const template = getTemplateById(effectiveTemplateId);
-  const manifest = getTemplateManifest(template.id);
+  const templateManifest = getTemplateManifest(template.id);
+  // A sidebar gives two independent reading flows and cannot honor arbitrary slot order.
+  const manifest = React.useMemo(() => hasSlots && (templateManifest.shell === 'sidebar' || templateManifest.shell === 'split')
+    ? { ...templateManifest, shell: 'single' as const } : templateManifest, [hasSlots, templateManifest]);
   const staticExpandLevel = React.useMemo(
     () => (thumbnailMode ? estimateStaticExpandLevel(doc, manifest) : 0),
     [doc, manifest, thumbnailMode]
@@ -2741,6 +2825,7 @@ export const ResumeSheetRenderer = React.memo(function ResumeSheetRenderer({
         avatarShape,
         hasAvatarUrl: Boolean(avatarUrl),
         sectionOrder: doc.layout.sectionOrder,
+        sectionSlots: doc.layout.sectionSlots,
         showBadges: Boolean(doc.layout.showMethodologyBadgesInPreview),
         highlightMetrics,
         privacyMask,
@@ -2761,6 +2846,7 @@ export const ResumeSheetRenderer = React.memo(function ResumeSheetRenderer({
       avatarShape,
       avatarUrl,
       doc.layout.sectionOrder,
+      doc.layout.sectionSlots,
       doc.layout.showMethodologyBadgesInPreview,
       highlightMetrics,
       privacyMask,
@@ -2799,6 +2885,7 @@ export const ResumeSheetRenderer = React.memo(function ResumeSheetRenderer({
         avatarShape,
         hasAvatarUrl: Boolean(avatarUrl),
         sectionOrder: doc.layout.sectionOrder,
+        sectionSlots: doc.layout.sectionSlots,
         showBadges: Boolean(doc.layout.showMethodologyBadgesInPreview),
         highlightMetrics,
         privacyMask,
@@ -2809,6 +2896,7 @@ export const ResumeSheetRenderer = React.memo(function ResumeSheetRenderer({
         education: doc.education,
         certifications: doc.certifications,
         customSections: doc.customSections,
+        extensionBlocks: doc.extensionBlocks,
         enTranslation: doc.enTranslation,
       }),
     [
@@ -2827,6 +2915,7 @@ export const ResumeSheetRenderer = React.memo(function ResumeSheetRenderer({
       avatarShape,
       avatarUrl,
       doc.layout.sectionOrder,
+      doc.layout.sectionSlots,
       doc.layout.showMethodologyBadgesInPreview,
       highlightMetrics,
       privacyMask,
@@ -2837,6 +2926,7 @@ export const ResumeSheetRenderer = React.memo(function ResumeSheetRenderer({
       doc.education,
       doc.certifications,
       doc.customSections,
+      doc.extensionBlocks,
       doc.enTranslation,
     ]
   );
@@ -2933,7 +3023,7 @@ export const ResumeSheetRenderer = React.memo(function ResumeSheetRenderer({
     (group) => pickStack(group.items, en?.skills?.[group.id]?.items, effectiveLocale).length > 0
   );
 
-  const orderedActiveSections = doc.layout.sectionOrder.filter((key) => {
+  const hasSectionContent = (key: string): key is ResumeSectionKey => {
     if (key === 'summary') return hasSummaryText;
     if (key === 'experience') return doc.experience.length > 0;
     if (key === 'projects') return doc.projects.length > 0;
@@ -2941,14 +3031,15 @@ export const ResumeSheetRenderer = React.memo(function ResumeSheetRenderer({
     if (key === 'education') return doc.education.length > 0;
     if (key === 'certifications') return doc.certifications.length > 0;
     return false;
-  });
+  };
+  const orderedActiveSections = doc.layout.sectionOrder.filter(hasSectionContent);
 
   const hasSectionData = (key: ResumeSectionKey): boolean => orderedActiveSections.includes(key);
   const headerClickProps = getCanvasClickProps(ctx, 'basics');
   const showAvatarNow = Boolean(avatarUrl && doc.layout.showAvatar !== false && !privacyMask);
 
   // ================= 旗舰 1：编辑部典藏（editorial-monograph） =================
-  if (manifest.layoutVariant === 'editorial-monograph') {
+  if (!hasSlots && manifest.layoutVariant === 'editorial-monograph') {
     return (
       <A4PageCanvas
         manifest={manifest}
@@ -3074,7 +3165,7 @@ export const ResumeSheetRenderer = React.memo(function ResumeSheetRenderer({
   }
 
   // ================= 旗舰 2：现代 Deedy（deedy-modern） =================
-  if (manifest.layoutVariant === 'deedy-modern') {
+  if (!hasSlots && manifest.layoutVariant === 'deedy-modern') {
     const { lightPart, boldPart } = splitNameForDeedy(displayFullName);
     const shouldBalanceSummaryLeft =
       hasSectionData('summary') &&
@@ -3219,7 +3310,7 @@ export const ResumeSheetRenderer = React.memo(function ResumeSheetRenderer({
   }
 
   // ================= 旗舰 3：瑞士画廊（atelier-swiss） =================
-  if (manifest.layoutVariant === 'atelier-swiss') {
+  if (!hasSlots && manifest.layoutVariant === 'atelier-swiss') {
     const hasSummarySection = orderedActiveSections.includes('summary') && hasSummaryText;
     const tagline = ctx.redactText(effectiveSummaryText).trim();
     const conciseTagline =
@@ -3397,7 +3488,7 @@ export const ResumeSheetRenderer = React.memo(function ResumeSheetRenderer({
   }
 
   // ================= 旗舰 4：典藏象牙（executive-ivory） =================
-  if (manifest.layoutVariant === 'executive-ivory') {
+  if (!hasSlots && manifest.layoutVariant === 'executive-ivory') {
     return (
       <A4PageCanvas
         manifest={manifest}
@@ -3496,7 +3587,7 @@ export const ResumeSheetRenderer = React.memo(function ResumeSheetRenderer({
   }
 
   // ================= 旗舰 5：深空微光（kinetic-tech） =================
-  if (manifest.layoutVariant === 'kinetic-tech') {
+  if (!hasSlots && manifest.layoutVariant === 'kinetic-tech') {
     return (
       <A4PageCanvas
         manifest={manifest}
@@ -4028,7 +4119,26 @@ export const ResumeSheetRenderer = React.memo(function ResumeSheetRenderer({
       </header>
 
       <div style={isBannerShell ? { padding: BANNER_BODY_PADDING_VAR } : undefined}>
-        {isSwissGrid ? (
+        {hasSlots ? (
+          <div data-resume-flow-column="main" className="flex flex-col" style={{ marginTop: FLOW_TOP_MT10_VAR, gap: 'var(--rs-gap-sec)' }}>
+            {doc.layout.sectionSlots?.map(({ ref, visible }) => {
+              if (!visible) return null;
+              const id = ref.slice(ref.indexOf(':') + 1);
+              if (ref.startsWith('block:')) {
+                const block = doc.extensionBlocks?.find((candidate) => candidate.id === id);
+                return block ? <ExtensionSection key={ref} block={block} ctx={ctx} /> : null;
+              }
+              if (ref.startsWith('custom:')) return <CustomSectionsList key={ref} ctx={ctx} customId={id} />;
+              if (!ref.startsWith('core:') || !hasSectionContent(id)) return null;
+              return (
+                <section key={ref} data-resume-section={id} {...getCanvasClickProps(ctx, mapSectionKeyToCanvasTarget(id))}>
+                  <SectionHeading title={labels[id]} sectionKey={id} ctx={ctx} />
+                  <SectionBody sectionKey={id} ctx={ctx} />
+                </section>
+              );
+            })}
+          </div>
+        ) : isSwissGrid ? (
           <div
             data-resume-flow-column="main"
             className="flex flex-col"

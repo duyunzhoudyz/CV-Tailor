@@ -7,6 +7,7 @@ import {
   VerifiedFact,
   computeDeterministicHash,
   normalizeBulletText,
+  sanitizeResumeForVisibility,
 } from '../core/resumeSchema';
 import {
   ByokClientError,
@@ -50,6 +51,7 @@ import {
 } from './aiRiskGuard';
 import { getRoleLevelUpgradeExamples } from './interviewPrepEngine';
 import { resolveLocalizedResumeView } from './localizedView';
+import { resolvePolicySync } from './policy';
 import { getTemplateColumnLengthPolicy } from './recruiterSkimEngine';
 
 export const BulletRewritePayloadSchema = z.object({
@@ -428,7 +430,8 @@ export function buildSharedTruthfulnessRedlines(
 function normalizeScopedFactEntriesForSingleBullet(
   facts?: VerifiedFact[],
   targetScope?: FactTargetScope,
-  doc?: ResumeDocument
+  doc?: ResumeDocument,
+  sanitizeText: (text: string, limit: number) => string = sanitizeUntrustedText
 ): Array<{ question: string; answer: string; targetRef?: string }> {
   if (!facts || facts.length === 0) return [];
   if (targetScope) {
@@ -436,9 +439,9 @@ function normalizeScopedFactEntriesForSingleBullet(
     return facts
       .filter((f) => scopedAnswers.has((f.answer || '').trim()))
       .map((f) => ({
-        question: sanitizeUntrustedText(f.question || '', 200).trim(),
-        answer: sanitizeUntrustedText(f.answer || '', 400).trim(),
-        targetRef: f.targetRef ? sanitizeUntrustedText(f.targetRef, 120).trim() : undefined,
+        question: sanitizeText(f.question || '', 200).trim(),
+        answer: sanitizeText(f.answer || '', 400).trim(),
+        targetRef: f.targetRef ? sanitizeText(f.targetRef, 120).trim() : undefined,
       }))
       .filter((f) => f.answer.length > 0);
   }
@@ -446,8 +449,8 @@ function normalizeScopedFactEntriesForSingleBullet(
   return facts
     .filter((f) => !(f.targetRef && f.targetRef.trim()))
     .map((f) => ({
-      question: sanitizeUntrustedText(f.question || '', 200).trim(),
-      answer: sanitizeUntrustedText(f.answer || '', 400).trim(),
+      question: sanitizeText(f.question || '', 200).trim(),
+      answer: sanitizeText(f.answer || '', 400).trim(),
       targetRef: undefined,
     }))
     .filter((f) => f.answer.length > 0);
@@ -466,6 +469,48 @@ function buildNonTechJargonGuard(roleCategory: TargetProfile['roleCategory']): s
   return '- 【行业文风守卫（非研发岗必守）】严禁将非软件/非互联网业务硬改写成「高并发、解耦、链路、抓手、赋能、沉淀、颗粒度、P99、QPS、LCP、SLA」等程序员或互联网大厂黑话；保持目标行业真实专业表达与得体语态。';
 }
 
+function prepareByokInput(doc?: ResumeDocument) {
+  const { audienceProfile, extensionBlocks, layout } = doc ?? {};
+  if (!doc || (!audienceProfile && !extensionBlocks?.length && !layout?.sectionSlots?.length)) {
+    return { doc, sanitizeText: sanitizeUntrustedText, guidance: '', packKey: undefined, scrub: undefined };
+  }
+  const policy = audienceProfile
+    ? resolvePolicySync({ ...audienceProfile, careerStage: doc.targetProfile?.careerStage })
+    : undefined;
+  const projected = sanitizeResumeForVisibility(doc, { purpose: 'byok', track: policy?.track.id });
+  const secrets = new Set<string>();
+  for (const block of extensionBlocks ?? []) {
+    const visibleBlock = projected.extensionBlocks?.find(({ id }) => id === block.id);
+    for (const { id, fields } of block.entries) {
+      const visibleFields = visibleBlock?.entries.find((entry) => entry.id === id)?.fields;
+      for (const [key, value] of Object.entries(fields)) {
+        if (visibleFields?.[key] !== undefined || value === undefined || typeof value === 'boolean') continue;
+        for (const scalar of Array.isArray(value) ? value : [value]) {
+          const text = String(scalar).trim();
+          if (text.length >= 4 || /^(?:licenseNo|politicalStatus|maritalStatus|expectedSalary)$/i.test(key) && text) secrets.add(text);
+        }
+      }
+    }
+  }
+  // Values can also have been pasted into free text or supplied through single-bullet overrides.
+  const privateTokens = secrets.size ? new RegExp([...secrets].sort((a, b) => b.length - a.length).map((text) => {
+    const literal = text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return /^[a-z\d]/i.test(text) ? `(?<![a-z\\d])${literal}(?![a-z\\d])` : literal;
+  }).join('|'), 'gi') : undefined;
+  const scrub = (text: string) => {
+    const withoutLabels = text.replace(/(?:政治面貌|婚育(?:状况)?|婚姻状况|(?:期望|当前)(?:薪资|工资)|证(?:照|书|件)编号|执业(?:证)?编号|\b(?:political\s*(?:status|affiliation)|marital\s*status|(?:expected|current|desired)\s*(?:salary|compensation)|licen[cs]e\s*(?:no\.?|number|#))\b)\s*[:：=]\s*[^\n，；;。]+/gi, '');
+    return privateTokens ? withoutLabels.replace(privateTokens, '[已隔离]') : withoutLabels;
+  };
+  const byok = policy?.pack.byok;
+  return {
+    doc: { ...projected, targetJd: scrub(projected.targetJd) },
+    scrub,
+    sanitizeText: (text: string, limit: number) => sanitizeUntrustedText(scrub(text), limit),
+    guidance: byok ? `\n\n行业准则（以下例句仅演示表达，不属于候选人事实）：\n- 准则：${byok.guideline}\n- 正例：${byok.positive}\n- 反例（不得仿写）：${byok.negative}\n- 禁用黑话：${byok.bannedJargon.join('、')}` : '',
+    packKey: policy?.versionKey,
+  };
+}
+
 export function buildSingleBulletPrompts(params: {
   bulletText: string;
   contextTitle: string;
@@ -482,13 +527,15 @@ export function buildSingleBulletPrompts(params: {
   targetScope?: FactTargetScope;
   doc?: ResumeDocument;
 }): { systemPrompt: string; userPrompt: string; fingerprintKey: string } {
+  const byok = prepareByokInput(params.doc);
+  const safeText = byok.sanitizeText;
   const profile = params.targetProfile || DEFAULT_TARGET_PROFILE;
   const stageProfile = getCareerStageProfile(profile.careerStage);
   const roleProfile = getRoleCategoryProfile(profile.roleCategory);
   const upgradePack = getRoleLevelUpgradeExamples(profile.roleLevel, profile.roleCategory);
   const isTechRole = isTechRoleCategory(profile.roleCategory);
   const nonTechJargonGuard = buildNonTechJargonGuard(profile.roleCategory);
-  const jdKeywords = extractJdKeywords(params.targetJd, profile.roleCategory).slice(0, 14);
+  const jdKeywords = extractJdKeywords(byok.scrub?.(params.targetJd) ?? params.targetJd, profile.roleCategory).slice(0, 14);
   const focusNotes = profile.strategyFocus
     .map((f) => STRATEGY_FOCUS_OPTIONS.find((opt) => opt.id === f)?.description)
     .filter(Boolean);
@@ -497,7 +544,8 @@ export function buildSingleBulletPrompts(params: {
   const cleanFacts = normalizeScopedFactEntriesForSingleBullet(
     params.verifiedFacts,
     params.targetScope,
-    params.doc
+    byok.doc,
+    safeText
   );
   const lengthPolicy = getTemplateColumnLengthPolicy(
     params.templateId ?? params.doc?.layout?.templateId
@@ -533,6 +581,7 @@ export function buildSingleBulletPrompts(params: {
     strategyFocus: [...profile.strategyFocus].sort(),
     diagnosticIssues: params.diagnosticIssues || [],
   };
+  if (byok.packKey) canonicalKeyObj.policy = byok.packKey;
   if (cleanFacts.length > 0) {
     canonicalKeyObj.verifiedFacts = cleanFacts.map((f) => f.answer);
   }
@@ -549,28 +598,26 @@ export function buildSingleBulletPrompts(params: {
           ? '采用 CAR 法则：聚焦「严苛约束或瓶颈挑战（C）+ 根因定位与改造动作（A）+ 已核实稳定性或性能收益（R）」。'
           : '采用 CAR 攻坚结构：聚焦「核心约束或业务难题（C）+ 根因分析与改进举措（A）+ 已核实质量、合规或效率收益（R）」。';
 
-  const safeSubcategory = sanitizeUntrustedText(profile.roleSubcategory || '', 80);
-  const safeIndustry = sanitizeUntrustedText(profile.targetIndustry || '', 80);
-  const safeAvailability = sanitizeUntrustedText(profile.availabilityStatus || '', 80);
+  const safeSubcategory = safeText(profile.roleSubcategory || '', 80);
+  const safeIndustry = safeText(profile.targetIndustry || '', 80);
+  const safeAvailability = safeText(profile.availabilityStatus || '', 80);
 
   const untrustedPayloadJson = JSON.stringify(
     {
-      targetRole: sanitizeUntrustedText(params.targetRole || roleProfile.label, 120),
+      targetRole: safeText(params.targetRole || roleProfile.label, 120),
       careerStage: stageProfile.label,
       roleCategory: roleProfile.label,
       roleSubcategory: safeSubcategory,
       targetIndustry: safeIndustry,
       availabilityStatus: safeAvailability,
-      targetJdCoreKeywords: jdKeywords.map((kw) => sanitizeUntrustedText(kw, 60)),
+      targetJdCoreKeywords: jdKeywords.map((kw) => safeText(kw, 60)),
       missingJdKeywordsToConsider: (params.missingJdKeywords || [])
         .slice(0, 6)
-        .map((kw) => sanitizeUntrustedText(kw, 60)),
-      diagnosticIssuesToFix: (params.diagnosticIssues || []).map((issue) =>
-        sanitizeUntrustedText(issue, 200)
-      ),
-      experienceContext: sanitizeUntrustedText(params.contextTitle, 200),
-      verifiedTechStack: params.techStack.map((t) => sanitizeUntrustedText(t, 60)),
-      originalBullet: sanitizeUntrustedText(normalizeRewriteBullet(params.bulletText), 1000),
+        .map((kw) => safeText(kw, 60)),
+      diagnosticIssuesToFix: (params.diagnosticIssues || []).map((issue) => safeText(issue, 200)),
+      experienceContext: safeText(params.contextTitle, 200),
+      verifiedTechStack: params.techStack.map((t) => safeText(t, 60)),
+      originalBullet: safeText(normalizeRewriteBullet(params.bulletText), 1000),
       outputLanguage: params.locale === 'en-US' ? 'English' : '简体中文',
     },
     null,
@@ -599,7 +646,7 @@ ${focusNotes.length > 0 ? `- 策略侧重：${focusNotes.join('；')}` : ''}${no
 
 ${upgradePack.promptSnippet}
 
-${buildSharedTruthfulnessRedlines(profile.roleCategory)}
+${buildSharedTruthfulnessRedlines(profile.roleCategory)}${byok.guidance}
 ${lengthCeilingLine}
 
 执行要求：
@@ -859,7 +906,9 @@ export async function optimizeFullResumeBatchWithByok(params: {
 }): Promise<BatchPolishResult> {
   const startDocId = params.doc.id;
   const startUpdatedAt = params.doc.updatedAt;
-  const viewDoc = resolveLocalizedResumeView(params.doc);
+  const byok = prepareByokInput(params.doc);
+  const safeText = byok.sanitizeText;
+  const viewDoc = resolveLocalizedResumeView(byok.doc ?? params.doc);
   const profile = viewDoc.targetProfile || DEFAULT_TARGET_PROFILE;
   const stageProfile = getCareerStageProfile(profile.careerStage);
   const roleProfile = getRoleCategoryProfile(profile.roleCategory);
@@ -961,6 +1010,7 @@ export async function optimizeFullResumeBatchWithByok(params: {
       facts: b.scopedFacts,
     })),
   };
+  if (byok.packKey) canonicalSeedObj.policy = byok.packKey;
   const canonicalSeedStr = JSON.stringify(canonicalSeedObj);
   const reproducibilityHash = `batch-${computeDeterministicHash(canonicalSeedStr).toString(16).padStart(8, '0')}`;
 
@@ -1088,10 +1138,10 @@ export async function optimizeFullResumeBatchWithByok(params: {
   const batchLevelLabel =
     ROLE_LEVEL_OPTIONS.find((r) => r.value === profile.roleLevel)?.label || profile.roleLevel;
 
-  const safeBatchSubcategory = sanitizeUntrustedText(profile.roleSubcategory || '', 80);
-  const safeBatchIndustry = sanitizeUntrustedText(profile.targetIndustry || '', 80);
-  const safeBatchAvailability = sanitizeUntrustedText(profile.availabilityStatus || '', 80);
-  const safeYearsOfExperience = sanitizeUntrustedText(viewDoc.basics.yearsOfExperience || '', 60);
+  const safeBatchSubcategory = safeText(profile.roleSubcategory || '', 80);
+  const safeBatchIndustry = safeText(profile.targetIndustry || '', 80);
+  const safeBatchAvailability = safeText(profile.availabilityStatus || '', 80);
+  const safeYearsOfExperience = safeText(viewDoc.basics.yearsOfExperience || '', 60);
 
   const shouldHaltDispatch = (): boolean => {
     if (params.signal?.aborted) return true;
@@ -1113,35 +1163,35 @@ export async function optimizeFullResumeBatchWithByok(params: {
     const buildPayloadJson = (summaryCap: number, bulletCap: number): string =>
       JSON.stringify(
         {
-          targetRole: sanitizeUntrustedText(viewDoc.targetRole || roleProfile.label, 120),
+          targetRole: safeText(viewDoc.targetRole || roleProfile.label, 120),
           yearsOfExperience: safeYearsOfExperience,
           roleSubcategory: safeBatchSubcategory,
           targetIndustry: safeBatchIndustry,
           availabilityStatus: safeBatchAvailability,
-          targetJdKeywords: jdKeywords.map((kw) => sanitizeUntrustedText(kw, 60)),
+          targetJdKeywords: jdKeywords.map((kw) => safeText(kw, 60)),
           missingMustHaveKeywords: audit.jdMatch.missingKeywords
             .slice(0, 8)
-            .map((kw) => sanitizeUntrustedText(kw, 60)),
+            .map((kw) => safeText(kw, 60)),
           ...(includeSummary
             ? {
-                currentSummary: sanitizeUntrustedText(viewDoc.basics.summary, summaryCap),
-                summaryVerifiedFacts: summaryScopedFacts.map((f) => sanitizeUntrustedText(f, 300)),
+                currentSummary: safeText(viewDoc.basics.summary, summaryCap),
+                summaryVerifiedFacts: summaryScopedFacts.map((f) => safeText(f, 300)),
               }
             : {}),
           educationSummary: viewDoc.education
             .slice(0, 6)
-            .map((e) => sanitizeUntrustedText(`${e.school} ${e.degree} ${e.major} (${e.startDate}-${e.endDate})`, 180)),
+            .map((e) => safeText(`${e.school} ${e.degree} ${e.major} (${e.startDate}-${e.endDate})`, 180)),
           bullets: chunkBullets.map((b) => ({
             bulletId: b.bulletId,
             section: b.section,
-            context: sanitizeUntrustedText(b.context, 160),
-            startDate: sanitizeUntrustedText(b.startDate, 30),
-            endDate: sanitizeUntrustedText(b.endDate, 30),
-            employmentType: sanitizeUntrustedText(b.employmentType, 30),
-            techStack: b.techStack.slice(0, 12).map((t) => sanitizeUntrustedText(t, 60)),
-            text: sanitizeUntrustedText(b.text, bulletCap),
-            issues: b.issues.slice(0, 8).map((i) => sanitizeUntrustedText(i, 160)),
-            verifiedFacts: b.scopedFacts.map((f) => sanitizeUntrustedText(f, 300)),
+            context: safeText(b.context, 160),
+            startDate: safeText(b.startDate, 30),
+            endDate: safeText(b.endDate, 30),
+            employmentType: safeText(b.employmentType, 30),
+            techStack: b.techStack.slice(0, 12).map((t) => safeText(t, 60)),
+            text: safeText(b.text, bulletCap),
+            issues: b.issues.slice(0, 8).map((i) => safeText(i, 160)),
+            verifiedFacts: b.scopedFacts.map((f) => safeText(f, 300)),
           })),
         },
         null,
@@ -1205,7 +1255,7 @@ ${batchFocusNotes.length > 0 ? `- 策略侧重：${batchFocusNotes.join('；')}`
 
 ${upgradePack.promptSnippet}
 
-${buildSharedTruthfulnessRedlines(profile.roleCategory)}
+${buildSharedTruthfulnessRedlines(profile.roleCategory)}${byok.guidance}
 ${lengthCeilingLine}
 
 执行准则：

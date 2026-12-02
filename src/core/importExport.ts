@@ -548,6 +548,7 @@ export interface ParsedImageDimensions {
 export interface DocxExportOptions {
   avatarDataUrl?: string | null;
   privacyMask?: boolean;
+  showAvatar?: boolean;
 }
 
 export function buildSafeExportBasename(doc: ResumeDocument, redacted = false): string {
@@ -1492,8 +1493,11 @@ export async function exportToDocxBlob(
         : 276;
 
   // 等比头像解析（仅在未脱敏、未隐藏头像且传入有效 PNG/JPEG DataURL 时嵌入）
+  const effectiveShowAvatar = options?.showAvatar ?? (
+    doc.audienceProfile?.submissionTrack !== 'international-en' && normalized.layout.showAvatar !== false
+  );
   const avatarImage =
-    !options?.privacyMask && normalized.layout.showAvatar !== false && options?.avatarDataUrl
+    !options?.privacyMask && effectiveShowAvatar && options?.avatarDataUrl
       ? parseImageDimensionsFromDataUrl(options.avatarDataUrl)
       : null;
   const avatarRelId = 'rIdAvatar';
