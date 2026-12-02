@@ -16,6 +16,7 @@ import {
   type TemplateRenderManifest,
 } from '../templates/renderer/templateManifest';
 import { resolvePaletteByHex } from '../templates/designTokens';
+import { enforceExtractedTextBudget, enforceResumeImportBudget } from './documentParser/pdfExtractor';
 
 function resolveLocalizedStr(zh: string, en: string | undefined, locale: ResumeLocale): string {
   const cZh = (zh || '').trim();
@@ -2191,15 +2192,15 @@ export function exportAuditReportToMarkdown(
   const lines: string[] = [
     `# 简历诊断与岗位精准匹配审计单`,
     ``,
-    `- **候选人**：${doc.basics.fullName || '未命名'}`,
-    `- **目标岗位**：${doc.targetRole || '未指定'}`,
-    `- **差异化策略画像**：${audit.appliedStrategySummary}`,
+    `- **候选人**：${markdownInline(doc.basics.fullName || '未命名')}`,
+    `- **目标岗位**：${markdownInline(doc.targetRole || '未指定')}`,
+    `- **差异化策略画像**：${markdownInline(audit.appliedStrategySummary)}`,
     `- **综合评分**：${audit.overallScore} / 100（评级 ${audit.grade}）`,
     `- **预计篇幅填充率**：${audit.estimatedPageFillPercent}%`,
     ``,
     `## 一、六维健康度明细`,
     ...audit.dimensions.map(
-      (d) => `- **${d.label}**（权重 ${Math.round(d.weight * 100)}%）：${d.score}/100 — ${d.summary}`
+      (d) => `- **${markdownInline(d.label)}**（权重 ${Math.round(d.weight * 100)}%）：${d.score}/100 — ${markdownInline(d.summary)}`
     ),
     ``,
     `## 二、目标 JD 三层关键词召回`,
@@ -2209,19 +2210,19 @@ export function exportAuditReportToMarkdown(
           `- 正文实证命中：${
             audit.jdMatch.evidenceDetails
               .filter((e) => e.evidenceLevel === 'experience-proven')
-              .map((e) => e.keyword)
+              .map((e) => markdownInline(e.keyword))
               .join('、') || '无'
           }`,
           `- 仅技能栏提及：${
             audit.jdMatch.evidenceDetails
               .filter((e) => e.evidenceLevel === 'skills-only')
-              .map((e) => e.keyword)
+              .map((e) => markdownInline(e.keyword))
               .join('、') || '无'
           }`,
           `- 必备缺失词：${
             audit.jdMatch.evidenceDetails
               .filter((e) => e.tier === 'must-have' && e.evidenceLevel === 'missing')
-              .map((e) => e.keyword)
+              .map((e) => markdownInline(e.keyword))
               .join('、') || '无'
           }`,
         ].join('\n')
@@ -2231,19 +2232,46 @@ export function exportAuditReportToMarkdown(
     ...(audit.actionableChecklist.length > 0
       ? audit.actionableChecklist.map(
           (item, i) =>
-            `${i + 1}. [${item.severity.toUpperCase()}][${item.module}] ${item.message}\n   - 指导方案：${item.fixHint}`
+            `${i + 1}. [${item.severity.toUpperCase()}][${markdownInline(item.module)}] ${markdownInline(item.message)}\n   - 指导方案：${markdownInline(item.fixHint)}`
         )
       : ['- 无高优先级硬伤，建议结合目标 JD 微调重点经历。']),
     ``,
     `## 四、逐条履历诊断`,
     ...audit.bulletDiagnostics.map(
       (b, i) =>
-        `${i + 1}. (${b.score}分) **${b.parentTitle}**：${b.text}${
-          b.issues.length > 0 ? `\n   - 问题：${b.issues.join('；')}` : ''
+        `${i + 1}. (${b.score}分) **${markdownInline(b.parentTitle)}**：${markdownInline(b.text)}${
+          b.issues.length > 0 ? `\n   - 问题：${b.issues.map(markdownInline).join('；')}` : ''
         }`
     ),
   ];
   return lines.join('\n') + '\n';
+}
+
+function enforceMappedJsonBudget(doc: ResumeDocument): void {
+  let chars = 0;
+  let items = 0;
+  const count = (value: unknown, sourceFields: boolean): void => {
+    if (value == null) return;
+    if (typeof value === 'string') {
+      items = enforceExtractedTextBudget(value, chars, items);
+      chars += value.length;
+      return;
+    }
+    enforceResumeImportBudget(chars, ++items);
+    if (Array.isArray(value)) {
+      for (const item of value) count(item, sourceFields);
+    } else if (typeof value === 'object') {
+      for (const [key, item] of Object.entries(value)) {
+        if (!sourceFields || (key !== 'id' && key !== 'methodologyTag')) count(item, sourceFields);
+      }
+    }
+  };
+  const en = doc.enTranslation;
+  // The validated/mapped sections exclude binary inputs and duplicated import snapshots.
+  count([doc.basics, doc.targetRole, doc.targetJd, doc.unmappedNotes, doc.experience, doc.projects,
+    doc.education, doc.skills, doc.certifications, doc.customSections], true);
+  count([en?.basics, en?.experience, en?.projects, en?.education, en?.skills, en?.certifications, en?.customSections], false);
+  if (en?.glossary) for (const entry of Object.entries(en.glossary)) count(entry, false);
 }
 
 /**
@@ -2264,6 +2292,7 @@ export function importFromJsonPayload(rawJsonText: string, fallbackBase: ResumeD
   const directTry = ResumeDocumentSchema.safeParse(parsedUnknown);
   if (directTry.success) {
     const native = directTry.data;
+    enforceMappedJsonBudget(native);
     const raw = parsedUnknown as Partial<ResumeDocument>;
     const inferred = inferTargetProfileFromContent({
       headline: native.basics.headline, summary: native.basics.summary, experienceDates: native.experience,
@@ -2364,16 +2393,6 @@ export function importFromJsonPayload(rawJsonText: string, fallbackBase: ResumeD
       honors: '',
     }));
 
-    const inferred = inferTargetProfileFromContent({
-      headline,
-      summary,
-      experienceDates: experience.map((e) => ({
-        startDate: e.startDate,
-        endDate: e.endDate,
-        role: e.role,
-      })),
-    });
-
     const converted: ResumeDocument = {
       schemaVersion: '1.1',
       id: createStableId('imported'),
@@ -2381,13 +2400,7 @@ export function importFromJsonPayload(rawJsonText: string, fallbackBase: ResumeD
       locale: fallbackBase.locale,
       targetRole: headline,
       targetJd: '',
-      targetProfile: {
-        ...DEFAULT_TARGET_PROFILE,
-        careerStage: inferred.careerStage,
-        roleCategory: inferred.roleCategory,
-        roleSubcategory: inferred.roleSubcategory,
-        roleLevel: rawRoleLevel.data ?? inferred.roleLevel,
-      },
+      targetProfile: DEFAULT_TARGET_PROFILE,
       importMeta: {
         sourceFileName: 'json-resume.json',
         sourceFormat: 'json',
@@ -2443,7 +2456,18 @@ export function importFromJsonPayload(rawJsonText: string, fallbackBase: ResumeD
       },
     };
 
-    return normalizeResumeDocument(converted);
+    enforceMappedJsonBudget(converted);
+    const inferred = inferTargetProfileFromContent({ headline, summary, experienceDates: experience });
+    return normalizeResumeDocument({
+      ...converted,
+      targetProfile: {
+        ...DEFAULT_TARGET_PROFILE,
+        careerStage: inferred.careerStage,
+        roleCategory: inferred.roleCategory,
+        roleSubcategory: inferred.roleSubcategory,
+        roleLevel: rawRoleLevel.data ?? inferred.roleLevel,
+      },
+    });
   }
 
   throw new Error('不支持的 JSON 结构：请上传 resumemaker-pro 导出文件或标准 JSON Resume 文件。');

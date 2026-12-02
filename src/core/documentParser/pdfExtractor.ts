@@ -41,6 +41,25 @@ export class ResumeImportError extends Error {
   }
 }
 
+const MAX_RESUME_TEXT_CHARS = 100_000;
+const MAX_RESUME_TEXT_ITEMS = 20_000;
+
+export function enforceResumeImportBudget(chars: number, items: number): void {
+  if (chars > MAX_RESUME_TEXT_CHARS) {
+    throw new ResumeImportError('TEXT_TOO_LONG', `简历文本超过 ${MAX_RESUME_TEXT_CHARS} 字。`);
+  }
+  if (items > MAX_RESUME_TEXT_ITEMS) {
+    throw new ResumeImportError('TEXT_TOO_LONG', `简历文本结构超过 ${MAX_RESUME_TEXT_ITEMS} 项。`);
+  }
+}
+
+export function enforceExtractedTextBudget(text: string, prefixChars = 0, prefixItems = 0): number {
+  let items = prefixItems + 1;
+  enforceResumeImportBudget(prefixChars + text.length, items);
+  for (const _ of text.matchAll(/\r\n|[\r\n\t]/g)) enforceResumeImportBudget(0, ++items);
+  return items;
+}
+
 /** Extracts PDF text in reading order and renders only pages without a usable text layer. */
 export async function extractPdfResume(
   file: File,
@@ -88,6 +107,7 @@ export async function extractPdfResume(
     const layouts: Array<ReturnType<typeof reconstructPageReadingOrder>> = [];
     const pages: PdfPageExtraction[] = [];
     const links = new Set<string>();
+    let totalTextItems = 0;
     for (let pageNumber = 1; pageNumber <= processPages; pageNumber++) {
       const page = await waitForPdf(pdfDoc.getPage(pageNumber));
       signal?.throwIfAborted();
@@ -100,6 +120,8 @@ export async function extractPdfResume(
           if (itemCount > MAX_PAGE_TEXT_ITEMS) {
             throw new ResumeImportError('PDF_TEXT_ITEMS', `PDF 第 ${pageNumber} 页包含超过 ${MAX_PAGE_TEXT_ITEMS} 个文本项。`);
           }
+          totalTextItems += items.length;
+          enforceResumeImportBudget(0, totalTextItems);
           for (const item of items) {
             if (!('str' in item) || !item.str) continue;
             const [a = 0, b = 0, c = 0, d = 0, x = 0, yPdf = 0] = item.transform;
@@ -158,6 +180,7 @@ export async function extractPdfResume(
       layouts.map((layout) => layout.edgeLineIndices),
     );
     const rawText = pageLines.flat().join('\n').trim();
+    enforceExtractedTextBudget(rawText);
     for (const [index, lines] of pageLines.entries()) {
       const text = lines.join('\n');
       const garble = detectCmapGarbleRisk(text);

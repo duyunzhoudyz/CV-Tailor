@@ -21,6 +21,7 @@ import { NumberField } from '@/components/base/number-field/number-field';
 import { Textarea } from '@/components/base/textarea/textarea';
 import { Button } from '@/components/base/buttons/button';
 import { IconButton } from '@/components/base/buttons/icon-button';
+import { Tag, TagGroup } from '@/components/base/tag-group/tag-group';
 import { Label } from '@/components/base/input/label';
 import { RegionCascaderField } from '@/components/form/RegionCascaderField';
 import { MonthRangeField } from '@/components/form/MonthRangeField';
@@ -80,14 +81,47 @@ function formatGpaWithRank(scoreNum: number, scale: string, rankNote: string): s
   return cleanRank ? `${formatted} / ${scale}（${cleanRank}）` : `${formatted} / ${scale}`;
 }
 
-// TagInput removes source values by identity; delete translation slots at those same indices.
-function removeTranslatedSlots(previous: string[], next: string[], translated: string[]): string[] {
-  const kept = new Set(next);
-  const aligned = translated.slice(0, previous.length);
-  for (let index = previous.length - 1; index >= 0; index--) {
-    if (!kept.has(previous[index])) aligned.splice(index, 1);
-  }
-  return aligned;
+// The shared pickers identify tags by value. Give repeated imported tags their own index-based remove controls.
+function editableTags(
+  values: string[], label: string, onChange: (next: string[], removed: ReadonlySet<number>) => void,
+  color: 'gray' | 'blue' = 'gray',
+) {
+  const firstIndices = new Map<string, number>();
+  const duplicates: Array<{ id: number; name: string }> = [];
+  values.forEach((name, id) => {
+    if (firstIndices.has(name)) duplicates.push({ id, name });
+    else firstIndices.set(name, id);
+  });
+  return {
+    values: duplicates.length ? [...firstIndices.keys()] : values,
+    onChange(next: string[]) {
+      const kept = new Set(next);
+      const removed = new Set<number>();
+      for (const [name, index] of firstIndices) if (!kept.has(name)) removed.add(index);
+      onChange(duplicates.length ? [
+        ...values.filter((_, index) => !removed.has(index)), ...next.filter((name) => !firstIndices.has(name)),
+      ] : next, removed);
+    },
+    duplicates: duplicates.length ? (
+      <TagGroup aria-label={label} size="small" items={duplicates} onRemove={(keys) => {
+        const removed = new Set(Array.from(keys, Number));
+        onChange(values.filter((_, index) => !removed.has(index)), removed);
+      }}>
+        {(item) => <Tag id={item.id} color={color}>{item.name}</Tag>}
+      </TagGroup>
+    ) : null,
+  };
+}
+
+function removeTranslatedSlots(translated: string[], previousLength: number, removed: ReadonlySet<number>): string[] {
+  return translated.filter((_, index) => index < previousLength && !removed.has(index));
+}
+
+function withoutBlockMeta(en: NonNullable<ResumeDocument['enTranslation']>, blockId: string) {
+  if (!en.blockMeta || !Object.hasOwn(en.blockMeta, blockId)) return en;
+  const blockMeta = { ...en.blockMeta };
+  delete blockMeta[blockId];
+  return { ...en, blockMeta };
 }
 
 function pickTargetSkillGroupIndex(groups: SkillGroup[], keyword: string): number {
@@ -120,10 +154,19 @@ export const SkillsEducationSection: React.FC<SkillsEducationSectionProps> = ({
 }) => {
   const [gpaScaleByEdu, setGpaScaleByEdu] = useState<Record<string, string>>({});
   if (mode === 'skills') {
-    const patchSkillGroup = (idx: number, patch: Partial<SkillGroup>) => {
+    const patchSkillGroup = (idx: number, patch: Partial<SkillGroup>, removed?: ReadonlySet<number>) => {
+      const group = doc.skills[idx];
       const next = [...doc.skills];
-      next[idx] = { ...next[idx], ...patch };
-      onChangeDocument({ ...doc, updatedAt: new Date().toISOString(), skills: next });
+      next[idx] = { ...group, ...patch };
+      let en = doc.enTranslation;
+      if (en && removed?.size) {
+        en = withoutBlockMeta(en, `skill:${group.id}`);
+        const translated = en.skills?.[group.id];
+        if (translated?.items) en = { ...en, skills: { ...en.skills, [group.id]: {
+          ...translated, items: removeTranslatedSlots(translated.items, group.items.length, removed),
+        } } };
+      }
+      onChangeDocument({ ...doc, updatedAt: new Date().toISOString(), skills: next, enTranslation: en });
     };
 
     const addSkillGroup = () => {
@@ -196,8 +239,9 @@ export const SkillsEducationSection: React.FC<SkillsEducationSectionProps> = ({
           </div>
         ) : null}
 
-        {doc.skills.map((group, idx) => (
-          <div
+        {doc.skills.map((group, idx) => {
+          const tags = editableTags(group.items, '重复技能条目', (items, removed) => patchSkillGroup(idx, { items }, removed), 'blue');
+          return <div
             key={group.id}
             className="space-y-3 rounded-2xl border border-separator-border bg-background-secondary-default p-3.5"
           >
@@ -226,11 +270,11 @@ export const SkillsEducationSection: React.FC<SkillsEducationSectionProps> = ({
                 icon={RiDeleteBinLine}
                 aria-label={`删除技能分组 ${group.category}`}
                 onClick={() =>
-                  onChangeDocument({
+                  onChangeDocument(pruneTranslationOrphans({
                     ...doc,
                     updatedAt: new Date().toISOString(),
                     skills: doc.skills.filter((s) => s.id !== group.id),
-                  })
+                  }))
                 }
                 className="text-text-error-primary"
               />
@@ -239,12 +283,13 @@ export const SkillsEducationSection: React.FC<SkillsEducationSectionProps> = ({
             <TreeSelectField
               label="技能词清单"
               treeOptions={SKILL_CATEGORY_TREE}
-              values={group.items}
+              values={tags.values}
               preferredRoleCategory={doc.targetProfile.roleCategory}
-              onChange={(items) => patchSkillGroup(idx, { items })}
+              onChange={tags.onChange}
             />
-          </div>
-        ))}
+            {tags.duplicates}
+          </div>;
+        })}
       </div>
     );
   }
@@ -276,6 +321,15 @@ export const SkillsEducationSection: React.FC<SkillsEducationSectionProps> = ({
       ],
     });
   };
+
+  const certTags = editableTags(doc.certifications, '重复证书条目', (certifications, removed) => {
+    let en = doc.enTranslation;
+    if (en && removed.size) {
+      en = withoutBlockMeta(en, 'certifications');
+      if (en.certifications) en = { ...en, certifications: removeTranslatedSlots(en.certifications, doc.certifications.length, removed) };
+    }
+    onChangeDocument(pruneTranslationOrphans({ ...doc, updatedAt: new Date().toISOString(), certifications, enTranslation: en }));
+  });
 
   return (
     <div className="space-y-4">
@@ -309,11 +363,11 @@ export const SkillsEducationSection: React.FC<SkillsEducationSectionProps> = ({
                 aria-label={`删除教育 ${edu.school}`}
                 className="text-text-error-primary"
                 onClick={() =>
-                  onChangeDocument({
+                  onChangeDocument(pruneTranslationOrphans({
                     ...doc,
                     updatedAt: new Date().toISOString(),
                     education: doc.education.filter((e) => e.id !== edu.id),
-                  })
+                  }))
                 }
               />
             </div>
@@ -440,20 +494,11 @@ export const SkillsEducationSection: React.FC<SkillsEducationSectionProps> = ({
         <TagInputField
           label="资格认证 / 语言成绩 / 荣誉证书"
           placeholder="输入证书后按回车添加（例如：CET-6 612分、AWS SAA）"
-          values={doc.certifications}
+          values={certTags.values}
           presets={COMMON_CERTIFICATIONS}
-          onChange={(nextCerts) => {
-            const en = doc.enTranslation;
-            onChangeDocument(pruneTranslationOrphans({
-              ...doc,
-              updatedAt: new Date().toISOString(),
-              certifications: nextCerts,
-              enTranslation: en?.certifications ? {
-                ...en, certifications: removeTranslatedSlots(doc.certifications, nextCerts, en.certifications),
-              } : en,
-            }));
-          }}
+          onChange={certTags.onChange}
         />
+        {certTags.duplicates}
       </div>
 
       {/* Custom Sections (Papers, Patents, Campus Activities, Open Source) — Full CRUD */}
@@ -481,8 +526,21 @@ export const SkillsEducationSection: React.FC<SkillsEducationSectionProps> = ({
           </Button>
         </div>
 
-        {(doc.customSections || []).map((cs, csIdx) => (
-          <div
+        {(doc.customSections || []).map((cs, csIdx) => {
+          const tags = editableTags(cs.items, '重复扩展模块条目', (items, removed) => {
+            const next = [...(doc.customSections || [])];
+            next[csIdx] = { ...cs, items };
+            let en = doc.enTranslation;
+            if (en && removed.size) {
+              en = withoutBlockMeta(en, `custom:${cs.id}`);
+              const translated = en.customSections?.[cs.id];
+              if (translated?.items) en = { ...en, customSections: { ...en.customSections, [cs.id]: {
+                ...translated, items: removeTranslatedSlots(translated.items, cs.items.length, removed),
+              } } };
+            }
+            onChangeDocument({ ...doc, updatedAt: new Date().toISOString(), customSections: next, enTranslation: en });
+          });
+          return <div
             key={cs.id}
             className="space-y-2.5 rounded-xl border border-separator-border bg-background-primary-default p-3"
           >
@@ -521,28 +579,12 @@ export const SkillsEducationSection: React.FC<SkillsEducationSectionProps> = ({
             <TagInputField
               label="模块条目（回车添加一条）"
               placeholder="例如：NeurIPS 2025 第一作者论文 / 国家发明专利 ZL2024..."
-              values={cs.items}
-              onChange={(nextItems) => {
-                const next = [...(doc.customSections || [])];
-                next[csIdx] = { ...cs, items: nextItems };
-                const en = doc.enTranslation;
-                const translated = en?.customSections?.[cs.id];
-                onChangeDocument({
-                  ...doc,
-                  updatedAt: new Date().toISOString(),
-                  customSections: next,
-                  enTranslation: translated?.items ? {
-                    ...en,
-                    customSections: {
-                      ...en?.customSections,
-                      [cs.id]: { ...translated, items: removeTranslatedSlots(cs.items, nextItems, translated.items) },
-                    },
-                  } : en,
-                });
-              }}
+              values={tags.values}
+              onChange={tags.onChange}
             />
-          </div>
-        ))}
+            {tags.duplicates}
+          </div>;
+        })}
       </div>
 
       {/* Preserve imported unmapped notes so zero content from old resumes is lost */}

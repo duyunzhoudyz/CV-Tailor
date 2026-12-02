@@ -7,6 +7,8 @@ import {
   MAX_DOCX_UNCOMPRESSED_BYTES,
   readResumeBlob,
 } from './fileSniffer';
+import { isExtractedResumeSectionTitle } from './layoutOrder';
+import { enforceExtractedTextBudget } from './pdfExtractor';
 
 export interface DocxExtractionResult {
   rawText: string;
@@ -59,11 +61,14 @@ function htmlToStructuredLines(html: string): { lines: string[]; links: string[]
   const tables: Array<{ rows: string[][] }> = [];
   const appendTable = (table: { rows: string[][] }, output: string[]) => {
     const columns = table.rows[0]?.length ?? 0;
-    const isLayoutRow = (cells: string[]) => cells.some((cell) => cell.length > 40) ||
-      cells.filter((cell) => cell.includes('\n')).length >= 2 || cells.some((cell) =>
-        /(?:^|\n)(?:工作经历|实习经历|个人优势|个人总结|教育背景|专业技能|项目经历|experience|summary|education|skills|projects)\s*[:：]?\n/i.test(cell));
+    let multilineRows = 0;
+    let hasSectionTitle = false;
+    for (const cells of table.rows) {
+      if (cells.filter((cell) => cell.includes('\n')).length >= 2) multilineRows++;
+      hasSectionTitle ||= cells.some((cell) => cell.split('\n').some(isExtractedResumeSectionTitle));
+    }
     if (columns >= 2 && columns <= 3 && table.rows.every((cells) => cells.length === columns) &&
-        table.rows.some(isLayoutRow)) {
+        (hasSectionTitle || multilineRows > table.rows.length / 2)) {
       const blocks = Array.from({ length: columns }, (_, column) =>
         table.rows.map((cells) => cells[column]).filter(Boolean).join('\n'));
       output.push(blocks.filter(Boolean).join('\n\n'));
@@ -292,8 +297,10 @@ export async function extractDocxResume(file: File, options?: { signal?: AbortSi
     warnings.push(`检测到 Word 浮动文本框或页眉页脚，已按顺序补全 ${extraCount} 个段落。`);
   }
 
+  const rawText = [...uniqueHeaders, ...primaryLines, ...uniqueAfterBody].join('\n');
+  enforceExtractedTextBudget(rawText);
   return {
-    rawText: [...uniqueHeaders, ...primaryLines, ...uniqueAfterBody].join('\n'),
+    rawText,
     links,
     hadTextBoxes: textboxLines.length > 0,
     warnings,
