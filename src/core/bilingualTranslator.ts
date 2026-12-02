@@ -214,26 +214,46 @@ const CREDENTIALS = [
 ].map(([unit, zh, en]) => ({
   unit,
   zh: new RegExp(`([一二12])\\s*[级級]\\s*(?:注册\\s*)?${zh}`, 'g'),
-  en: new RegExp(`\\b(?:(first|second)[ -]class|(?:class|level)[ -]*(II?|[12]))\\s+(?:registered\\s+)?(?:${en})\\b`, 'gi'),
+  en: new RegExp(`\\b(?:(first|second)[ -]class|(?:class|level|grade)[ -]*(II?|[12]))\\s+(?:registered\\s+)?(?:${en})\\b`, 'gi'),
 }));
 const METRIC_LABELS: ReadonlyArray<readonly [string, RegExp]> = [
-  ['net-margin', /净利(?:润)?率|\bnet (?:profit )?margin\b/i],
-  ['npl', /不良(?:贷款)?率|\b(?:NPL(?:\s+(?:ratio|rate))?|non[- ]performing loans?\s+(?:ratio|rate))\b/i],
-  ['gross-margin', /毛利(?:润)?率|\bgross (?:profit )?margin\b/i],
-  ['conversion', /转化率|\bconversion rate\b/i],
+  ['net-margin', /净利(?:润)?率|\bnet (?:profit )?margin\b/gi],
+  ['npl', /不良(?:贷款)?率|\b(?:NPL(?:\s+(?:ratio|rate))?|non[- ]performing loans?\s+(?:ratio|rate))\b/gi],
+  ['gross-margin', /毛利(?:润)?率|\bgross (?:profit )?margin\b/gi],
+  ['conversion', /转化率|\bconversion rate\b/gi],
+];
+const METRIC_LIST_JOIN = /^(?:\s*[,，、]\s*(?:(?:and|or)\s+)?|\s*(?:与|和|及|以及)\s*|\s+(?:and|or)\s+)$/i;
+const FACT_NUMBER = String.raw`[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?`;
+const COMPARISON_VALUE = String.raw`${FACT_NUMBER}(?:\s*(?:[a-zµμ]+\b|[%‰]|毫秒|秒|分钟|小时|天|年|倍|个百分点|元))?`;
+const FORWARD_COMPARISON = new RegExp(String.raw`(?:从|由)\s*${COMPARISON_VALUE}\s*(?:(?:下?降|上?升|减|降低|增加|提升|缩短|延长|减少)?[到至])\s*${FACT_NUMBER}`);
+const REVERSED_COMPARISON = new RegExp(String.raw`\bto\s+${COMPARISON_VALUE}\s+from\s+${FACT_NUMBER}`, 'i');
+const HOSPITAL_TIER = String.raw`tertiary|secondary|top[ -]tier|(?:grade|tier|level)[ -]*(?:III|II|[23])`;
+const HOSPITAL_GRADE = String.raw`(?:class|grade)[ -]+[ABC]`;
+const HOSPITAL_LEVEL_FIRST = new RegExp(String.raw`\b(${HOSPITAL_TIER})[ -]*(?:class[ -]+|grade[ -]+)?([ABC])\b`, 'gi');
+const HOSPITAL_GRADE_FIRST = new RegExp(String.raw`\b(${HOSPITAL_GRADE})[ -]+(${HOSPITAL_TIER})\b`, 'gi');
+const CREDENTIAL_IDENTITIES: ReadonlyArray<readonly [RegExp, RegExp]> = [
+  [/注册会计师/, /\b(?:CPAs?|accountants?)\b/i],
+  [/教师资格证/, /\b(?:teachers?|teaching|educators?)\b/i],
+  [/护士执业证/, /\b(?:nurses?|nursing)\b/i],
+  [/执业医师/, /\b(?:physicians?(?!\s+assistants?\b)|medical practitioners?|doctors?)\b/i],
+  [/执业药师/, /\bpharmacists?\b/i],
+  [/法律职业资格|律师执业证/, /\b(?:bar|lawyers?|attorneys?|legal)\b/i],
 ];
 const CURRENCY_CODE = /^(?:CNY|USD|EUR|GBP)$/;
 type NumericFact = { value: string; unit: string; label?: string };
 
 function normalizeRankTerms(text: string): string {
-  const hospitalRank = (level: string, grade: string) =>
-    `${rankNumber(level)}#hospital-${/甲|a/i.test(grade) ? 'a' : /乙|b/i.test(grade) ? 'b' : 'c'} `;
+  const hospitalRank = (tier: string, grade: string) => {
+    const level = tier.match(/(?:III|II|[23])$/i)?.[0] ?? (/^top/i.test(tier) ? '3' : tier);
+    return `${rankNumber(level)}#hospital-${/甲|a/i.test(grade) ? 'a' : /乙|b/i.test(grade) ? 'b' : 'c'} `;
+  };
   let normalized = text
-    .replace(/([二三23])\s*[级級]\s*([甲乙丙])\s*等|([二三])\s*([甲乙丙])(?=\s*(?:医院|$|[),，。；;]))/g,
+    .replace(/([二三23])\s*[级級]\s*([甲乙丙])\s*等|([二三])\s*([甲乙丙])(?=\s*(?:综合|专科|教学|附属|中医|妇幼|儿童|肿瘤|口腔|人民医院|医院|医疗|临床|$|[),，。；;]))/g,
       (_, level, grade, shortLevel, shortGrade) => hospitalRank(level ?? shortLevel, grade ?? shortGrade))
-    .replace(/\bclass\s+([ABC])[ -]+(tertiary|secondary)\b/gi, (_, grade, level) => hospitalRank(level, grade))
-    .replace(/\b(?:(tertiary|secondary)|(?:grade|tier|level)[ -]*(III?|[23]))[ -]*(?:class\s+)?([ABC])\b/gi,
-      (_, tier, level, grade) => hospitalRank(tier ?? level, grade))
+    .replace(HOSPITAL_GRADE_FIRST, (_, grade, tier) => hospitalRank(tier, grade.at(-1)))
+    .replace(HOSPITAL_LEVEL_FIRST, (_, tier, grade) => hospitalRank(tier, grade))
+    .replace(/\b([23])([ABC])(?=\s+(?:[a-z-]+\s+){0,3}hospital\b)/gi, (_, tier, grade) => hospitalRank(tier, grade))
+    .replace(/(?<!第)([一二])建(?![设設筑築造])/g, (_, rank: string) => `${rankNumber(rank)}#constructor `)
     .replace(/([一二三123特])等奖(?:学金)?/g, (_, rank: string) => `${rank === '特' ? '0' : rankNumber(rank)}#award `)
     .replace(/\b(first|second|third|1st|2nd|3rd)(?:[ -]+class)?[ -]+(?:prize|award|scholarship)\b/gi,
       (_, rank: string) => `${rankNumber(rank)}#award `)
@@ -254,13 +274,33 @@ function expandChineseScaleNumber(value: string): string {
     if (ZH_SMALL_UNITS[char]) {
       total += (digit || 1) * ZH_SMALL_UNITS[char];
       digit = 0;
-    } else digit = char === '两' ? 2 : ZH_DIGITS.indexOf(char);
+    } else digit = digit * 10 + (char === '两' ? 2 : ZH_DIGITS.indexOf(char));
   }
   return String(total + digit);
 }
 
+const ENGLISH_YEAR_NUMBERS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine',
+  'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
+const ENGLISH_DECADES = ['twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
+const ENGLISH_YEARS = new RegExp(String.raw`\b(${ENGLISH_YEAR_NUMBERS.join('|')}|${ENGLISH_DECADES.join('|')})(?:[- ](${ENGLISH_YEAR_NUMBERS.slice(1, 10).join('|')}))?( and a half)?([ -]+years?\b)`, 'gi');
+
+function normalizeYearCounts(text: string): string {
+  return text
+    .replace(/(?<![\d〇零一二两三四五六七八九十百千万亿])([〇零一二两三四五六七八九十百]+)\s*年(半)?/g,
+      (_, count: string, half) => `${expandChineseScaleNumber(count.replaceAll('〇', '零'))}${half ? '.5' : ''}年`)
+    .replace(/(?<![\d.])(\d+)\s*年半|半年/g, (_, count) => `${count ?? '0'}.5年`)
+    .replace(ENGLISH_YEARS, (_, count: string, ones?: string, half?: string, unit?: string) => {
+      const decade = ENGLISH_DECADES.indexOf(count.toLowerCase());
+      if (ones && decade === -1) return `${count}-${ones}${half ?? ''}${unit}`;
+      const years = decade === -1 ? ENGLISH_YEAR_NUMBERS.indexOf(count.toLowerCase()) : (decade + 2) * 10;
+      return `${years + (ones ? ENGLISH_YEAR_NUMBERS.indexOf(ones.toLowerCase()) : 0) + (half ? 0.5 : 0)} years`;
+    })
+    .replace(/\bhalf a year\b/gi, '0.5 years');
+}
+
 function numericFacts(text: string, source = false): NumericFact[] {
-  const normalized = normalizeRankTerms(text.normalize('NFKC').replace(/[‐‑]/g, '-').replace(/−/g, '-'))
+  const normalized = normalizeRankTerms(normalizeYearCounts(text.normalize('NFKC').replace(/[‐‑]/g, '-').replace(/−/g, '-')))
+    .replace(/一对一|第三方|第一方|\b(?:1-on-1|one-on-one|3rd[- ]party|third[- ]party|first[- ]party|24\s*\/\s*7|7\s*[x×]\s*24)\b/gi, ' ')
     .replace(/从\s*0\s*到\s*1|\bfrom\s+0\s+to\s+1/gi, (phrase, offset: number, full: string) => {
       const tail = full.slice(offset + phrase.length);
       const unit = tail.trimStart();
@@ -283,7 +323,9 @@ function numericFacts(text: string, source = false): NumericFact[] {
     .replace(/(\bJLPT N([1-5]))\s*\(\s*(?:日本[语語]能力[测測][试試]\s*\2\s*[级級]|Japanese[- ]Language Proficiency Test(?:,?\s*(?:Level\s*)?)?N?\2)\s*\)/gi, '$1');
   const facts: NumericFact[] = [];
   let previousEnd = 0;
-  for (const match of normalized.matchAll(/[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?/g)) {
+  const numbers = [...normalized.matchAll(new RegExp(FACT_NUMBER, 'g'))];
+  let pairedLabels: string[] = [];
+  for (const [index, match] of numbers.entries()) {
     const before = normalized.slice(0, match.index);
     const rawAfter = normalized.slice(match.index + match[0].length).trimStart();
     const plus = rawAfter.startsWith('+');
@@ -305,14 +347,35 @@ function numericFacts(text: string, source = false): NumericFact[] {
     const unspecifiedCurrency = source && !unit && scale && CHINESE_SCALE.test(after) && !CHINESE_COUNT_UNIT.test(unitText) &&
       MONEY_CONTEXT.test(`${before.split(CLAUSE_BREAK).at(-1)} ${unitText.split(CLAUSE_BREAK, 1)[0]}`);
     const localText = normalized.slice(previousEnd, match.index);
-    const label = METRIC_LABELS.find(([, pattern]) => pattern.test(localText))?.[0];
+    const labels = METRIC_LABELS.flatMap(([label, pattern]) => [...localText.matchAll(pattern)]
+      .map(({ index, 0: name }) => ({ label, start: index, end: index + name.length })))
+      .sort((a, b) => a.start - b.start);
+    if (labels.length) {
+      pairedLabels = [];
+      const nearest = labels.at(-1)!;
+      let first = labels.length - 1;
+      while (first > 0 && METRIC_LIST_JOIN.test(localText.slice(labels[first - 1].end, labels[first].start))) first--;
+      const group = labels.slice(first);
+      if (group.length > 1) {
+        let consecutive = 1;
+        while (index + consecutive < numbers.length) {
+          const prev = numbers[index + consecutive - 1];
+          const gap = normalized.slice(prev.index + prev[0].length, numbers[index + consecutive].index);
+          if (!METRIC_LIST_JOIN.test(gap.replace(/^\s*(?:%|‰|percent\b)/i, ''))) break;
+          consecutive++;
+        }
+        if (consecutive === group.length) pairedLabels = group.map(({ label }) => label);
+      }
+      if (!pairedLabels.length) pairedLabels = [nearest.label];
+    }
+    const label = pairedLabels.shift();
     facts.push({ value: `${sign}${whole}${decimal ? `.${decimal}` : ''}${plus ? '+' : ''}`, unit: unspecifiedCurrency ? '~' : unit, label });
     previousEnd = match.index + match[0].length;
   }
   return facts;
 }
 
-type FactMismatch = 'numeric values or units' | 'currency' | 'metric-to-value alignment' | 'formal rank' | 'publication or certification status';
+type FactMismatch = 'numeric values or units' | 'currency' | 'metric-to-value alignment' | 'formal rank' | 'publication or certification status' | 'credential identity';
 type ReportFactMismatch = (mismatch: FactMismatch) => void;
 
 function numericFactMismatch(source: string, translation: string): FactMismatch | undefined {
@@ -341,6 +404,10 @@ function numericFactMismatch(source: string, translation: string): FactMismatch 
     return true;
   };
   const original = numericFacts(source, true);
+  if (original.length === 2 && translated.length === 2 &&
+      FORWARD_COMPARISON.test(source.normalize('NFKC')) && REVERSED_COMPARISON.test(translation.normalize('NFKC'))) {
+    translated.reverse();
+  }
   if (matches(original)) return;
   // 万字 is also used as a qualitative length descriptor; preserve its magnitude when quantified.
   const explicitLength = source.replace(/(?<![\d.〇零一二两三四五六七八九十百千万亿]\s*)万(?=字)/g, '10000');
@@ -358,8 +425,8 @@ function numericFactMismatch(source: string, translation: string): FactMismatch 
 }
 
 function preservesCompletionStatus(source: string, translation: string): boolean {
-  const academicPending = /已投稿|投稿中|已提交投稿|在审(?!计|核|批|理)|审稿中|送审|待审(?!核|批)|待录用/.test(source);
-  const credentialPending = /报考中|已报考|备考|待考|准备考试/.test(source);
+  const academicPending = /已投稿|投稿中|已提交投稿|在投|待发表|投稿(?:至|于)|返修|在审(?!计|核|批|理)|审稿中|送审|待审(?!核|批)|待录用/.test(source);
+  const credentialPending = /报考中|已报考|备考|待考|准备考试|在培|未取得|尚未通过/.test(source);
   if (!academicPending && !credentialPending) return true;
   const positive = translation
     .replace(/\b(?:not(?:\s+yet)?|never)\s+(?:been\s+)?(?:published|accepted|certified|licensed)\b/gi, '')
@@ -368,9 +435,17 @@ function preservesCompletionStatus(source: string, translation: string): boolean
   if (academicPending &&
       (positive.match(/\b(?:published|accepted|in press)\b/gi)?.length ?? 0) >
       (source.match(/已发表|已出版|已录用|已接收|已刊登/g)?.length ?? 0)) return false;
-  return !credentialPending ||
-    (positive.match(/\b(?:certified|licensed|(?:obtained|earned) (?:the |a )?(?:certification|license))\b/gi)?.length ?? 0) <=
+  if (!credentialPending) return true;
+  if (CREDENTIAL_IDENTITIES.some(([zh]) => zh.test(source)) &&
+      !/\b(?:not|never|without|pending|prepar(?:e|ing|ation)|study(?:ing)?|candidate|training|awaiting|applying|exam(?:ination)?)\b/i.test(translation)) return false;
+  return (positive.match(/\b(?:certified|licen[sc]ed|(?:holds?|obtained|earned) (?:the |a )?(?:certification|licen[sc]e))\b/gi)?.length ?? 0) <=
     (source.match(/已获(?:证|得.{0,15}(?:证|资格))|已持证|已认证|已取得.{0,15}(?:证|资格)/g)?.length ?? 0);
+}
+
+function translationFactMismatch(source: string, translation: string): FactMismatch | undefined {
+  if (!preservesCompletionStatus(source, translation)) return 'publication or certification status';
+  if (CREDENTIAL_IDENTITIES.some(([zh, en]) => zh.test(source) && !en.test(translation))) return 'credential identity';
+  return numericFactMismatch(source, translation);
 }
 
 function sanitizeGlossary(entries: Record<string, string> | undefined): Record<string, string> {
@@ -390,7 +465,7 @@ function effectiveGlossary(doc: ResumeDocument, entries: Record<string, string>)
   return Object.fromEntries(Object.entries(entries).filter(([key, value]) => {
     const lowerKey = normalizedText(key).toLowerCase();
     return lowerKey !== person && (wholeTerms.has(lowerKey) || key.length < 3 || !employerNames.some((name) => name.includes(lowerKey))) &&
-      !numericFactMismatch(key, value) && preservesCompletionStatus(key, value);
+      !translationFactMismatch(key, value);
   }));
 }
 
@@ -414,7 +489,7 @@ function validateText(source: string, value: unknown, verifyFacts: boolean, onMi
   const translated = typeof value === 'string' ? stripUntrustedFenceTags(value).trim() : '';
   if (!translated) return undefined;
   if (!verifyFacts) return translated;
-  const mismatch = preservesCompletionStatus(source, translated) ? numericFactMismatch(source, translated) : 'publication or certification status';
+  const mismatch = translationFactMismatch(source, translated);
   if (!mismatch) return translated;
   onMismatch?.(mismatch);
   return undefined;
@@ -693,27 +768,35 @@ export async function translateResumeIncrementalWithByok(params: {
       return targetBlockIds.has(blockId) ? [] : [[blockId, { sourceHash: hashes[blockId], editedByUser: false, updatedAt: now }]];
     })),
   });
-  const factWarnings = new Set<string>();
+  const blockWarnings = new Map<string, string>();
 
   const committed = new Set<string>();
   const restoredTechStacks = new Set<string>();
   const deferredLocked: BlockUpdate[] = [];
   let didInvokeModel = false;
   let interruptedBy: IncrementalTranslationResult['interruptedBy'];
-  const result = (): IncrementalTranslationResult => ({
-    overlay,
-    translatedBlockIds: [...targetBlockIds].filter((id) => committed.has(id)),
-    pendingBlockIds: [...targetBlockIds].filter((id) => !committed.has(id) && !skippedLocked.has(id)),
-    skippedLockedBlockIds: [...skippedLocked],
-    reusedBlockIds,
-    warnings: [
-      ...factWarnings,
-      ...[...restoredTechStacks].filter((id) => committed.has(id))
-        .map((id) => `${id}.techStack: Preserved original items after translation failed validation.`),
-    ],
-    didInvokeModel,
-    interruptedBy,
-  });
+  const result = (final = false): IncrementalTranslationResult => {
+    const pendingBlockIds = [...targetBlockIds].filter((id) => !committed.has(id) && !skippedLocked.has(id));
+    return {
+      overlay,
+      translatedBlockIds: [...targetBlockIds].filter((id) => committed.has(id)),
+      pendingBlockIds,
+      skippedLockedBlockIds: [...skippedLocked],
+      reusedBlockIds,
+      warnings: [
+        ...pendingBlockIds.flatMap((id) => {
+          const warning = blockWarnings.get(id);
+          if (warning) return [warning];
+          if (!final) return [];
+          return [`${id}: Left the translation pending review because ${interruptedBy ?? 'the source changed before publication'}.`];
+        }),
+        ...[...restoredTechStacks].filter((id) => committed.has(id))
+          .map((id) => `${id}.techStack: Preserved original items after translation failed validation.`),
+      ],
+      didInvokeModel,
+      interruptedBy,
+    };
+  };
   if (!targetBlockIds.size) return result();
 
   const publish = (updates: BlockUpdate[]) => {
@@ -820,13 +903,9 @@ export async function translateResumeIncrementalWithByok(params: {
       let factMismatch: FactMismatch | undefined;
       const value = validateBlock(block, candidate, true, restoredTechStacks, (issue) => { factMismatch = issue; }, officialTerms);
       if (!value) {
-        if (factMismatch) {
-          const hasPrevious = lookupBlock(overlay, block) !== undefined;
-          if (hasPrevious || factMismatch !== 'numeric values or units') {
-            const action = hasPrevious ? 'Preserved the existing translation' : 'Left the translation pending review';
-            factWarnings.add(`${block.blockId}: ${action} because ${factMismatch} did not match the source.`);
-          }
-        }
+        const action = lookupBlock(overlay, block) !== undefined ? 'Preserved the existing translation' : 'Left the translation pending review';
+        const reason = factMismatch ? `${factMismatch} did not match the source` : 'the response was incomplete or invalid';
+        blockWarnings.set(block.blockId, `${block.blockId}: ${action} because ${reason}.`);
         continue;
       }
       const update = { block, value, meta: { sourceHash, editedByUser: false, updatedAt: new Date().toISOString() } };
@@ -861,7 +940,7 @@ export async function translateResumeIncrementalWithByok(params: {
     if (stillValid && !signal?.aborted) publish(deferredLocked);
   }
   if (latest.current.id === doc.id) overlay = pruneTranslationOrphans({ ...latest.current, enTranslation: overlay }).enTranslation!;
-  return result();
+  return result(true);
 }
 
 /**
@@ -1065,5 +1144,9 @@ export async function translateResumeToEnglishWithByok(params: {
     fetchImpl: params.fetchImpl,
     signal: params.signal,
   });
+  if (result.interruptedBy && result.translatedBlockIds.length === 0) {
+    throw new ByokClientError(result.interruptedBy, 'The model did not return any usable translation blocks.',
+      'Retry the translation or switch to a model that returns one complete JSON object.');
+  }
   return result.overlay;
 }

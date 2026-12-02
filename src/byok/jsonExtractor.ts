@@ -9,6 +9,23 @@ function stripThoughtBlocks(text: string): string {
   const tags = /<(\/?)(think|thought)>/gi;
   if (!/<\/?(?:think|thought)>/i.test(text)) return text;
 
+  // Protocol tags at the start take precedence over broken prose quotes in reasoning.
+  const opening = /\s*<(think|thought)>/iy;
+  const closes = /"<\/(?:think|thought)>"|(?<=[{[:,]\s*)"(?:[^"\\\r\n]|\\[^\r\n])*"(?=\s*[:},\]])|<(\/?)(think|thought)>/gi;
+  let bodyStart = 0;
+  for (let match = opening.exec(text); match; match = opening.exec(text)) {
+    closes.lastIndex = opening.lastIndex;
+    let depth = 1;
+    for (const tag = match[1].toLowerCase(); depth > 0;) {
+      const close = closes.exec(text);
+      if (!close) break;
+      if (close[2]?.toLowerCase() === tag) depth += close[1] ? -1 : 1;
+    }
+    if (depth !== 0) break;
+    bodyStart = opening.lastIndex = closes.lastIndex;
+  }
+  text = text.slice(bodyStart);
+
   // Mask complete strings without shifting tag offsets. Broken quotes in reasoning can still precede a real close.
   const strings = /"(?:[^"\\\r\n]|\\[^\r\n])*(?:(")|\\?(?=[\r\n]|$))/g;
   const unquoted = text.replace(strings, (quoted, closed) => closed ? ' '.repeat(quoted.length) : quoted);

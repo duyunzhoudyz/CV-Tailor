@@ -769,7 +769,7 @@ describe('Wave 2B sharded English translation', () => {
       const invalid = await translate(bullets, ['React', 'Data Pipelines']);
       expect(invalid.pendingBlockIds).toEqual(['exp:exp-1']);
       expect(invalid.overlay.blockMeta?.['exp:exp-1']).toBeUndefined();
-      expect(invalid.warnings).toEqual([]);
+      expect(invalid.warnings).toEqual([expect.stringMatching(/^exp:exp-1: .*pending review because .+/)]);
     }
 
     for (const techStack of [undefined, ['React 19'], ['React 19', '数据管线'], ['React', 'Data Pipeline 2']]) {
