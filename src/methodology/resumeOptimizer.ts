@@ -329,8 +329,10 @@ function writeDeterministicCache<T>(hashKey: string, payload: T): void {
 }
 
 /**
- * Extracts a single unambiguous balanced JSON object from LLM text, delegating to
- * `extractBalancedJsonObject` (supporting string-safe DeepSeek control token stripping).
+ * Extracts a single unambiguous balanced JSON object from LLM text, delegating strictly to
+ * `extractBalancedJsonObject` (supporting `<think>`/`<thought>` stripping, single fenced blocks
+ * with surrounding prose, string-safe DeepSeek control token stripping, and ambiguity rejection)
+ * without secondary regex fence fallbacks that could bypass ambiguity or `<think>` guards.
  */
 export function extractJsonObjectFromText(
   raw: string,
@@ -339,15 +341,6 @@ export function extractJsonObjectFromText(
   const direct = extractBalancedJsonObject(raw, options);
   if (direct !== null) {
     return direct;
-  }
-
-  // Fallback for prose containing braces outside an explicit ```json ... ``` code block
-  const fencedMatches = [...raw.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)];
-  if (fencedMatches.length === 1) {
-    const insideFence = extractBalancedJsonObject(fencedMatches[0][1], options);
-    if (insideFence !== null) {
-      return insideFence;
-    }
   }
 
   throw new Error('模型返回内容未包含合法的 JSON 对象结构。');

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_BYOK_CONFIG } from '@/byok/byokClient';
+import * as jsonExtractor from '@/byok/jsonExtractor';
 import { DEFAULT_TARGET_PROFILE, type ResumeDocument, type RoleCategory, type RoleLevel } from '@/core/resumeSchema';
 import { DEFAULT_RESUME_DOCUMENT } from '@/core/sampleResumes';
 import { verifyEditedCandidate } from '@/methodology/aiRiskGuard';
@@ -30,6 +31,7 @@ import {
 import {
   buildLocalDeterministicRewriteSuggestion,
   buildSingleBulletPrompts,
+  extractJsonObjectFromText,
 } from '@/methodology/resumeOptimizer';
 
 function cloneBaseDoc(): ResumeDocument {
@@ -735,6 +737,46 @@ describe('P0 Batch B · Profile Inference, Audit Fairness, Quantification, Optim
       });
       expect(nonTechPrompt.systemPrompt).toContain('行业文风守卫');
       expect(nonTechPrompt.systemPrompt).not.toMatch(/LCP 由 3\.4s|P99 控制在 45ms|多级缓存|SLA 达 99\.99%/);
+    });
+
+    it('never bypasses jsonExtractor ambiguity or <think> rejections via secondary regex fence fallback while preserving single JSON and <think> compatibility', () => {
+      // Single bare JSON, single fenced JSON with prose braces, and <think> + single fenced JSON all keep working
+      expect(extractJsonObjectFromText('Here is JSON:\n{"ok": true}\nDone.')).toEqual({ ok: true });
+      expect(
+        extractJsonObjectFromText('Here is my answer {\n```json\n{"ok": true}\n```\nDone.')
+      ).toEqual({ ok: true });
+      expect(
+        extractJsonObjectFromText('<think>draft {"a": 1}</think>\n```json\n{"ok": true}\n```')
+      ).toEqual({ ok: true });
+
+      // Fenced JSON exclusively inside <think> must be rejected (no secondary raw regex bypass)
+      expect(() =>
+        extractJsonObjectFromText('<think>\n```json\n{"draft": true}\n```\n</think>')
+      ).toThrow();
+
+      // Disallowed control token outside a single fence must be rejected when control stripping is off
+      expect(() =>
+        extractJsonObjectFromText('<|endoftext|>\n```json\n{"ok": true}\n```', {
+          allowDeepSeekControlTokenStrip: false,
+        })
+      ).toThrow();
+
+      // When extractBalancedJsonObject rejects ambiguous bare+fenced candidates (returning null or throwing),
+      // extractJsonObjectFromText MUST NOT perform a secondary fence fallback bypass
+      const ambiguousPayload = '{"first": 1}\n```json\n{"second": 2}\n```';
+      const nullSpy = vi.spyOn(jsonExtractor, 'extractBalancedJsonObject').mockReturnValueOnce(null);
+      expect(() => extractJsonObjectFromText(ambiguousPayload)).toThrow();
+      expect(nullSpy).toHaveBeenCalledTimes(1);
+      nullSpy.mockRestore();
+
+      const errSpy = vi
+        .spyOn(jsonExtractor, 'extractBalancedJsonObject')
+        .mockImplementationOnce(() => {
+          throw new Error('Ambiguous JSON candidates');
+        });
+      expect(() => extractJsonObjectFromText(ambiguousPayload)).toThrow('Ambiguous JSON candidates');
+      expect(errSpy).toHaveBeenCalledTimes(1);
+      errSpy.mockRestore();
     });
   });
 
