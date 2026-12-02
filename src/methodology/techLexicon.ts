@@ -295,20 +295,35 @@ export function findGoHighlightSpans(text: string): Array<{ start: number; end: 
   return spans;
 }
 
+const C_LANGUAGE_PEER = String.raw`(?:C\+\+(?:\d{2})?|C#|Java(?:Script)?|Python|Rust|Go(?:lang)?|Kotlin|Swift|TypeScript|Ruby|PHP|Fortran|汇编)`;
+const C_LANGUAGE_SEPARATOR = String.raw`\s*(?:[,，、/+&]|与|和|及|\band\b|\bor\b)\s*`;
+const C_LANGUAGE_PATTERN = String.raw`(?<![A-Za-z0-9.#+-])(?<!维生素\s*|法考\s*|安全员\s*)C(?![A-Za-z0-9+#.-]|\s*(?:端|轮|证|照|类份额|反应蛋白))(?:(?=\s*语言|${C_LANGUAGE_SEPARATOR}${C_LANGUAGE_PEER}(?![A-Za-z0-9+#]))|(?<=嵌入式\s*C|\bLinux\s+C|(?<![A-Za-z0-9])${C_LANGUAGE_PEER}${C_LANGUAGE_SEPARATOR}C))`;
+const C_LANGUAGE_REGEX = new RegExp(C_LANGUAGE_PATTERN, 'u');
+
 function matchesCLanguageInText(corpus: string, isSkillToken = false): boolean {
-  const trimmed = corpus.trim();
-  if (!trimmed) return false;
-  if (isSkillToken) {
-    if (/^C(?:\s*(?:99|11|17|23|语言))?$/i.test(trimmed)) {
-      return true;
-    }
-    if (splitSkillListTokens(trimmed).some((tok) => /^C(?:\s*(?:99|11|17|23|语言))?$/i.test(tok))) {
-      return true;
-    }
+  if (isSkillToken && splitSkillListTokens(corpus).some((tok) => /^C(?:\s*(?:99|11|17|23|语言))?$/i.test(tok))) {
+    return true;
   }
-  if (/C\s*语言/i.test(trimmed)) return true;
-  // Require uppercase C, not preceded by alnum/dot/hyphen (`B2C`, `Objective-C`) and not followed by `++`, `#`, `.`, `-`, `端`, `轮`
-  return /(?<![A-Za-z0-9.#+-])C(?![A-Za-z0-9+#.-]|\s*[端轮])/u.test(trimmed);
+  return C_LANGUAGE_REGEX.test(corpus);
+}
+
+const AMBIGUOUS_SOFTWARE_TERMS: Readonly<Partial<Record<string, readonly [RegExp, RegExp]>>> = {
+  sse: [/上交所|上海证券交易所|证券|股票|stock exchange|equities/i, /server.sent events|流式(?:交互|推送|渲染|响应)|EventSource|text\/event-stream/i],
+  es: [/样机|硬件|板级|汽车|试制|engineering samples?/i, /elasticsearch|检索引擎|全文检索|倒排索引|Kibana|搜索集群/i],
+  微调: [/\bPID\b|控制环|工艺|参数|临床|政策/i, /大(?:语言)?模型|模型微调|模型.{0,8}(?:训练|微调)|\b(?:LLM|SFT|LoRA|fine.tuning)\b/i],
+  agent: [/外贸|房产|保险|销售|客服|sales|real estate|insurance|customer service/i, /\b(?:AI|LLM|RAG|multi-agent)\b|智能体|大(?:语言)?模型|工具调用/i],
+};
+
+function isNonSoftwareSense(corpus: string, term: string, start: number, end: number): boolean {
+  const context = Object.hasOwn(AMBIGUOUS_SOFTWARE_TERMS, term.toLowerCase()) ? AMBIGUOUS_SOFTWARE_TERMS[term.toLowerCase()] : undefined;
+  if (!context) return false;
+  const left = corpus.slice(Math.max(0, start - 40), start).split(/[。；;！？!?\n]/).at(-1) ?? '';
+  const right = corpus.slice(end, end + 40).split(/[。；;！？!?\n]/, 1)[0];
+  const local = `${left}${term}${right}`;
+  if (!context[0].test(local)) return false;
+  if (term.toLowerCase() === 'agent' && /\b(?:sales|insurance|real estate)\s*$/i.test(left)) return true;
+  if (term.toLowerCase() === 'es' && /^\s*(?:工程)?样机/.test(right)) return true;
+  return !context[1].test(local);
 }
 
 function matchesNodeRuntimeInProse(corpus: string, isSkillToken = false): boolean {
@@ -338,7 +353,7 @@ export function buildTechBoundaryRegex(
   const flags = `${options?.global ? 'g' : ''}${options?.caseSensitive ? '' : 'i'}`;
 
   if (trimmed.toUpperCase() === 'C') {
-    return new RegExp('(?<![A-Za-z0-9.#+-])C(?![A-Za-z0-9+#.-]|\\s*[端轮])', options?.global ? 'g' : '');
+    return options?.global ? new RegExp(C_LANGUAGE_PATTERN, 'gu') : C_LANGUAGE_REGEX;
   }
 
   const hasCjk = CJK_CHAR_REGEX.test(trimmed);
@@ -382,6 +397,18 @@ function matchesLiteralVariant(
   }
   if (lower === 'node') {
     return matchesNodeRuntimeInProse(corpus, Boolean(options?.isSkillSource)) ? 'Node' : null;
+  }
+  if (Object.hasOwn(AMBIGUOUS_SOFTWARE_TERMS, lower)) {
+    const rx = buildTechBoundaryRegex(clean, {
+      global: true,
+      caseSensitive: Boolean(options?.strictShortUppercase && options.isProseEvidence && SHORT_UPPERCASE_SENSITIVE_ASCII.test(clean)),
+    });
+    if (rx) {
+      for (const match of corpus.matchAll(rx)) {
+        if (!isNonSoftwareSense(corpus, match[0], match.index, match.index + match[0].length)) return match[0];
+      }
+    }
+    return null;
   }
   if (
     options?.strictShortUppercase &&
@@ -628,7 +655,7 @@ export function matchesTechTerm(
 }
 
 const TECH_TOKEN_SCAN_REGEX =
-  /(?<![A-Za-z0-9])(?:\.[A-Za-z][A-Za-z0-9+#.-]*(?:\s+(?:Core|Framework|\d+(?:\.\d+)*))?|C\+\+(?:\d{2})?|C#|F#|[A-Za-z][A-Za-z0-9+#./@-]*(?:\s+\d+(?:\.\d+)*)?)(?![A-Za-z0-9+#])/g;
+  /(?<![A-Za-z0-9])(?:\.[A-Za-z][A-Za-z0-9+#.-]*(?:\s+(?:Core|Framework|\d+(?:\.\d+)*))?|C\+\+(?:\d{2})?|C#|F#|C(?=\s*\/\s*C\+\+)|[A-Za-z][A-Za-z0-9+#./@-]*(?:\s+\d+(?:\.\d+)*)?)(?![A-Za-z0-9+#])/g;
 
 let cachedAllRoleZhKeywords: string[] | null = null;
 
@@ -639,6 +666,24 @@ function getAllRoleZhKeywords(): string[] {
     );
   }
   return cachedAllRoleZhKeywords;
+}
+
+const CHINESE_REQUIREMENT_SLOT = /(?<!不|无需|无须)(?:熟练掌握|熟悉|精通|掌握|具备|具有|持有|独立完成|擅长)\s*([\u4e00-\u9fff][\u4e00-\u9fff、]{1,55})/g;
+const GENERIC_CHINESE_REQUIREMENT = /^(?:相关|一定|较强|良好|优秀|出色|扎实|丰富|高度|熟练|工作|团队合作|团队协作|学习能力|沟通|执行力|责任心|抗压|吃苦|敬业|职业素养|职业道德|不限|优先|以上|以下|经验|能力|要求|条件|技能|知识|基础|证书|资格)/;
+
+function extractChineseRequirementPhrases(text: string): string[] {
+  const phrases: string[] = [];
+  for (const match of text.matchAll(CHINESE_REQUIREMENT_SLOT)) {
+    const requirement = match[1].split(/(?:的人员|者优先|优先考虑|等(?:相关)?(?:能力|经验)|并(?:能|可|具备|具有)|能够)/, 1)[0];
+    for (const part of requirement.split(/、|以及|和|及(?!时)|与/)) {
+      const phrase = part.replace(/^(?:使用|运用|进行|从事|开展|独立完成)*/, '')
+        .replace(/(?:等|的)?(?:相关)?(?:工作经验|岗位经验|经验|专业知识|实务能力|能力|技能|流程|要求|工作|知识|操作|基础|者|等)+$/, '');
+      if (phrase.length >= 2 && phrase.length <= 12 && !GENERIC_CHINESE_REQUIREMENT.test(phrase)) {
+        phrases.push(phrase);
+      }
+    }
+  }
+  return phrases;
 }
 
 /**
@@ -673,8 +718,8 @@ export function extractTechTermsFromText(
   const rawMatches = cleaned.matchAll(TECH_TOKEN_SCAN_REGEX);
   for (const match of rawMatches) {
     const raw = match[0];
-    const matchEnd = (match.index ?? 0) + raw.length;
-    const nextChars = cleaned.slice(matchEnd, matchEnd + 2);
+    const matchStart = match.index;
+    const matchEnd = matchStart + raw.length;
 
     // Preserve leading '.' ONLY for legitimate dot-prefixed tech (e.g. `.NET`), strip trailing punctuation
     const preserveLeadingDot = /^\.net\b/i.test(raw.trim());
@@ -687,13 +732,10 @@ export function extractTechTermsFromText(
     const lower = token.toLowerCase();
 
     if (lower === 'c') {
-      // Never extract 'C' from 'C端', 'C轮', etc.
-      if (/^\s*[端轮]/.test(nextChars)) continue;
-      if (token !== 'C') continue;
-      if (!matchesCLanguageInText(cleaned, false)) continue;
-      candidates.push('C');
+      if (token === 'C' && matchesCLanguageInText(cleaned)) candidates.push('C');
       continue;
     }
+    if (isNonSoftwareSense(cleaned, token, matchStart, matchEnd)) continue;
 
     if (lower === 'go') {
       if (matchesGoLanguageInText(cleaned, false)) {
@@ -718,9 +760,14 @@ export function extractTechTermsFromText(
   const rolePhrases = roleCategory ? getRoleCategoryProfile(roleCategory).domainKeywordsZh : [];
   const orderedZhPhrases = Array.from(new Set([...rolePhrases, ...getAllRoleZhKeywords()]));
   for (const phrase of orderedZhPhrases) {
-    if (cleaned.includes(phrase)) {
+    if (Object.hasOwn(AMBIGUOUS_SOFTWARE_TERMS, phrase.toLowerCase())
+      ? matchesLiteralVariant(cleaned, phrase)
+      : cleaned.includes(phrase)) {
       candidates.push(phrase);
     }
+  }
+  if (candidates.length === 0 || (candidates.length < 3 && !/[A-Za-z]/.test(cleaned))) {
+    candidates.push(...extractChineseRequirementPhrases(cleaned));
   }
 
   // Deduplicate case-insensitively while preserving canonical display casing
