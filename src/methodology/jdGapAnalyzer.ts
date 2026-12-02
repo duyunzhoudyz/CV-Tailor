@@ -86,6 +86,7 @@ export interface RelevanceReorderPlan {
 
 export interface JdGapAnalysisReport {
   hasTargetJd: boolean;
+  jdCoverageStatus?: 'no-jd' | 'normal' | 'low-coverage';
   targetJd: string;
   inferredMeta: JobMetadata;
   extractedKeywords: string[];
@@ -115,7 +116,7 @@ export interface JdGapAnalysisReport {
 
 const SECTION_HEADER_LINE_REGEX =
   /^(?:岗位职责|职位职责|工作职责|职位描述|岗位描述|工作内容|任职要求|岗位要求|职位要求|加分项|优先条件|关于我们|团队介绍|福利待遇|job\s*description|responsibilities|requirements|qualifications|what\s+you(?:'ll| will)\s+do|who\s+you\s+are|about\s+(?:us|the\s+role))[:：\s]*$/i;
-const ROLE_TITLE_HINT = /工程师|架构师|经理|总监|专家|研究员|科学家|分析师|设计师|专员|负责人|实习|顾问|(?:前端|后端|软件|算法|应用|系统|游戏|研发)开发|\b(?:engineer|architect|developer|manager|director|specialist|researcher|scientist|analyst|designer|intern|consultant|lead)\b/i;
+const ROLE_TITLE_HINT = /工程师|架构师|经理|总监|专家|研究员|科学家|分析师|设计师|专员|负责人|实习|顾问|医师|医生|护士|护师|药师|教师|讲师|教授|博后|博士后|律师|法务|会计|审计|出纳|税务|编导|记者|编辑|销售|商务|店长|督导|科员|干事|技师|技工|电工|焊工|普工|班组长|厨师|司机|客服|采购|质量|品控|监理|造价|(?:前端|后端|软件|算法|应用|系统|游戏|研发)开发|\b(?:BD|engineer|architect|developer|manager|director|specialist|researcher|scientist|analyst|designer|intern|consultant|lead)\b/i;
 
 function cleanMetadataValue(raw: string): string {
   return raw
@@ -469,7 +470,7 @@ const INLINE_NICE_MODALITY_REGEX =
   /(?:优先(?!级|队列|调度)|加分|更佳|尤佳|亦可|\b(?:preferred|bonus|nice\s*to\s*have|good\s*to\s*have|a\s+plus|is\s+a\s+plus|plus)\b)/i;
 
 const DEGREE_MINIMUM_REGEX =
-  /(?:博士|硕士|研究生|本科|大专)\s*(?:及)?以上|\b(?:ph\.?\s*d|doctorate|master(?:'s)?|bachelor(?:'s)?)\b(?:\s+degree)?\s+or\s+(?:higher|above|equivalent)\b/i;
+  /(?:博士后|博后|博士|硕士|研究生|本科|大专|中专|技校|职高|高中)\s*(?:及)?以上|\b(?:postdoc(?:toral)?|ph\.?\s*d|doctorate|master(?:'s)?|bachelor(?:'s)?)\b(?:\s+degree)?\s+or\s+(?:higher|above|equivalent)\b/i;
 const YEARS_MINIMUM_REGEX = /\d\s*年(?:及)?以上|\d\s*\+\s*(?:年|years?\b)/i;
 
 function hasExplicitMustRequirement(text: string): boolean {
@@ -821,23 +822,29 @@ function splitMixedModalityLine(line: string): { mustPart: string; nicePart: str
 
 function inferDegreeRank(text: string): number {
   const lower = text.toLowerCase();
-  if (/博士|ph\.?\s*d|doctorate/i.test(lower)) return 4;
-  if (/硕士|研究生|master(?:'s)?|\bm\.?\s*(?:s|a|eng|sc|ba)\b/i.test(lower)) return 3;
-  if (/本科|学士|bachelor(?:'s)?|\bb\.?\s*(?:s|a|e|eng|sc)\b/i.test(lower)) return 2;
-  if (/大专|专科|associate/i.test(lower)) return 1;
+  if (/博士后|博后|\bpost[ -]?doc(?:toral)?\b/i.test(lower)) return 6;
+  if (/博士|ph\.?\s*d|doctorate/i.test(lower)) return 5;
+  if (/硕士|研究生|master(?:'s)?|\bm\.?\s*(?:s|a|eng|sc|ba)\b/i.test(lower)) return 4;
+  if (/本科|学士|bachelor(?:'s)?|\bb\.?\s*(?:s|a|e|eng|sc)\b/i.test(lower)) return 3;
+  if (/大专|专科|associate/i.test(lower)) return 2;
+  if (/中专|中等专业学校|技校|技工学校|职高|职业高中|高中|\bhigh school\b/i.test(lower)) return 1;
   return 0;
 }
 
 function getDegreeLabel(rank: number): string {
   switch (rank) {
-    case 4:
+    case 6:
+      return '博士后';
+    case 5:
       return '博士';
-    case 3:
+    case 4:
       return '硕士';
-    case 2:
+    case 3:
       return '本科';
-    case 1:
+    case 2:
       return '大专';
+    case 1:
+      return '高中/中职';
     default:
       return '未识别';
   }
@@ -1029,6 +1036,10 @@ function estimateResumeYears(doc: ResumeDocument): {
   };
 }
 
+// Keep the affirmative part of a field (e.g. “已通过 CPA，正在备考 CFA”) independently usable.
+const NON_HELD_CERT_TAIL = /(?:未(?:取得|获得|持有|通过|拿到|考取|注册)|(?:拟|准备|计划|正在)\s*(?:报考|考取|考|申请|参加)|备考(?:中)?|报考中|尚在报考|(?:^|[\s:：(（]|本人|目前|尚|现|仍)(?:无(?!障碍|锡)|非(?!全日制))|\b(?:not\s+(?:yet\s+)?(?:certified|licensed|obtained)|preparing\s+for|studying\s+for)\b).*$/i;
+const NON_HELD_CERT_SUFFIX = /(?:备考(?:中)?|报考中|申请中|考试中|待考取|尚未取得|未通过|已过期|已失效|\b(?:pending|in progress|expired))\s*[）)\]】]?$/i;
+
 function extractHardGates(mustHaveText: string, doc?: ResumeDocument): TieredJdHardGate[] {
   const gates: TieredJdHardGate[] = [];
   const text = mustHaveText.trim();
@@ -1036,7 +1047,7 @@ function extractHardGates(mustHaveText: string, doc?: ResumeDocument): TieredJdH
 
   // 1. Degree hard gate
   const degreeMatch = text.match(
-    /(?:统招|全日制|985\s*[/、]?\s*211\s*)?(?:博士|硕士|研究生|本科|大专)(?:及以上(?:学历)?)?|(?:\b(?:ph\.?\s*d|doctorate|master(?:'s)?|bachelor(?:'s)?)\b(?:\s+degree)?(?:\s+or\s+(?:higher|above|equivalent))?)/i
+    /(?:统招|全日制|985\s*[/、]?\s*211\s*)?(?:博士后|博后|博士|硕士|研究生|本科|大专)(?:\s*(?:及)?以上(?:学历)?)?|(?:中专|技校|职高|高中)(?=\s*(?:及?以上|学历|[，,。；;\n]|$))(?:\s*(?:及)?以上(?:学历)?)?|(?:\b(?:postdoc(?:toral)?|ph\.?\s*d|doctorate|master(?:'s)?|bachelor(?:'s)?|high school)\b(?:\s+degree)?(?:\s+or\s+(?:higher|above|equivalent))?)/i
   );
   if (degreeMatch) {
     const rawRequirement = degreeMatch[0].trim();
@@ -1137,7 +1148,11 @@ function extractHardGates(mustHaveText: string, doc?: ResumeDocument): TieredJdH
         ...doc.skills.flatMap((s) => [s.category, ...s.items]),
         ...doc.education.flatMap((ed) => [ed.school, ed.degree, ed.honors || '']),
         ...(doc.customSections || []).flatMap((cs) => [cs.title, ...cs.items]),
-      ].join(' \n ')
+      ].flatMap((field) => field.split(/[，,；;。！？!\n]|但/))
+        .map((clause) => clause.trim())
+        .filter((clause) => !NON_HELD_CERT_SUFFIX.test(clause))
+        .map((clause) => clause.replace(NON_HELD_CERT_TAIL, ''))
+        .join('\n')
     : '';
 
   const parseZhJlptLevel = (zhDigit?: string): number | null => {
@@ -1477,8 +1492,14 @@ function extractHardGates(mustHaveText: string, doc?: ResumeDocument): TieredJdH
     {
       key: 'MEDICAL-LICENSE',
       label: '执业医师资格',
-      jdRegex: /(?:执业医师(?:资格证)?|医师资格证|住院医师规范化培训合格证|规培证)/i,
-      resumeRegex: /(?:执业医师|医师资格证|住院医师规范化培训|规培证)/i,
+      jdRegex: /(?:执业医师(?:资格证?)?|医师(?:执业证|资格证))/i,
+      resumeRegex: /(?:执业医师(?:资格证?)?|医师(?:执业证|资格证))/i,
+    },
+    {
+      key: 'MEDICAL-RESIDENCY',
+      label: '住院医师规范化培训合格证',
+      jdRegex: /(?:住院医师规范化培训(?:合格证)?|规培证)/i,
+      resumeRegex: /(?:住院医师规范化培训合格证|完成住院医师规范化培训|规培证)/i,
     },
     {
       key: 'TEACHER-CERT',
@@ -1909,6 +1930,7 @@ export function analyzeJdGapWithMaster(params: {
   if (!effectiveJd) {
     return {
       hasTargetJd: false,
+      jdCoverageStatus: 'no-jd',
       targetJd: '',
       inferredMeta,
       extractedKeywords: [],
@@ -1940,6 +1962,7 @@ export function analyzeJdGapWithMaster(params: {
   if (extractedKeywords.length === 0) {
     return {
       hasTargetJd: true,
+      jdCoverageStatus: 'low-coverage',
       targetJd: effectiveJd,
       inferredMeta,
       extractedKeywords: [],
@@ -2054,6 +2077,7 @@ export function analyzeJdGapWithMaster(params: {
 
   return {
     hasTargetJd: true,
+    jdCoverageStatus: 'normal',
     targetJd: effectiveJd,
     inferredMeta,
     extractedKeywords,
