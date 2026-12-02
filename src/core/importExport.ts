@@ -9,6 +9,7 @@ import {
   ResumeLocale,
   RoleLevelSchema,
   createStableId,
+  createPortfolioPasswordScrubber,
   migrateResumeDocument,
   normalizeResumeDocument,
   sanitizeResumeForVisibility,
@@ -21,6 +22,9 @@ import {
 } from '../templates/renderer/templateManifest';
 import { resolvePaletteByHex } from '../templates/designTokens';
 import { enforceExtractedTextBudget, enforceResumeImportBudget } from './documentParser/pdfExtractor';
+import { inferAudienceCoordinates, resolvePolicySync } from '../methodology/policy/policyResolver';
+import { buildResumeView } from '../methodology/policy/resumeViewProjector';
+import type { ResolvedPolicy } from '../methodology/policy/types';
 
 function resolveLocalizedStr(zh: string, en: string | undefined, locale: ResumeLocale): string {
   const cZh = (zh || '').trim();
@@ -128,13 +132,32 @@ export interface JsonResumeStandard {
   }>;
 }
 
+export function resolveResumeOutputPolicy(doc: ResumeDocument): ResolvedPolicy | undefined {
+  const coordinates = inferAudienceCoordinates(doc);
+  const track = coordinates.submissionTrack;
+  if (!doc.audienceProfile && !doc.extensionBlocks?.length &&
+      track !== 'international-en' && track !== 'cn-platform-card' && track !== 'academic-clinical-cv') return;
+  return resolvePolicySync({ ...coordinates, ...doc.audienceProfile, userOverrides: { showAvatar: doc.layout.showAvatar } });
+}
+
+export function projectResumeForOutput(doc: ResumeDocument, policy: ResolvedPolicy | undefined, purpose: 'a4-pdf' | 'public-export'): ResumeDocument {
+  if (!policy?.track.enforceEeo) return sanitizeResumeForVisibility(doc, { purpose, track: policy?.track.id });
+  const { purpose: _purpose, track: _track, paper: _paper, sectionSlots: _slots, showAvatar: _avatar, ...view } = buildResumeView(doc, policy, purpose);
+  // The projected text already contains the English translation, with sensitive clauses removed.
+  const scrubPassword = createPortfolioPasswordScrubber(doc);
+  if (scrubPassword) view.basics.summary = scrubPassword(view.basics.summary);
+  return { ...doc, ...view, extensionBlocks: [...view.extensionBlocks], evidenceRecords: [...view.evidenceRecords], enTranslation: undefined };
+}
+
 const EXTENSION_FIELD_LABELS: Record<string, readonly [string, string]> = {
   venue: ['期刊／会议', 'Venue'], year: ['年份', 'Year'], status: ['状态', 'Status'],
   authorRole: ['作者角色', 'Author role'], link: ['链接', 'Link'], note: ['备注', 'Note'],
   category: ['类别', 'Category'], issuer: ['颁发机构', 'Issuer'], jurisdiction: ['地区／范围', 'Jurisdiction'],
   issueDate: ['签发日期', 'Issue date'], validUntil: ['有效期至', 'Valid until'],
-  department: ['科室', 'Department'], role: ['角色', 'Role'], scope: ['范围', 'Scope'],
+  department: ['科室', 'Department'], role: ['角色', 'Role'], scope: ['范围', 'Scope'], period: ['期间', 'Period'],
   contribution: ['个人贡献', 'Contribution'], teamSize: ['团队规模', 'Team size'],
+  procedureCount: ['操作例数', 'Procedure count'], caseCount: ['病例数', 'Case count'],
+  budget: ['预算', 'Budget'], budgetRange: ['预算范围', 'Budget range'],
   politicalStatus: ['政治面貌', 'Political affiliation'], nativePlace: ['籍贯／生源地', 'Place of origin'],
   ethnicity: ['民族', 'Ethnicity'], birthDate: ['出生年月', 'Date of birth'], gender: ['性别', 'Gender'],
   maritalStatus: ['婚育状况', 'Marital and parental status'], expectedSalary: ['期望薪资', 'Expected salary'],
@@ -142,15 +165,58 @@ const EXTENSION_FIELD_LABELS: Record<string, readonly [string, string]> = {
   linkedinUrl: ['LinkedIn', 'LinkedIn'], workAuthorization: ['工作许可', 'Work authorization'],
 };
 
+const EXTENSION_TITLES: Partial<Record<ExtensionBlock['kind'], readonly [string, string]>> = {
+  publications: ['论文与代表作', 'Publications'], credentials: ['执业资格与认证', 'Credentials'],
+  'clinical-practice': ['临床实践', 'Clinical Practice'], portfolio: ['作品集', 'Portfolio'],
+  'leadership-scope': ['管理幅度', 'Leadership Scope'],
+};
+
+const EXTENSION_STATUS_LABELS: Record<string, readonly [string, string]> = {
+  submitted: ['投稿中', 'Submitted'], 'under-review': ['审稿中', 'Under review'], accepted: ['已录用', 'Accepted'],
+  published: ['已发表', 'Published'], 'patent-filed': ['专利申请', 'Patent filed'],
+  'patent-granted': ['专利授权', 'Patent granted'], 'grant-awarded': ['基金获批', 'Grant awarded'],
+  active: ['有效', 'Active'], claimed: ['待核验', 'Unverified'], 'in-progress': ['进行中', 'In progress'],
+  expired: ['已过期', 'Expired'], revoked: ['已吊销', 'Revoked'], '在培': ['在培', 'In residency'],
+  '已完成': ['已完成', 'Completed'], '已结业（含规培合格证）': ['已结业（含规培合格证）', 'Completed (residency certified)'],
+  '已完成临床轮转': ['已完成临床轮转', 'Rotation completed'], '进修完成': ['进修完成', 'Fellowship completed'],
+};
+
+const EXTENSION_CATEGORY_LABELS: Record<string, readonly [string, string]> = {
+  '执业资格': ['执业资格', 'Practice license'], '职称': ['职称', 'Professional title'],
+  '专业技术职称': ['专业技术职称', 'Professional title'], '语言': ['语言', 'Language'],
+  '行业认证': ['行业认证', 'Industry certification'], '特种作业': ['特种作业', 'Special operation permit'],
+  '特种作业证': ['特种作业证', 'Special operation permit'],
+};
+
+export function resolveExtensionSectionTitle(block: ExtensionBlock, locale: ResumeLocale): string {
+  return block.title.trim() || EXTENSION_TITLES[block.kind]?.[locale === 'en-US' ? 1 : 0] || block.kind;
+}
+
+export function formatExtensionField(key: string, value: ExtensionBlockEntry['fields'][string], locale: ResumeLocale) {
+  if (value === undefined || /^(?:licenseNo|accessPassword)$/i.test(key)) return;
+  const language = locale === 'en-US' ? 1 : 0;
+  const values = key === 'status' ? EXTENSION_STATUS_LABELS : key === 'category' ? EXTENSION_CATEGORY_LABELS : undefined;
+  const localize = (raw: string) => {
+    const text = raw.trim();
+    if (!values) return text;
+    const normalized = text.toLowerCase();
+    if (Object.hasOwn(values, normalized)) return values[normalized][language];
+    return Object.values(values).find(([, en]) => en.toLowerCase() === normalized)?.[language] ?? text;
+  };
+  const text = Array.isArray(value) ? value.map(localize).filter(Boolean).join(' / ') : localize(String(value));
+  if (!text) return;
+  const label = Object.hasOwn(EXTENSION_FIELD_LABELS, key) ? EXTENSION_FIELD_LABELS[key][language] : undefined;
+  return { text, label };
+}
+
 function formatExtensionEntry(fields: ExtensionBlockEntry['fields'], locale: ResumeLocale, omitted: readonly string[] = []): string {
   const lines: string[] = [];
   for (const [key, value] of Object.entries(fields)) {
-    if (value === undefined || omitted.includes(key)) continue;
-    const text = Array.isArray(value) ? value.filter(Boolean).join(', ') : String(value).trim();
-    if (!text) continue;
-    const labels = Object.hasOwn(EXTENSION_FIELD_LABELS, key) ? EXTENSION_FIELD_LABELS[key] : undefined;
-    const label = labels ? labels[locale === 'en-US' ? 1 : 0] : key.replace(/([a-z])([A-Z])/g, '$1 $2');
-    lines.push(key === 'title' || key === 'name' ? text : `${label}: ${text}`);
+    if (omitted.includes(key)) continue;
+    const field = formatExtensionField(key, value, locale);
+    if (!field) continue;
+    const label = field.label ?? key.replace(/([a-z])([A-Z])/g, '$1 $2');
+    lines.push(key === 'title' || key === 'name' ? field.text : `${label}: ${field.text}`);
   }
   return lines.join(' · ');
 }
@@ -158,6 +224,20 @@ function formatExtensionEntry(fields: ExtensionBlockEntry['fields'], locale: Res
 type ExtraExportSection = { kind: 'extra'; title: string; items: string[] };
 type ExportSection = { kind: 'core'; key: ResumeSectionKey } | ExtraExportSection;
 const CORE_EXPORT_SECTIONS: readonly ResumeSectionKey[] = ['summary', 'experience', 'projects', 'skills', 'education', 'certifications'];
+
+export function orderResumeOutputSectionRefs(doc: ResumeDocument): string[] {
+  const ordered = new Set<string>();
+  const hidden = new Set<string>();
+  for (const { ref, visible } of doc.layout.sectionSlots ?? []) {
+    if (ordered.has(ref) || hidden.has(ref)) continue;
+    if (visible) ordered.add(ref);
+    else hidden.add(ref);
+  }
+  for (const key of doc.layout.sectionOrder) if (!hidden.has(`core:${key}`)) ordered.add(`core:${key}`);
+  for (const { id } of doc.customSections) if (!hidden.has(`custom:${id}`)) ordered.add(`custom:${id}`);
+  for (const { id } of doc.extensionBlocks ?? []) if (!hidden.has(`block:${id}`)) ordered.add(`block:${id}`);
+  return [...ordered];
+}
 
 function buildExportSections(doc: ResumeDocument): ExportSection[] {
   const sections = new Map<string, ExportSection>();
@@ -171,23 +251,18 @@ function buildExportSections(doc: ResumeDocument): ExportSection[] {
   }
   for (const block of doc.extensionBlocks ?? []) {
     const items = block.entries.map(({ fields }) => formatExtensionEntry(fields, doc.locale)).filter(Boolean);
-    if (items.length) sections.set(`block:${block.id}`, { kind: 'extra', title: block.title || block.kind, items });
+    if (items.length) sections.set(`block:${block.id}`, { kind: 'extra', title: resolveExtensionSectionTitle(block, doc.locale), items });
   }
   const ordered: ExportSection[] = [];
-  const seen = new Set<string>();
-  for (const { ref, visible } of doc.layout.sectionSlots ?? []) {
-    if (seen.has(ref)) continue;
-    seen.add(ref);
+  for (const ref of orderResumeOutputSectionRefs(doc)) {
     const section = sections.get(ref);
-    sections.delete(ref);
-    if (!visible) continue;
     if (section) ordered.push(section);
     else {
       const key = CORE_EXPORT_SECTIONS.find((key) => ref === `core:${key}`);
       if (key) ordered.push({ kind: 'core', key });
     }
   }
-  return [...ordered, ...sections.values()];
+  return ordered;
 }
 
 function jsonResumeExtensionEntries(block: ExtensionBlock, locale: ResumeLocale) {
@@ -564,6 +639,7 @@ export function buildSafeExportBasename(doc: ResumeDocument, redacted = false): 
 export interface PrivacyRedactorOptions {
   includeEmployers?: boolean;
   includeLocations?: boolean;
+  includeLinks?: boolean;
 }
 
 const KNOWN_2_DIGIT_COUNTRY_CODES = new Set([
@@ -777,10 +853,10 @@ export function createResumePrivacyRedactorWithOptions(
     addLiteral(doc.enTranslation?.basics?.fullName);
     addLiteral(doc.basics.email);
     addLiteral(doc.basics.phone);
-    for (const v of collectUrlVariants(doc.basics.website)) addLiteral(v);
-    for (const v of collectUrlVariants(doc.basics.github)) addLiteral(v);
-    for (const proj of doc.projects) {
-      for (const v of collectUrlVariants(proj.link)) addLiteral(v);
+    if (options.includeLinks !== false) {
+      for (const v of collectUrlVariants(doc.basics.website)) addLiteral(v);
+      for (const v of collectUrlVariants(doc.basics.github)) addLiteral(v);
+      for (const proj of doc.projects) for (const v of collectUrlVariants(proj.link)) addLiteral(v);
     }
     for (const block of doc.extensionBlocks ?? []) for (const { fields } of block.entries) {
       for (const [key, value] of Object.entries(fields)) {
@@ -789,7 +865,7 @@ export function createResumePrivacyRedactorWithOptions(
           if (typeof text !== 'string') continue;
           if (/^nativePlace$/i.test(key)) {
             if (includeLocations) for (const variant of collectLocationVariants(text)) addLiteral(variant, true);
-          } else {
+          } else if (options.includeLinks !== false) {
             for (const variant of collectUrlVariants(text)) addLiteral(variant);
           }
         }
@@ -969,9 +1045,8 @@ export function maskDocumentForPrivacy(doc: ResumeDocument): ResumeDocument {
   return maskPublicResume(doc, createResumePrivacyRedactor(doc));
 }
 
-function maskPublicResume(doc: ResumeDocument, redact: (text: string) => string): ResumeDocument {
+function maskPublicResume(doc: ResumeDocument, redact: (text: string) => string, normalized = sanitizeResumeForVisibility(doc, { purpose: 'public-export' })): ResumeDocument {
   const maskedExpIdToIndex = new Map(doc.experience.map(({ id }, index) => [id, index]));
-  const normalized = sanitizeResumeForVisibility(doc, { purpose: 'public-export' });
   const locale = normalized.locale || 'zh-CN';
   const redactOpt = (value: string | undefined) => (value === undefined ? undefined : redact(value));
 
@@ -1446,13 +1521,15 @@ export async function exportToDocxBlob(
   options?: DocxExportOptions
 ): Promise<Blob> {
   const redact = options?.privacyMask ? createResumePrivacyRedactor(doc) : undefined;
-  const normalized = redact ? maskPublicResume(doc, redact) : sanitizeResumeForVisibility(doc, { purpose: 'public-export' });
+  const policy = resolveResumeOutputPolicy(doc);
+  const projected = projectResumeForOutput(doc, policy, 'public-export');
+  const normalized = redact ? maskPublicResume(doc, redact, projected) : projected;
   const locale = normalized.locale || 'zh-CN';
   const en = normalized.enTranslation;
   const manifest = getTemplateManifest(normalized.layout.templateId);
   const templateSkeleton = resolveDocxSkeleton(manifest);
   // A sidebar cannot honor a single arbitrary reading order across both columns.
-  const skeleton = normalized.layout.sectionSlots?.length && templateSkeleton === 'two-column' ? 'single' : templateSkeleton;
+  const skeleton = doc.layout.sectionSlots?.some(({ visible }) => visible) && templateSkeleton === 'two-column' ? 'single' : templateSkeleton;
   const sections = buildExportSections(normalized);
   const labels = getDocxHeadingLabels(locale);
 
@@ -1493,9 +1570,7 @@ export async function exportToDocxBlob(
         : 276;
 
   // 等比头像解析（仅在未脱敏、未隐藏头像且传入有效 PNG/JPEG DataURL 时嵌入）
-  const effectiveShowAvatar = options?.showAvatar ?? (
-    doc.audienceProfile?.submissionTrack !== 'international-en' && normalized.layout.showAvatar !== false
-  );
+  const effectiveShowAvatar = policy?.showAvatar !== false && (options?.showAvatar ?? normalized.layout.showAvatar !== false);
   const avatarImage =
     !options?.privacyMask && effectiveShowAvatar && options?.avatarDataUrl
       ? parseImageDimensionsFromDataUrl(options.avatarDataUrl)

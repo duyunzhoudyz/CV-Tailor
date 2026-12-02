@@ -51,7 +51,7 @@ import {
 } from './aiRiskGuard';
 import { getRoleLevelUpgradeExamples } from './interviewPrepEngine';
 import { resolveLocalizedResumeView } from './localizedView';
-import { resolvePolicySync } from './policy';
+import { resolvePolicySync } from './policy/policyResolver';
 import { getTemplateColumnLengthPolicy } from './recruiterSkimEngine';
 
 export const BulletRewritePayloadSchema = z.object({
@@ -469,15 +469,32 @@ function buildNonTechJargonGuard(roleCategory: TargetProfile['roleCategory']): s
   return '- 【行业文风守卫（非研发岗必守）】严禁将非软件/非互联网业务硬改写成「高并发、解耦、链路、抓手、赋能、沉淀、颗粒度、P99、QPS、LCP、SLA」等程序员或互联网大厂黑话；保持目标行业真实专业表达与得体语态。';
 }
 
-function prepareByokInput(doc?: ResumeDocument) {
+const EN_BYOK_GUIDANCE: Record<string, string> = {
+  general: '\n\nIndustry guidance: Preserve the actual level of responsibility. Add no numbers, titles or credentials without evidence.\n- Banned jargon: empowerment, strategic levers, ecosystem flywheels.',
+  'software-ai': '\n\nIndustry guidance: Preserve performance measurement scope, individual contributions and release status.\n- Banned jargon: empowerment, closed-loop levers, high-concurrency infrastructure without evidence.',
+  'finance-legal-sales': '\n\nIndustry guidance: Distinguish signing, payment and delivery. Preserve delegated authority and approval levels. Protect client workpapers.\n- Banned jargon: traffic flywheels, breakout growth, multi-pronged playbooks.',
+  'healthcare-academic': '\n\nIndustry guidance: Add no impact factors, patient identities or treatment outcomes. Distinguish independent from supervised work, author order and publication status.\n- Banned jargon: end-to-end empowerment, playbooks, granularity.',
+  'public-institutional': '\n\nIndustry guidance: Preserve approval levels and division of responsibility. Do not infer political affiliation. Keep public-exam materials anonymous.\n- Banned jargon: empowerment, growth levers, ecosystem positioning.',
+};
+
+export function prepareByokInput<T extends ResumeDocument | undefined>(doc: T, uiLocale?: 'zh-CN' | 'en-US'): {
+  doc: T extends ResumeDocument ? ResumeDocument : undefined;
+  sanitizeText: typeof sanitizeUntrustedText;
+  guidance: string;
+  packKey?: string;
+  scrub: (text: string) => string;
+  exemptNeutralVerbs: boolean;
+};
+export function prepareByokInput(doc?: ResumeDocument, uiLocale?: 'zh-CN' | 'en-US') {
   const { audienceProfile, extensionBlocks, layout } = doc ?? {};
   if (!doc || (!audienceProfile && !extensionBlocks?.length && !layout?.sectionSlots?.length)) {
-    return { doc, sanitizeText: sanitizeUntrustedText, guidance: '', packKey: undefined, scrub: undefined };
+    return { doc, sanitizeText: sanitizeUntrustedText, guidance: '', scrub: (text: string) => text, exemptNeutralVerbs: false };
   }
   const policy = audienceProfile
     ? resolvePolicySync({ ...audienceProfile, careerStage: doc.targetProfile?.careerStage })
     : undefined;
   const projected = sanitizeResumeForVisibility(doc, { purpose: 'byok', track: policy?.track.id });
+  const isEn = (uiLocale ?? doc.locale) === 'en-US';
   const secrets = new Set<string>();
   for (const block of extensionBlocks ?? []) {
     const visibleBlock = projected.extensionBlocks?.find(({ id }) => id === block.id);
@@ -487,10 +504,28 @@ function prepareByokInput(doc?: ResumeDocument) {
         if (visibleFields?.[key] !== undefined || value === undefined || typeof value === 'boolean') continue;
         for (const scalar of Array.isArray(value) ? value : [value]) {
           const text = String(scalar).trim();
-          if (text.length >= 4 || /^(?:licenseNo|politicalStatus|maritalStatus|expectedSalary)$/i.test(key) && text) secrets.add(text);
+          if (text.length >= 4 || /^(?:accessPassword|licenseNo|politicalStatus|maritalStatus|expectedSalary)$/i.test(key) && text) secrets.add(text);
         }
       }
     }
+  }
+  // Explicit prompt inputs and old audit summaries can repeat text from a hidden section.
+  const hidden = new Set(layout?.sectionSlots?.filter(({ visible }) => !visible).map(({ ref }) => ref));
+  const addHiddenText = (values: readonly string[]) => {
+    for (const value of values) if (value.trim().length >= 4) secrets.add(value.trim());
+  };
+  if (hidden.has('core:summary')) addHiddenText([doc.basics.summary, doc.enTranslation?.basics?.summary ?? '']);
+  if (hidden.has('core:experience')) for (const e of doc.experience) {
+    const en = doc.enTranslation?.experience?.[e.id];
+    addHiddenText([e.company, e.role, ...e.bullets.map(({ text }) => text), en?.company ?? '', en?.role ?? '', ...Object.values(en?.bullets ?? {})]);
+  }
+  if (hidden.has('core:projects')) for (const p of doc.projects) {
+    const en = doc.enTranslation?.projects?.[p.id];
+    addHiddenText([p.name, p.summary, ...p.bullets.map(({ text }) => text), en?.name ?? '', en?.summary ?? '', ...Object.values(en?.bullets ?? {})]);
+  }
+  for (const cs of doc.customSections) if (hidden.has(`custom:${cs.id}`)) {
+    const en = doc.enTranslation?.customSections?.[cs.id];
+    addHiddenText([cs.title, ...cs.items, en?.title ?? '', ...(en?.items ?? [])]);
   }
   // Values can also have been pasted into free text or supplied through single-bullet overrides.
   const privateTokens = secrets.size ? new RegExp([...secrets].sort((a, b) => b.length - a.length).map((text) => {
@@ -498,16 +533,19 @@ function prepareByokInput(doc?: ResumeDocument) {
     return /^[a-z\d]/i.test(text) ? `(?<![a-z\\d])${literal}(?![a-z\\d])` : literal;
   }).join('|'), 'gi') : undefined;
   const scrub = (text: string) => {
-    const withoutLabels = text.replace(/(?:政治面貌|婚育(?:状况)?|婚姻状况|(?:期望|当前)(?:薪资|工资)|证(?:照|书|件)编号|执业(?:证)?编号|\b(?:political\s*(?:status|affiliation)|marital\s*status|(?:expected|current|desired)\s*(?:salary|compensation)|licen[cs]e\s*(?:no\.?|number|#))\b)\s*[:：=]\s*[^\n，；;。]+/gi, '');
-    return privateTokens ? withoutLabels.replace(privateTokens, '[已隔离]') : withoutLabels;
+    const withoutLabels = text.replace(/(?:政治面貌|婚育(?:状况)?|婚姻状况|(?:期望|当前)(?:薪资|工资)|证(?:照|书|件)编号|执业(?:证)?编号|访问密码|\b(?:political\s*(?:status|affiliation)|marital\s*status|(?:expected|current|desired)\s*(?:salary|compensation)|licenseNo|licen[cs]e\s*(?:no\.?|number|#)|access\s*password)\b)\s*[:：=]\s*[^\n，；;。]+/gi, '');
+    return privateTokens ? withoutLabels.replace(privateTokens, isEn ? '[Redacted]' : '[已隔离]') : withoutLabels;
   };
   const byok = policy?.pack.byok;
   return {
     doc: { ...projected, targetJd: scrub(projected.targetJd) },
     scrub,
-    sanitizeText: (text: string, limit: number) => sanitizeUntrustedText(scrub(text), limit),
-    guidance: byok ? `\n\n行业准则（以下例句仅演示表达，不属于候选人事实）：\n- 准则：${byok.guideline}\n- 正例：${byok.positive}\n- 反例（不得仿写）：${byok.negative}\n- 禁用黑话：${byok.bannedJargon.join('、')}` : '',
+    sanitizeText: (text: string, limit?: number) => sanitizeUntrustedText(scrub(text), limit),
+    guidance: byok && policy ? isEn
+      ? EN_BYOK_GUIDANCE[policy.pack.id] ?? EN_BYOK_GUIDANCE.general
+      : `\n\n行业准则（以下例句仅演示表达，不属于候选人事实）：\n- 准则：${byok.guideline}\n- 正例：${byok.positive}\n- 反例（不得仿写）：${byok.negative}\n- 禁用黑话：${byok.bannedJargon.join('、')}` : '',
     packKey: policy?.versionKey,
+    exemptNeutralVerbs: Boolean(policy?.track.exemptNeutralVerbs.length),
   };
 }
 
@@ -527,7 +565,7 @@ export function buildSingleBulletPrompts(params: {
   targetScope?: FactTargetScope;
   doc?: ResumeDocument;
 }): { systemPrompt: string; userPrompt: string; fingerprintKey: string } {
-  const byok = prepareByokInput(params.doc);
+  const byok = prepareByokInput(params.doc, params.locale === 'en-US' ? 'en-US' : 'zh-CN');
   const safeText = byok.sanitizeText;
   const profile = params.targetProfile || DEFAULT_TARGET_PROFILE;
   const stageProfile = getCareerStageProfile(profile.careerStage);
@@ -535,7 +573,7 @@ export function buildSingleBulletPrompts(params: {
   const upgradePack = getRoleLevelUpgradeExamples(profile.roleLevel, profile.roleCategory);
   const isTechRole = isTechRoleCategory(profile.roleCategory);
   const nonTechJargonGuard = buildNonTechJargonGuard(profile.roleCategory);
-  const jdKeywords = extractJdKeywords(byok.scrub?.(params.targetJd) ?? params.targetJd, profile.roleCategory).slice(0, 14);
+  const jdKeywords = extractJdKeywords(byok.scrub(params.targetJd), profile.roleCategory).slice(0, 14);
   const focusNotes = profile.strategyFocus
     .map((f) => STRATEGY_FOCUS_OPTIONS.find((opt) => opt.id === f)?.description)
     .filter(Boolean);

@@ -817,11 +817,29 @@ export type DossierField = (typeof channelDossierFields)[keyof typeof channelDos
 
 const PRIVATE_FIELD_NAMES = new Set([
   ...Object.values(channelDossierFields).flat().map((key) => key.toLowerCase()),
-  'currentsalary', 'desiredsalary', 'licenseno', 'idnumber', 'certificatenumber',
+  'currentsalary', 'desiredsalary', 'licenseno', 'accesspassword', 'idnumber', 'certificatenumber',
 ]);
 const PRIVATE_FIELD_IN_TEXT = new RegExp('\\b(?:' + [...PRIVATE_FIELD_NAMES].join('|') + ')\\b', 'i');
 const SENSITIVE_NUMBER_KEY = /^(?:licen[cs]e|id|identity|certificate|passport|document|credential)(?:no|number)$/i;
 export const HIGH_ENTROPY_IDENTIFIER = /^(?=.{6,}$)(?:(?=.*[a-z])(?=.*\d)[a-z\d_./#-]+|\d{8,})$/i;
+
+export function createPortfolioPasswordScrubber(doc: ResumeDocument): ((text: string) => string) | undefined {
+  const passwords = new Set<string>();
+  for (const block of doc.extensionBlocks ?? []) {
+    for (const { fields } of block.entries) for (const [key, value] of Object.entries(fields)) {
+      if (!/^accessPassword$/i.test(key)) continue;
+      for (const scalar of Array.isArray(value) ? value : [value]) {
+        if ((typeof scalar === 'string' || typeof scalar === 'number') && String(scalar).trim()) passwords.add(String(scalar).trim());
+      }
+    }
+  }
+  if (!passwords.size) return;
+  const pattern = new RegExp([...passwords].sort((a, b) => b.length - a.length).map((value) => {
+    const literal = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return value.length < 4 && /^[a-z\d]+$/i.test(value) ? `(?<![a-z\\d])${literal}(?![a-z\\d])` : literal;
+  }).join('|'), 'gi');
+  return (text) => text.replace(pattern, '[Redacted]');
+}
 
 export interface ResumeVisibilityOptions {
   purpose: 'a4-pdf' | 'public-export' | 'byok' | 'channel-draft';
@@ -839,6 +857,7 @@ export function sanitizeResumeForVisibility(doc: ResumeDocument, options: Resume
   const { track, purpose } = options;
   const dossierKeys: readonly string[] = purpose === 'channel-draft' && track && Object.hasOwn(channelDossierFields, track)
     ? channelDossierFields[track as keyof typeof channelDossierFields] : [];
+  const scrubPassword = createPortfolioPasswordScrubber(doc);
   const hidden = new Set(view.layout.sectionSlots?.filter((slot) => !slot.visible).map(({ ref }) => ref));
   const blockedEvidenceIds = new Set<string>();
   const blockedSourceIds = new Set<string>();
@@ -891,7 +910,8 @@ export function sanitizeResumeForVisibility(doc: ResumeDocument, options: Resume
     const literal = number.replace(/[.*+?^${}()|[\]\\]/g, (character) => '\\' + character);
     return HIGH_ENTROPY_IDENTIFIER.test(number) ? literal : '(?<![a-z0-9])' + literal + '(?![a-z0-9])';
   }).join('|'), 'i') : undefined;
-  const sensitive = (text: string) => PRIVATE_FIELD_IN_TEXT.test(text) || numberPattern?.test(text);
+  const sensitive = (text: string) => PRIVATE_FIELD_IN_TEXT.test(text) || numberPattern?.test(text) ||
+    (scrubPassword && scrubPassword(text) !== text);
   const records = evidenceRecords.flatMap((record): EvidenceRecord[] => {
     if (blockedEvidenceIds.has(record.id) || record.visibility === 'private' ||
         (record.visibility === 'review-before-share' && !optIns.has(record.id))) return [];
@@ -919,7 +939,7 @@ export function sanitizeResumeForVisibility(doc: ResumeDocument, options: Resume
   const blockRefs = new Set(blocks.map(({ id }) => `block:${id}`));
   const customSections = view.customSections.filter(({ id }) => !hidden.has(`custom:${id}`));
   const en = view.enTranslation;
-  return normalizeParsedResumeDocument({
+  const projected = normalizeParsedResumeDocument({
     ...view,
     unmappedNotes: '',
     basics: hidden.has('core:summary') ? { ...view.basics, summary: '' } : view.basics,
@@ -948,6 +968,27 @@ export function sanitizeResumeForVisibility(doc: ResumeDocument, options: Resume
     extensionBlocks: blocks,
     evidenceRecords: records,
   });
+  if (scrubPassword) {
+    // The schema parse copied these fields. Preserve IDs and enums for references and rendering.
+    const scrubFields = (value: object) => {
+      const fields = value as Record<string, unknown>;
+      for (const key of Object.keys(fields)) {
+        const field = fields[key];
+        if (typeof field === 'string' && !/^(?:id|kind|projectType|employmentType|methodologyTag|visibility)$/i.test(key)) fields[key] = scrubPassword(field);
+        else if (field && typeof field === 'object') scrubFields(field);
+      }
+    };
+    for (const fields of [projected.basics, projected.experience, projected.projects, projected.skills, projected.education,
+      projected.certifications, projected.customSections, projected.enTranslation, projected.extensionBlocks]) {
+      if (fields) scrubFields(fields);
+    }
+  }
+  return projected;
+}
+
+export function resolvePreferredPageLimit(doc: ResumeDocument): PreferredPageLimit {
+  const target = doc.targetProfile?.preferredPageLimit;
+  return target && target !== 'auto' ? target : doc.layout?.preferredPageLimit ?? 'auto';
 }
 
 /**
@@ -968,6 +1009,7 @@ export function computeResumeContentFingerprint(doc: ResumeDocument): string {
     locale: normalized.locale,
     targetRole: normalized.targetRole,
     targetJd: normalized.targetJd.trim(),
+    // Keep both preferences in the fingerprint, even when one overrides the other at render time.
     targetProfile: normalized.targetProfile,
     basics: normalized.basics,
     experience: normalized.experience,
