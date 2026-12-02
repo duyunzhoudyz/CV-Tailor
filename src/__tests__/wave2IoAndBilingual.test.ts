@@ -252,7 +252,7 @@ describe('Wave 2 document import', () => {
 });
 
 describe('Wave 2 bilingual sync', () => {
-  it.each(['$5M', '$5m', '5m'])('accepts first prize, from scratch, and a matching magnitude written as %s', async (amount) => {
+  it.each(['CNY 5M', 'RMB 5m', '5m'])('accepts first prize, from scratch, and a matching magnitude written as %s', async (amount) => {
     const doc = emptyDoc();
     doc.basics.summary = '获一等奖，从 0 到 1 建立平台，营收破五百万，累计服务 2 千万用户，处理 3 十亿事件。';
     const summary = `Won First Prize, built the platform from scratch, surpassed ${amount} in revenue, served 20 million users, and processed 3 billion events.`;

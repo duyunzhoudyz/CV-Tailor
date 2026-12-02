@@ -4792,35 +4792,14 @@ const AppInner: React.FC = () => {
       return;
     }
 
-    if (res.compactLevel !== (baseLayout.compactLevel ?? 0)) {
-      if (activePreviewTemplateId) {
-        // Keep Pro try-on compaction sandboxed so the underlying free saved document stays untouched.
-        setPreviewLayoutPatch((prev) => ({
-          ...(prev ?? {}),
-          compactLevel: res.compactLevel,
-        }));
-      } else {
-        updateResumeDoc(
-          {
-            ...liveDoc,
-            updatedAt: new Date().toISOString(),
-            layout: {
-              ...liveDoc.layout,
-              compactLevel: res.compactLevel,
-            },
-          },
-          false
-        );
-      }
-    }
-
     // 下一帧重跑全量收敛与物理分页并刷新度量，执行前严格核验画布、文档与模板身份防跨帧样式污染
     const expectedDocId = sheetEl.dataset.docId || liveDoc.id;
     const expectedTemplateId = sheetEl.dataset.templateId || activeTpl.id;
     const expectedSheetEl = sheetEl;
+    const changesCompactLevel = res.fitted && res.compactLevel !== (baseLayout.compactLevel ?? 0);
     const nextSyncedLayout: TemplateLayoutCssInput = {
       ...baseLayout,
-      compactLevel: res.compactLevel,
+      compactLevel: changesCompactLevel ? res.compactLevel : baseLayout.compactLevel,
     };
     const syncOptions = {
       layoutOverride: nextSyncedLayout,
@@ -4852,15 +4831,35 @@ const AppInner: React.FC = () => {
     const syncAndReportFit = () => {
       let metrics: PhysicalPageMetrics | undefined;
       try {
+        const current = latestResumeDocRef.current;
+        if (current.layout !== liveDoc.layout || sheetRef.current !== expectedSheetEl ||
+            current.id !== expectedDocId || effectiveDisplayTemplateIdRef.current !== expectedTemplateId) return;
         metrics = syncPaginationBeforePrint(syncOptions);
       } finally {
         setIsOnePageFitting(false);
       }
-      if (!res.fitted || latestResumeDocRef.current.id !== expectedDocId ||
-          effectiveDisplayTemplateIdRef.current !== expectedTemplateId) return;
-      if (metrics && metrics.actualPageCount > 1) {
-        showOverflowGuidance(metrics.overflowMm);
+      const currentDoc = latestResumeDocRef.current;
+      if (!res.fitted) return;
+      if (!metrics || metrics.measured === false || metrics.actualPageCount !== 1 || metrics.overflowMm > 0.1) {
+        if (changesCompactLevel) syncPaginationBeforePrint({ ...syncOptions, layoutOverride: baseLayout });
+        if (metrics && metrics.measured !== false) showOverflowGuidance(metrics.overflowMm);
+        else {
+          setJustConvergedOnePage(false);
+          toast.info(t('studio.toast.onePageUnmeasured'));
+        }
         return;
+      }
+      if (changesCompactLevel) {
+        if (activePreviewTemplateId) {
+          // Keep Pro try-on compaction sandboxed so the saved document stays untouched.
+          setPreviewLayoutPatch((prev) => ({ ...(prev ?? {}), compactLevel: res.compactLevel }));
+        } else {
+          updateResumeDoc({
+            ...currentDoc,
+            updatedAt: new Date().toISOString(),
+            layout: { ...currentDoc.layout, compactLevel: res.compactLevel },
+          }, false);
+        }
       }
       if (res.compactLevel === 0) {
         toast.info(t('studio.toast.onePageAlreadyFits'));

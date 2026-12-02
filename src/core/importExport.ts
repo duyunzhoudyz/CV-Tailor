@@ -804,10 +804,34 @@ function maskPrivateEmail(email: string): string {
   return `${prefix}***@${domain}`;
 }
 
-function maskCompanyName(company: string, idx: number, locale: ResumeLocale): string {
-  if (!(company || '').trim()) return company;
-  const suffix = idx < 26 ? String.fromCharCode(65 + idx) : `${idx + 1}`;
-  return locale === 'en-US' ? `Company ${suffix}` : `某知名互联网企业 ${suffix}`;
+const EMPLOYER_ALIASES: ReadonlyArray<readonly [RegExp, string, string]> = [
+  [/三甲|三[级級]甲等|\b(?:Tier-1 Hospital|Class A Tertiary Hospital)\b/i, '某三甲医院', 'Tier-1 Hospital'],
+  [/医院|卫生院|诊所|医疗中心|\b(?:hospital|clinic|medical cent(?:er|re))\b/i, '某医疗机构', 'Healthcare Institution'],
+  [/研究所|研究院|实验室|\bresearch (?:institute|cent(?:er|re)|lab(?:oratory)?)\b/i, '某科研院所', 'Research Institute'],
+  [/大学|学院|\b(?:university|college)\b/i, '某高校', 'Higher Education Institution'],
+  [/中学|小学|幼儿园|\b(?:school|kindergarten)\b/i, '某学校', 'School'],
+  [/政府|街道|机关|党委|(?:局|委|厅)(?:$|直属|机关)|\b(?:government|bureau|municipal office)\b/i, '某党政事业单位', 'Public Institution'],
+  [/会计师事务所|律师事务所|律所|\b(?:law firm|accounting firm|attorneys at law)\b/i, '某专业服务机构', 'Professional Services Firm'],
+  [/银行|证券|保险|基金|\b(?:bank|securities|insurance|investment fund)\b/i, '某金融机构', 'Financial Institution'],
+  [/国有|央企|电力|电网|石油|石化|铁路|烟草|航天|航空|\b(?:state[- ]owned|power grid|railway|petroleum|aerospace|airline)\b/i, '某国有企业', 'State-Owned Enterprise'],
+  [/医药|生物|\b(?:pharma(?:ceuticals?)?|biotech(?:nology)?)\b/i, '某医药企业', 'Life Sciences Company'],
+  [/建设|建工|工程|\b(?:construction|engineering)\b/i, '某工程企业', 'Engineering Company'],
+  [/制造|工业|汽车|机电|重工|电子|芯片|半导体|\b(?:manufacturing|industrial|automotive|electronics|semiconductor)\b/i, '某制造企业', 'Manufacturing Company'],
+  [/互联网|网络科技|软件|科技|\b(?:tech(?:nologies|nology)?|software|internet|SaaS)\b/i, '某知名互联网企业', 'Tech Company'],
+];
+const MASKED_EMPLOYER_LABELS = new Set(['某科技企业', '某知名企业', 'Company', ...EMPLOYER_ALIASES.flatMap(([, zh, en]) => [zh, en])]);
+
+export function maskEmployerName(company: string, index: number, locale: ResumeLocale, translatedCompany = ''): string {
+  const raw = company.trim();
+  const translated = translatedCompany.trim();
+  const display = locale === 'en-US' ? translated || raw : raw || translated;
+  if (!display) return '';
+  const existingLabel = display.replace(/ (?:[A-Z]|\d{2,})$/, '');
+  if (existingLabel !== display && MASKED_EMPLOYER_LABELS.has(existingLabel)) return display;
+  const alias = EMPLOYER_ALIASES.find(([pattern]) => pattern.test(raw)) ??
+    EMPLOYER_ALIASES.find(([pattern]) => pattern.test(translated));
+  const suffix = index < 26 ? String.fromCharCode(65 + index) : `${index + 1}`;
+  return `${locale === 'en-US' ? alias?.[2] ?? 'Company' : alias?.[1] ?? '某知名企业'} ${suffix}`;
 }
 
 /**
@@ -826,7 +850,7 @@ export function maskDocumentForPrivacy(doc: ResumeDocument): ResumeDocument {
     maskedExpIdToIndex.set(exp.id, idx);
     return {
       ...exp,
-      company: maskCompanyName(exp.company, idx, locale),
+      company: maskEmployerName(exp.company, idx, locale, normalized.enTranslation?.experience?.[exp.id]?.company),
       role: redact(exp.role),
       department: redact(exp.department || ''),
       location: '',
@@ -899,7 +923,7 @@ export function maskDocumentForPrivacy(doc: ResumeDocument): ResumeDocument {
                   {
                     ...expEn,
                     company: expEn.company
-                      ? maskCompanyName(expEn.company, idx, 'en-US')
+                      ? maskEmployerName(normalized.experience[idx]?.company ?? '', idx, 'en-US', expEn.company)
                       : expEn.company,
                     role: redactOpt(expEn.role),
                     department: redactOpt(expEn.department),
