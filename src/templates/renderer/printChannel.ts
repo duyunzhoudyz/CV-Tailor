@@ -10,6 +10,8 @@ export interface PrintChannelOptions {
   expectedDocId?: string;
   /** 期望的脱敏渲染状态（与画布 data-privacy-mask="true"|"false" 严格比对，防等待期间切脱敏泄漏实名） */
   expectedPrivacyMask?: boolean;
+  /** 办公黑白激光省墨模式：默认 false 保留电子投递原彩；传 true 时写入 data-print-ink-safe="true" 激活白底黑线省墨样式 */
+  inkSafePrint?: boolean;
   documentTitle?: string;
   fontTimeoutMs?: number;
   stylesheetTimeoutMs?: number;
@@ -199,6 +201,7 @@ export async function printResumeInIsolatedIframe(
     expectedTemplateId,
     expectedDocId,
     expectedPrivacyMask,
+    inkSafePrint,
     documentTitle,
     fontTimeoutMs = DEFAULT_FONT_TIMEOUT_MS,
     stylesheetTimeoutMs = DEFAULT_STYLESHEET_TIMEOUT_MS,
@@ -313,6 +316,18 @@ export async function printResumeInIsolatedIframe(
       typeof iframeDoc.importNode === 'function'
         ? (iframeDoc.importNode(clonedSheet, true) as HTMLElement)
         : clonedSheet;
+
+    const effectiveInkSafe =
+      inkSafePrint !== undefined
+        ? Boolean(inkSafePrint)
+        : adoptedSheet.getAttribute('data-print-ink-safe') === 'true';
+    if (effectiveInkSafe) {
+      adoptedSheet.setAttribute('data-print-ink-safe', 'true');
+      iframeDoc.documentElement.setAttribute('data-print-ink-safe', 'true');
+    } else {
+      adoptedSheet.setAttribute('data-print-ink-safe', 'false');
+      iframeDoc.documentElement.removeAttribute('data-print-ink-safe');
+    }
 
     sanitizeClonedTextNodes(adoptedSheet, iframeDoc);
     iframeDoc.body.appendChild(adoptedSheet);

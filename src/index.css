@@ -535,8 +535,14 @@
     background-color: transparent !important;
   }
 
-  /* 办公黑白激光省墨护航：深色/浅彩通栏与侧栏打印态自动降级为纯白高对比线框，杜绝大面积碳粉耗墨 */
-  [data-resume-sheet="true"] .resume-print-ink-safe-banner {
+  /* 占位指标高亮在任意打印模式（原彩 / 省墨）下均透明隐藏 */
+  [data-resume-sheet="true"] .resume-metric-placeholder {
+    background-color: transparent !important;
+  }
+
+  /* 办公黑白激光省墨护航：仅在开启 data-print-ink-safe="true" 时激活；默认电子投递 PDF 保留屏幕原彩设计与 print-color-adjust: exact */
+  [data-resume-sheet="true"][data-print-ink-safe="true"] .resume-print-ink-safe-banner,
+  [data-print-ink-safe="true"] [data-resume-sheet="true"] .resume-print-ink-safe-banner {
     background: #ffffff !important;
     background-color: #ffffff !important;
     background-image: none !important;
@@ -544,45 +550,53 @@
     border-bottom: 0.75pt solid #111111 !important;
   }
 
-  [data-resume-sheet="true"][data-layout-variant="executive-ivory"] .resume-print-ink-safe-banner {
+  [data-resume-sheet="true"][data-print-ink-safe="true"][data-layout-variant="executive-ivory"] .resume-print-ink-safe-banner,
+  [data-print-ink-safe="true"] [data-resume-sheet="true"][data-layout-variant="executive-ivory"] .resume-print-ink-safe-banner {
     border-bottom: 2.25pt double #111111 !important;
   }
 
-  [data-resume-sheet="true"] .resume-print-ink-safe-banner h1,
-  [data-resume-sheet="true"] .resume-print-ink-safe-banner p,
-  [data-resume-sheet="true"] .resume-print-ink-safe-banner span,
-  [data-resume-sheet="true"] .resume-print-ink-safe-banner div {
+  [data-resume-sheet="true"][data-print-ink-safe="true"] .resume-print-ink-safe-banner h1,
+  [data-resume-sheet="true"][data-print-ink-safe="true"] .resume-print-ink-safe-banner p,
+  [data-resume-sheet="true"][data-print-ink-safe="true"] .resume-print-ink-safe-banner span,
+  [data-resume-sheet="true"][data-print-ink-safe="true"] .resume-print-ink-safe-banner div,
+  [data-print-ink-safe="true"] [data-resume-sheet="true"] .resume-print-ink-safe-banner h1,
+  [data-print-ink-safe="true"] [data-resume-sheet="true"] .resume-print-ink-safe-banner p,
+  [data-print-ink-safe="true"] [data-resume-sheet="true"] .resume-print-ink-safe-banner span,
+  [data-print-ink-safe="true"] [data-resume-sheet="true"] .resume-print-ink-safe-banner div {
     color: #111111 !important;
   }
 
-  [data-resume-sheet="true"] .resume-metric-placeholder {
-    background-color: transparent !important;
-  }
-
-  [data-resume-sheet="true"] .resume-print-ink-safe-sidebar {
+  [data-resume-sheet="true"][data-print-ink-safe="true"] .resume-print-ink-safe-sidebar,
+  [data-print-ink-safe="true"] [data-resume-sheet="true"] .resume-print-ink-safe-sidebar {
     background: #ffffff !important;
     background-color: #ffffff !important;
     background-image: none !important;
     color: #111111 !important;
   }
 
-  [data-resume-sheet="true"] .resume-print-ink-safe-sidebar[data-sidebar-side="left"],
-  .a4-sidebar-print-backdrop.resume-print-ink-safe-sidebar[data-sidebar-side="left"] {
+  [data-resume-sheet="true"][data-print-ink-safe="true"] .resume-print-ink-safe-sidebar[data-sidebar-side="left"],
+  [data-resume-sheet="true"][data-print-ink-safe="true"] .a4-sidebar-print-backdrop.resume-print-ink-safe-sidebar[data-sidebar-side="left"],
+  [data-print-ink-safe="true"] [data-resume-sheet="true"] .resume-print-ink-safe-sidebar[data-sidebar-side="left"],
+  [data-print-ink-safe="true"] .a4-sidebar-print-backdrop.resume-print-ink-safe-sidebar[data-sidebar-side="left"] {
     border-right: 0.75pt solid #111111 !important;
     border-left: none !important;
   }
 
-  [data-resume-sheet="true"] .resume-print-ink-safe-sidebar[data-sidebar-side="right"],
-  .a4-sidebar-print-backdrop.resume-print-ink-safe-sidebar[data-sidebar-side="right"] {
+  [data-resume-sheet="true"][data-print-ink-safe="true"] .resume-print-ink-safe-sidebar[data-sidebar-side="right"],
+  [data-resume-sheet="true"][data-print-ink-safe="true"] .a4-sidebar-print-backdrop.resume-print-ink-safe-sidebar[data-sidebar-side="right"],
+  [data-print-ink-safe="true"] [data-resume-sheet="true"] .resume-print-ink-safe-sidebar[data-sidebar-side="right"],
+  [data-print-ink-safe="true"] .a4-sidebar-print-backdrop.resume-print-ink-safe-sidebar[data-sidebar-side="right"] {
     border-left: 0.75pt solid #111111 !important;
     border-right: none !important;
   }
 
-  [data-resume-sheet="true"][data-layout-shell="sidebar"] {
+  [data-resume-sheet="true"][data-print-ink-safe="true"][data-layout-shell="sidebar"],
+  [data-print-ink-safe="true"] [data-resume-sheet="true"][data-layout-shell="sidebar"] {
     background-image: none !important;
   }
 
-  .a4-sidebar-print-backdrop.resume-print-ink-safe-sidebar {
+  [data-resume-sheet="true"][data-print-ink-safe="true"] .a4-sidebar-print-backdrop.resume-print-ink-safe-sidebar,
+  [data-print-ink-safe="true"] .a4-sidebar-print-backdrop.resume-print-ink-safe-sidebar {
     background: #ffffff !important;
     background-color: #ffffff !important;
   }
@@ -594,9 +608,12 @@
     widows: 2;
   }
 
-  /* 原子条目防腰斩；4+ bullet 长条目允许合理拆段 */
+  /* 原子条目与细粒度要点防腰斩；4+ bullet 长条目允许在要点间合理拆段 */
   .resume-print-block,
-  [data-resume-item="avoid"] {
+  [data-resume-item="avoid"],
+  [data-resume-item-head="true"],
+  [data-resume-bullet="head"],
+  [data-resume-bullet="avoid"] {
     break-inside: avoid;
     page-break-inside: avoid;
   }
@@ -606,8 +623,9 @@
     page-break-inside: auto;
   }
 
-  /* 标题禁止孤悬页底 */
+  /* 标题与公司/项目头禁止孤悬页底 */
   [data-resume-section-title="true"],
+  [data-resume-item-head="true"],
   [data-resume-sheet="true"] h1,
   [data-resume-sheet="true"] h2,
   [data-resume-sheet="true"] h3 {
@@ -618,7 +636,8 @@
   /* 规避 Chromium 末子元素 break-after: avoid 向上冒泡引发整段空白页的已知缺陷 */
   [data-resume-section] > :last-child,
   [data-resume-flow-column] > :last-child,
-  [data-resume-sheet="true"] > :last-child {
+  [data-resume-sheet="true"] > :last-child,
+  [data-resume-item-head="true"]:last-child {
     break-after: auto !important;
     page-break-after: auto !important;
   }

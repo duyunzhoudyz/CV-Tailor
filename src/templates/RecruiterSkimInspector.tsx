@@ -7,8 +7,13 @@ import {
   extractJobMetadataFromJd,
   matchesKeywordOrSynonyms,
   parseTieredJdRequirements,
+  type ExperienceBulletPinSuggestion,
   type TieredJdHardGate,
 } from '../methodology/jdGapAnalyzer';
+import {
+  isPredominantlyChinese,
+  resolveLocalizedResumeView,
+} from '../methodology/localizedView';
 import {
   evaluateRecruiterSkimReadability,
   type RecruiterSkimCheck,
@@ -255,6 +260,174 @@ const SKIM_COPY: Record<UiLocale, SkimInspectorCopy> = {
   },
 };
 
+const DEGREE_ZH_TO_EN: Record<string, string> = {
+  博士: 'PhD / Doctorate',
+  硕士: "Master's",
+  本科: "Bachelor's",
+  大专: 'Associate',
+  未识别: 'Unrecognized',
+};
+
+function normalizeYearsLabelForEn(raw: string): string {
+  return raw
+    .trim()
+    .replace(/(\d+(?:\.\d+)?)\s*\+?\s*年(?:工作|相关|研发|开发)?经验/g, '$1 years of experience')
+    .replace(/(\d+(?:\.\d+)?)\s*\+?\s*年/g, '$1 years');
+}
+
+function formatHardGateNoteForLocale(gate: TieredJdHardGate, isEn: boolean): string {
+  if (!isEn) return gate.note;
+  const note = gate.note.trim();
+
+  if (gate.kind === 'degree') {
+    if (note.includes('提供简历后')) {
+      return 'Add resume details to verify education level automatically.';
+    }
+    if (note.includes('尚未填写教育背景')) {
+      return 'No education entries found yet. Add your school and degree.';
+    }
+    if (note.includes('未明确标出标准学位')) {
+      return 'No standard degree (Bachelor / Master / PhD) detected in Education; use standard degree labels.';
+    }
+    const matchedDeg = note.match(/最高学历为(博士|硕士|本科|大专)，满足要求/);
+    if (matchedDeg) {
+      return `Highest degree detected: ${DEGREE_ZH_TO_EN[matchedDeg[1]] || matchedDeg[1]} — meets the requirement.`;
+    }
+    const gapDeg = note.match(/简历最高学历为(博士|硕士|本科|大专)，低于 JD 要求的(博士|硕士|本科|大专)门槛/);
+    if (gapDeg) {
+      const actualEn = DEGREE_ZH_TO_EN[gapDeg[1]] || gapDeg[1];
+      const reqEn = DEGREE_ZH_TO_EN[gapDeg[2]] || gapDeg[2];
+      return `Highest degree detected (${actualEn}) is below the JD requirement (${reqEn}).`;
+    }
+  }
+
+  if (gate.kind === 'years') {
+    if (note.includes('提供简历后')) {
+      return 'Add resume details to verify years of experience automatically.';
+    }
+    let sourceEn = '';
+    const bothMatch = note.match(/简历标注「([^」]+)」\/ 全职时间轴约\s*(\d+(?:\.\d+)?)\s*年/);
+    const explicitOnlyMatch = note.match(/简历标注「([^」]+)」/);
+    const timelineOnlyMatch = note.match(/全职工作时间轴累计约\s*(\d+(?:\.\d+)?)\s*年/);
+    if (bothMatch) {
+      sourceEn = `Resume states "${normalizeYearsLabelForEn(bothMatch[1])}" / full-time timeline ~${bothMatch[2]} yrs`;
+    } else if (explicitOnlyMatch) {
+      sourceEn = `Resume states "${normalizeYearsLabelForEn(explicitOnlyMatch[1])}"`;
+    } else if (timelineOnlyMatch) {
+      sourceEn = `Full-time timeline totals ~${timelineOnlyMatch[1]} yrs`;
+    } else if (note.includes('未标注工作年限')) {
+      sourceEn = 'Years of experience and complete full-time dates are missing';
+    }
+
+    const metMatch = note.match(/满足\s*(\d+(?:\.\d+)?)\s*年门槛/);
+    if (metMatch) {
+      return `${sourceEn ? `${sourceEn} — ` : ''}meets the ${metMatch[1]}-year requirement.`;
+    }
+    const gapMatch = note.match(/低于 JD 要求的\s*(\d+(?:\.\d+)?)\s*年/);
+    if (gapMatch) {
+      return `${sourceEn ? `${sourceEn} — ` : ''}below the ${gapMatch[1]}-year JD threshold; highlight equivalent high-impact outcomes above the fold.`;
+    }
+    if (note.includes('补全工作年限')) {
+      return `${sourceEn || 'Years of experience are not specified'}; add your tenure under Basics.`;
+    }
+  }
+
+  if (gate.kind === 'language-cert') {
+    if (note.includes('提供简历后')) {
+      return 'Add resume details to verify language and certification requirements.';
+    }
+    if (note.includes('英语六级或更高级别')) {
+      return 'Resume lists CET-6 or higher English proficiency evidence.';
+    }
+    if (note.includes('仅标注 CET-4')) {
+      return 'Resume currently lists CET-4, which is below the JD requirement of CET-6.';
+    }
+    if (note.includes('未标注 CET-6')) {
+      return 'CET-6 / English proficiency not detected; add it under Certifications if held.';
+    }
+    if (note.includes('已包含雅思/托福')) {
+      return 'IELTS/TOEFL record detected; verify your score meets the target requirement.';
+    }
+    if (note.includes('未检出雅思/托福')) {
+      return 'No IELTS/TOEFL score detected; add it under Certifications if applicable.';
+    }
+    if (note.includes('具备英文证书')) {
+      return 'Backed by English certification, English work evidence, or English/bilingual resume content.';
+    }
+    if (note.includes('未显式体现英文读写')) {
+      return 'No explicit English proficiency evidence detected; add it under Certifications or Skills.';
+    }
+    const certHit = note.match(/已命中\s*(.+?)\s*认证/);
+    if (certHit) {
+      return `Matched ${certHit[1]} certification in your resume.`;
+    }
+    if (note.includes('未检出该职业认证')) {
+      return 'Certification not detected; list it explicitly under Certifications if held.';
+    }
+  }
+
+  if (/[\u4e00-\u9fff]/.test(note)) {
+    if (gate.resumeStatus === 'matched') {
+      return 'Verified against your resume profile — meets the target requirement.';
+    }
+    if (gate.resumeStatus === 'gap') {
+      return 'Current resume evidence falls short of this hard requirement; consider highlighting equivalent proof.';
+    }
+    return 'Unable to verify automatically from current resume fields; add explicit details if applicable.';
+  }
+  return note;
+}
+
+function formatBulletPinReasonForLocale(
+  sug: ExperienceBulletPinSuggestion,
+  isEn: boolean
+): string {
+  if (!isEn) return sug.reason;
+  const reason = sug.reason.trim();
+  const parts: string[] = [];
+  const mustMatch = reason.match(/命中硬门槛词\s*([^，且]+)/);
+  if (mustMatch) {
+    parts.push(`hits must-have keyword(s) ${mustMatch[1].trim()}`);
+  }
+  if (reason.includes('含可验证量化战绩')) {
+    parts.push('includes verifiable quantified impact');
+  }
+  const niceMatch = reason.match(/命中加分词\s*([^，且]+)/);
+  if (niceMatch && !mustMatch) {
+    parts.push(`hits bonus keyword(s) ${niceMatch[1].trim()}`);
+  }
+  const detail = parts.length > 0 ? parts.join(' and ') : 'has the strongest JD relevance and impact';
+  return `Bullet #${sug.currentBulletIndex + 1} ${detail} — pin it as the opening bullet to capture top-fold attention.`;
+}
+
+function extractReadableLeadPhrase(
+  fullBulletText: string | undefined,
+  fallbackLeadText: string,
+  isEnDoc: boolean
+): string {
+  const trimmed = (fullBulletText || '').trim();
+  if (!trimmed) return fallbackLeadText || '—';
+
+  const isEnBullet =
+    !isPredominantlyChinese(trimmed) && (isEnDoc || /^[A-Za-z]/.test(trimmed));
+
+  if (isEnBullet) {
+    const firstClause = trimmed.split(/[,;:.—–]/)[0]?.trim() || trimmed;
+    const words = firstClause.split(/\s+/).filter(Boolean);
+    if (words.length <= 5 && firstClause.length <= 46) {
+      return firstClause;
+    }
+    const phrase = words.slice(0, 5).join(' ');
+    return words.length > 5 || firstClause.length < trimmed.length ? `${phrase}…` : phrase;
+  }
+
+  const firstClause = trimmed.split(/[，,；;。：:（(]/)[0]?.trim() || trimmed;
+  if (firstClause.length <= 18) {
+    return firstClause;
+  }
+  return `${firstClause.slice(0, 16)}…`;
+}
+
 export const RecruiterSkimInspector: React.FC<RecruiterSkimInspectorProps> = ({
   document: doc,
   audit,
@@ -271,53 +444,83 @@ export const RecruiterSkimInspector: React.FC<RecruiterSkimInspectorProps> = ({
   const copy = SKIM_COPY[locale];
 
   const leftEdgeScrollFade = useScrollFade();
-  const effectiveTemplateId = activeTemplateId || doc.layout.templateId;
+  const localizedDoc = useMemo(() => resolveLocalizedResumeView(doc), [doc]);
+  const effectiveTemplateId = activeTemplateId || localizedDoc.layout.templateId;
 
   const skimReport = useMemo(
     () =>
-      evaluateRecruiterSkimReadability(doc, audit, {
+      evaluateRecruiterSkimReadability(localizedDoc, audit, {
         activeTemplateId: effectiveTemplateId,
         locale,
       }),
-    [doc, audit, effectiveTemplateId, locale]
+    [localizedDoc, audit, effectiveTemplateId, locale]
   );
 
   const tieredJd = useMemo(
-    () => parseTieredJdRequirements(doc.targetJd, doc.targetProfile?.roleCategory, doc),
-    [doc]
+    () =>
+      parseTieredJdRequirements(
+        localizedDoc.targetJd,
+        localizedDoc.targetProfile?.roleCategory,
+        localizedDoc
+      ),
+    [localizedDoc]
   );
 
-  const reorderPlan = useMemo(() => computeRelevanceReorderPlan(doc), [doc]);
+  const reorderPlan = useMemo(() => computeRelevanceReorderPlan(localizedDoc), [localizedDoc]);
+
+  const bulletTextById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const exp of localizedDoc.experience) {
+      for (const b of exp.bullets) {
+        map.set(b.id, b.text);
+      }
+    }
+    for (const proj of localizedDoc.projects) {
+      for (const b of proj.bullets) {
+        map.set(b.id, b.text);
+      }
+    }
+    return map;
+  }, [localizedDoc]);
 
   const resumeFullCorpus = useMemo(
     () =>
       [
-        doc.basics.headline,
-        doc.basics.summary,
-        ...doc.experience.flatMap((e) => [
+        localizedDoc.basics.headline,
+        localizedDoc.basics.summary,
+        ...localizedDoc.experience.flatMap((e) => [
           e.company,
           e.role,
+          e.department || '',
           ...e.techStack,
           ...e.bullets.map((b) => b.text),
         ]),
-        ...doc.projects.flatMap((p) => [
+        ...localizedDoc.projects.flatMap((p) => [
           p.name,
           p.role,
           p.summary || '',
           ...p.techStack,
           ...p.bullets.map((b) => b.text),
         ]),
-        ...doc.skills.flatMap((s) => [s.category, ...s.items]),
-        ...doc.certifications,
+        ...localizedDoc.skills.flatMap((s) => [s.category, ...s.items]),
+        ...localizedDoc.education.flatMap((ed) => [
+          ed.school,
+          ed.degree,
+          ed.major,
+          ed.gpa || '',
+          ed.honors || '',
+        ]),
+        ...localizedDoc.certifications,
+        ...(localizedDoc.customSections || []).flatMap((cs) => [cs.title, ...cs.items]),
       ].join(' \n '),
-    [doc]
+    [localizedDoc]
   );
 
   const decisionMeta = getDecisionChipMeta(skimReport.estimatedDecision, isEn);
   const strongVerbCount = skimReport.leftEdgeLeadStream.filter((i) => i.isStrongLead).length;
   const totalLeftLeads = skimReport.leftEdgeLeadStream.length;
   const hasTargetJd =
-    Boolean(doc.targetJd.trim()) &&
+    Boolean(localizedDoc.targetJd.trim()) &&
     (tieredJd.mustHaveKeywords.length > 0 || tieredJd.niceToHaveKeywords.length > 0 || tieredJd.hardGates.length > 0);
 
   const handleApplyReorder = () => {
@@ -490,45 +693,70 @@ export const RecruiterSkimInspector: React.FC<RecruiterSkimInspectorProps> = ({
                 <div
                   data-testid="left-edge-lead-stream"
                   onScroll={leftEdgeScrollFade.onScroll}
-                  className="max-h-[210px] space-y-1.5 overflow-y-auto pe-1"
+                  className="max-h-[280px] space-y-2 overflow-y-auto pe-1"
                 >
-                  {skimReport.leftEdgeLeadStream.map((item, idx) => (
-                    <div
-                      key={item.bulletId}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-separator-border bg-background-secondary-default px-2.5 py-1.5"
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span className="font-mono text-caption-2-semibold text-text-tertiary tabular-nums">
-                          {String(idx + 1).padStart(2, '0')}
-                        </span>
-                        <Chip
-                          color={item.isStrongLead ? 'lime' : 'orange'}
-                          variant="caption"
-                          className="shrink-0"
-                        >
-                          {item.leadText || '—'}
-                        </Chip>
-                        <span className="truncate text-caption-2-regular text-text-tertiary">
-                          {item.isStrongLead ? copy.strongLeadBadge : copy.weakLeadBadge}
-                          {item.parentTitle ? ` · ${item.parentTitle}` : ''}
-                        </span>
+                  {skimReport.leftEdgeLeadStream.map((item, idx) => {
+                    const leadPhrase = extractReadableLeadPhrase(
+                      bulletTextById.get(item.bulletId),
+                      item.leadText,
+                      localizedDoc.locale === 'en-US'
+                    );
+                    return (
+                      <div
+                        key={item.bulletId}
+                        data-testid={`left-edge-lead-item-${idx}`}
+                        className="flex flex-col gap-1.5 rounded-lg border border-separator-border bg-background-secondary-default px-3 py-2"
+                      >
+                        {/* Row 1: Index + full opening verb phrase + quick Locate button */}
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex min-w-0 flex-1 items-baseline gap-2">
+                            <span className="shrink-0 font-mono text-caption-2-semibold text-text-tertiary tabular-nums">
+                              {String(idx + 1).padStart(2, '0')}
+                            </span>
+                            <span
+                              data-testid="left-edge-lead-phrase"
+                              className="min-w-0 break-words text-caption-1-semibold text-text-primary"
+                            >
+                              {leadPhrase}
+                            </span>
+                          </div>
+                          {onLocateIssue && item.section ? (
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              leadingIcon={RiFocus3Line}
+                              onClick={() =>
+                                onLocateIssue({ section: item.section!, bulletId: item.bulletId })
+                              }
+                              aria-label={`${copy.locateFixCta} ${leadPhrase}`}
+                              className="shrink-0"
+                            >
+                              {copy.locateFixCta}
+                            </Button>
+                          ) : null}
+                        </div>
+
+                        {/* Row 2: Strength rating + full company / project title */}
+                        <div className="flex flex-wrap items-center gap-1.5 ps-6">
+                          <Chip
+                            color={item.isStrongLead ? 'lime' : 'orange'}
+                            variant="caption"
+                            className="shrink-0"
+                          >
+                            {item.isStrongLead ? copy.strongLeadBadge : copy.weakLeadBadge}
+                          </Chip>
+                          {item.parentTitle ? (
+                            <span
+                              data-testid="left-edge-lead-parent"
+                              className="min-w-0 break-words text-caption-2-regular text-text-secondary"
+                            >
+                              {item.parentTitle}
+                            </span>
+                          ) : null}
+                        </div>
                       </div>
-                      {onLocateIssue && item.section ? (
-                        <Button
-                          variant="ghost"
-                          size="xs"
-                          leadingIcon={RiFocus3Line}
-                          onClick={() =>
-                            onLocateIssue({ section: item.section!, bulletId: item.bulletId })
-                          }
-                          aria-label={`${copy.locateFixCta} ${item.leadText}`}
-                          className="shrink-0"
-                        >
-                          {copy.locateFixCta}
-                        </Button>
-                      ) : null}
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
                 <ScrollFade
                   progress={leftEdgeScrollFade.progress}
@@ -562,7 +790,7 @@ export const RecruiterSkimInspector: React.FC<RecruiterSkimInspectorProps> = ({
         <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
           {skimReport.checks.map((check, idx) => {
             const effectiveRole =
-              doc.targetRole.trim() || extractJobMetadataFromJd(doc.targetJd).role.trim();
+              localizedDoc.targetRole.trim() || extractJobMetadataFromJd(localizedDoc.targetJd).role.trim();
             const showAlignHeadline =
               check.id === 'headline-snap' &&
               check.status !== 'pass' &&
@@ -687,7 +915,7 @@ export const RecruiterSkimInspector: React.FC<RecruiterSkimInspectorProps> = ({
                       const matched = matchesKeywordOrSynonyms(
                         resumeFullCorpus,
                         kw,
-                        doc.targetProfile?.roleCategory
+                        localizedDoc.targetProfile?.roleCategory
                       );
                       return (
                         <span key={kw} className="inline-flex items-center gap-1">
@@ -737,7 +965,7 @@ export const RecruiterSkimInspector: React.FC<RecruiterSkimInspectorProps> = ({
                       const matched = matchesKeywordOrSynonyms(
                         resumeFullCorpus,
                         kw,
-                        doc.targetProfile?.roleCategory
+                        localizedDoc.targetProfile?.roleCategory
                       );
                       return (
                         <span key={kw} className="inline-flex items-center gap-1">
@@ -796,7 +1024,7 @@ export const RecruiterSkimInspector: React.FC<RecruiterSkimInspectorProps> = ({
                           </span>
                         </div>
                         <p className="mt-1 text-caption-1-regular text-text-secondary">
-                          {gate.note}
+                          {formatHardGateNoteForLocale(gate, isEn)}
                         </p>
                       </div>
                       <Chip
@@ -895,7 +1123,7 @@ export const RecruiterSkimInspector: React.FC<RecruiterSkimInspectorProps> = ({
                           {sug.companyAndRole}
                         </div>
                         <p className="mt-0.5 text-caption-1-regular text-text-secondary">
-                          {sug.reason}
+                          {formatBulletPinReasonForLocale(sug, isEn)}
                         </p>
                       </div>
                       <Chip color="soft" variant="caption" className="shrink-0 tabular-nums">
