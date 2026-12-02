@@ -184,8 +184,8 @@ const MEASURE_UNITS: Array<[string, RegExp]> = [
   ['bp', /^(?:基点|bps?\b|basis\s+points?\b)/i],
 ];
 const SCALES: Array<[number, RegExp]> = [
-  [9, /^(?:billion\b|bn\b)/i], [8, /^亿/], [6, /^(?:[mM]illion\b|M\b)/],
-  [4, /^万/], [3, /^(?:thousand\b|k\b)/i],
+  [9, /^(?:十亿|billion\b|bn\b)/i], [8, /^亿/], [7, /^千万/],
+  [6, /^(?:百万|million\b|m\b)/i], [4, /^万/], [3, /^(?:thousand\b|k\b)/i],
 ];
 const PREFIX_UNITS: Record<string, string> = { '$': 'USD', '¥': 'CNY', '€': 'EUR', '£': 'GBP', RMB: 'CNY', '百分之': '%' };
 
@@ -196,10 +196,28 @@ function matchedUnit(text: string): string | undefined {
 
 const ZH_DIGITS = '零一二三四五六七八九';
 const toArabicDigit = (digit: string) => String(ZH_DIGITS.indexOf(digit));
+const ZH_SMALL_UNITS: Record<string, number> = { 十: 10, 百: 100, 千: 1000 };
 
-function numericFacts(text: string): string[] {
+function expandChineseScaleNumber(value: string): string {
+  let total = 0;
+  let digit = 0;
+  for (const char of value) {
+    if (ZH_SMALL_UNITS[char]) {
+      total += (digit || 1) * ZH_SMALL_UNITS[char];
+      digit = 0;
+    } else digit = char === '两' ? 2 : ZH_DIGITS.indexOf(char);
+  }
+  return String(total + digit);
+}
+
+function numericFacts(text: string, source = false): string[] {
   const normalized = text.normalize('NFKC').replace(/−/g, '-')
-    .replace(/(?<![〇零一二两三四五六七八九十百千万亿])([一二三四五六七八九])(?=[级級]|等奖)/g, toArabicDigit)
+    .replace(/从\s*0\s*到\s*1(?!\d|\.\d|万|亿)|\bfrom\s+0\s+to\s+1\b(?!\.\d)/gi, '')
+    .replace(/([一二三])等奖/g, (_, digit: string) => `${toArabicDigit(digit)}等奖`)
+    .replace(/\b(first|second|third)(?=\s+(?:prize|award)\b)/gi, (rank) => ({ f: '1', s: '2', t: '3' })[rank[0].toLowerCase()]!)
+    .replace(/第[一二三四五](?![十百千万亿])/g, '')
+    .replace(/(?<![〇零一二两三四五六七八九十百千万亿])([一二三四五六七八九])(?=[级級])/g, toArabicDigit)
+    .replace(/(?<!\d\s*)([零一二两三四五六七八九十百千]+)(?=[万亿])/g, expandChineseScaleNumber)
     .replace(/^([一二三四五六七八九])$/g, toArabicDigit)
     .replace(/(英语\s*)([四六])(?=\s*(?:\(|$))/g, (_, label: string, digit: string) => label + toArabicDigit(digit))
     .replace(/\bCET\s*[-‐‑–—]?\s*([46])\b/gi, 'CET-$1')
@@ -228,18 +246,41 @@ function numericFacts(text: string): string[] {
     const point = integer.length + (scale?.[0] ?? 0);
     const whole = digits.slice(0, point).padEnd(point, '0').replace(/^0+(?=\d)/, '');
     const decimal = digits.slice(point).replace(/0+$/, '');
-    facts.push(`${sign}${whole}${decimal ? `.${decimal}` : ''}${plus ? '+' : ''}:${PREFIX_UNITS[unit] ?? unit}`);
+    const unspecifiedScale = source && !unit && scale && /^(?:十亿|亿|千万|百万|万)/.test(after);
+    facts.push(`${sign}${whole}${decimal ? `.${decimal}` : ''}${plus ? '+' : ''}:${unspecifiedScale ? '~' : PREFIX_UNITS[unit] ?? unit}`);
   }
   return facts.sort();
 }
 
 function preservesNumericFacts(source: string, translation: string): boolean {
-  const translated = numericFacts(translation).join('|');
-  if (numericFacts(source).join('|') === translated) return true;
+  const translated = numericFacts(translation);
+  const matches = (facts: string[]) => {
+    if (facts.length !== translated.length) return false;
+    const remaining = new Map<string, number>();
+    for (const fact of translated) remaining.set(fact, (remaining.get(fact) ?? 0) + 1);
+    const unlabelled: string[] = [];
+    for (const fact of facts) {
+      if (fact.endsWith(':~')) unlabelled.push(fact.slice(0, -1));
+      else {
+        const count = remaining.get(fact) ?? 0;
+        if (!count) return false;
+        remaining.set(fact, count - 1);
+      }
+    }
+    // A bare magnitude such as 五百万 can be rendered as 5M or $5M; explicit currencies must match.
+    for (const fact of unlabelled) {
+      const key = remaining.get(fact) ? fact : `${fact}USD`;
+      const count = remaining.get(key) ?? 0;
+      if (!count) return false;
+      remaining.set(key, count - 1);
+    }
+    return true;
+  };
+  if (matches(numericFacts(source, true))) return true;
   // 万字 is also used as a qualitative length descriptor; preserve its magnitude when quantified.
   const explicitLength = source.replace(/(?<![\d.〇零一二两三四五六七八九十百千万亿]\s*)万(?=字)/g, '10000');
   return explicitLength !== source && /\b(?:10,?000|10\s*k)[\s\-‐‑–]+characters?\b/i.test(translation) &&
-    numericFacts(explicitLength).join('|') === translated;
+    matches(numericFacts(explicitLength, true));
 }
 
 function effectiveGlossary(doc: ResumeDocument, entries: Record<string, string> | undefined): Record<string, string> {
@@ -274,23 +315,25 @@ export function computeTranslationBlockHashes(doc: ResumeDocument): Record<strin
   return hashBlocks(collectTranslationBlocks(doc), effectiveGlossary(doc, doc.enTranslation?.glossary));
 }
 
-function validateText(source: string, value: unknown, verifyFacts: boolean): string | undefined {
+function validateText(source: string, value: unknown, verifyFacts: boolean, onMismatch?: () => void): string | undefined {
   if (!source) return '';
   const translated = typeof value === 'string' ? stripUntrustedFenceTags(value).trim() : '';
-  if (translated && (!verifyFacts || preservesNumericFacts(source, translated))) return translated;
+  if (!translated) return undefined;
+  if (!verifyFacts || preservesNumericFacts(source, translated)) return translated;
+  onMismatch?.();
   return undefined;
 }
 
-function validateList(source: string[], value: unknown, verifyFacts: boolean): string[] | undefined {
+function validateList(source: string[], value: unknown, verifyFacts: boolean, onMismatch?: () => void): string[] | undefined {
   if (!source.length) return [];
   if (!Array.isArray(value) || value.length !== source.length) return undefined;
-  const items = source.map((item, index) => validateText(item, value[index], verifyFacts));
+  const items = source.map((item, index) => validateText(item, value[index], verifyFacts, onMismatch));
   if (!items.every((item): item is string => Boolean(item))) return undefined;
   if (new Set(items.map((item) => item.toLowerCase())).size < new Set(source.map((item) => item.toLowerCase())).size) return undefined;
   return items;
 }
 
-function validateBullets(source: Bullet[], value: unknown, verifyFacts: boolean): Record<string, string> | undefined {
+function validateBullets(source: Bullet[], value: unknown, verifyFacts: boolean, onMismatch?: () => void): Record<string, string> | undefined {
   const wanted = new Set(source.map(({ id }) => id));
   if (wanted.size !== source.length || wanted.has('__proto__')) return undefined;
   const translations = new Map<string, unknown>();
@@ -306,7 +349,7 @@ function validateBullets(source: Bullet[], value: unknown, verifyFacts: boolean)
   }
   const bullets: Array<[string, string]> = [];
   for (const { id, text } of source) {
-    const translation = validateText(text, translations.get(id), verifyFacts);
+    const translation = validateText(text, translations.get(id), verifyFacts, onMismatch);
     if (!translation) return undefined;
     bullets.push([id, translation]);
   }
@@ -318,8 +361,9 @@ function validateBlock(
   value: unknown,
   verifyFacts: boolean,
   restoredTechStacks?: Set<string>,
+  onMismatch?: () => void,
 ): TranslatedFields | undefined {
-  if (block.section === 'certifications') return validateList(block.fields, value, verifyFacts);
+  if (block.section === 'certifications') return validateList(block.fields, value, verifyFacts, onMismatch);
   const candidate = record(value);
   if (!candidate || ('id' in block && block.id === '__proto__')) return undefined;
   const translated: Record<string, string | string[] | Record<string, string>> = {};
@@ -332,9 +376,9 @@ function validateBlock(
       (block.section === 'basics' && (field === 'location' || field === 'yearsOfExperience')) ||
       (field === 'techStack' && (source as string[]).every((token) => !HAN_SCRIPT.test(token)))
     )) continue;
-    const checked = typeof source === 'string' ? validateText(source, item, verifyFacts)
-      : field === 'bullets' ? validateBullets(source as Bullet[], item, verifyFacts)
-        : validateList(source as string[], item, verifyFacts);
+    const checked = typeof source === 'string' ? validateText(source, item, verifyFacts, onMismatch)
+      : field === 'bullets' ? validateBullets(source as Bullet[], item, verifyFacts, onMismatch)
+        : validateList(source as string[], item, verifyFacts, onMismatch);
     if (checked !== undefined && (field !== 'techStack' || !(checked as string[]).some((token) => HAN_SCRIPT.test(token)))) {
       translated[field] = checked;
     } else if (verifyFacts && field === 'techStack') {
@@ -362,6 +406,43 @@ function validateBlock(
 
 function lookupBlock(overlay: EnglishTranslationOverlay | undefined, block: TranslationBlock): unknown {
   return 'id' in block ? own(overlay?.[block.section], block.id) : overlay?.[block.section];
+}
+
+/** Drops translations and locks whose source entry no longer exists. */
+export function pruneTranslationOrphans(doc: ResumeDocument): ResumeDocument {
+  const en = doc.enTranslation;
+  if (!en) return doc;
+  const validBlocks = new Set<string>(['basics']);
+  const keepEntries = <T, S extends { id: string }>(
+    section: Section, entries: Record<string, T> | undefined, source: S[], prune?: (value: T, item: S) => T,
+  ) => {
+    for (const { id } of source) validBlocks.add(`${PREFIX[section]}:${id}`);
+    if (!entries) return undefined;
+    return Object.fromEntries(source.flatMap((item) => {
+      if (!Object.hasOwn(entries, item.id)) return [];
+      const value = entries[item.id];
+      return [[item.id, prune ? prune(value, item) : value] as const];
+    }));
+  };
+  const keepBullets = <T extends { bullets?: Record<string, string> }>(value: T, item: { bullets: Bullet[] }): T => {
+    const bullets = value.bullets;
+    if (!bullets) return value;
+    return { ...value, bullets: Object.fromEntries(item.bullets.flatMap(({ id }) =>
+      Object.hasOwn(bullets, id) ? [[id, bullets[id]]] : [])) };
+  };
+  if (doc.certifications.length) validBlocks.add('certifications');
+  const experience = keepEntries('experience', en.experience, doc.experience, keepBullets);
+  const projects = keepEntries('projects', en.projects, doc.projects, keepBullets);
+  const skills = keepEntries('skills', en.skills, doc.skills,
+    (value, item) => ({ ...value, items: value.items?.slice(0, item.items.length) }));
+  const education = keepEntries('education', en.education, doc.education);
+  const customSections = keepEntries('customSections', en.customSections, doc.customSections ?? [],
+    (value, item) => ({ ...value, items: value.items?.slice(0, item.items.length) }));
+  return { ...doc, enTranslation: {
+    ...en, experience, projects, skills, education, customSections,
+    certifications: en.certifications?.slice(0, doc.certifications.length),
+    blockMeta: en.blockMeta && Object.fromEntries(Object.entries(en.blockMeta).filter(([id]) => validBlocks.has(id))),
+  } };
 }
 
 function translationStatus(
@@ -473,7 +554,7 @@ export async function translateResumeIncrementalWithByok(params: {
 }): Promise<IncrementalTranslationResult> {
   const { doc, forceAll = false, signal } = params;
   const blocks = collectTranslationBlocks(doc);
-  const previous = structuredClone(doc.enTranslation);
+  const previous = pruneTranslationOrphans(doc).enTranslation;
   const storedGlossaryVersion = glossaryVersion(previous?.glossary ?? {});
   const configuredGlossary = { ...previous?.glossary, ...params.glossary };
   const glossary = effectiveGlossary(doc, configuredGlossary);
@@ -499,11 +580,7 @@ export async function translateResumeIncrementalWithByok(params: {
       return targetBlockIds.has(blockId) ? [] : [[blockId, { sourceHash: hashes[blockId], editedByUser: false, updatedAt: now }]];
     })),
   });
-  for (const section of Object.keys(PREFIX) as Section[]) {
-    if (!overlay[section]) continue;
-    const ids = new Set(blocks.flatMap((block) => 'id' in block && block.section === section ? [block.id] : []));
-    overlay[section] = Object.fromEntries(Object.entries(overlay[section]).filter(([id]) => ids.has(id)));
-  }
+  const numericWarnings = new Set<string>();
 
   const committed = new Set<string>();
   const restoredTechStacks = new Set<string>();
@@ -516,8 +593,11 @@ export async function translateResumeIncrementalWithByok(params: {
     pendingBlockIds: [...targetBlockIds].filter((id) => !committed.has(id) && !skippedLocked.has(id)),
     skippedLockedBlockIds: [...skippedLocked],
     reusedBlockIds,
-    warnings: [...restoredTechStacks].filter((id) => committed.has(id))
-      .map((id) => `${id}.techStack: Preserved original items after translation failed validation.`),
+    warnings: [
+      ...numericWarnings,
+      ...[...restoredTechStacks].filter((id) => committed.has(id))
+        .map((id) => `${id}.techStack: Preserved original items after translation failed validation.`),
+    ],
     didInvokeModel,
     interruptedBy,
   });
@@ -534,8 +614,10 @@ export async function translateResumeIncrementalWithByok(params: {
   const currentHashes = () => {
     const current = params.getCurrentDocument?.() ?? doc;
     const glossaryEntries = current.enTranslation?.glossary ?? {};
+    const glossaryChanged = glossaryVersion(glossaryEntries) !== storedGlossaryVersion;
+    if (current.id === doc.id && glossaryChanged) overlay = { ...overlay, glossary: current.enTranslation?.glossary };
     const currentGlossary = effectiveGlossary(current,
-      glossaryVersion(glossaryEntries) === storedGlossaryVersion ? configuredGlossary : glossaryEntries);
+      glossaryChanged ? glossaryEntries : configuredGlossary);
     return {
       current,
       hashes: current.id === doc.id ? hashBlocks(collectTranslationBlocks(current), currentGlossary) : {},
@@ -612,12 +694,19 @@ export async function translateResumeIncrementalWithByok(params: {
       const section = own(response, block.section);
       const candidate = 'id' in block && Array.isArray(section)
         ? section.find((item) => record(item)?.id === block.id) : section;
-      const value = validateBlock(block, candidate, true, restoredTechStacks);
-      if (!value) continue;
+      let numericMismatch = false;
+      const value = validateBlock(block, candidate, true, restoredTechStacks, () => { numericMismatch = true; });
+      if (!value) {
+        if (numericMismatch && lookupBlock(overlay, block) !== undefined) {
+          numericWarnings.add(`${block.blockId}: Preserved the existing translation because numeric values or units did not match the source.`);
+        }
+        continue;
+      }
       const update = { block, value, meta: { sourceHash, editedByUser: false, updatedAt: new Date().toISOString() } };
       if (locked.has(block.blockId)) deferredLocked.push(update);
       else updates.push(update);
     }
+    if (latest.current.id === doc.id) overlay = pruneTranslationOrphans({ ...latest.current, enTranslation: overlay }).enTranslation!;
     publish(updates);
   };
 
@@ -641,6 +730,7 @@ export async function translateResumeIncrementalWithByok(params: {
       latest.hashes[block.blockId] === meta.sourceHash && !skippedLocked.has(block.blockId));
     if (stillValid && !signal?.aborted) publish(deferredLocked);
   }
+  if (latest.current.id === doc.id) overlay = pruneTranslationOrphans({ ...latest.current, enTranslation: overlay }).enTranslation!;
   return result();
 }
 

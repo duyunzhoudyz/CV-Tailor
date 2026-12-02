@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   RiAlertLine,
   RiBriefcase4Line,
@@ -27,6 +27,7 @@ import type { ResumeDocument } from '@/core/resumeSchema';
 import {
   parseResumeFile,
   parseResumeRawText,
+  ResumeImportError,
   type ParsedResumeImportPreview,
 } from '@/core/documentParser';
 import { extractJobMetadataFromJd } from '@/methodology/jdGapAnalyzer';
@@ -92,6 +93,14 @@ function isGarbledOrLowCoveragePreview(preview: ParsedResumeImportPreview): bool
   );
 }
 
+const IMPORT_LIMIT_MESSAGES = {
+  PDF_PAGE_PIXELS: ['PDF 页面尺寸过大。请缩小页面后重新上传，或粘贴简历原文。', 'A PDF page is too large to render. Resize the page or paste the résumé text instead.'],
+  PDF_TOTAL_PIXELS: ['PDF 扫描页的总像素超出上限。请拆分文件，或粘贴简历原文。', 'The scanned PDF exceeds the total pixel limit. Split the file or paste the résumé text instead.'],
+  PDF_TEXT_ITEMS: ['PDF 单页的文本项过多。请重新导出文件，或粘贴简历原文。', 'A PDF page contains too many text items. Re-export the file or paste the résumé text instead.'],
+  TEXT_TOO_LONG: ['简历文本过长。请删除无关内容，或分段导入。', 'The résumé text is too long. Remove unrelated content or import it in smaller sections.'],
+  TEXT_TOO_SHORT: ['粘贴内容太短。请粘贴至少 20 字的完整简历正文。', 'The pasted résumé is too short. Paste at least 20 characters.'],
+} satisfies Record<ResumeImportError['code'], [string, string]>;
+
 export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
   isOpen,
   fallbackDoc,
@@ -124,15 +133,31 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
     () => new Set(initialTargetJd.trim() ? ['target-jd'] : []),
   );
   const [parsing, setParsing] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [parseError, setParseError] = useState<{ message: string; detail: string } | null>(null);
   const [preview, setPreview] = useState<ParsedResumeImportPreview | null>(null);
 
   const byokConfigButtonRef = useRef<HTMLButtonElement | null>(null);
   const aiSwitchWrapRef = useRef<HTMLDivElement | null>(null);
   const handledByokReturnTickRef = useRef(byokReturnFocusTick);
+  const parseControllerRef = useRef<AbortController | null>(null);
+  const parseSeqRef = useRef(0);
+  const cancelParse = useCallback(() => {
+    parseSeqRef.current++;
+    parseControllerRef.current?.abort();
+    parseControllerRef.current = null;
+  }, []);
 
   const selectedTab: ResumeImportTab = activeTab ?? internalTab;
+  useLayoutEffect(() => {
+    setParsing(false);
+    setParseError(null);
+    setPreview(null);
+    return cancelParse;
+  }, [isOpen, selectedTab, cancelParse]);
+
   const handleSelectTab = (nextTab: ResumeImportTab) => {
+    if (nextTab === selectedTab) return;
+    cancelParse();
     setInternalTab(nextTab);
     onActiveTabChange?.(nextTab);
   };
@@ -188,7 +213,8 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
   }, [isOpen, byokReturnFocusTick]);
 
   const resetPreviewOnly = () => {
-    setErrorMsg(null);
+    cancelParse();
+    setParseError(null);
     setPreview(null);
     setParsing(false);
     generalScrollFade.reset();
@@ -212,52 +238,51 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
     handleSelectTab('paste');
   };
 
-  const handleFileReady = async (file: File) => {
-    setCachedFile(file);
+  const runParse = async (
+    source: 'file' | 'text',
+    parse: (signal: AbortSignal) => Promise<ParsedResumeImportPreview>,
+  ) => {
+    cancelParse();
+    const sequence = parseSeqRef.current;
+    const controller = new AbortController();
+    parseControllerRef.current = controller;
     setParsing(true);
-    setErrorMsg(null);
+    setParseError(null);
     setPreview(null);
     try {
-      const result = await parseResumeFile({
-        file,
-        fallbackBase: fallbackDoc,
-        masterDoc,
-        byokConfig,
-        useAiRefinement: useAiRefinement && hasKey,
-        targetJd: targetJdText.trim() || undefined,
-        targetRole: inferredJdMeta.role || undefined,
+      const result = await parse(controller.signal);
+      if (sequence === parseSeqRef.current) setPreview(result);
+    } catch (error) {
+      if (sequence !== parseSeqRef.current || controller.signal.aborted) return;
+      setParseError({
+        message: error instanceof ResumeImportError
+          ? IMPORT_LIMIT_MESSAGES[error.code][isEn ? 1 : 0]
+          : t(source === 'file' ? 'import.modal.parseFileError' : 'import.modal.parseTextError'),
+        detail: error instanceof Error ? error.message : String(error),
       });
-      setPreview(result);
-    } catch (err) {
-      setErrorMsg(
-        uiLocale === 'zh-CN' && err instanceof Error ? err.message : t('import.modal.parseFileError'),
-      );
     } finally {
-      setParsing(false);
+      if (sequence === parseSeqRef.current) {
+        parseControllerRef.current = null;
+        setParsing(false);
+      }
     }
   };
 
-  const handleParsePasted = async () => {
-    setParsing(true);
-    setErrorMsg(null);
-    setPreview(null);
-    try {
-      const result = await parseResumeRawText({
-        rawText: pastedText,
-        label: 'pasted-old-resume.txt',
-        masterDoc,
-        byokConfig,
-        useAiRefinement: useAiRefinement && hasKey,
-        targetJd: targetJdText.trim() || undefined,
-        targetRole: inferredJdMeta.role || undefined,
-      });
-      setPreview(result);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : t('import.modal.parseTextError'));
-    } finally {
-      setParsing(false);
-    }
+  const parseOptions = {
+    masterDoc, byokConfig,
+    useAiRefinement: useAiRefinement && hasKey,
+    targetJd: targetJdText.trim() || undefined,
+    targetRole: inferredJdMeta.role || undefined,
   };
+
+  const handleFileReady = (file: File) => {
+    setCachedFile(file);
+    return runParse('file', (signal) => parseResumeFile({ ...parseOptions, file, fallbackBase: fallbackDoc, signal }));
+  };
+
+  const handleParsePasted = () => runParse('text', (signal) => parseResumeRawText({
+    ...parseOptions, rawText: pastedText, label: 'pasted-old-resume.txt', signal,
+  }));
 
   const generalIssues = useMemo(() => {
     if (!preview) return [];
@@ -375,7 +400,6 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
                       <Button
                         variant="primary"
                         size="xs"
-                        disabled={parsing}
                         leadingIcon={RiRefreshLine}
                         onClick={() => void handleFileReady(cachedFile)}
                       >
@@ -423,7 +447,7 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
                     variant="primary"
                     size="small"
                     leadingIcon={RiSparkling2Line}
-                    disabled={parsing || pastedText.trim().length < 20}
+                    disabled={pastedText.length < 20}
                     onClick={handleParsePasted}
                   >
                     {t('import.modal.parseAndDiagnose')}
@@ -488,13 +512,17 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
           </div>
         ) : null}
 
-        {errorMsg ? (
-          <div
-            role="alert"
-            className="flex items-start gap-2 rounded-2xl border border-status-rose-text/25 bg-status-rose-background p-3.5 text-body-2-medium text-status-rose-text"
-          >
-            <RiAlertLine className="mt-0.5 size-4 shrink-0" />
-            <span>{errorMsg}</span>
+        {parseError ? (
+          <div className="space-y-2 rounded-2xl border border-border-error-default bg-background-secondary-default p-3.5">
+            <div role="alert" className="flex items-start gap-2 text-body-2-medium text-text-error-primary">
+              <RiAlertLine className="mt-0.5 size-4 shrink-0" aria-hidden />
+              <span>{parseError.message}</span>
+            </div>
+            <Accordion variant="separated">
+              <AccordionItem id="parse-error-details" title={isEn ? 'Technical details' : '技术详情'}>
+                <p className="whitespace-pre-wrap break-words text-body-2-regular text-text-secondary">{parseError.detail}</p>
+              </AccordionItem>
+            </Accordion>
           </div>
         ) : null}
 
@@ -929,7 +957,7 @@ export const ResumeImportModal: React.FC<ResumeImportModalProps> = ({
 
       {preview ? (
         <ModalFooter>
-          <Button variant="secondary" onClick={onClose}>
+          <Button variant="secondary" onClick={() => { resetFullModalState(); onClose(); }}>
             {t('common.cancel')}
           </Button>
           <Button

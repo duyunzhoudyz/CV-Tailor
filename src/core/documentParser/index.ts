@@ -9,10 +9,29 @@ import {
   type JdGapAnalysisReport,
 } from '../../methodology/jdGapAnalyzer';
 import { sniffResumeFile } from './fileSniffer';
-import { extractPdfResume } from './pdfExtractor';
+import { extractPdfResume, ResumeImportError, type PdfExtractionResult } from './pdfExtractor';
 import { extractDocxResume } from './docxExtractor';
 import { mapRawTextToResumeByRules } from './ruleResumeMapper';
 import { refineResumeWithByokParser } from './aiResumeMapper';
+
+export { ResumeImportError } from './pdfExtractor';
+
+const MAX_RESUME_TEXT_CHARS = 100_000;
+
+function enforceTextBudget(text: string) {
+  if (text.length > MAX_RESUME_TEXT_CHARS) {
+    throw new ResumeImportError('TEXT_TOO_LONG', `简历文本超过 ${MAX_RESUME_TEXT_CHARS} 字。`);
+  }
+}
+
+// The existing mapper accepts a fetch adapter; keep its timeout as well as the import's cancellation.
+function createAbortableParserFetch(signal: AbortSignal | undefined): typeof fetch | undefined {
+  if (!signal) return undefined;
+  return (input, options) => {
+    signal.throwIfAborted();
+    return fetch(input, { ...options, signal: options?.signal ? AbortSignal.any([signal, options.signal]) : signal });
+  };
+}
 
 export interface ParsedResumeImportPreview {
   document: ResumeDocument;
@@ -98,14 +117,19 @@ export async function parseResumeFile(params: {
   targetJd?: string;
   targetRole?: string;
   masterDoc?: ResumeDocument | null;
+  signal?: AbortSignal;
 }): Promise<ParsedResumeImportPreview> {
+  const { signal } = params;
+  signal?.throwIfAborted();
   const sniff = await sniffResumeFile(params.file);
+  signal?.throwIfAborted();
   if (sniff.error) {
     throw new Error(sniff.error);
   }
 
   if (sniff.kind === 'json') {
     const text = await params.file.text();
+    signal?.throwIfAborted();
     const doc = importFromJsonPayload(text, params.fallbackBase);
     return finalizeParsedPreview({
       document: doc,
@@ -125,7 +149,7 @@ export async function parseResumeFile(params: {
   let links: string[] = [];
   let warnings: string[] = [];
   let sourceFormat: 'pdf' | 'docx' | 'text' = 'text';
-  let pageImages: Awaited<ReturnType<typeof extractPdfResume>>['pageImages'];
+  let pageImages: PdfExtractionResult['pageImages'];
   let pdfPages: { total: number; readable: number } | undefined;
   let needsVision = false;
   const byokConfig = params.useAiRefinement && params.byokConfig && isByokConfigUsable(params.byokConfig)
@@ -136,7 +160,8 @@ export async function parseResumeFile(params: {
   if (sniff.kind === 'pdf') {
     sourceFormat = 'pdf';
     const pdfRes = await extractPdfResume(params.file, {
-      renderImagesForVision: byokConfig ? async () => (await probeVisionCapability(byokConfig)).supported : false,
+      signal,
+      renderImagesForVision: byokConfig ? async () => (await probeVisionCapability(byokConfig, fetch, { signal })).supported : false,
     });
     rawText = pdfRes.rawText;
     links = pdfRes.links;
@@ -146,14 +171,17 @@ export async function parseResumeFile(params: {
     pdfPages = { total: pdfRes.pageCount, readable: pdfRes.pages.filter((page) => !page.needsVision).length };
   } else if (sniff.kind === 'docx') {
     sourceFormat = 'docx';
-    const docxRes = await extractDocxResume(params.file);
+    const docxRes = await extractDocxResume(params.file, { signal });
     rawText = docxRes.rawText;
     links = docxRes.links;
     warnings = [...docxRes.warnings];
   } else {
     sourceFormat = 'text';
-    rawText = (await params.file.text()).replace(/^\uFEFF/, '').trim();
+    rawText = await params.file.text();
+    enforceTextBudget(rawText);
+    rawText = rawText.replace(/^\uFEFF/, '').trim();
   }
+  signal?.throwIfAborted();
 
   if (!stripUntrustedFenceTags(rawText).trim() && (!pageImages || pageImages.length === 0)) {
     if (needsVision) throw new Error(['PDF 未提取到有效文字。', ...warnings, visionGuidance].join(' '));
@@ -180,7 +208,9 @@ export async function parseResumeFile(params: {
         ruleBaseline: ruleResult,
         pageImages,
         pdfPages,
+        fetchImpl: createAbortableParserFetch(signal),
       });
+      signal?.throwIfAborted();
       return finalizeParsedPreview({
         document: aiDoc,
         sourceFileName: params.file.name,
@@ -194,6 +224,7 @@ export async function parseResumeFile(params: {
         masterDoc: params.masterDoc,
       });
     } catch (err) {
+      signal?.throwIfAborted();
       ruleResult.warnings.push(
         `BYOK 语义精解析降级为本地规则解析：${err instanceof Error ? err.message : String(err)}`
       );
@@ -226,10 +257,14 @@ export async function parseResumeRawText(params: {
   targetJd?: string;
   targetRole?: string;
   masterDoc?: ResumeDocument | null;
+  signal?: AbortSignal;
 }): Promise<ParsedResumeImportPreview> {
+  const { signal } = params;
+  signal?.throwIfAborted();
+  enforceTextBudget(params.rawText);
   const cleaned = params.rawText.trim();
   if (stripUntrustedFenceTags(cleaned).trim().length < 20) {
-    throw new Error('粘贴的简历正文过短（至少 20 字），请粘贴完整简历文本。');
+    throw new ResumeImportError('TEXT_TOO_SHORT', '粘贴的简历正文过短（至少 20 字）。');
   }
   const fileName = params.label || 'pasted-resume.txt';
   const ruleResult = mapRawTextToResumeByRules({
@@ -246,7 +281,9 @@ export async function parseResumeRawText(params: {
         fileName,
         sourceFormat: 'text',
         ruleBaseline: ruleResult,
+        fetchImpl: createAbortableParserFetch(signal),
       });
+      signal?.throwIfAborted();
       return finalizeParsedPreview({
         document: aiDoc,
         sourceFileName: fileName,
@@ -260,6 +297,7 @@ export async function parseResumeRawText(params: {
         masterDoc: params.masterDoc,
       });
     } catch (err) {
+      signal?.throwIfAborted();
       ruleResult.warnings.push(
         `BYOK 语义精解析降级为本地规则解析：${err instanceof Error ? err.message : String(err)}`
       );

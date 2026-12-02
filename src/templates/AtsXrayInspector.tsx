@@ -4,6 +4,7 @@ import {
   type ResumeSectionKey,
 } from '../core/resumeSchema';
 import { ResumeAuditReport } from '../methodology/resumeAuditEngine';
+import { resolveLocalizedResumeView } from '../methodology/localizedView';
 import {
   getTemplateManifest,
   type TemplateRenderManifest,
@@ -111,6 +112,33 @@ export interface MultiColumnSplitSpec {
   rightIncludesCustom: boolean;
 }
 
+function formatAtsDateToken(raw: string, docLocale: ResumeDocument['locale']): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  if (trimmed === '至今') {
+    if (docLocale === 'en-US') return 'Present';
+    if (docLocale === 'bilingual') return '至今 / Present';
+  }
+  return trimmed;
+}
+
+function hasSectionDataInDoc(doc: ResumeDocument, key: ResumeSectionKey): boolean {
+  switch (key) {
+    case 'summary':
+      return Boolean(doc.basics.summary.trim());
+    case 'experience':
+      return doc.experience.length > 0;
+    case 'projects':
+      return doc.projects.length > 0;
+    case 'skills':
+      return doc.skills.some((s) => s.items.some((item) => item.trim().length > 0));
+    case 'education':
+      return doc.education.length > 0;
+    case 'certifications':
+      return doc.certifications.length > 0;
+  }
+}
+
 /**
  * Mirrors ResumeSheetRenderer's exact column partition for each multi-column manifest so X-Ray's
  * interleaving sketch matches the active template's real left/right columns and section order.
@@ -118,14 +146,31 @@ export interface MultiColumnSplitSpec {
 export function resolveMultiColumnSplitSpec(
   manifest: TemplateRenderManifest,
   orderedSections: ResumeSectionKey[],
+  doc?: ResumeDocument,
 ): MultiColumnSplitSpec {
   const asideKeys = new Set<ResumeSectionKey>(['skills', 'education', 'certifications']);
   const mainKeys = new Set<ResumeSectionKey>(['summary', 'experience', 'projects']);
 
   if (manifest.layoutVariant === 'deedy-modern') {
+    const localizedDoc = doc ? resolveLocalizedResumeView(doc) : undefined;
+    const summaryText = localizedDoc ? localizedDoc.basics.summary.trim() : '';
+    const shouldBalanceSummaryLeft =
+      orderedSections.includes('summary') &&
+      Boolean(localizedDoc) &&
+      summaryText.length > 0 &&
+      localizedDoc!.education.length <= 2 &&
+      summaryText.length <= 280;
+    const baseLeft = orderedSections.filter((k) => asideKeys.has(k));
     return {
-      leftSections: orderedSections.filter((k) => asideKeys.has(k)),
-      rightSections: orderedSections.filter((k) => mainKeys.has(k)),
+      leftSections: shouldBalanceSummaryLeft
+        ? (['summary', ...baseLeft] as ResumeSectionKey[])
+        : baseLeft,
+      rightSections: orderedSections.filter(
+        (k) =>
+          k === 'experience' ||
+          k === 'projects' ||
+          (!shouldBalanceSummaryLeft && k === 'summary'),
+      ),
       leftIncludesContact: false,
       rightIncludesContact: false,
       leftIncludesCustom: false,
@@ -181,18 +226,32 @@ export function resolveMultiColumnSplitSpec(
  * Pure deterministic ATS structural readability evaluator shared by the UI and regression tests.
  */
 export function evaluateAtsStructuralReadability(
-  doc: ResumeDocument,
+  rawDoc: ResumeDocument,
   audit: ResumeAuditReport,
   options?: EvaluateAtsStructuralOptions,
 ): AtsStructuralReadabilityReport {
+  const doc = resolveLocalizedResumeView(rawDoc);
   const locale: UiLocale = options?.locale ?? 'zh-CN';
   const isEn = locale === 'en-US';
   const resolvedTemplateId = options?.activeTemplateId || doc.layout.templateId;
   const manifest = getTemplateManifest(resolvedTemplateId);
-  const isMultiColumn =
+  const orderedSections = getEffectiveSectionOrder(doc);
+  const orderedSet = new Set<ResumeSectionKey>(orderedSections);
+  const splitSpec = resolveMultiColumnSplitSpec(manifest, orderedSections, doc);
+  const hasCustomContent = (doc.customSections || []).some((cs) => cs.items.length > 0);
+  const isMultiColumnTemplate =
     manifest.shell === 'sidebar' ||
     manifest.shell === 'split' ||
     manifest.layoutVariant === 'deedy-modern';
+  const leftColumnActive =
+    splitSpec.leftIncludesContact ||
+    splitSpec.leftSections.some((k) => hasSectionDataInDoc(doc, k)) ||
+    (splitSpec.leftIncludesCustom && hasCustomContent);
+  const rightColumnActive =
+    splitSpec.rightIncludesContact ||
+    splitSpec.rightSections.some((k) => hasSectionDataInDoc(doc, k)) ||
+    (splitSpec.rightIncludesCustom && hasCustomContent);
+  const isMultiColumn = isMultiColumnTemplate && leftColumnActive && rightColumnActive;
 
   let score = 100;
   const checks: AtsStructuralCheckItem[] = [];
@@ -265,11 +324,11 @@ export function evaluateAtsStructuralReadability(
     });
   }
 
-  // 3. Date format consistency (YYYY.MM / 至今 / Present ratio)
+  // 3. Date format consistency (YYYY.MM / 至今 / Present ratio) — only active sections in sectionOrder
   const dateTokens = [
-    ...doc.experience.flatMap((e) => [e.startDate, e.endDate]),
-    ...doc.projects.flatMap((p) => [p.startDate, p.endDate]),
-    ...doc.education.flatMap((ed) => [ed.startDate, ed.endDate]),
+    ...(orderedSet.has('experience') ? doc.experience.flatMap((e) => [e.startDate, e.endDate]) : []),
+    ...(orderedSet.has('projects') ? doc.projects.flatMap((p) => [p.startDate, p.endDate]) : []),
+    ...(orderedSet.has('education') ? doc.education.flatMap((ed) => [ed.startDate, ed.endDate]) : []),
   ]
     .map((t) => (t || '').trim())
     .filter(Boolean);
@@ -324,11 +383,15 @@ export function evaluateAtsStructuralReadability(
     }
   }
 
-  // 4. Required core sections & standard heading recognition
+  // 4. Required core sections & standard heading recognition — strictly honors getEffectiveSectionOrder(doc)
   const hasName = Boolean((doc.basics.fullName || '').trim());
-  const hasExpOrProj = doc.experience.length > 0 || doc.projects.length > 0;
-  const hasEdu = doc.education.length > 0;
-  const hasSkills = doc.skills.some((s) => s.items.some((item) => item.trim().length > 0));
+  const hasExpOrProj =
+    (orderedSet.has('experience') && doc.experience.length > 0) ||
+    (orderedSet.has('projects') && doc.projects.length > 0);
+  const hasEdu = orderedSet.has('education') && doc.education.length > 0;
+  const hasSkills =
+    orderedSet.has('skills') &&
+    doc.skills.some((s) => s.items.some((item) => item.trim().length > 0));
   const coreSectionFlags = [
     { label: isEn ? 'Name' : '姓名', ok: hasName },
     { label: isEn ? 'Experience / Projects' : '工作/项目经历', ok: hasExpOrProj },
@@ -374,7 +437,7 @@ export function evaluateAtsStructuralReadability(
     });
   }
 
-  // 5. Text purity (zero-width/hidden chars & excessive blank lines)
+  // 5. Text purity (zero-width/hidden chars & excessive blank lines) — scoped to rendered sections
   const allTextFragments: string[] = [
     doc.basics.fullName,
     doc.basics.headline,
@@ -383,24 +446,30 @@ export function evaluateAtsStructuralReadability(
     doc.basics.location,
     doc.basics.website || '',
     doc.basics.github || '',
-    doc.basics.summary,
-    ...doc.experience.flatMap((e) => [
-      e.company,
-      e.role,
-      e.department || '',
-      ...e.techStack,
-      ...e.bullets.map((b) => b.text),
-    ]),
-    ...doc.projects.flatMap((p) => [
-      p.name,
-      p.role,
-      p.summary || '',
-      ...p.techStack,
-      ...p.bullets.map((b) => b.text),
-    ]),
-    ...doc.skills.flatMap((s) => [s.category, ...s.items]),
-    ...doc.education.flatMap((ed) => [ed.school, ed.degree, ed.major, ed.gpa || '', ed.honors || '']),
-    ...doc.certifications,
+    ...(orderedSet.has('summary') ? [doc.basics.summary] : []),
+    ...(orderedSet.has('experience')
+      ? doc.experience.flatMap((e) => [
+          e.company,
+          e.role,
+          e.department || '',
+          ...e.techStack,
+          ...e.bullets.map((b) => b.text),
+        ])
+      : []),
+    ...(orderedSet.has('projects')
+      ? doc.projects.flatMap((p) => [
+          p.name,
+          p.role,
+          p.summary || '',
+          ...p.techStack,
+          ...p.bullets.map((b) => b.text),
+        ])
+      : []),
+    ...(orderedSet.has('skills') ? doc.skills.flatMap((s) => [s.category, ...s.items]) : []),
+    ...(orderedSet.has('education')
+      ? doc.education.flatMap((ed) => [ed.school, ed.degree, ed.major, ed.gpa || '', ed.honors || ''])
+      : []),
+    ...(orderedSet.has('certifications') ? doc.certifications : []),
     ...(doc.customSections || []).flatMap((cs) => [cs.title, ...cs.items]),
   ];
 
@@ -468,7 +537,7 @@ function extractSectionPreviewLines(
         : [];
     case 'experience':
       return doc.experience.flatMap((exp) => [
-        `${exp.company} — ${exp.role} (${exp.startDate}-${exp.endDate})`,
+        `${exp.company} — ${exp.role} (${formatAtsDateToken(exp.startDate, doc.locale)}-${formatAtsDateToken(exp.endDate, doc.locale)})`,
         ...exp.bullets.slice(0, 2).map((b) => `• ${b.text}`),
       ]);
     case 'projects':
@@ -483,7 +552,7 @@ function extractSectionPreviewLines(
     case 'education':
       return doc.education
         .slice(0, 2)
-        .map((ed) => `${ed.school} · ${ed.degree} (${ed.startDate}-${ed.endDate})`);
+        .map((ed) => `${ed.school} · ${ed.degree} (${formatAtsDateToken(ed.startDate, doc.locale)}-${formatAtsDateToken(ed.endDate, doc.locale)})`);
     case 'certifications':
       return doc.certifications.length > 0
         ? [`[${isEn ? 'Certifications' : '证书荣誉'}] ${doc.certifications.slice(0, 2).join(' · ')}`]
@@ -496,12 +565,13 @@ function extractSectionPreviewLines(
  * left and right columns according to the active template's real manifest partition and active sections.
  */
 export function buildSimulatedInterleavedLines(
-  doc: ResumeDocument,
+  rawDoc: ResumeDocument,
   manifest: TemplateRenderManifest,
   orderedSections: ResumeSectionKey[],
   isEn: boolean,
 ): string[] {
-  const split = resolveMultiColumnSplitSpec(manifest, orderedSections);
+  const doc = resolveLocalizedResumeView(rawDoc);
+  const split = resolveMultiColumnSplitSpec(manifest, orderedSections, doc);
   const contactLines = [doc.basics.email, doc.basics.phone, doc.basics.location].filter(Boolean);
   const customLines = (doc.customSections || [])
     .filter((cs) => cs.items.length > 0)
@@ -799,16 +869,17 @@ export const AtsXrayInspector: React.FC<AtsXrayInspectorProps> = ({
   const interleaveLeftScrollFade = useScrollFade();
   const interleaveRightScrollFade = useScrollFade();
 
-  const effectiveTemplateId = activeTemplateId || doc.layout.templateId;
+  const localizedDoc = useMemo(() => resolveLocalizedResumeView(doc), [doc]);
+  const effectiveTemplateId = activeTemplateId || localizedDoc.layout.templateId;
   const hasRawText = Boolean(rawExtractedText?.trim());
 
   const structuralReport = useMemo(
     () =>
-      evaluateAtsStructuralReadability(doc, audit, {
+      evaluateAtsStructuralReadability(localizedDoc, audit, {
         activeTemplateId: effectiveTemplateId,
         locale,
       }),
-    [doc, audit, effectiveTemplateId, locale],
+    [localizedDoc, audit, effectiveTemplateId, locale],
   );
 
   const effectiveStreamMode: 'linear' | 'raw-compare' | 'interleave' =
@@ -823,11 +894,11 @@ export const AtsXrayInspector: React.FC<AtsXrayInspectorProps> = ({
     [effectiveTemplateId],
   );
 
-  const orderedSections = useMemo(() => getEffectiveSectionOrder(doc), [doc]);
+  const orderedSections = useMemo(() => getEffectiveSectionOrder(localizedDoc), [localizedDoc]);
 
   const multiColumnSplit = useMemo(
-    () => resolveMultiColumnSplitSpec(effectiveManifest, orderedSections),
-    [effectiveManifest, orderedSections],
+    () => resolveMultiColumnSplitSpec(effectiveManifest, orderedSections, localizedDoc),
+    [effectiveManifest, orderedSections, localizedDoc],
   );
 
   const orderSummaryText = useMemo(
@@ -857,17 +928,17 @@ export const AtsXrayInspector: React.FC<AtsXrayInspectorProps> = ({
   const simulatedInterleaveLines = useMemo(
     () =>
       structuralReport.isMultiColumn
-        ? buildSimulatedInterleavedLines(doc, effectiveManifest, orderedSections, isEn)
+        ? buildSimulatedInterleavedLines(localizedDoc, effectiveManifest, orderedSections, isEn)
         : [],
-    [doc, effectiveManifest, orderedSections, structuralReport.isMultiColumn, isEn],
+    [localizedDoc, effectiveManifest, orderedSections, structuralReport.isMultiColumn, isEn],
   );
 
   const skillPlainLines = useMemo(
     () =>
-      doc.skills
+      localizedDoc.skills
         .filter((s) => s.category.trim() || s.items.length > 0)
         .map((s) => `${s.category || copy.skillsFallbackCategory}: ${s.items.join(', ')}`),
-    [doc.skills, copy.skillsFallbackCategory],
+    [localizedDoc.skills, copy.skillsFallbackCategory],
   );
 
   const recognitionColor = getAtsRecognitionChipColor(structuralReport.atsDimensionScore);
@@ -889,7 +960,7 @@ export const AtsXrayInspector: React.FC<AtsXrayInspectorProps> = ({
       ) : null;
 
     for (const sectionKey of orderedSections) {
-      if (sectionKey === 'summary' && doc.basics.summary.trim()) {
+      if (sectionKey === 'summary' && localizedDoc.basics.summary.trim()) {
         stepIndex += 1;
         nodes.push(
           <div
@@ -908,10 +979,10 @@ export const AtsXrayInspector: React.FC<AtsXrayInspectorProps> = ({
               </div>
               {renderLocateAction('summary')}
             </div>
-            <div className="text-text-secondary">{doc.basics.summary}</div>
+            <div className="text-text-secondary">{localizedDoc.basics.summary}</div>
           </div>,
         );
-      } else if (sectionKey === 'experience' && doc.experience.length > 0) {
+      } else if (sectionKey === 'experience' && localizedDoc.experience.length > 0) {
         stepIndex += 1;
         nodes.push(
           <div key="sec-experience" data-xray-section="experience" className="space-y-2">
@@ -926,7 +997,7 @@ export const AtsXrayInspector: React.FC<AtsXrayInspectorProps> = ({
               </div>
               {renderLocateAction('experience')}
             </div>
-            {doc.experience.map((exp, idx) => (
+            {localizedDoc.experience.map((exp, idx) => (
               <div
                 key={exp.id}
                 className="rounded-xl border border-separator-border bg-background-secondary-default p-3"
@@ -944,7 +1015,7 @@ export const AtsXrayInspector: React.FC<AtsXrayInspectorProps> = ({
                     dir="ltr"
                     className="font-mono text-caption-1-medium text-text-tertiary tabular-nums"
                   >
-                    {exp.startDate} – {exp.endDate}
+                    {formatAtsDateToken(exp.startDate, localizedDoc.locale)} – {formatAtsDateToken(exp.endDate, localizedDoc.locale)}
                   </span>
                 </div>
                 <ol className="mt-2 list-decimal space-y-1 ps-5 text-caption-1-regular text-text-secondary">
@@ -956,7 +1027,7 @@ export const AtsXrayInspector: React.FC<AtsXrayInspectorProps> = ({
             ))}
           </div>,
         );
-      } else if (sectionKey === 'projects' && doc.projects.length > 0) {
+      } else if (sectionKey === 'projects' && localizedDoc.projects.length > 0) {
         stepIndex += 1;
         nodes.push(
           <div key="sec-projects" data-xray-section="projects" className="space-y-2">
@@ -971,7 +1042,7 @@ export const AtsXrayInspector: React.FC<AtsXrayInspectorProps> = ({
               </div>
               {renderLocateAction('projects')}
             </div>
-            {doc.projects.map((proj, idx) => (
+            {localizedDoc.projects.map((proj, idx) => (
               <div
                 key={proj.id}
                 className="rounded-xl border border-separator-border bg-background-secondary-default p-3"
@@ -990,7 +1061,7 @@ export const AtsXrayInspector: React.FC<AtsXrayInspectorProps> = ({
                     dir="ltr"
                     className="font-mono text-caption-1-medium text-text-tertiary tabular-nums"
                   >
-                    {proj.startDate} – {proj.endDate}
+                    {formatAtsDateToken(proj.startDate, localizedDoc.locale)} – {formatAtsDateToken(proj.endDate, localizedDoc.locale)}
                   </span>
                 </div>
                 <ol className="mt-2 list-decimal space-y-1 ps-5 text-caption-1-regular text-text-secondary">
@@ -1002,7 +1073,7 @@ export const AtsXrayInspector: React.FC<AtsXrayInspectorProps> = ({
             ))}
           </div>,
         );
-      } else if (sectionKey === 'skills' && doc.skills.length > 0) {
+      } else if (sectionKey === 'skills' && localizedDoc.skills.length > 0) {
         stepIndex += 1;
         nodes.push(
           <div
@@ -1022,11 +1093,11 @@ export const AtsXrayInspector: React.FC<AtsXrayInspectorProps> = ({
               {renderLocateAction('skills')}
             </div>
             <div className="space-y-1 text-caption-1-regular text-text-secondary">
-              {doc.skills.map((s) => (
+              {localizedDoc.skills.map((s) => (
                 <div key={s.id}>
                   <span className="text-caption-1-semibold text-text-primary">
                     {s.category}
-                    {isEn ? ': ' : '：'}
+                    {isEn || localizedDoc.locale === 'en-US' ? ': ' : '：'}
                   </span>
                   {s.items.join(' · ')}
                 </div>
@@ -1034,7 +1105,7 @@ export const AtsXrayInspector: React.FC<AtsXrayInspectorProps> = ({
             </div>
           </div>,
         );
-      } else if (sectionKey === 'education' && doc.education.length > 0) {
+      } else if (sectionKey === 'education' && localizedDoc.education.length > 0) {
         stepIndex += 1;
         nodes.push(
           <div key="sec-education" data-xray-section="education" className="space-y-2">
@@ -1049,7 +1120,7 @@ export const AtsXrayInspector: React.FC<AtsXrayInspectorProps> = ({
               </div>
               {renderLocateAction('education')}
             </div>
-            {doc.education.map((edu, idx) => (
+            {localizedDoc.education.map((edu, idx) => (
               <div
                 key={edu.id}
                 className="rounded-xl border border-separator-border bg-background-secondary-default p-3"
@@ -1060,21 +1131,21 @@ export const AtsXrayInspector: React.FC<AtsXrayInspectorProps> = ({
                       {copy.sectionChipLabels.educationItem(idx + 1)}
                     </Chip>
                     <span>
-                      {edu.school} · {edu.degree} · {edu.major}
+                      {[edu.school, edu.degree, edu.major].filter(Boolean).join(' · ')}
                     </span>
                   </div>
                   <span
                     dir="ltr"
                     className="font-mono text-caption-1-medium text-text-tertiary tabular-nums"
                   >
-                    {edu.startDate} – {edu.endDate}
+                    {formatAtsDateToken(edu.startDate, localizedDoc.locale)} – {formatAtsDateToken(edu.endDate, localizedDoc.locale)}
                   </span>
                 </div>
               </div>
             ))}
           </div>,
         );
-      } else if (sectionKey === 'certifications' && doc.certifications.length > 0) {
+      } else if (sectionKey === 'certifications' && localizedDoc.certifications.length > 0) {
         stepIndex += 1;
         nodes.push(
           <div
@@ -1094,14 +1165,14 @@ export const AtsXrayInspector: React.FC<AtsXrayInspectorProps> = ({
               {renderLocateAction('certifications')}
             </div>
             <div className="text-caption-1-regular text-text-secondary">
-              {doc.certifications.join(' · ')}
+              {localizedDoc.certifications.join(' · ')}
             </div>
           </div>,
         );
       }
     }
 
-    for (const cs of (doc.customSections || []).filter((item) => item.items.length > 0)) {
+    for (const cs of (localizedDoc.customSections || []).filter((item) => item.items.length > 0)) {
       stepIndex += 1;
       nodes.push(
         <div
@@ -1250,24 +1321,24 @@ export const AtsXrayInspector: React.FC<AtsXrayInspectorProps> = ({
         </div>
         <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
           {[
-            { label: copy.fieldLabels.name, value: doc.basics.fullName, ltr: false },
-            { label: copy.fieldLabels.headline, value: doc.basics.headline, ltr: false },
-            { label: copy.fieldLabels.email, value: doc.basics.email, ltr: true },
-            { label: copy.fieldLabels.phone, value: doc.basics.phone, ltr: true },
-            { label: copy.fieldLabels.location, value: doc.basics.location, ltr: false },
+            { label: copy.fieldLabels.name, value: localizedDoc.basics.fullName, ltr: false },
+            { label: copy.fieldLabels.headline, value: localizedDoc.basics.headline, ltr: false },
+            { label: copy.fieldLabels.email, value: localizedDoc.basics.email, ltr: true },
+            { label: copy.fieldLabels.phone, value: localizedDoc.basics.phone, ltr: true },
+            { label: copy.fieldLabels.location, value: localizedDoc.basics.location, ltr: false },
             {
               label: copy.fieldLabels.github,
-              value: doc.basics.github || copy.notFilled,
+              value: localizedDoc.basics.github || copy.notFilled,
               ltr: true,
             },
             {
               label: copy.fieldLabels.website,
-              value: doc.basics.website || copy.notFilled,
+              value: localizedDoc.basics.website || copy.notFilled,
               ltr: true,
             },
             {
               label: copy.fieldLabels.years,
-              value: doc.basics.yearsOfExperience || copy.notFilled,
+              value: localizedDoc.basics.yearsOfExperience || copy.notFilled,
               ltr: false,
             },
             { label: copy.fieldLabels.profile, value: audit.appliedStrategySummary, ltr: false },
@@ -1539,7 +1610,7 @@ export const AtsXrayInspector: React.FC<AtsXrayInspectorProps> = ({
         </div>
 
         <div className="mt-2 rounded-2xl border border-separator-border bg-background-secondary-default p-3.5">
-          {doc.skills.length === 0 ? (
+          {localizedDoc.skills.length === 0 ? (
             <p className="text-body-2-regular text-text-tertiary">{copy.skillsEmpty}</p>
           ) : skillViewMode === 'plain' ? (
             <div data-testid="ats-skills-plain-view" className="space-y-2">
@@ -1566,7 +1637,7 @@ export const AtsXrayInspector: React.FC<AtsXrayInspectorProps> = ({
                 </span>
               </div>
               <div className="space-y-2.5">
-                {doc.skills.map((group) => (
+                {localizedDoc.skills.map((group) => (
                   <div
                     key={group.id}
                     className="rounded-xl border border-separator-border bg-background-primary-default p-3"

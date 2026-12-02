@@ -56,12 +56,42 @@ function htmlToStructuredLines(html: string): { lines: string[]; links: string[]
       if (text) lines.push(text);
     }
   };
+  const tables: Array<{ rows: string[][] }> = [];
+  const appendTable = (table: { rows: string[][] }, output: string[]) => {
+    const columns = table.rows[0]?.length ?? 0;
+    const isLayoutRow = (cells: string[]) => cells.some((cell) => cell.length > 40) ||
+      cells.filter((cell) => cell.includes('\n')).length >= 2 || cells.some((cell) =>
+        /(?:^|\n)(?:工作经历|实习经历|个人优势|个人总结|教育背景|专业技能|项目经历|experience|summary|education|skills|projects)\s*[:：]?\n/i.test(cell));
+    if (columns >= 2 && columns <= 3 && table.rows.every((cells) => cells.length === columns) &&
+        table.rows.some(isLayoutRow)) {
+      const blocks = Array.from({ length: columns }, (_, column) =>
+        table.rows.map((cells) => cells[column]).filter(Boolean).join('\n'));
+      output.push(blocks.filter(Boolean).join('\n\n'));
+    } else {
+      for (const cells of table.rows) output.push(cells.join('\t'));
+    }
+  };
   let outsideStart = 0;
-  for (const match of html.matchAll(/<(\/?)(tr|td|th)(?=[\s>])[^>]*>/gi)) {
+  for (const match of html.matchAll(/<(\/?)(table|tr|td|th)(?=[\s>])[^>]*>/gi)) {
     const [tag, closing, name] = match;
     const end = match.index + tag.length;
     const row = rows.at(-1);
-    if (name.toLowerCase() !== 'tr') {
+    const kind = name.toLowerCase();
+    if (kind === 'table') {
+      if (!closing) {
+        if (!row) appendBlocks(html.slice(outsideStart, match.index));
+        else if (row.cell) {
+          const text = htmlText(html.slice(row.cell.start, match.index).replace(HTML_BLOCK_END, '\n')).trim();
+          if (text) row.cell.parts.push(text);
+        }
+        tables.push({ rows: [] });
+      } else {
+        const table = tables.pop();
+        if (table) appendTable(table, row?.cell?.parts ?? lines);
+        if (row?.cell) row.cell.start = end;
+      }
+      outsideStart = end;
+    } else if (kind !== 'tr') {
       if (!row) continue;
       if (!closing) row.cell = { start: end, parts: [] };
       else if (row.cell) {
@@ -71,18 +101,10 @@ function htmlToStructuredLines(html: string): { lines: string[]; links: string[]
         row.cell = undefined;
       }
     } else if (!closing) {
-      if (!row) appendBlocks(html.slice(outsideStart, match.index));
-      else if (row.cell) {
-        const text = htmlText(html.slice(row.cell.start, match.index).replace(HTML_BLOCK_END, '\n')).trim();
-        if (text) row.cell.parts.push(text);
-      }
       rows.push({ cells: [] });
     } else if (row) {
       rows.pop();
-      const parentCell = rows.at(-1)?.cell;
-      if (row.cells.some(Boolean)) (parentCell?.parts ?? lines).push(row.cells.join('\t'));
-      if (parentCell) parentCell.start = end;
-      else outsideStart = end;
+      if (row.cells.some(Boolean)) tables.at(-1)?.rows.push(row.cells);
     }
   }
   appendBlocks(html.slice(outsideStart));
@@ -149,10 +171,13 @@ function extractXmlTextNodes(xml: string, onlyTextBoxes: boolean): string[] {
  * Supplements mammoth HTML output with headers, footers, and floating textboxes (w:txbxContent)
  * while preserving reading order (headers at top, body in middle, textboxes/footers after body).
  */
-export async function extractDocxResume(file: File): Promise<DocxExtractionResult> {
+export async function extractDocxResume(file: File, options?: { signal?: AbortSignal }): Promise<DocxExtractionResult> {
+  const signal = options?.signal;
+  signal?.throwIfAborted();
   const sizeError = getResumeFileSizeError(file.size);
   if (sizeError) throw new Error(sizeError);
   const arrayBuffer = await readResumeBlob(file);
+  signal?.throwIfAborted();
   assertDocxArchiveLimits(arrayBuffer);
 
   const { default: JSZipLibrary } = await import('jszip');
@@ -162,6 +187,7 @@ export async function extractDocxResume(file: File): Promise<DocxExtractionResul
   } catch (cause) {
     throw new Error(INVALID_DOCX_ZIP_MESSAGE, { cause });
   }
+  signal?.throwIfAborted();
   if (!zip.file('word/document.xml')) {
     throw new Error(
       '该文件虽为 ZIP 压缩格式，但并非合法的 Word (.docx) 文档（缺少 word/document.xml），请确认文件未误改后缀。'
@@ -181,6 +207,12 @@ export async function extractDocxResume(file: File): Promise<DocxExtractionResul
       stream
         .on('data', (chunk) => {
           if (stopped) return;
+          if (signal?.aborted) {
+            stopped = true;
+            stream.pause();
+            reject(signal.reason);
+            return;
+          }
           uncompressedBytes += chunk.byteLength;
           if (uncompressedBytes > MAX_DOCX_UNCOMPRESSED_BYTES) {
             stopped = true;
@@ -211,6 +243,7 @@ export async function extractDocxResume(file: File): Promise<DocxExtractionResul
       : /^word\/footer\d*\.xml$/i.test(entry.name) ? footerLines
       : undefined;
     const content = await readEntry(entry, target !== undefined);
+    signal?.throwIfAborted();
     if (isBody) {
       // Mammoth drops carriage returns and omits page/column breaks from its HTML.
       const normalizedBody = content.replace(
@@ -232,6 +265,7 @@ export async function extractDocxResume(file: File): Promise<DocxExtractionResul
 
   const { default: mammoth } = await import('mammoth');
   const normalizedBuffer = bodyChanged ? await zip.generateAsync({ type: 'arraybuffer', compression: 'DEFLATE' }) : arrayBuffer;
+  signal?.throwIfAborted();
   const mammothInput =
     typeof Buffer !== 'undefined' && typeof process !== 'undefined' && process.versions?.node
       ? { buffer: Buffer.from(normalizedBuffer) }
@@ -240,6 +274,7 @@ export async function extractDocxResume(file: File): Promise<DocxExtractionResul
     // Text extraction discards image tags, so Mammoth need not inflate images again.
     convertImage: mammoth.images.imgElement(async () => ({ src: '' })),
   });
+  signal?.throwIfAborted();
   const { lines: primaryLines, links } = htmlToStructuredLines(mammothRes.value || '');
 
   const seen = new Set(primaryLines);

@@ -183,7 +183,7 @@ describe('P0-1 Security Redline Suite', () => {
           const claims = JSON.parse(Buffer.from(paid.body.deviceToken.split('.')[0], 'base64url'));
           assert.equal(claims.alg, 'Ed25519');
           const legacy = 'JJ-PRO-L-TEST-' + sign('shop-key:JJ-PRO-L:TEST').slice(0, 4);
-          assert.equal((await post('/api/license', { ...buyer, licenseKey: legacy })).body.code, 'UNISSUED_KEY');
+          assert.equal((await post('/api/license', { ...buyer, licenseKey: legacy })).status, 200);
           assert.equal((await post('/api/license', { ...buyer, licenseKey: 'RMP-PRO-2026-OPEN' })).status, 403);
           const relay = await post('/api/byok-proxy', { baseUrl: 'http://gateway.example', path: '/models', method: 'GET' }, { origin: 'https://ui.fixture.test' });
           assert.equal(relay.body.code, 'HTTPS_REQUIRED');
@@ -300,10 +300,14 @@ describe('P0-1 Security Redline Suite', () => {
       expect(isValidSignedShopKey(code, secret)).toBe(true);
       expect(isValidSignedShopKey(legacy, secret)).toBe(false);
       const { store } = createMemStore();
-      await store.write({ code: legacy, plan: 'lifetime', status: 'UNUSED', channel: '16688', transferTimestamps: [], tokenVersion: 0 });
-      const result = await processLicenseAction({
+      const redeem = {
         action: 'redeem', licenseKey: legacy, ownerAccount: 'legacy@example.com', deviceId: 'dev-legacy',
-      }, store, { secret });
+      };
+      await expect(processLicenseAction(redeem, store, { secret })).resolves.toMatchObject({
+        status: 403, payload: { code: 'UNISSUED_KEY' },
+      });
+      await store.write({ code: legacy, plan: 'lifetime', status: 'UNUSED', channel: '16688', transferTimestamps: [], tokenVersion: 0 });
+      const result = await processLicenseAction(redeem, store, { secret });
       expect(result.status).toBe(200);
       process.env.LICENSE_ALLOW_LEGACY_SHOP_KEYS = 'true';
       expect(isValidSignedShopKey(legacy, secret)).toBe(true);

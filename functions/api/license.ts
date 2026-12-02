@@ -34,6 +34,8 @@ export function toPagesApiRequest(request: Request) {
     method: request.method,
     headers: {
       host: url.host, origin: request.headers.get('origin') ?? undefined,
+      referer: request.headers.get('referer') ?? undefined,
+      'sec-fetch-site': request.headers.get('sec-fetch-site') ?? undefined,
       'cf-connecting-ip': request.headers.get('CF-Connecting-IP') ?? undefined,
       'user-agent': request.headers.get('User-Agent') ?? undefined,
     },
@@ -50,17 +52,17 @@ export function toPagesApiRequest(request: Request) {
   return req;
 }
 
-const NO_STORE = { 'Cache-Control': 'no-store' };
+const LICENSE_RESPONSE_HEADERS = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
 
 export function onRequestOptions(): Response {
-  return new Response(null, { status: 204, headers: NO_STORE });
+  return new Response(null, { status: 204, headers: LICENSE_RESPONSE_HEADERS });
 }
 
 export async function onRequestPost(context: LicenseContext): Promise<Response> {
   const { LICENSE_KV, ...env } = context.env;
   if (!getUpstashConfig(env)) {
     const error = new LicenseStoreUnavailableError('Cloudflare 授权服务需要 Upstash Redis REST 权威存储。');
-    return Response.json({ ok: false, code: error.code, message: error.message }, { status: error.status, headers: NO_STORE });
+    return Response.json({ ok: false, code: error.code, message: error.message }, { status: error.status, headers: LICENSE_RESPONSE_HEADERS });
   }
   const req = toPagesApiRequest(context.request);
   const store = createRedisLicenseStore(env, LICENSE_KV ? (hash) => LICENSE_KV.get(`issued:${hash}`) : undefined);
@@ -68,7 +70,7 @@ export async function onRequestPost(context: LicenseContext): Promise<Response> 
     clientIp(req, 'cloudflare'), () => readApiJson(req, LICENSE_BODY_LIMIT),
     { store, options: { env, localDevelopment: false } }, req.headers['user-agent'],
   );
-  const headers = new Headers(NO_STORE);
+  const headers = new Headers(LICENSE_RESPONSE_HEADERS);
   if (retryAfter) headers.set('Retry-After', String(retryAfter));
   return Response.json(payload, { status, headers });
 }
@@ -76,5 +78,5 @@ export async function onRequestPost(context: LicenseContext): Promise<Response> 
 export function onRequest(context: LicenseContext): Response | Promise<Response> {
   if (context.request.method === 'OPTIONS') return onRequestOptions();
   if (context.request.method === 'POST') return onRequestPost(context);
-  return Response.json({ ok: false, message: 'Method Not Allowed' }, { status: 405, headers: { ...NO_STORE, Allow: 'POST, OPTIONS' } });
+  return Response.json({ ok: false, message: 'Method Not Allowed' }, { status: 405, headers: { ...LICENSE_RESPONSE_HEADERS, Allow: 'POST, OPTIONS' } });
 }

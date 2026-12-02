@@ -18,7 +18,7 @@ export interface ReconstructedLine {
 
 const CJK_CHAR_RE = /[\u4e00-\u9fa5\u3000-\u303f\uff00-\uffef]/;
 
-function joinSpansOnLine(spans: PositionedTextSpan[]): string {
+function joinSpansOnLine(spans: PositionedTextSpan[], pageGutter: number): string {
   const sorted = [...spans].sort((a, b) => a.x - b.x);
   let out = '';
   for (let i = 0; i < sorted.length; i++) {
@@ -33,7 +33,7 @@ function joinSpansOnLine(spans: PositionedTextSpan[]): string {
     const gap = cur.x - (prev.x + prev.width);
     const fs = Math.max(8, cur.fontSize || prev.fontSize || 11);
 
-    if (gap > fs * 2.6) {
+    if (gap >= pageGutter || gap > fs * 2.6) {
       out += '\t' + str;
     } else if (gap > fs * 0.25) {
       const prevChar = out[out.length - 1] || '';
@@ -50,7 +50,7 @@ function joinSpansOnLine(spans: PositionedTextSpan[]): string {
   return out.replace(/[ \t]+$/g, '').trim();
 }
 
-function clusterSpansIntoLines(spans: PositionedTextSpan[]): ReconstructedLine[] {
+function clusterSpansIntoLines(spans: PositionedTextSpan[], pageGutter = Infinity): ReconstructedLine[] {
   if (spans.length === 0) return [];
   const valid = spans.filter((s) => s.str.trim().length > 0 && !s.rotated);
   if (valid.length === 0) return [];
@@ -62,21 +62,23 @@ function clusterSpansIntoLines(spans: PositionedTextSpan[]): ReconstructedLine[]
   const sortedByY = [...valid].sort((a, b) => a.y - b.y || a.x - b.x);
   const clusters: PositionedTextSpan[][] = [];
 
+  let clusterY = 0;
   for (const span of sortedByY) {
     const lastCluster = clusters[clusters.length - 1];
     if (lastCluster) {
-      const avgY = lastCluster.reduce((sum, s) => sum + s.y, 0) / lastCluster.length;
-      if (Math.abs(span.y - avgY) <= yTolerance) {
+      if (Math.abs(span.y - clusterY / lastCluster.length) <= yTolerance) {
         lastCluster.push(span);
+        clusterY += span.y;
         continue;
       }
     }
     clusters.push([span]);
+    clusterY = span.y;
   }
 
   return clusters
     .map((cluster) => {
-      const text = joinSpansOnLine(cluster);
+      const text = joinSpansOnLine(cluster, pageGutter);
       const xStart = Math.min(...cluster.map((c) => c.x));
       const xEnd = Math.max(...cluster.map((c) => c.x + c.width));
       const avgY = cluster.reduce((sum, c) => sum + c.y, 0) / cluster.length;
@@ -87,7 +89,7 @@ function clusterSpansIntoLines(spans: PositionedTextSpan[]): ReconstructedLine[]
 }
 
 /**
- * Detects a two-column resume layout using horizontal projection valleys in the 24%–72% width band,
+ * Detects a two-column resume layout using horizontal projection valleys in the 19%–72% width band,
  * separating full-width top headers from left/right columns so reading order stays intact.
  */
 export function reconstructPageReadingOrder(
@@ -108,7 +110,8 @@ export function reconstructPageReadingOrder(
   }
 
   // Separate top full-width header region (top 14% of page without a wide multi-column tab gutter)
-  const topLinesAll = clusterSpansIntoLines(valid);
+  const pageGutter = pageWidth * 0.04;
+  const topLinesAll = clusterSpansIntoLines(valid, pageGutter);
   const headerLines = topLinesAll.filter(
     (l) =>
       l.y < pageHeight * 0.14 &&
@@ -135,13 +138,13 @@ export function reconstructPageReadingOrder(
     }
   }
 
-  // Search for widest empty vertical gutter between 26% and 72% of page width.
+  // Include narrow sidebars: their gutter may end before 26% of the page width.
   // Require >= 4% width AND vertical line overlap across multiple rows on both sides
   // so single-column resumes with right-aligned dates are never misclassified as two-column.
   let bestGutterStart = -1;
   let bestGutterWidth = 0;
   let curStart = -1;
-  for (let b = 26; b <= 72; b++) {
+  for (let b = 19; b <= 72; b++) {
     if (occupancy[b] === 0) {
       if (curStart === -1) curStart = b;
       const w = b - curStart + 1;
@@ -154,10 +157,15 @@ export function reconstructPageReadingOrder(
     }
   }
 
-  if (bestGutterWidth >= 4 && bestGutterStart > 0) {
+  // A 4% physical gap can straddle bin boundaries and leave only three fully empty bins.
+  if (bestGutterWidth >= 3 && bestGutterStart > 0) {
     const splitX = ((bestGutterStart + bestGutterWidth / 2) / bins) * pageWidth;
     const leftSpans = bodySpans.filter((s) => s.x + s.width / 2 < splitX);
     const rightSpans = bodySpans.filter((s) => s.x + s.width / 2 >= splitX);
+    let leftEdge = 0;
+    let rightEdge = pageWidth;
+    for (const span of leftSpans) leftEdge = Math.max(leftEdge, span.x + Math.max(span.width, 4));
+    for (const span of rightSpans) rightEdge = Math.min(rightEdge, span.x);
 
     const leftLines = clusterSpansIntoLines(leftSpans);
     const rightLines = clusterSpansIntoLines(rightSpans);
@@ -173,17 +181,27 @@ export function reconstructPageReadingOrder(
         Math.max(leftLines[0].y, rightLines[0].y) >
         pageHeight * 0.12;
 
-    if (leftSpans.length >= 6 && rightSpans.length >= 6 && hasVerticalOverlap) {
+    if (rightEdge - leftEdge >= pageGutter && leftSpans.length >= 6 && rightSpans.length >= 6 && hasVerticalOverlap) {
       const headerOrdered = clusterSpansIntoLines(headerSpans);
 
-      // When left is a narrow sidebar (<38% width), place the wider main narrative column first
-      // so contact/summary/experience reading flow is preserved before sidebar metadata.
       const leftIsNarrowSidebar = splitX / pageWidth < 0.38;
-      const bodyLines = leftIsNarrowSidebar
-        ? [...rightLines, null, ...leftLines]
-        : [...leftLines, null, ...rightLines];
+      if (!leftIsNarrowSidebar) return finish([...headerOrdered, ...leftLines, null, ...rightLines], true);
 
-      return finish([...headerOrdered, ...bodyLines], true);
+      // Sidebar templates can align identity with the first main-column heading.
+      // Move only the leading identity block, not the sidebar's resume sections.
+      const identityLine = /(?:^(?:姓名|联系(?:电话|方式)|name|phone|email)\s*[:：]|\S+@\S+\.\S+|(?:\+\d{1,3}[\s-]*)?\d(?:[ \d()-]*\d){6,})/i;
+      const nameLine = /^(?:[\p{Script=Han}·]{2,5}|[\p{L}][\p{L}.'’\-]*(?:\s+[\p{L}][\p{L}.'’\-]*){1,3})$/u;
+      const first = leftLines[0];
+      const leading = leftLines.slice(0, 6).filter((line) => line.y < pageHeight * 0.25);
+      let contactEnd = leading.length - 1;
+      while (contactEnd >= 0 && !identityLine.test(leading[contactEnd].text)) contactEnd--;
+      const prominentName = leading.length > 0 && nameLine.test(first.text) &&
+        first.fontSize > 1.25 * (leftLines[1]?.fontSize ?? first.fontSize);
+      const identityLength = Math.max(contactEnd + 1, prominentName ? 1 : 0);
+      return finish([
+        ...headerOrdered, ...leftLines.slice(0, identityLength),
+        ...rightLines, null, ...leftLines.slice(identityLength),
+      ], true);
     }
   }
 

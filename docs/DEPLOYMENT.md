@@ -54,10 +54,10 @@ CV-Tailor 官方站点采用 **Cloudflare Pages** 全球边缘托管主静态应
   - 将 `/api/*` 交由已有 Vercel / Node 后端承载，通过 Cloudflare Worker Route 拦截 `cv-tailor.win/api/*` 转发至上游 API，同时在后端设置 `BYOK_PROXY_ALLOWED_ORIGINS=https://cv-tailor.win` 与 `BYOK_PROXY_TRUST_FORWARDED_HOST=true`（仅在可信反代覆写转发头时开启）。
 - **路径 2（原生迁移至 Cloudflare Pages Functions / Workers）**：
   - 在 `functions/api/byok-proxy.ts` 与 `functions/api/license.ts`（或独立 Worker 绑定 `cv-tailor.win/api/*`）导出 `onRequest(context)` / `fetch(request, env)`，按以下要点对齐既有安全基线：
-    1. **Runtime 能力**：在 `wrangler.toml` / Pages Settings 开启 `compatibility_flags = ["nodejs_compat"]`，使用 Web Standard `Request`/`Response`/`ReadableStream` 替换 Node `req`/`res` 管道；
+    1. 在 `wrangler.toml` 或 Pages Settings 同时启用 `nodejs_compat` 和 `global_fetch_strictly_public`。后者让 Workers 的 `fetch()` 按公网入口路由，包括访问本区站点时。代理在请求发出前校验 DNS，并拒绝跟随重定向。
     2. **密码学与密钥注入**：所有敏感密钥（`LICENSE_SIGNING_SECRET`、`LICENSE_ED25519_PRIVATE_KEY`、`LICENSE_ED25519_PUBLIC_KEY`、`UPSTASH_REDIS_REST_URL`、`UPSTASH_REDIS_REST_TOKEN`）通过 Cloudflare Encrypted Secrets 注入 `context.env`，严禁写入 `VITE_*`；Ed25519 与 HMAC-SHA256 可直接采用 Workers 原生 `crypto.subtle` 或 `@noble/curves/ed25519`；
-    3. **保留 Fail-Closed 与防滥用护栏**：Upstash Redis 本身基于 HTTPS REST，天然兼容 Workers 无状态边缘环境；务必保持缺失 Redis 返回 `503`、缺失签名密钥返回 `500`、代理 `60 req/min` 与授权 `12 req/min` 分布式限流、以及单请求 `4MB` 上限；
-    4. **保留 SSRF 与零日志边界**：严格校验 `Origin` 仅放行 `https://cv-tailor.win`（及白名单）与允许的上游协议路径，阻断内网/私网/云元数据 IP、非 HTTPS 上游与 3xx 重定向（`redirect: 'manual'` 后直接拒绝 3xx），禁止在 Workers Logs / Tail 中打印任何 `Authorization`、`x-api-key`、`x-goog-api-key` 或请求/响应正文。
+    3. 授权服务缺少 Redis 时返回 `503`，缺少签名密钥时返回 `500`。代理按 IP 限制每分钟 60 次，授权验票、核销、换机分别为每分钟 60、10、5 次。单次代理请求上限为 4 MB。
+    4. 按 `Origin`、`Referer` 与 `Sec-Fetch-Site` 校验浏览器来源。生产代理仅访问公网 HTTPS 443 和白名单路径，阻断内网、云元数据地址及上游 3xx 重定向。Workers Logs / Tail 不记录鉴权头或请求、响应正文。
 
 ### 4. 与 Cloudflare R2 切片字体联动
 - 在同一 Cloudflare 账号下创建 R2 Bucket（如 `cv-tailor-fonts`），上传经 `cn-font-split` 切片的 `fonts/<packId>/result.css` 与 `*.woff2`；
@@ -96,7 +96,7 @@ CV-Tailor 官方站点采用 **Cloudflare Pages** 全球边缘托管主静态应
 1. Fork 本仓库并推送至 `main` 分支；
 2. 进入 GitHub 仓库 `Settings -> Pages -> Build and deployment -> Source`，选择 **GitHub Actions**；
 3. 每次合并至 `main` 后，流水线将自动依次执行：
-   `npm ci` → `npm run typecheck` → `npm run lint` → `npm run docs:check` → `npm test` → `npm run build`（相对路径 `./`）→ `npm run check:pdf-assets` → 发布 `./dist` 至 GitHub Pages。
+   `npm ci` → `npm audit --omit=dev --audit-level=high` → `npm run typecheck` → `npm run lint` → `npm run docs:check` → `npm test` → `npm run build`（相对路径 `./`）→ `npm run check:pdf-assets` → 发布 `./dist` 至 GitHub Pages。
 4. `src/core/appRouter.ts` 会自动兼容仓库子路径前缀并统一采用 Hash 路由（`#/`、`#/studio`、`#/ats`），刷新页面不会出现 404。
 
 ---
@@ -125,7 +125,7 @@ CV-Tailor 官方站点采用 **Cloudflare Pages** 全球边缘托管主静态应
 | `BYOK_PROXY_ALLOWED_ORIGINS` | 可选 | 空（仅允许同源） | 逗号分隔的额外允许跨域来源白名单，例如 `https://cv-tailor.win,https://www.cv-tailor.win` |
 | `BYOK_PROXY_TRUST_FORWARDED_HOST` | 可选 | `false`（Vercel 自动为 `true`） | 非 Vercel 自托管位于可信反代（Cloudflare / Nginx / Caddy）后时设为 `true`，以识别 `X-Forwarded-Host` / `X-Forwarded-Proto` |
 
-云中继只接收 **HTTPS 上游**，公网 HTTP 返回 `400 HTTPS_REQUIRED`。Ollama 协议及本机、私有地址始终由浏览器直连，从不回退云中继。Origin 白名单只约束浏览器来源，**不是用户鉴权**；需要访问控制时，另配反向代理认证或网络访问策略。
+生产云中继仅接收 **公网 HTTPS 443**，公网 HTTP 返回 `400 HTTPS_REQUIRED`，公网 HTTPS 非标准端口返回 `403`。本地 Vite 开发中间件允许公网 HTTPS 非标准端口。Ollama 协议及本机、私有地址始终由浏览器直连。Origin 白名单约束浏览器来源，用户鉴权需要通过反向代理认证或网络访问策略配置。
 
 ### 5.3 客户端构建期变量（`VITE_*`，会打包进浏览器代码，绝不可放私钥）
 
@@ -163,20 +163,20 @@ console.log('VITE_LICENSE_ED25519_PUBLIC_KEY=' + JSON.stringify(publicKey));
 ```
 在 Cloudflare / Vercel 面板粘贴时，**去掉最外层的双引号**，保留内部的 `\n`（例如 `-----BEGIN PUBLIC KEY-----\nMCowBQY...\n-----END PUBLIC KEY-----\n`）。
 
-### 6.3 批量签发 v2 防伪卡密（48-bit HMAC）
-新 v2 卡密格式为 `JJ-PRO-M-<8位字母数字种子>-<12位Hex签名>`（月卡）或 `JJ-PRO-L-<8位字母数字种子>-<12位Hex签名>`（买断）；已签发的 4 位种子 v2 卡密仍有效。使用与生产一致的 `LICENSE_SIGNING_SECRET` 在可信环境签发：
+### 6.3 批量签发 CVT 防伪卡密（48-bit HMAC）
+卡密格式为 `CVT-M-<8位种子>-<12位十六进制签名>`（月卡）或 `CVT-L-<8位种子>-<12位十六进制签名>`（买断）。以下脚本使用与生产一致的 `LICENSE_SIGNING_SECRET` 在可信环境签发卡密。
 
 ```bash
 node -e "
 const crypto = require('node:crypto');
 const secret = process.env.LICENSE_SIGNING_SECRET;
 if (!secret?.trim()) throw new Error('LICENSE_SIGNING_SECRET is required');
-const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+const alphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 function issue(plan) {
-  const prefix = plan === 'monthly' ? 'JJ-PRO-M' : 'JJ-PRO-L';
+  const prefix = plan === 'monthly' ? 'CVT-M' : 'CVT-L';
   const seed = Array.from({ length: 8 }, () => alphabet[crypto.randomInt(alphabet.length)]).join('');
   const tag = crypto.createHmac('sha256', secret.trim())
-    .update('shop-key-v2:' + prefix + ':' + seed)
+    .update('shop-key-v3:' + prefix + ':' + seed)
     .digest('hex').slice(0, 12).toUpperCase();
   return prefix + '-' + seed + '-' + tag;
 }
@@ -197,5 +197,5 @@ console.log('Lifetime:', issue('lifetime'));
 - [ ] 已为 `cv-tailor.win`（Cloudflare Full Strict）或 Vercel / 反代启用 HTTPS，并验证 [`public/_headers`](../public/_headers) 或 [`vercel.json`](../vercel.json) 正常下发 `Content-Security-Policy`、`Strict-Transport-Security`、`X-Frame-Options: DENY`；
 - [ ] 若前端与 `/api/byok-proxy` 不同域，已将前端精确 Origin（如 `https://cv-tailor.win`）写入 `BYOK_PROXY_ALLOWED_ORIGINS`（切勿开放任意来源）；
 - [ ] 若在 Cloudflare / Nginx / Caddy 后自托管且开启 `BYOK_PROXY_TRUST_FORWARDED_HOST=true`，确认反代已强制覆写 `X-Forwarded-Host` 与 `X-Forwarded-Proto` 防止客户端伪造；
-- [ ] 已配置 Upstash Redis，并验证未带合法密钥时 `/api/license` 正常拦截且具备每分钟 12 次 IP 限流；
+- [ ] 已配置 Upstash Redis，并验证 `/api/license` 按 IP 分别限制验票、核销和换机为每分钟 60、10、5 次。
 - [ ] 已运行 `npm run docs:check` 与 `npm run check:pdf-assets`，确认品牌资产、`dist/pdfjs/cmaps`（`>= 160`）与 `dist/pdfjs/standard_fonts`（`>= 14`）随静态产物完整发布。

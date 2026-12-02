@@ -66,8 +66,9 @@ export const BulletRewritePayloadSchema = z.object({
     .transform((v) => v ?? []),
   missingMetricHint: z
     .string()
-    .nullish()
-    .transform((v) => v ?? undefined),
+    .nullable()
+    .transform((v) => v ?? undefined)
+    .optional(),
 });
 
 export type BulletRewritePayload = z.infer<typeof BulletRewritePayloadSchema>;
@@ -77,8 +78,9 @@ export const BatchBulletUpdateSchema = z
     bulletId: z.string().min(1),
     unchanged: z
       .boolean()
-      .nullish()
-      .transform((v) => v ?? undefined),
+      .nullable()
+      .transform((v) => v ?? undefined)
+      .optional(),
     rewrittenText: z
       .string()
       .nullish()
@@ -93,15 +95,16 @@ export const BatchBulletUpdateSchema = z
       .transform((v) => v ?? ''),
     missingMetricHint: z
       .string()
-      .nullish()
-      .transform((v) => v ?? undefined),
+      .nullable()
+      .transform((v) => v ?? undefined)
+      .optional(),
   })
   .superRefine((val, ctx) => {
     if (!val.unchanged && val.rewrittenText.trim().length < 4) {
       ctx.addIssue({
         code: z.ZodIssueCode.too_small,
         minimum: 4,
-        type: 'string',
+        origin: 'string',
         inclusive: true,
         path: ['rewrittenText'],
         message: '非 unchanged 条目的 rewrittenText 长度至少为 4',
@@ -117,8 +120,9 @@ export const BatchPolishPayloadSchema = z.object({
     .transform((v) => v ?? ''),
   summaryMissingMetricHint: z
     .string()
-    .nullish()
-    .transform((v) => v ?? undefined),
+    .nullable()
+    .transform((v) => v ?? undefined)
+    .optional(),
   bulletUpdates: z
     .array(BatchBulletUpdateSchema)
     .nullish()
@@ -132,16 +136,19 @@ const BatchSubChunkPayloadSchema = z.object({
   polishedSummary: z
     .string()
     .max(550)
-    .nullish()
-    .transform((v) => v ?? undefined),
+    .nullable()
+    .transform((v) => v ?? undefined)
+    .optional(),
   summaryRationale: z
     .string()
-    .nullish()
-    .transform((v) => v ?? undefined),
+    .nullable()
+    .transform((v) => v ?? undefined)
+    .optional(),
   summaryMissingMetricHint: z
     .string()
-    .nullish()
-    .transform((v) => v ?? undefined),
+    .nullable()
+    .transform((v) => v ?? undefined)
+    .optional(),
   bulletUpdates: z
     .array(BatchBulletUpdateSchema)
     .nullish()

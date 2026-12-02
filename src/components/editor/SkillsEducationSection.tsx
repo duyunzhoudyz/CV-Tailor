@@ -7,6 +7,7 @@ import {
   SkillGroup,
   createStableId,
 } from '@/core/resumeSchema';
+import { pruneTranslationOrphans } from '@/core/bilingualTranslator';
 import {
   COMMON_CERTIFICATIONS,
   DEGREE_OPTIONS,
@@ -77,6 +78,16 @@ function formatGpaWithRank(scoreNum: number, scale: string, rankNote: string): s
   const formatted = scale === '100' ? scoreNum.toFixed(1) : scoreNum.toFixed(2);
   const cleanRank = rankNote.trim();
   return cleanRank ? `${formatted} / ${scale}（${cleanRank}）` : `${formatted} / ${scale}`;
+}
+
+// TagInput removes source values by identity; delete translation slots at those same indices.
+function removeTranslatedSlots(previous: string[], next: string[], translated: string[]): string[] {
+  const kept = new Set(next);
+  const aligned = translated.slice(0, previous.length);
+  for (let index = previous.length - 1; index >= 0; index--) {
+    if (!kept.has(previous[index])) aligned.splice(index, 1);
+  }
+  return aligned;
 }
 
 function pickTargetSkillGroupIndex(groups: SkillGroup[], keyword: string): number {
@@ -431,13 +442,17 @@ export const SkillsEducationSection: React.FC<SkillsEducationSectionProps> = ({
           placeholder="输入证书后按回车添加（例如：CET-6 612分、AWS SAA）"
           values={doc.certifications}
           presets={COMMON_CERTIFICATIONS}
-          onChange={(nextCerts) =>
-            onChangeDocument({
+          onChange={(nextCerts) => {
+            const en = doc.enTranslation;
+            onChangeDocument(pruneTranslationOrphans({
               ...doc,
               updatedAt: new Date().toISOString(),
               certifications: nextCerts,
-            })
-          }
+              enTranslation: en?.certifications ? {
+                ...en, certifications: removeTranslatedSlots(doc.certifications, nextCerts, en.certifications),
+              } : en,
+            }));
+          }}
         />
       </div>
 
@@ -494,11 +509,11 @@ export const SkillsEducationSection: React.FC<SkillsEducationSectionProps> = ({
                 aria-label={`删除扩展模块 ${cs.title}`}
                 className="text-text-error-primary"
                 onClick={() =>
-                  onChangeDocument({
+                  onChangeDocument(pruneTranslationOrphans({
                     ...doc,
                     updatedAt: new Date().toISOString(),
                     customSections: (doc.customSections || []).filter((c) => c.id !== cs.id),
-                  })
+                  }))
                 }
               />
             </div>
@@ -510,10 +525,19 @@ export const SkillsEducationSection: React.FC<SkillsEducationSectionProps> = ({
               onChange={(nextItems) => {
                 const next = [...(doc.customSections || [])];
                 next[csIdx] = { ...cs, items: nextItems };
+                const en = doc.enTranslation;
+                const translated = en?.customSections?.[cs.id];
                 onChangeDocument({
                   ...doc,
                   updatedAt: new Date().toISOString(),
                   customSections: next,
+                  enTranslation: translated?.items ? {
+                    ...en,
+                    customSections: {
+                      ...en?.customSections,
+                      [cs.id]: { ...translated, items: removeTranslatedSlots(cs.items, nextItems, translated.items) },
+                    },
+                  } : en,
                 });
               }}
             />
