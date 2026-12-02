@@ -163,7 +163,6 @@ export function buildBilingualTranslationPayloadJson(doc: ResumeDocument, maxJso
 }
 
 const MEASURE_UNITS: Array<[string, RegExp]> = [
-  ['award-rank', /^等奖/],
   ['pp', /^(?:个百分点|百分点|percentage\s+points?\b|pp\b)/i],
   ['%', /^(?:%|percent\b|per\s+cent\b)/i],
   ['‰', /^(?:‰|per\s+mille\b)/i],
@@ -180,7 +179,7 @@ const MEASURE_UNITS: Array<[string, RegExp]> = [
   ['RPS', /^(?:RPS\b|requests\s+per\s+second\b)/i],
   ['TPS', /^(?:TPS\b|transactions\s+per\s+second\b)/i],
   ['CNY', /^(?:元|人民币|[¥￥]|CNY\b|RMB\b)/i],
-  ['USD', /^(?:美元|美金|\$|USD\b|US\s+dollars?\b)/i],
+  ['USD', /^(?:美元|美金|\$|USD\b|(?:US\s+)?dollars?\b)/i],
   ['EUR', /^(?:欧元|€|EUR\b|euros?\b)/i],
   ['GBP', /^(?:英镑|£|GBP\b|pounds?\s+sterling\b)/i],
   ['bp', /^(?:基点|bps?\b|basis\s+points?\b)/i],
@@ -192,6 +191,7 @@ const SCALES: Array<[number, RegExp]> = [
 const PREFIX_UNITS: Record<string, string> = { '$': 'USD', '¥': 'CNY', '€': 'EUR', '£': 'GBP', RMB: 'CNY', '百分之': '%' };
 
 function matchedUnit(text: string): string | undefined {
+  if (text[0] === '#') return text.match(/^#[a-z-]+/)?.[0];
   return MEASURE_UNITS.find(([, pattern]) => pattern.test(text))?.[0] ??
     text.match(/^(?:[KMGT]?B(?:\/s)?|[KMGT]bps)\b/)?.[0];
 }
@@ -201,9 +201,50 @@ const toArabicDigit = (digit: string) => String(ZH_DIGITS.indexOf(digit));
 const ZH_SMALL_UNITS: Record<string, number> = { 十: 10, 百: 100, 千: 1000 };
 const CHINESE_SCALE = /^(?:十亿|亿|千万|百万|万)/;
 const CHINESE_COUNT_UNIT = /^(?:次|个|名|位|人|户|件|条|项|笔|份|台|套|组|家|单|字|用户|客户|请求|事件|记录|订单)/;
-const MONEY_CONTEXT = /美元|美金|营收|收入|销售额|融资|估值|\b(?:GMV|ARR)\b/i;
+const MONEY_CONTEXT = /美元|美金|营收|收入|销售额|融资|估值|预算|金额|成本|支出|利润|经费|回款|交易额|\b(?:GMV|ARR)\b/i;
 const CLAUSE_BREAK = /[，,。；;！？!?\r\n]/;
-const ORDINAL_AWARD_DIGIT: Record<string, string> = { f: '1', s: '2', t: '3' };
+const ORDINALS: Record<string, string> = { first: '1', second: '2', third: '3', secondary: '2', tertiary: '3', i: '1', ii: '2', iii: '3' };
+const rankNumber = (rank: string) => ORDINALS[rank.toLowerCase()] ?? (/^\d/.test(rank) ? rank[0] : toArabicDigit(rank));
+const CREDENTIALS = [
+  ['constructor', '建造师', 'constructor|construction engineer'],
+  ['architect', '建筑师', 'architect'],
+  ['structural-engineer', '结构工程师', 'structural engineer'],
+  ['teacher', '教师', 'teacher'],
+  ['technician', '技师', 'technician'],
+].map(([unit, zh, en]) => ({
+  unit,
+  zh: new RegExp(`([一二12])\\s*[级級]\\s*(?:注册\\s*)?${zh}`, 'g'),
+  en: new RegExp(`\\b(?:(first|second)[ -]class|(?:class|level)[ -]*(II?|[12]))\\s+(?:registered\\s+)?(?:${en})\\b`, 'gi'),
+}));
+const METRIC_LABELS: ReadonlyArray<readonly [string, RegExp]> = [
+  ['net-margin', /净利(?:润)?率|\bnet (?:profit )?margin\b/i],
+  ['npl', /不良(?:贷款)?率|\b(?:NPL(?:\s+(?:ratio|rate))?|non[- ]performing loans?\s+(?:ratio|rate))\b/i],
+  ['gross-margin', /毛利(?:润)?率|\bgross (?:profit )?margin\b/i],
+  ['conversion', /转化率|\bconversion rate\b/i],
+];
+const CURRENCY_CODE = /^(?:CNY|USD|EUR|GBP)$/;
+type NumericFact = { value: string; unit: string; label?: string };
+
+function normalizeRankTerms(text: string): string {
+  const hospitalRank = (level: string, grade: string) =>
+    `${rankNumber(level)}#hospital-${/甲|a/i.test(grade) ? 'a' : /乙|b/i.test(grade) ? 'b' : 'c'} `;
+  let normalized = text
+    .replace(/([二三23])\s*[级級]\s*([甲乙丙])\s*等|([二三])\s*([甲乙丙])(?=\s*(?:医院|$|[),，。；;]))/g,
+      (_, level, grade, shortLevel, shortGrade) => hospitalRank(level ?? shortLevel, grade ?? shortGrade))
+    .replace(/\bclass\s+([ABC])[ -]+(tertiary|secondary)\b/gi, (_, grade, level) => hospitalRank(level, grade))
+    .replace(/\b(?:(tertiary|secondary)|(?:grade|tier|level)[ -]*(III?|[23]))[ -]*(?:class\s+)?([ABC])\b/gi,
+      (_, tier, level, grade) => hospitalRank(tier ?? level, grade))
+    .replace(/([一二三123特])等奖(?:学金)?/g, (_, rank: string) => `${rank === '特' ? '0' : rankNumber(rank)}#award `)
+    .replace(/\b(first|second|third|1st|2nd|3rd)(?:[ -]+class)?[ -]+(?:prize|award|scholarship)\b/gi,
+      (_, rank: string) => `${rankNumber(rank)}#award `)
+    .replace(/\b(?:special|grand)[ -]+(?:prize|award|scholarship)\b/gi, '0#award ');
+  for (const { unit, zh, en } of CREDENTIALS) {
+    normalized = normalized
+      .replace(zh, (_, rank: string) => `${rankNumber(rank)}#${unit} `)
+      .replace(en, (_, ordinal, level) => `${rankNumber(ordinal ?? level)}#${unit} `);
+  }
+  return normalized;
+}
 const EXTRA_METRIC_UNIT = /^(?:[+℃℉°]|千克|公斤|千米|公里|米|秒钟|毫升|升|瓦|赫兹|[kcmµu]?g\b|(?:cm|mm|km|kg|ml|hz|khz|rpm|dpi|px)\b|(?:user|request|event|character|record|order|customer)s?\b)/i;
 
 function expandChineseScaleNumber(value: string): string {
@@ -218,17 +259,14 @@ function expandChineseScaleNumber(value: string): string {
   return String(total + digit);
 }
 
-function numericFacts(text: string, source = false): string[] {
-  const normalized = text.normalize('NFKC').replace(/−/g, '-')
+function numericFacts(text: string, source = false): NumericFact[] {
+  const normalized = normalizeRankTerms(text.normalize('NFKC').replace(/[‐‑]/g, '-').replace(/−/g, '-'))
     .replace(/从\s*0\s*到\s*1|\bfrom\s+0\s+to\s+1/gi, (phrase, offset: number, full: string) => {
       const tail = full.slice(offset + phrase.length);
       const unit = tail.trimStart();
       return /^(?:[\da-z_]|[.,]\d)/i.test(tail) || matchedUnit(unit) || CHINESE_COUNT_UNIT.test(unit) ||
         EXTRA_METRIC_UNIT.test(unit) || SCALES.some(([, pattern]) => pattern.test(unit)) ? phrase : '';
     })
-    .replace(/([一二三])等奖/g, (_, digit: string) => `${toArabicDigit(digit)}等奖`)
-    .replace(/\b(first|second|third|1st|2nd|3rd)[\s-]+(?:prize|award)\b/gi, (_, rank: string) =>
-      `${ORDINAL_AWARD_DIGIT[rank[0].toLowerCase()] ?? rank[0]}等奖`)
     .replace(/第[一二三四五](?![十百千万亿])/g, '')
     .replace(/(?<![〇零一二两三四五六七八九十百千万亿])([一二三四五六七八九])(?=[级級])/g, toArabicDigit)
     .replace(/(?<!\d\s*)([零一二两三四五六七八九十百千]+)(?=[万亿])/g, expandChineseScaleNumber)
@@ -243,7 +281,8 @@ function numericFacts(text: string, source = false): string[] {
     .replace(/((?:英语专业|Test for English Majors\s+(?:Band|Level)\s+)([48])\s*[级級]?)\s*\(\s*TEM-\2\s*\)/gi, '$1')
     .replace(/((?:日本[语語]能力[测測][试試]\s*|Japanese[- ]Language Proficiency Test\s+(?:Level\s+)?N?)([1-5])\s*[级級]?)\s*\(\s*JLPT N\2\s*\)/gi, '$1')
     .replace(/(\bJLPT N([1-5]))\s*\(\s*(?:日本[语語]能力[测測][试試]\s*\2\s*[级級]|Japanese[- ]Language Proficiency Test(?:,?\s*(?:Level\s*)?)?N?\2)\s*\)/gi, '$1');
-  const facts: string[] = [];
+  const facts: NumericFact[] = [];
+  let previousEnd = 0;
   for (const match of normalized.matchAll(/[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?/g)) {
     const before = normalized.slice(0, match.index);
     const rawAfter = normalized.slice(match.index + match[0].length).trimStart();
@@ -252,8 +291,11 @@ function numericFacts(text: string, source = false): string[] {
     const scale = SCALES.find(([, pattern]) => pattern.test(after));
     const unitText = scale ? after.replace(scale[1], '').trimStart() : after;
     const rangeUnit = unitText.match(/^(?:[-–—~～→]|(?:降|增|升)?[至到]|to\b)\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(.+)/i)?.[1];
-    const unit = matchedUnit(unitText) ?? (rangeUnit ? matchedUnit(rangeUnit) : undefined) ??
-      before.match(/(?:[$¥€£]|\b(?:CNY|RMB|USD|EUR|GBP|QPS|RPS|TPS)|百分之)\s*$/i)?.[0].trim().toUpperCase() ?? '';
+    const trailingUnit = matchedUnit(unitText) ?? (rangeUnit ? matchedUnit(rangeUnit) : undefined);
+    const prefix = before.match(/(?:[$¥€£]|\b(?:CNY|RMB|USD|EUR|GBP|QPS|RPS|TPS)|人民币|美元|欧元|英镑|百分之)\s*$/i)?.[0].trim().toUpperCase();
+    const prefixUnit = prefix && (PREFIX_UNITS[prefix] ?? matchedUnit(prefix));
+    const unit = prefixUnit && trailingUnit && CURRENCY_CODE.test(prefixUnit) && CURRENCY_CODE.test(trailingUnit) && prefixUnit !== trailingUnit
+      ? `${prefixUnit}/${trailingUnit}` : trailingUnit ?? prefixUnit ?? '';
     const sign = match[0][0] === '-' && !/[a-z0-9]$/i.test(before) ? '-' : '';
     const [integer, fraction = ''] = match[0].replace(/[,+-]/g, '').split('.');
     const digits = integer + fraction;
@@ -262,40 +304,73 @@ function numericFacts(text: string, source = false): string[] {
     const decimal = digits.slice(point).replace(/0+$/, '');
     const unspecifiedCurrency = source && !unit && scale && CHINESE_SCALE.test(after) && !CHINESE_COUNT_UNIT.test(unitText) &&
       MONEY_CONTEXT.test(`${before.split(CLAUSE_BREAK).at(-1)} ${unitText.split(CLAUSE_BREAK, 1)[0]}`);
-    facts.push(`${sign}${whole}${decimal ? `.${decimal}` : ''}${plus ? '+' : ''}:${unspecifiedCurrency ? '~' : PREFIX_UNITS[unit] ?? unit}`);
+    const localText = normalized.slice(previousEnd, match.index);
+    const label = METRIC_LABELS.find(([, pattern]) => pattern.test(localText))?.[0];
+    facts.push({ value: `${sign}${whole}${decimal ? `.${decimal}` : ''}${plus ? '+' : ''}`, unit: unspecifiedCurrency ? '~' : unit, label });
+    previousEnd = match.index + match[0].length;
   }
-  return facts.sort();
+  return facts;
 }
 
-function preservesNumericFacts(source: string, translation: string): boolean {
+type FactMismatch = 'numeric values or units' | 'currency' | 'metric-to-value alignment' | 'formal rank' | 'publication or certification status';
+type ReportFactMismatch = (mismatch: FactMismatch) => void;
+
+function numericFactMismatch(source: string, translation: string): FactMismatch | undefined {
   const translated = numericFacts(translation);
-  const matches = (facts: string[]) => {
+  const matches = (facts: NumericFact[]) => {
     if (facts.length !== translated.length) return false;
-    const remaining = new Map<string, number>();
-    for (const fact of translated) remaining.set(fact, (remaining.get(fact) ?? 0) + 1);
-    const unlabelled: string[] = [];
-    for (const fact of facts) {
-      if (fact.endsWith(':~')) unlabelled.push(fact.slice(0, -1));
-      else {
-        const count = remaining.get(fact) ?? 0;
-        if (!count) return false;
-        remaining.set(fact, count - 1);
-      }
-    }
-    // A Chinese magnitude without an explicit currency may take USD only in a monetary clause.
-    for (const fact of unlabelled) {
-      const key = remaining.get(fact) ? fact : `${fact}USD`;
-      const count = remaining.get(key) ?? 0;
-      if (!count) return false;
-      remaining.set(key, count - 1);
+    const hasUnspecifiedCurrency = facts.some(({ unit }) => unit === '~');
+    const group = (unit: string) => hasUnspecifiedCurrency && (unit === 'CNY' || unit === '~') ? '' : unit;
+    const units = new Set(facts.map(({ unit }) => group(unit)));
+    for (const unit of units) {
+      const original = facts.filter((fact) => group(fact.unit) === unit);
+      const candidates = translated.filter((fact) => group(fact.unit) === unit);
+      if (original.length !== candidates.length) return false;
+      // Use labels where both sides uniquely identify the same metrics; otherwise preserve order within the unit.
+      const labels = new Set(original.map((fact) => fact.label));
+      const byLabel = new Map(candidates.map((fact) => [fact.label, fact]));
+      const useLabels = !labels.has(undefined) && labels.size === original.length &&
+        [...labels].every((label) => byLabel.has(label));
+      if (!original.every((fact, index) => {
+        const candidate = useLabels ? byLabel.get(fact.label)! : candidates[index];
+        if (fact.label && candidate.label && fact.label !== candidate.label) return false;
+        return fact.value === candidate.value && (fact.unit === candidate.unit ||
+          (fact.unit === '~' && (candidate.unit === '' || candidate.unit === 'CNY')));
+      })) return false;
     }
     return true;
   };
-  if (matches(numericFacts(source, true))) return true;
+  const original = numericFacts(source, true);
+  if (matches(original)) return;
   // 万字 is also used as a qualitative length descriptor; preserve its magnitude when quantified.
   const explicitLength = source.replace(/(?<![\d.〇零一二两三四五六七八九十百千万亿]\s*)万(?=字)/g, '10000');
-  return explicitLength !== source && /\b(?:10,?000|10\s*k)[\s\-‐‑–]+characters?\b/i.test(translation) &&
-    matches(numericFacts(explicitLength, true));
+  if (explicitLength !== source && /\b(?:10,?000|10\s*k)[\s\-‐‑–]+characters?\b/i.test(translation) &&
+      matches(numericFacts(explicitLength, true))) return;
+  if (translated.some((fact) => CURRENCY_CODE.test(fact.unit) &&
+      (!original.some(({ unit }) => unit === fact.unit) ||
+       original.some(({ unit, value }) => unit === '~' && value === fact.value && fact.unit !== 'CNY')))) return 'currency';
+  if (original.some(({ unit }) => unit.startsWith('#')) || translated.some(({ unit }) => unit.startsWith('#'))) return 'formal rank';
+  const quantityKey = ({ unit, value }: NumericFact) => `${value}:${unit}`;
+  if (original.length > 1 && original.map(quantityKey).sort().join() === translated.map(quantityKey).sort().join()) {
+    return 'metric-to-value alignment';
+  }
+  return 'numeric values or units';
+}
+
+function preservesCompletionStatus(source: string, translation: string): boolean {
+  const academicPending = /已投稿|投稿中|已提交投稿|在审(?!计|核|批|理)|审稿中|送审|待审(?!核|批)|待录用/.test(source);
+  const credentialPending = /报考中|已报考|备考|待考|准备考试/.test(source);
+  if (!academicPending && !credentialPending) return true;
+  const positive = translation
+    .replace(/\b(?:not(?:\s+yet)?|never)\s+(?:been\s+)?(?:published|accepted|certified|licensed)\b/gi, '')
+    .replace(/\baccepted\s+for\s+review\b/gi, '')
+    .replace(/\bcertified\b(?=[^,.;\n]{0,65}\bexam(?:ination)?\b)/gi, '');
+  if (academicPending &&
+      (positive.match(/\b(?:published|accepted|in press)\b/gi)?.length ?? 0) >
+      (source.match(/已发表|已出版|已录用|已接收|已刊登/g)?.length ?? 0)) return false;
+  return !credentialPending ||
+    (positive.match(/\b(?:certified|licensed|(?:obtained|earned) (?:the |a )?(?:certification|license))\b/gi)?.length ?? 0) <=
+    (source.match(/已获(?:证|得.{0,15}(?:证|资格))|已持证|已认证|已取得.{0,15}(?:证|资格)/g)?.length ?? 0);
 }
 
 function sanitizeGlossary(entries: Record<string, string> | undefined): Record<string, string> {
@@ -315,7 +390,7 @@ function effectiveGlossary(doc: ResumeDocument, entries: Record<string, string>)
   return Object.fromEntries(Object.entries(entries).filter(([key, value]) => {
     const lowerKey = normalizedText(key).toLowerCase();
     return lowerKey !== person && (wholeTerms.has(lowerKey) || key.length < 3 || !employerNames.some((name) => name.includes(lowerKey))) &&
-      preservesNumericFacts(key, value);
+      !numericFactMismatch(key, value) && preservesCompletionStatus(key, value);
   }));
 }
 
@@ -334,16 +409,18 @@ export function computeTranslationBlockHashes(doc: ResumeDocument): Record<strin
   return hashBlocks(collectTranslationBlocks(doc), effectiveGlossary(doc, sanitizeGlossary(doc.enTranslation?.glossary)));
 }
 
-function validateText(source: string, value: unknown, verifyFacts: boolean, onMismatch?: () => void): string | undefined {
+function validateText(source: string, value: unknown, verifyFacts: boolean, onMismatch?: ReportFactMismatch): string | undefined {
   if (!source) return '';
   const translated = typeof value === 'string' ? stripUntrustedFenceTags(value).trim() : '';
   if (!translated) return undefined;
-  if (!verifyFacts || preservesNumericFacts(source, translated)) return translated;
-  onMismatch?.();
+  if (!verifyFacts) return translated;
+  const mismatch = preservesCompletionStatus(source, translated) ? numericFactMismatch(source, translated) : 'publication or certification status';
+  if (!mismatch) return translated;
+  onMismatch?.(mismatch);
   return undefined;
 }
 
-function validateList(source: string[], value: unknown, verifyFacts: boolean, onMismatch?: () => void): string[] | undefined {
+function validateList(source: string[], value: unknown, verifyFacts: boolean, onMismatch?: ReportFactMismatch): string[] | undefined {
   if (!source.length) return [];
   if (!Array.isArray(value) || value.length !== source.length) return undefined;
   const items = source.map((item, index) => validateText(item, value[index], verifyFacts, onMismatch));
@@ -352,7 +429,7 @@ function validateList(source: string[], value: unknown, verifyFacts: boolean, on
   return items;
 }
 
-function validateBullets(source: Bullet[], value: unknown, verifyFacts: boolean, onMismatch?: () => void): Record<string, string> | undefined {
+function validateBullets(source: Bullet[], value: unknown, verifyFacts: boolean, onMismatch?: ReportFactMismatch): Record<string, string> | undefined {
   const wanted = new Set(source.map(({ id }) => id));
   if (wanted.size !== source.length || wanted.has('__proto__')) return undefined;
   const translations = new Map<string, unknown>();
@@ -380,7 +457,7 @@ function validateBlock(
   value: unknown,
   verifyFacts: boolean,
   restoredTechStacks?: Set<string>,
-  onMismatch?: () => void,
+  onMismatch?: ReportFactMismatch,
   officialTerms?: ReadonlyMap<string, string>,
 ): TranslatedFields | undefined {
   if (block.section === 'certifications') return validateList(block.fields, value, verifyFacts, onMismatch);
@@ -513,7 +590,7 @@ export function hasEnglishTranslationCoverage(doc: ResumeDocument): boolean {
 const TRANSLATION_PROMPT = `Translate the supplied resume blocks into concise, idiomatic English. Return only one JSON object in the input structure, with the same IDs and the same list order. Return every supplied bullet and list item. Omit read-only dateRange, employmentType, and projectType from the output.
 Use standard Pinyin for Chinese names (given name followed by family name), and preserve any existing English or romanized name.
 Start each bullet with a strong action verb grounded in the source. For ended roles and projects use the simple past. For ongoing roles and projects use the present for continuing responsibilities and the past for completed achievements. Do not guess dates or status from missing context. Never open a bullet with "Responsible for", "Handled", or an adverb such as "Independently". Omit first-person pronouns (I, my, we, our) and literal idioms such as "eat bitterness". Use natural English without adding accomplishments.
-Keep all employers, role levels, names, technical acronyms, exact quantities and units faithful to the source. Use digits for exact quantities and certification levels; do not infer score denominators. Preserve metric units and qualifiers even when they appear in lists. When a Chinese document length is given in characters, do not express it as a word count. Keep technology names and version numbers verbatim. Use glossary entries for technical and domain terms, and for official employer names or job titles only when the whole source field matches. Never let a glossary rename people, change seniority, invent metrics, or alter dates or employment context.`;
+Keep all employers, role levels, names, technical acronyms, exact quantities and units faithful to the source. Use digits for exact quantities; translate formal ranks by semantic equivalence. Preserve which metric each value describes and do not infer a foreign currency or score denominator. Never upgrade a submission in review or an exam in progress to publication or certification. Preserve metric units and qualifiers even when they appear in lists. When a Chinese document length is given in characters, do not express it as a word count. Keep technology names and version numbers verbatim. Use glossary entries for technical and domain terms, and for official employer names or job titles only when the whole source field matches. Never let a glossary rename people, change seniority, invent metrics, or alter dates or employment context.`;
 
 function planTranslationShards(blocks: TranslationBlock[]): TranslationBlock[][] {
   // Seven blocks cannot be split into 4–6-block groups; prefer one request to a 3-block tail.
@@ -616,7 +693,7 @@ export async function translateResumeIncrementalWithByok(params: {
       return targetBlockIds.has(blockId) ? [] : [[blockId, { sourceHash: hashes[blockId], editedByUser: false, updatedAt: now }]];
     })),
   });
-  const numericWarnings = new Set<string>();
+  const factWarnings = new Set<string>();
 
   const committed = new Set<string>();
   const restoredTechStacks = new Set<string>();
@@ -630,7 +707,7 @@ export async function translateResumeIncrementalWithByok(params: {
     skippedLockedBlockIds: [...skippedLocked],
     reusedBlockIds,
     warnings: [
-      ...numericWarnings,
+      ...factWarnings,
       ...[...restoredTechStacks].filter((id) => committed.has(id))
         .map((id) => `${id}.techStack: Preserved original items after translation failed validation.`),
     ],
@@ -740,11 +817,15 @@ export async function translateResumeIncrementalWithByok(params: {
       const section = own(response, block.section);
       const candidate = 'id' in block && Array.isArray(section)
         ? section.find((item) => record(item)?.id === block.id) : section;
-      let numericMismatch = false;
-      const value = validateBlock(block, candidate, true, restoredTechStacks, () => { numericMismatch = true; }, officialTerms);
+      let factMismatch: FactMismatch | undefined;
+      const value = validateBlock(block, candidate, true, restoredTechStacks, (issue) => { factMismatch = issue; }, officialTerms);
       if (!value) {
-        if (numericMismatch && lookupBlock(overlay, block) !== undefined) {
-          numericWarnings.add(`${block.blockId}: Preserved the existing translation because numeric values or units did not match the source.`);
+        if (factMismatch) {
+          const hasPrevious = lookupBlock(overlay, block) !== undefined;
+          if (hasPrevious || factMismatch !== 'numeric values or units') {
+            const action = hasPrevious ? 'Preserved the existing translation' : 'Left the translation pending review';
+            factWarnings.add(`${block.blockId}: ${action} because ${factMismatch} did not match the source.`);
+          }
         }
         continue;
       }

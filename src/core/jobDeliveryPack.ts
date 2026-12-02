@@ -627,14 +627,14 @@ export function buildJobDeliveryPackPreview(params: JobDeliveryPackParams): JobD
     ...(selectedEvidence.length || !aligned.hasTargetJd ? [] : ['No experience or project evidence matched the job description.']),
     ...(hasPlaceholder ? ['Remove or replace placeholders with verified information before applying.'] : []),
     ...(audit.pageFitStatus === 'overflow-risk' ? ['Check pagination before printing a separate PDF.'] : []),
-    redacted ? 'Redaction is on. Review free text for other sensitive information before sharing.' : 'Redaction is off. The DOCX retains the résumé’s identity and contact details.',
+    redacted ? 'Redaction is on. Employer names are replaced; review free text for other sensitive information before sharing.' : 'Redaction is off. The DOCX retains the résumé’s identity and contact details.',
   ] : [
     '求职信草稿仍需填写目标公司与岗位动机。',
     ...(aligned.hasTargetJd ? [] : ['未填写目标 JD，无法核对岗位关键词与正文实证。']),
     ...(selectedEvidence.length || !aligned.hasTargetJd ? [] : ['当前 JD 未找到符合条件的经历或项目实证。']),
     ...(hasPlaceholder ? ['简历中仍有待填写占位，投递前请删除或补充真实信息。'] : []),
     ...(audit.pageFitStatus === 'overflow-risk' ? ['预计可能超页，建议在单独打印 PDF 前检查分页。'] : []),
-    redacted ? '已开启脱敏；请在外发前复核自由文本中的其他敏感信息。' : '未开启脱敏；DOCX 会保留简历身份和联系方式。',
+    redacted ? '已开启脱敏并替换雇主名称；请在外发前复核自由文本中的其他敏感信息。' : '未开启脱敏；DOCX 会保留简历身份和联系方式。',
   ];
 
   const preview = Object.freeze({

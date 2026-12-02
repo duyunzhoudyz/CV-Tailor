@@ -46,8 +46,8 @@ const SECTION_HEADER_RULES: Array<{ kind: SectionKind; pattern: RegExp }> = [
   { kind: 'projects', pattern: /^(项目经历|项目经验|核心项目|代表项目|开源项目|科研项目|projects|selected\s*projects|project\s*experience)(?:\s*[/|·\-—]\s*(?:projects|project\s*experience|项目经历))?$/i },
   { kind: 'skills', pattern: /^(专业技能|个人技能|技术栈|核心技能|技能清单|技能特长|专业能力|skills|technical\s*skills|core\s*skills)(?:\s*[/|·\-—]\s*(?:skills|technical\s*skills|专业技能))?$/i },
   { kind: 'education', pattern: /^(教育背景|教育经历|学历背景|学术背景|education)(?:\s*[/|·\-—]\s*(?:education|教育背景|教育经历))?$/i },
-  { kind: 'certifications', pattern: /^(证书与荣誉|资格证书|荣誉奖项|获奖情况|获奖经历|语言与证书|certifications|awards|honors|certifications\s*&\s*honors)(?:\s*[/|·\-—]\s*(?:certifications|awards|honors|证书与荣誉))?$/i },
-  { kind: 'custom', pattern: /^(发表论文|论文与专利|专利|校园经历|社团经历|开源贡献|publications|volunteer|interests)(?:\s*[/|·\-—]\s*(?:publications|volunteer|interests))?$/i },
+  { kind: 'certifications', pattern: /^(证书与荣誉|执业资格|执业注册|资格证书|职称评定|荣誉奖项|荣誉奖励|获奖情况|获奖经历|表彰情况|语言与证书|certifications|awards|honors|certifications\s*&\s*honors)(?:\s*[/|·\-—]\s*(?:certifications|awards|honors|证书与荣誉))?$/i },
+  { kind: 'custom', pattern: /^(发表论文|科研论文|代表性论著|代表性学术论文|主持课题|论文与专利|专利成果|专利|临床轮转|规培经历|医疗专长|校园经历|社团经历|党团经历|社会实践|志愿服务|志愿经历|作品集|代表作品|展览经历|主修课程|核心课程|班组实绩|安全记录|工程业绩|开源贡献|publications|volunteer|interests)(?:\s*[/|·\-—]\s*(?:publications|volunteer|interests|portfolio))?$/i },
 ];
 
 const KNOWN_CITY_NAMES: string[] = Array.from(
@@ -82,6 +82,7 @@ const DATE_RANGE_REGEX = new RegExp(
 );
 const NUMBERED_BULLET = /^\d{1,2}(?:[、．)]\s*|\.(?!\d)\s*)/;
 const BULLET_PREFIX = /^(?:[•·\-*●▪■◆▸➢➤]|\d{1,2}(?:[、．)]|\.(?!\d)))/;
+const FREELANCE_EMPLOYMENT = /自由职业|独立顾问|项目制|\b(?:freelanc(?:e[rs]?|ing)|self[- ]employed|independent consultant|project[- ]based)\b/i;
 const PHONE_PATTERN = /(?<![\d+])(?:\+(?:[1-9]\d{0,2})(?:[(). -]*\d){7,14}|(?:86[ -]?)?1[3-9]\d[ -]?\d{4}[ -]?\d{4})(?!\d)/;
 const PHONE_REPLACE = new RegExp(PHONE_PATTERN.source, 'g');
 
@@ -177,6 +178,23 @@ function detectSectionHeading(line: string): { kind: SectionKind; title: string 
   return null;
 }
 
+function detectSupplementHeading(line: string, next: string, separated: boolean): string | undefined {
+  if (!next || detectSectionHeading(next) || /^[#【]/.test(next) || FREELANCE_EMPLOYMENT.test(line)) return;
+  const nextDate = next.match(DATE_RANGE_REGEX);
+  if (nextDate?.[0] === next) return;
+  const title = line.replace(/^(?:#{1,6}\s*|【|\[)/, '').replace(/[】\]:：]+$/, '').trim();
+  const isHanTitle = /^[\p{Script=Han}]{2,16}$/u.test(title);
+  const isEnglishTitle = title.length <= 32 && /^[A-Z][a-zA-Z]*(?:[ &-]+[a-zA-Z]+)*$/.test(title);
+  if ((!isHanTitle && !isEnglishTitle) ||
+      /(?:公司|集团|科技|医院|卫生院|诊所|学校|大学|学院|研究[所院]|实验室|事务所|工厂|工程师|经理|主任|总监|顾问|教师|技术栈|技术选型|核心技术|关键词)$|\b(?:Inc|Ltd|LLC|Corp|Company|Hospital|University|School|Engineer|Manager|Director|Consultant|Technician|Tech Stack)$/i.test(title) ||
+      /^(?:参与|负责|协助|完成|获得|取得|主导|主持|担任|维护|开展|推动|组织|支持)/.test(title)) return;
+  // Require a marker, a common heading suffix, or a paragraph break before a list.
+  const marked = /^[#【\[]/.test(line) || /[:：]$/.test(line);
+  const named = /(?:成果|经历|业绩|实绩|记录|履历|论著|方向|贡献|荣誉|活动|实践|课题|概况|专长|案例|作品)$/u.test(title) ||
+    /\b(?:Research|Activities|Achievements|Awards|Training|Portfolio|Publications|Interests|Projects|Experience|Memberships|Service|References)$/i.test(title);
+  if (marked || named || (separated && BULLET_PREFIX.test(next))) return title;
+}
+
 export function extractContactAnchors(rawText: string, extraLinks: string[] = []): {
   email: string;
   phone: string;
@@ -208,7 +226,8 @@ function detectResumeLocale(rawText: string): 'zh-CN' | 'en-US' {
   return latinCount > cjkCount * 3 && cjkCount < 25 ? 'en-US' : 'zh-CN';
 }
 
-function inferExperienceEmploymentType(title: string): ExperienceItem['employmentType'] {
+function inferExperienceEmploymentType(title: string, entryHeader: string): ExperienceItem['employmentType'] {
+  if (FREELANCE_EMPLOYMENT.test(entryHeader)) return 'freelance';
   if (/(?:实习|\bintern(?:ship)?\b)/i.test(title)) return 'internship';
   if (/(?:兼职|\bpart[- ]time\b)/i.test(title)) return 'part-time';
   return 'full-time';
@@ -241,7 +260,7 @@ function parseExperienceBlock(lines: string[]): ExperienceItem[] {
         role,
         department: '',
         location,
-        employmentType: inferExperienceEmploymentType(role),
+        employmentType: inferExperienceEmploymentType(role, line),
         startDate: normalizeImportedDate(nextDateOnly[1]),
         endDate: normalizeImportedDate(nextDateOnly[2]),
         techStack: [],
@@ -281,7 +300,7 @@ function parseExperienceBlock(lines: string[]): ExperienceItem[] {
         role,
         department: '',
         location,
-        employmentType: inferExperienceEmploymentType(role),
+        employmentType: inferExperienceEmploymentType(role, remainder),
         startDate,
         endDate,
         techStack: [],
@@ -299,7 +318,7 @@ function parseExperienceBlock(lines: string[]): ExperienceItem[] {
         role,
         department: '',
         location: parts[2] || '',
-        employmentType: inferExperienceEmploymentType(role),
+        employmentType: inferExperienceEmploymentType(role, line),
         startDate: '',
         endDate: '',
         techStack: [],
@@ -545,8 +564,7 @@ export function mapRawTextToResumeByRules(params: {
   const rawText = stripUntrustedFenceTags(params.rawText);
   const lines = rawText
     .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
+    .map((l) => l.trim());
 
   const anchors = extractContactAnchors(rawText, (params.extraLinks || []).map(stripUntrustedFenceTags));
 
@@ -562,8 +580,18 @@ export function mapRawTextToResumeByRules(params: {
   const customBuckets: Array<{ title: string; lines: string[] }> = [];
 
   let activeKind: SectionKind = 'header';
-  for (const line of lines) {
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    if (!line) continue;
     const heading = detectSectionHeading(line);
+    let next = index + 1;
+    while (next < lines.length && !lines[next]) next++;
+    const customTitle = heading ? undefined : detectSupplementHeading(line, lines[next], !lines[index - 1]);
+    if (customTitle) {
+      activeKind = 'custom';
+      customBuckets.push({ title: customTitle, lines: [] });
+      continue;
+    }
     if (heading) {
       activeKind = heading.kind;
       if (heading.kind === 'custom') {
