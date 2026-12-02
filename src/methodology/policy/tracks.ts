@@ -1,3 +1,4 @@
+import { channelDossierFields } from '../../core/resumeSchema';
 import type { SubmissionTrackConfig, SubmissionTrackId } from './types';
 
 const resumeDefaults = {
@@ -17,13 +18,13 @@ export const submissionTracks: Readonly<Record<SubmissionTrackId, SubmissionTrac
   'cn-platform-card': {
     ...resumeDefaults, id: 'cn-platform-card', label: '直聘平台卡片', mode: 'card', maxPages: null,
     allowOnePageFitter: false, penalizeMultiPage: false, checkEducation: false, allowAvatar: false,
-    draftDossierFields: ['expectedSalary', 'earliestStartDate'],
+    draftDossierFields: channelDossierFields['cn-platform-card'],
     hints: ['复制到 BOSS 直聘或猎聘后，核对意向与平台字段。'],
   },
   'cn-institutional': {
     ...resumeDefaults, id: 'cn-institutional', label: '报名表投递',
     exemptNeutralVerbs: ['负责', '配合', '参与'], anonymousPublicExam: true,
-    draftDossierFields: ['politicalStatus', 'nativePlace', 'ethnicity', 'birthDate', 'gender', 'photoSpecNote'],
+    draftDossierFields: channelDossierFields['cn-institutional'],
     hints: ['报名表实名填写。公考匿名材料需遮盖姓名、学校及可识别信息。', '证件照规格提示：一寸 295×413 像素；底色及格式请以公告为准。'],
   },
   'academic-clinical-cv': {
@@ -36,7 +37,7 @@ export const submissionTracks: Readonly<Record<SubmissionTrackId, SubmissionTrac
   'international-en': {
     ...resumeDefaults, id: 'international-en', label: '海外英文网申',
     papers: ['A4', 'Letter'], allowAvatar: false, enforceEeo: true, checkEducation: false,
-    draftDossierFields: ['linkedinUrl', 'workAuthorization'],
+    draftDossierFields: channelDossierFields['international-en'],
     hints: ['Verify your LinkedIn URL and work authorization for the destination country.', 'Use A4 or Letter as requested. Leave the photo and EEO-sensitive fields out.'],
   },
 };
