@@ -355,18 +355,21 @@ function mergeById<T extends { id: string }>(base: T[] | undefined, incoming: T[
 export function mergeResumeEvidence(base: ResumeDocument, incoming: ResumeDocument): ResumeDocument {
   const extensionBlocks = mergeById(base.extensionBlocks, incoming.extensionBlocks, (a, b) => {
     if (a.kind !== b.kind) throw new Error(`扩展区块 ${a.id} 的类型不一致，无法合并`);
-    const defaultVisibility = a.kind === 'channel-dossier' ? 'private' : undefined;
+    const effBlockVis = a.visibility && b.visibility ? stricterVisibility(a.visibility, b.visibility) : (a.visibility ?? b.visibility);
     return {
       ...b,
-      visibility: defaultVisibility ? stricterVisibility(a.visibility ?? defaultVisibility, b.visibility ?? defaultVisibility)
-        : a.visibility && b.visibility ? stricterVisibility(a.visibility, b.visibility) : undefined,
+      visibility: effBlockVis,
       entries: mergeById(a.entries, b.entries, (x, y) => {
-        const visibility = stricterVisibility(x.visibility ?? a.visibility ?? 'review-before-share',
-          y.visibility ?? b.visibility ?? 'review-before-share');
+        const visibility = stricterVisibility(x.visibility ?? a.visibility ?? 'shareable',
+          y.visibility ?? b.visibility ?? 'shareable');
         return {
           ...y, fields: { ...x.fields, ...y.fields }, visibility,
           evidenceIds: x.evidenceIds || y.evidenceIds ? [...new Set([...(y.evidenceIds ?? []), ...(x.evidenceIds ?? [])])] : undefined,
         };
+      }).map((entry) => {
+        if (!effBlockVis || effBlockVis === 'shareable') return entry;
+        const visibility = stricterVisibility(entry.visibility ?? effBlockVis, effBlockVis);
+        return visibility === entry.visibility ? entry : { ...entry, visibility };
       }),
     };
   });
@@ -396,6 +399,11 @@ export function diffResumeDocuments(
     ['github', 'GitHub', baseDoc.basics.github, targetDoc.basics.github],
     ['yearsOfExperience', '工作年限', baseDoc.basics.yearsOfExperience, targetDoc.basics.yearsOfExperience],
     ['summary', '个人总结', baseDoc.basics.summary, targetDoc.basics.summary],
+    ['layout.sectionSlots', '章节顺序与可见性',
+      baseDoc.layout.sectionSlots?.map(({ ref, visible }) => ref + (visible ? '（显示）' : '（隐藏）')).join(' → '),
+      targetDoc.layout.sectionSlots?.map(({ ref, visible }) => ref + (visible ? '（显示）' : '（隐藏）')).join(' → ')],
+    ['layout.preferredPageLimit', '排版页数偏好', baseDoc.layout.preferredPageLimit ?? 'auto', targetDoc.layout.preferredPageLimit ?? 'auto'],
+    ['targetProfile.preferredPageLimit', '投递页数偏好', baseDoc.targetProfile.preferredPageLimit, targetDoc.targetProfile.preferredPageLimit],
   ];
 
   const basicsChanges = basicsFields

@@ -1,28 +1,62 @@
-import { normalizeDateToken, parseDateToMonthIndex, type ResumeDocument } from '../../core/resumeSchema';
+import { HIGH_ENTROPY_IDENTIFIER, normalizeDateToken, parseDateToMonthIndex, sanitizeResumeForVisibility, type ResumeVisibilityOptions } from '../../core/resumeSchema';
 import { anonymizePublicSectorPitchText } from '../interviewPrepEngine';
 import { parseTieredJdRequirements, stripNonHeldCredentialClauses } from '../jdGapAnalyzer';
 import { resolveLocalizedResumeView } from '../localizedView';
-import type { ChannelDraftCard, DossierField, ExtensionBlock, ExtensionBlockEntry, HardGateCheck, HardGateReadinessReport, HardGateStatus, InstitutionalPdfField, PolicyResumeDocument, ResolvedPolicy, ResumeProjectedView, ResumeViewPurpose, SectionPriority, SectionSlot } from './types';
+import type { ChannelDraftCard, ExtensionBlockEntry, HardGateCheck, HardGateReadinessReport, HardGateStatus, PolicyResumeDocument, ResolvedPolicy, ResumeProjectedView, ResumeViewPurpose, SectionPriority, SectionSlot } from './types';
 
 const coreSections = ['summary', 'experience', 'projects', 'skills', 'education', 'certifications'] as const;
 const eeoKey = /^(?:birth(?:date|day|year|month|place)?|dateofbirth|dob|age|gender|sex|sexualorientation|pronouns|race|ethnic(?:ity|origin)?|religion|nationality|citizenship|marital(?:status)?|familystatus|pregnan(?:t|cy)|children|political(?:status|affiliation)?|nativeplace|disability|photo\w*|avatar\w*|headshot)$/i;
-const eeoText = /(?:年龄|性别|出生(?:日期|年月|于)?|生日|民族|籍贯|国籍|宗教信仰|政治面貌|婚(?:姻状况|育|否)|(?:已|未)婚|(?:已|未)育|中共(?:预备)?党员|共青团员|\d{1,3}\s*岁|\b(?:male|female|married|unmarried|divorced|pregnant|date\s+of\s+birth|born\s+(?:on|in)|\d{1,3}[ -]year[s -]+old)\b|\b(?:age|gender|sex|citizenship|nationality|race|religion|ethnicity|native place|marital status|political (?:status|affiliation)|photo|headshot|dob|disability)\s*[:：])/i;
-const domesticSensitive = /(?:政治面貌|中共(?:预备)?党员|共青团员|籍贯|出生(?:年月|日期)|民族\s*[:：]|性别\s*[:：]|婚育|婚姻状况|(?:已|未)婚|(?:已|未)育|身份证号|期望(?:薪资|工资|年薪|月薪)|当前(?:薪资|工资)|现薪|证(?:照|书|件)编号|执业(?:证)?编号|\b(?:expected|current|desired)\s+(?:annual\s+)?(?:salary|compensation)\b|\b(?:licen[cs]e|certificate)\s*(?:no\.?|number|#)|\blicenseNo\b)/i;
-const privateKey = /^(?:expectedSalary|currentSalary|desiredSalary|earliestStartDate|idNumber|licenseNo|certificateNumber|workAuthorization|linkedinUrl)$/i;
-const dossierIdentifiers: readonly DossierField[] = ['politicalStatus', 'nativePlace', 'ethnicity', 'maritalStatus', 'expectedSalary', 'currentSalary'];
-const publicationFields = ['title', 'venue', 'year', 'status', 'authorRole', 'link', 'note'];
-const credentialFields = ['name', 'category', 'issuer', 'jurisdiction', 'status', 'issueDate', 'validUntil'];
+const domesticLabel = /(?:政治面貌|籍贯(?:\/生源地)?|出生(?:年月|日期)|民族|性别|婚育(?:状况)?|婚姻状况|身份证号|(?:期望|当前|现有)(?:薪资|工资|年薪|月薪)|现薪|证(?:照|书|件)编号|执业(?:证)?编号|\b(?:expected|current|desired)\s+(?:annual\s+)?(?:salary|compensation)\b|\b(?:licen[cs]e|certificate)\s*(?:no\.?|number|#)|\b(?:licenseNo|idNumber|certificateNumber)\b)\s*[:：=]\s*\S/i;
+const domesticStandalone = /^(?:中共(?:预备)?党员|共青团员|(?:已|未)婚(?:(?:已|未)育)?|(?:已|未)育|(?:期望|当前)(?:薪资|工资)\s+\d[\d.kK万–—~-]*(?:元)?)[。.!！]?$/;
+const eeoLabel = /(?:^|\s)(?:年龄|生日|国籍|宗教信仰|\b(?:age|gender|sex|citizenship|nationality|race|religion|ethnicity|native place|marital status|political (?:status|affiliation)|photo|headshot|dob|date of birth|disability))\s*[:：=]\s*\S/i;
+const eeoSelf = /^(?:(?:i\s+am|i['’]m)\s+(?:an?\s+)?|(?:本人|我)(?:是|为|系)?\s*)?(?:male|female|married|unmarried|divorced|pregnant|男|女|\d{1,3}\s*岁|\d{1,3}[ -]years?[ -]+old)(?:[。.!！])?$|^(?:(?:i\s+was\s+)?born\s+(?:on|in)\s+|(?:(?:本人|我)\s*)?出生(?:于)?\s*)\d/i;
+const professionalContext = /\b(?:patients?|participants?|subjects?|users?|cohorts?|trials?)\b|患者|受试者|用户|出生率|出生缺陷/i;
+const bareBirthMonth = /^(?:19|20)\d{2}\s*[-./年]\s*(?:0?[1-9]|1[0-2])\s*月?[。.!！]?$/;
+const personalSection = /^(?:个人(?:信息|资料|属性|简介|概况)|基本信息|自我介绍|关于我|(?:additional|personal|basic) (?:information|details|profile)|profile|about me)$/i;
+const clauseSeparator = /[\n，；;。！？]+|,(?!\d)|[.!?](?=\s|$)/g;
+
+function sensitiveClauseStart(text: string, english: boolean, personal: boolean): number {
+  const clause = text.trim();
+  if (domesticStandalone.test(clause)) return 0;
+  const labeled = domesticLabel.exec(text) ?? (english ? eeoLabel.exec(text) : null);
+  if (labeled) {
+    const attribute = labeled[0].trimStart();
+    if (!/^(?:民族|性别|出生|age\b|gender\b|sex\b|ethnicity\b)/i.test(attribute) ||
+        !professionalContext.test(text.slice(labeled.index))) return labeled.index;
+  }
+  if (english && !professionalContext.test(clause) && (eeoSelf.test(clause) || personal && bareBirthMonth.test(clause))) return 0;
+  return -1;
+}
+
+function withoutSensitiveClauses(text: string, english: boolean, personal: boolean): string {
+  let result = '';
+  let start = 0;
+  let changed = false;
+  for (const { 0: separator, index } of text.matchAll(clauseSeparator)) {
+    const clause = text.slice(start, index);
+    const sensitive = sensitiveClauseStart(clause, english, personal);
+    if (sensitive < 0) result += clause + separator;
+    else {
+      changed = true;
+      const prefix = clause.slice(0, sensitive).trimEnd();
+      if (prefix.trim()) result += prefix + separator;
+    }
+    start = index + separator.length;
+  }
+  const tail = text.slice(start);
+  const sensitive = sensitiveClauseStart(tail, english, personal);
+  if (sensitive < 0) result += tail;
+  else {
+    changed = true;
+    result += tail.slice(0, sensitive);
+  }
+  return changed ? result.trim() : text;
+}
 const publicExam = /公考|国考|省考|选调|公务员|匿名面试|匿名材料/;
-const localOnly: Partial<Record<ResumeViewPurpose, true>> = { editor: true, audit: true };
 const han = /\p{Script=Han}/u;
 
 function fieldText(value: ExtensionBlockEntry['fields'][string]): string {
   return typeof value === 'string' || typeof value === 'number' ? String(value).trim() : '';
-}
-
-function legacyDoc(doc: PolicyResumeDocument): ResumeDocument {
-  const targetProfile = { ...doc.targetProfile, preferredPageLimit: doc.targetProfile.preferredPageLimit === 'unlimited-cv' ? 'auto' as const : doc.targetProfile.preferredPageLimit };
-  return { ...doc, targetProfile };
 }
 
 function orderSectionSlots(doc: PolicyResumeDocument, policy: ResolvedPolicy, sections: ResumeProjectedView, local: boolean): SectionSlot[] {
@@ -46,147 +80,119 @@ function orderSectionSlots(doc: PolicyResumeDocument, policy: ResolvedPolicy, se
   return [...slots.values()].filter(({ visible }) => local || visible);
 }
 
-export function buildResumeView(doc: PolicyResumeDocument, policy: ResolvedPolicy, purpose: ResumeViewPurpose): ResumeProjectedView {
-  const local = localOnly[purpose] === true;
-  const english = policy.track.enforceEeo;
-  const source = english && !local && doc.enTranslation
-    ? resolveLocalizedResumeView({ ...legacyDoc(doc), locale: 'en-US' }) : doc;
-  const anonymous = policy.track.anonymousPublicExam && (purpose === 'byok' || (purpose === 'a4-pdf' && publicExam.test(`${doc.targetRole}\n${policy.jd ?? doc.targetJd}`)));
-  const anonymousDoc = anonymous ? legacyDoc(doc) : undefined;
-  const authorizedFields: readonly (DossierField | InstitutionalPdfField)[] = purpose === 'channel-draft' ? policy.track.draftDossierFields
-    : purpose === 'a4-pdf' && policy.track.id === 'cn-institutional' && !anonymous ? policy.institutionalPdfFields : [];
-  const hiddenTokens = new Set<string>();
-  if (!local || english) for (const { kind, entries } of doc.extensionBlocks ?? []) {
-    for (const { fields } of entries) {
-      if (kind === 'credentials') {
-        const licenseNo = fieldText(fields.licenseNo);
-        if (licenseNo) hiddenTokens.add(licenseNo);
-      } else if (kind === 'channel-dossier') {
-        for (const key of dossierIdentifiers) {
-          const value = fieldText(fields[key]);
-          if (value.length >= 2) hiddenTokens.add(value);
-        }
-      }
-    }
-  }
-  if (anonymous) {
-    for (const value of [doc.basics.email, doc.basics.phone, doc.basics.github, doc.basics.website, ...doc.experience.map(({ company }) => company)]) {
-      if (value.trim().length >= 2) hiddenTokens.add(value.trim());
-    }
-  }
-  function sensitiveText(value: string): boolean {
-    if (domesticSensitive.test(value) || (english && eeoText.test(value))) return true;
-    for (const token of hiddenTokens) if (value.includes(token)) return true;
-    return false;
-  }
-  function clean(value: string): string {
-    if (local && !english) return value;
-    const trimmed = value.trim();
-    if (english && purpose === 'channel-draft' && han.test(trimmed)) return '';
-    if (sensitiveText(trimmed)) return '';
-    return anonymousDoc && trimmed ? anonymizePublicSectorPitchText(trimmed, anonymousDoc) : trimmed;
-  }
-  function cleanFields(fields: ExtensionBlockEntry['fields'], allow?: readonly string[]): ExtensionBlockEntry['fields'] {
-    const filtered: ExtensionBlockEntry['fields'] = {};
-    for (const [key, value] of Object.entries(fields)) {
-      if (value === undefined || (allow && !allow.includes(key)) || privateKey.test(key) || eeoKey.test(key) || sensitiveText(key) || key === '__proto__') continue;
-      const sanitized = Array.isArray(value) ? value.map(clean).filter(Boolean) : typeof value === 'string' ? clean(value) : value;
-      if (typeof sanitized === 'number' && sensitiveText(String(sanitized))) continue;
-      if (sanitized !== '' && (!Array.isArray(sanitized) || sanitized.length)) filtered[key] = sanitized;
-    }
-    return filtered;
+export function buildResumeView(
+  doc: PolicyResumeDocument,
+  policy: ResolvedPolicy,
+  purpose: ResumeViewPurpose,
+  { allowOptInIds }: Pick<ResumeVisibilityOptions, 'allowOptInIds'> = {},
+): ResumeProjectedView {
+  const metadata = { purpose, track: policy.track.id, paper: policy.paper };
+  if (purpose === 'editor' || purpose === 'audit') {
+    const view: ResumeProjectedView = {
+      ...metadata, locale: doc.locale, targetRole: doc.targetRole, basics: doc.basics,
+      experience: doc.experience, projects: doc.projects, skills: doc.skills, education: doc.education,
+      certifications: doc.certifications, customSections: doc.customSections,
+      extensionBlocks: doc.extensionBlocks ?? [], evidenceRecords: doc.evidenceRecords ?? [], sectionSlots: [],
+      showAvatar: !!doc.basics.hasAvatar && doc.layout.showAvatar !== false,
+    };
+    view.sectionSlots = orderSectionSlots(doc, policy, view, true);
+    return view;
   }
 
-  const blocks: ExtensionBlock[] = [];
+  const english = policy.track.enforceEeo;
+  const localized = english && doc.enTranslation ? resolveLocalizedResumeView({ ...doc, locale: 'en-US' }) : doc;
+  const source = sanitizeResumeForVisibility(localized, { purpose, track: policy.track.id, allowOptInIds });
+  const anonymous = policy.track.anonymousPublicExam && (purpose === 'byok' || (purpose === 'a4-pdf' && publicExam.test(doc.targetRole + '\n' + (policy.jd ?? doc.targetJd))));
+  const hiddenTokens = new Set<string>();
   for (const block of doc.extensionBlocks ?? []) {
-    if (local && !english) {
-      blocks.push(block);
-      continue;
-    }
-    if (block.kind === 'channel-dossier' && !authorizedFields.length) continue;
-    if (block.kind !== 'channel-dossier' && !local && block.visibility && block.visibility !== 'shareable') continue;
-    const entries: ExtensionBlockEntry[] = [];
-    for (const entry of block.entries) {
-      if (block.kind !== 'channel-dossier' && !local && entry.visibility && entry.visibility !== 'shareable') continue;
-      let fields: ExtensionBlockEntry['fields'];
-      if (block.kind === 'channel-dossier') {
-        fields = {};
-        for (const key of authorizedFields) {
-          if (key === 'licenseNo' || (english && eeoKey.test(key))) continue;
-          const value = fieldText(entry.fields[key]);
-          if (value && (!english || (!han.test(value) && !sensitiveText(value)))) fields[key] = value;
-        }
-      } else {
-        fields = cleanFields(entry.fields, block.kind === 'credentials' ? credentialFields : block.kind === 'publications' ? publicationFields : undefined);
-        if (block.kind === 'credentials' && authorizedFields.includes('licenseNo')) {
-          const licenseNo = fieldText(entry.fields.licenseNo);
-          if (licenseNo) fields.licenseNo = licenseNo;
-        }
+    if (block.kind !== 'credentials') continue;
+    for (const { fields } of block.entries) for (const [key, value] of Object.entries(fields)) {
+      if (!/^licenseNo$/i.test(key)) continue;
+      for (const raw of Array.isArray(value) ? value : [value]) {
+        const token = fieldText(raw);
+        if (HIGH_ENTROPY_IDENTIFIER.test(token)) hiddenTokens.add(token);
       }
-      if (Object.keys(fields).length) entries.push({ id: entry.id, fields });
     }
-    if (entries.length) blocks.push({ id: block.id, kind: block.kind, kindVersion: block.kindVersion, title: clean(block.title), entries });
   }
+  const anonymousTokens = anonymous
+    ? [doc.basics.email, doc.basics.phone, doc.basics.github, doc.basics.website, ...doc.experience.map(({ company }) => company)]
+        .map((value) => value.trim()).filter((value) => value.length >= 2).sort((a, b) => b.length - a.length)
+    : [];
+  const numberPattern = hiddenTokens.size ? new RegExp([...hiddenTokens].sort((a, b) => b.length - a.length)
+    .map((token) => token.replace(/[.*+?^${}()|[\]\\]/g, (character) => '\\' + character)).join('|'), 'gi') : undefined;
+  function clean(value: string, personal = false, timeline = false): string {
+    const trimmed = value.trim();
+    if (english && purpose === 'channel-draft' && han.test(trimmed)) return '';
+    let safe = timeline ? trimmed : withoutSensitiveClauses(trimmed, english, personal);
+    if (numberPattern) safe = safe.replace(numberPattern, '[已隐藏]');
+    if (!anonymous || !safe) return safe;
+    for (const token of anonymousTokens) safe = safe.replaceAll(token, '[已隐藏]');
+    return anonymizePublicSectorPitchText(safe, doc);
+  }
+  const cleanText = (value: string) => clean(value);
+  const blocks = (source.extensionBlocks ?? []).flatMap((block) => {
+    if (block.kind === 'channel-dossier') return [block];
+    const entries = block.entries.flatMap((entry) => {
+      const fields = Object.fromEntries(Object.entries(entry.fields).flatMap(([key, value]) => {
+        if (value === undefined || (english && eeoKey.test(key))) return [];
+        const safe = Array.isArray(value) ? value.map(cleanText).filter(Boolean) : typeof value === 'string' ? clean(value) : value;
+        return safe === '' || (Array.isArray(safe) && !safe.length) ? [] : [[key, safe] as const];
+      }));
+      return Object.keys(fields).length ? [{ ...entry, fields }] : [];
+    });
+    return entries.length ? [{ ...block, title: clean(block.title), entries }] : [];
+  });
 
   const hasAvatar = !english && !anonymous && !!source.basics.hasAvatar;
   const basics: ResumeProjectedView['basics'] = {
-    fullName: anonymous ? '' : clean(source.basics.fullName), headline: clean(source.basics.headline),
+    fullName: anonymous ? '' : clean(source.basics.fullName), headline: clean(source.basics.headline, true),
     email: clean(source.basics.email), phone: clean(source.basics.phone), location: clean(source.basics.location),
     website: clean(source.basics.website), github: clean(source.basics.github), yearsOfExperience: clean(source.basics.yearsOfExperience),
-    summary: clean(source.basics.summary), hasAvatar,
+    summary: clean(source.layout.sectionSlots?.some(({ ref, visible }) => ref === 'core:summary' && !visible)
+      ? '' : localized.basics.summary, true), hasAvatar,
   };
   const view: ResumeProjectedView = {
-    purpose, track: policy.track.id, locale: english ? 'en-US' : doc.locale,
+    ...metadata, locale: english ? 'en-US' : doc.locale,
     targetRole: clean(doc.targetRole) || (english ? basics.headline : ''), basics, sectionSlots: [], extensionBlocks: blocks,
     showAvatar: hasAvatar && policy.showAvatar && doc.layout.showAvatar !== false,
-    paper: policy.paper,
-    evidenceRecords: (doc.evidenceRecords ?? []).flatMap((record) => {
-      if (local && !english) return [record];
-      if (record.visibility !== 'shareable') return [];
+    evidenceRecords: (source.evidenceRecords ?? []).flatMap(({ sourceRef, ...record }) => {
       const label = clean(record.label);
-      if (!label) return [];
-      const value = Object.fromEntries(Object.entries(cleanFields(record.value)).filter((entry): entry is [string, string | number | boolean] => !Array.isArray(entry[1]) && entry[1] !== undefined));
-      return [{ id: record.id, kind: record.kind, label, value, state: record.state, visibility: record.visibility }];
+      const value = Object.fromEntries(Object.entries(record.value).flatMap(([key, field]) => {
+        if (english && eeoKey.test(key)) return [];
+        const safe = typeof field === 'string' ? clean(field) : field;
+        return safe === '' || safe === undefined ? [] : [[key, safe] as const];
+      }));
+      if (!label || !Object.keys(value).length) return [];
+      return [{ ...record, label, value, ...(anonymous ? {} : { sourceRef }) }];
     }),
     experience: source.experience.map(({ id, company, role, department, location, employmentType, startDate, endDate, techStack, bullets }) => ({
       id, company: clean(company), role: clean(role), department: clean(department), location: clean(location), employmentType,
-      startDate: clean(startDate), endDate: clean(endDate), techStack: techStack.map(clean).filter(Boolean),
+      startDate: clean(startDate, false, true), endDate: clean(endDate, false, true), techStack: techStack.map(cleanText).filter(Boolean),
       bullets: bullets.flatMap(({ id, text, methodologyTag }) => {
         const safe = clean(text);
         return safe ? [{ id, text: safe, methodologyTag }] : [];
       }),
     })),
     projects: source.projects.map(({ id, name, role, projectType, link, startDate, endDate, summary, techStack, bullets }) => ({
-      id, name: clean(name), role: clean(role), projectType, link: clean(link), startDate: clean(startDate), endDate: clean(endDate),
-      summary: clean(summary), techStack: techStack.map(clean).filter(Boolean),
+      id, name: clean(name), role: clean(role), projectType, link: clean(link), startDate: clean(startDate, false, true), endDate: clean(endDate, false, true),
+      summary: clean(summary), techStack: techStack.map(cleanText).filter(Boolean),
       bullets: bullets.flatMap(({ id, text, methodologyTag }) => {
         const safe = clean(text);
         return safe ? [{ id, text: safe, methodologyTag }] : [];
       }),
     })),
-    skills: source.skills.map(({ id, category, items }) => ({ id, category: clean(category), items: items.map(clean).filter(Boolean) })),
+    skills: source.skills.map(({ id, category, items }) => ({ id, category: clean(category), items: items.map(cleanText).filter(Boolean) })),
     education: source.education.map(({ id, school, degree, major, location, startDate, endDate, gpa, honors }) => ({
       id, school: anonymous ? '' : clean(school), degree: clean(degree), major: clean(major), location: clean(location),
-      startDate: clean(startDate), endDate: clean(endDate), gpa: clean(gpa), honors: clean(honors),
+      startDate: clean(startDate, false, true), endDate: clean(endDate, false, true), gpa: clean(gpa), honors: clean(honors),
     })),
-    certifications: source.certifications.map(clean).filter(Boolean),
+    certifications: source.certifications.map(cleanText).filter(Boolean),
     customSections: (source.customSections ?? []).flatMap(({ id, title, items }) => {
       const safeTitle = clean(title);
-      return (title.trim() && !safeTitle) ? [] : [{ id, title: safeTitle, items: items.map(clean).filter(Boolean) }];
+      return (title.trim() && !safeTitle) ? [] : [{ id, title: safeTitle, items: items.map((item) => clean(item, personalSection.test(title.trim()))).filter(Boolean) }];
     }),
   };
-  view.sectionSlots = orderSectionSlots(doc, policy, view, local);
-  if (!local) {
-    const visible = new Set(view.sectionSlots.map(({ ref }) => ref));
-    for (const key of coreSections) {
-      if (!visible.has(`core:${key}`)) {
-        if (key === 'summary') basics.summary = '';
-        else view[key] = [];
-      }
-    }
-    view.customSections = view.customSections.filter(({ id }) => visible.has(`custom:${id}`));
-    view.extensionBlocks = view.extensionBlocks.filter(({ id }) => visible.has(`block:${id}`));
-  }
+  view.sectionSlots = orderSectionSlots(doc, policy, view, false);
   return view;
 }
 
@@ -226,9 +232,14 @@ function fullTimeCoverage(experience: PolicyResumeDocument['experience']): { mon
 }
 
 const hardGateStatus = { matched: 'ready', unverified: 'warning', gap: 'blocked' } as const;
-const majorGate = /(?:所学)?专业\s*[:：]\s*([^\n，,；;。]+)|([\p{Script=Han}][\p{Script=Han}、/或与和及 ]{1,44}?)\s*(?:等(?:相关)?|或相关)?专业|\b(?:major|degree)\s+in\s+([a-z][a-z /,&-]{1,60})/giu;
-const explicitFullTimeYears = /(?:至少|满|不低于)?\s*(\d{1,2}(?:\.\d+)?)\s*年(?:及?以上|起)?\s*(?:全职|正式)(?:相关)?(?:工作)?(?:经历|经验)|\b(\d{1,2}(?:\.\d+)?)\+?\s*years?\s+(?:of\s+)?full[- ]time(?:\s+work)?\s+experience\b/gi;
-const degreeMode = /全日制|统招|985|211/;
+const majorGate = /(?:所学)?专业\s*[:：]\s*([^\n，,；;。]+)|(?:^|[\n，,；;。:：])\s*(?:\d+[.)、]\s*)?([\p{Script=Han}][\p{Script=Han}、/（）()或与和及 ]{1,44}?)\s*专业(?!基础|知识|能力|技能|素养|精神|服务|水准|团队|技术|报告)(?=\s*(?:毕业|背景|出身|[，,；;。]|$))|\b(?:major|degree)\s+in\s+([a-z][a-z /,&-]{1,60})/giu;
+const explicitFullTimeYears = /(?:至少|满|不低于)?\s*(\d{1,2}(?:\.\d+)?)\s*年(?:及?以上|起)?\s*(?:全职|正式|临床|教学|科研|审计|财务|法务|销售|工程|相关|工作)?(?:相关)?(?:工作)?(?:经历|经验)|\b(\d{1,2}(?:\.\d+)?)\+?\s*years?\s+(?:of\s+)?full[- ]time(?:\s+work)?\s+experience\b/gi;
+const degreeMode = /全日制|统招/g;
+const universityTier = /\b(?:985|211)\b/g;
+const titleLadders = [
+  ['主治医师', '副主任医师', '主任医师'], ['主管护师', '副主任护师', '主任护师'],
+  ['中级会计职称', '高级会计师'], ['中级工程师', '高级工程师'],
+];
 const specialCredentials = /(?:副主任医师|主任医师|主治医师|主管护师|副主任护师|主任护师|执业助理医师|护士执业证(?:书)?|执业护士资格(?:证)?|执业药师(?:资格证)?|低压电工证|高压电工证|特种作业(?:操作)?证|叉车证|焊工证|一级建造师|二级建造师|注册建筑师|注册结构工程师|注册电气工程师|医师执业证(?:书)?|执业医师注册证(?:书)?|律师执业证(?:书)?|高级会计师|中级会计职称|高级工程师|中级工程师)/g;
 const credentialAliases = [
   /执业医师资格|医师资格证|^执业医师$/,
@@ -245,12 +256,16 @@ const credentialAliases = [
 ];
 const negativeCredential = /计划|准备(?:考|报考)|备考|尚未|未取得|未持有|未注册|未通过|没有|(?:^|[，,：:\s])无(?:证|执业)|在培|在考|在办理|过期|已失效|失效|吊销|注销|in[ -]progress|expired|revoked/i;
 
-function credentialMatches(requirement: string, name: string): boolean {
+function credentialMatches(requirement: string, name: string, allowHigher = false): boolean {
   const req = requirement.trim().toLowerCase();
   const candidate = name.trim().toLowerCase();
   if (!req || !candidate) return false;
   if (req === '执业医师' && /医师执业证|执业医师注册证/.test(candidate)) return true;
   if (credentialAliases.some((aliases) => aliases.test(req) && aliases.test(candidate))) return true;
+  if (allowHigher) for (const ladder of titleLadders) {
+    const rank = ladder.indexOf(req);
+    if (rank >= 0) return ladder.slice(rank).some((title) => credentialMatches(title, candidate));
+  }
   if (/^[\w -]+$/.test(req)) {
     const escaped = req.replaceAll('-', '\\-');
     return new RegExp(`\\b${escaped}\\b`, 'i').test(candidate);
@@ -282,24 +297,46 @@ const partyRequirement = /(?:^\s*(?:中共)?(?:正式|预备)?党员(?=[。，�
 
 export function evaluateHardGateReadiness(doc: PolicyResumeDocument, policy: ResolvedPolicy): HardGateReadinessReport {
   const jd = policy.jd ?? doc.targetJd;
-  const certEntries = (doc.extensionBlocks ?? []).filter(({ kind }) => kind === 'credentials').flatMap(({ entries }) => entries);
+  const certEntries = (doc.extensionBlocks ?? []).filter(({ kind }) => kind === 'credentials').flatMap(({ entries }) => entries)
+    .map((entry) => ({ name: fieldText(entry.fields.name), status: credentialState(entry) }));
   const legacyCertificates = doc.certifications;
   const heldLegacy = legacyCertificates.map((text) => stripNonHeldCredentialClauses(text, true)).filter(Boolean);
-  const validCredentials = certEntries.filter((entry) => credentialState(entry) === 'ready').map(({ fields }) => fieldText(fields.name));
-  const education = doc.education.map((entry) => ({ ...entry, school: '', major: '', degree: /在读|未获|未取得|肄业|expected|candidate/i.test(entry.degree) ? '' : entry.degree }));
-  const parsed = parseTieredJdRequirements(jd, undefined, { ...legacyDoc(doc), education, certifications: [...heldLegacy, ...validCredentials] });
+  const validCredentials = certEntries.filter(({ status }) => status === 'ready').map(({ name }) => name);
+  // Use the JD parser's existing degree rank comparison with attained degree text only.
+  const degreeOnly = doc.education.map((entry) => ({ ...entry, school: '', major: '',
+    degree: /在读|未获|未取得|肄业|expected|candidate/i.test(entry.degree) ? '' : entry.degree }));
+  const parsed = parseTieredJdRequirements(jd, undefined, { ...doc, education: degreeOnly, certifications: [...heldLegacy, ...validCredentials] });
   const checks: HardGateCheck[] = [];
   const coverage = fullTimeCoverage(doc.experience);
   const add = (kind: HardGateCheck['kind'], status: HardGateStatus, requirement: string, note: string) => checks.push({ kind, status, requirement, note });
   const yearRequirements = new Map<number, string>();
   const credentialRequirements = new Set<string>();
+  const higherTitles = new Set<string>();
+  const reviewedCredentials = new Set<string>();
+  const suppliedMajors = doc.education.map(({ major }) => major.trim().replace(/专业$/, '').toLowerCase()).filter(Boolean);
   for (const gate of parsed.hardGates) {
     const requirement = gate.rawRequirement;
     if (gate.kind === 'degree') {
-      const modifiers = requirement.match(/全日制|统招|985|211/g) ?? [];
-      const verified = education.some(({ degree }) => modifiers.every((modifier) => degree.includes(modifier)) && degree.includes(requirement.replace(/(?:全日制|统招|985|211|[\s/、])+/g, '').replace(/(?:及)?以上(?:学历)?$/, '')));
-      const qualified = degreeMode.test(requirement) && !verified;
-      add('degree', qualified && gate.resumeStatus === 'matched' ? 'warning' : hardGateStatus[gate.resumeStatus], requirement, qualified ? '请按公告核验全日制、统招或院校条件。' : gate.note);
+      const modifiers = requirement.match(degreeMode) ?? [];
+      const tiers = [...new Set(parsed.mustHaveText.match(universityTier) ?? [])];
+      let status = hardGateStatus[gate.resumeStatus];
+      let note = gate.note;
+      if (status === 'ready' && (modifiers.length || tiers.length)) {
+        const qualifying = degreeOnly.filter(({ degree }, index) => {
+          const { school, honors } = doc.education[index];
+          return degree && modifiers.every((mode) => degree.includes(mode) && !degree.includes('非' + mode)) &&
+            (!tiers.length || tiers.some((tier) => (school + ' ' + honors).includes(tier)));
+        });
+        const ranked = qualifying.length && parseTieredJdRequirements(requirement, undefined, { ...doc, education: qualifying })
+          .hardGates.find(({ kind }) => kind === 'degree')?.resumeStatus === 'matched';
+        if (!ranked) {
+          status = 'warning';
+          note = '学历层级符合，请按公告核验全日制、统招或 985/211 院校条件。';
+        } else if (tiers.length) {
+          note += ' 已从院校或荣誉字段核对公告列出的院校层级。';
+        }
+      }
+      add('degree', status, requirement, note);
     } else if (gate.kind === 'years') {
       const minimum = Number(requirement.match(/\d+/)?.[0]);
       if (minimum > 0) yearRequirements.set(minimum * 12, requirement);
@@ -320,14 +357,19 @@ export function evaluateHardGateReadiness(doc: PolicyResumeDocument, policy: Res
     const match = line.matchAll(majorGate);
     for (const [phrase, labeled, chinese, englishMajor] of match) {
       const raw = labeled || chinese || englishMajor;
-      const choices = raw.split(/(?:\s+or\s+|\s+and\s+|[、/,或])/i).map((item) => item.replace(/^.*?(?:以上学历|学历|须为|必须为|要求|限|具有)\s*/, '').replace(/(?:等(?:相关)?|或相关|相关)?专业$/, '').trim().toLowerCase()).filter(Boolean);
+      const choices = raw.replace(/^(?:(?:博士|硕士|研究生|本科|大专)(?:及以上)?(?:学历)?\s*)/, '')
+        .replace(/^(?:熟悉|掌握|具备|具有|须为|必须为|要求|限)\s*/, '')
+        .split(/(?:\s+or\s+|\s+and\s+|[、/,或与和及])/i)
+        .map((item) => item.trim().replace(/(?:等(?:相关)?|相关)?专业$|(?:等(?:相关)?|相关)$/, '').trim().toLowerCase()).filter(Boolean);
       if (!choices.length || choices.every((choice) => /^(?:相关|对应|所学|匹配|本)$/.test(choice))) continue;
-      const supplied = doc.education.map(({ major }) => major.trim().replace(/专业$/, '').toLowerCase()).filter(Boolean);
-      const matched = choices.some((choice) => supplied.includes(choice));
+      const matched = choices.some((choice) => suppliedMajors.some((major) => major === choice ||
+        [major, choice].some((value) => /[（(]/.test(value)) &&
+        (major.split(/[（(]/, 1)[0].trim() === choice || choice.split(/[（(]/, 1)[0].trim() === major)));
       const ambiguous = /相关|related|equivalent|等/.test(phrase);
-      add('major', matched ? 'ready' : supplied.length && !ambiguous ? 'blocked' : 'warning', phrase, matched ? '教育经历包含公告列出的专业。' : '请按公告认可的专业名称或专业目录核对。');
+      add('major', matched ? 'ready' : suppliedMajors.length && !ambiguous ? 'blocked' : 'warning', phrase.trim(), matched ? '教育经历包含公告列出的专业。' : '请按公告认可的专业名称或专业目录核对。');
     }
-    for (const { 0: title } of line.matchAll(specialCredentials)) {
+    for (const { 0: title, index } of line.matchAll(specialCredentials)) {
+      if (/^(?:职称)?\s*(?:及)?以上/.test(line.slice(index + title.length))) higherTitles.add(title);
       for (const req of credentialRequirements) if (title.includes(req)) credentialRequirements.delete(req);
       credentialRequirements.add(title);
     }
@@ -338,16 +380,26 @@ export function evaluateHardGateReadiness(doc: PolicyResumeDocument, policy: Res
     add('years', status, requirement, months === null ? '请补齐全职起止月份。' : `已核对 ${months} 个月全职经历，实习、兼职、自由职业及重叠月份未重复计入。${incomplete ? ' 仍有未核实的全职日期。' : ''}`);
   }
   for (const requirement of credentialRequirements) {
-    const structured = certEntries.filter(({ fields }) => credentialMatches(requirement, fieldText(fields.name))).map(credentialState);
-    const explicitlyHeld = heldLegacy.some((text) => !negativeCredential.test(text) && /^(?:已(?:取得|获得|持有|通过)|持有|取得|获得)\s*[:：]?/.test(text) && credentialMatches(requirement, text));
+    const allowHigher = higherTitles.has(requirement);
+    const matched = certEntries.filter(({ name }) => credentialMatches(requirement, name, allowHigher));
+    for (const { name } of matched) reviewedCredentials.add(name);
+    const structured = matched.map(({ status }) => status);
+    const explicitlyHeld = heldLegacy.some((text) => !negativeCredential.test(text) && /^(?:已(?:取得|获得|持有|通过)|持有|取得|获得)\s*[:：]?/.test(text) && credentialMatches(requirement, text, allowHigher));
     const explicitlyNotHeld = legacyCertificates.some((text) => credentialMatches(requirement, text) && (negativeCredential.test(text) || !stripNonHeldCredentialClauses(text, true)));
-    const onlyResidency = /执业医师|医师(?:资格证|执业证)/.test(requirement) && [...certEntries.map(({ fields }) => fieldText(fields.name)), ...legacyCertificates].some((text) => /规培证|住院医师规范化培训/.test(text));
+    const onlyResidency = /执业医师|医师(?:资格证|执业证)/.test(requirement) && [...certEntries.map(({ name }) => name), ...legacyCertificates].some((text) => /规培证|住院医师规范化培训/.test(text));
     const status = structured.includes('ready') ? 'ready' : structured.includes('blocked') ? 'blocked' : structured.length ? 'warning' : explicitlyNotHeld ? 'blocked' : explicitlyHeld ? 'ready' : onlyResidency ? 'blocked' : 'warning';
-    add('credential', status, requirement, status === 'ready' ? '简历提供已取得且无失效标记的匹配证照。' : onlyResidency && !structured.length ? '规培合格证不能替代执业资格。' : status === 'blocked' ? '现有记录未持有、在办、过期或已撤销。' : '请核验正式证照名称、取得状态和有效期。');
+    add('credential', status, requirement, status === 'ready' ? '简历提供已取得且无失效标记的匹配证照。' : onlyResidency && !structured.length ? '规培合格证不能替代执业资格。' : status === 'blocked' ? '现有记录未持有、在办、过期或已撤销。' : structured.includes('warning') ? '匹配证书的取得状态或有效期待核实，未计入已取得证照。' : '请核验正式证照名称、取得状态和有效期。');
+  }
+  for (const { name, status } of certEntries) {
+    if (!name || status !== 'warning' || reviewedCredentials.has(name)) continue;
+    reviewedCredentials.add(name);
+    add('credential', 'warning', name, '证书取得状态或有效期待核实，未计入已取得证照。');
   }
 
   if (policy.track.id === 'cn-institutional') {
-    const requiredParty = parsed.mustHaveText.split(/\n|[；;]/).find((line) => partyRequirement.test(line) && !/党员不限|不限(?:政治面貌|党员)|党员非必需|无需(?:为)?(?:中共)?党员|党员优先/.test(line));
+    const requiredParty = parsed.mustHaveText.split(/\n|[；;]/).map((line) =>
+      line.replace(/^\s*(?:(?:\d+|[一二三四五六七八九十]+)[.．、)]|[（(]\d+[)）]|[-*•])\s*/, ''))
+      .find((line) => partyRequirement.test(line) && !/党员不限|不限(?:政治面貌|党员)|党员非必需|无需(?:为)?(?:中共)?党员|党员优先/.test(line));
     if (requiredParty) {
       const dossier = (doc.extensionBlocks ?? []).filter(({ kind }) => kind === 'channel-dossier').flatMap(({ entries }) => entries.map(({ fields }) => fieldText(fields.politicalStatus))).filter(Boolean);
       const prose = [doc.basics.headline, doc.basics.summary, ...(doc.customSections ?? []).flatMap(({ title, items }) => /政治面貌/.test(title) ? items : items.filter((item) => /政治面貌/.test(item)))];
@@ -367,7 +419,8 @@ export function evaluateHardGateReadiness(doc: PolicyResumeDocument, policy: Res
     add('internship', unsplit ? 'warning' : 'ready', '实习与全职分列', unsplit ? '请按用工性质拆分经历，不把实习计入全职年限。' : '已按用工性质区分实习与全职。');
   }
   if (policy.track.enforceEeo) {
-    const publicSource = doc.enTranslation ? resolveLocalizedResumeView({ ...legacyDoc(doc), locale: 'en-US' }) : doc;
+    const localized = doc.enTranslation ? resolveLocalizedResumeView({ ...doc, locale: 'en-US' }) : doc;
+    const publicSource = sanitizeResumeForVisibility(localized, { purpose: 'a4-pdf', track: policy.track.id });
     const publicText = [publicSource.targetRole, ...Object.values(publicSource.basics).filter((value): value is string => typeof value === 'string'),
       ...publicSource.experience.flatMap(({ company, role, department, location, bullets }) => [company, role, department, location, ...bullets.map(({ text }) => text)]),
       ...publicSource.projects.flatMap(({ name, role, summary, bullets }) => [name, role, summary, ...bullets.map(({ text }) => text)]),
@@ -375,9 +428,14 @@ export function evaluateHardGateReadiness(doc: PolicyResumeDocument, policy: Res
       ...publicSource.skills.flatMap(({ category, items }) => [category, ...items]),
       ...(publicSource.customSections ?? []).flatMap(({ title, items }) => [title, ...items]), ...publicSource.certifications];
     const sensitiveBlock = (doc.extensionBlocks ?? []).some((block) => block.kind !== 'channel-dossier' && (!block.visibility || block.visibility === 'shareable') &&
+      !doc.layout.sectionSlots?.some(({ ref, visible }) => !visible && ref === 'block:' + block.id) &&
       block.entries.some(({ fields, visibility }) => (!visibility || visibility === 'shareable') && Object.entries(fields).some(([key, value]) =>
-        eeoKey.test(key) && !!value || eeoText.test(Array.isArray(value) ? value.join('\n') : fieldText(value)))));
-    const hasSensitive = sensitiveBlock || publicText.some((text) => eeoText.test(text) || domesticSensitive.test(text));
+        (eeoKey.test(key) && !!value) || (Array.isArray(value) ? value : [fieldText(value)]).some((text) => withoutSensitiveClauses(text, true, false) !== text))));
+    const personalSummary = publicSource.layout.sectionSlots?.some(({ ref, visible }) => ref === 'core:summary' && !visible) ? '' : localized.basics.summary;
+    const personalText = [personalSummary, publicSource.basics.headline, ...publicSource.customSections
+      .filter(({ title }) => personalSection.test(title.trim())).flatMap(({ items }) => items)];
+    const hasSensitive = sensitiveBlock || publicText.some((text) => withoutSensitiveClauses(text, true, false) !== text) ||
+      personalText.some((text) => withoutSensitiveClauses(text, true, true) !== text);
     const hasPhoto = doc.basics.hasAvatar && doc.layout.showAvatar !== false;
     add('eeo', hasPhoto || hasSensitive ? 'blocked' : 'ready', '海外英文投递 EEO', hasPhoto || hasSensitive ? '移除母版中已显示的照片及年龄、婚育、政治面貌等敏感信息，再核对英文投影。' : '投递文本未检出常见 EEO 敏感项。');
   }
@@ -400,11 +458,18 @@ function boundedText(limit: number, sentences: readonly string[]): string {
   return result;
 }
 
-export function buildChannelDraftCard(doc: PolicyResumeDocument, policy: ResolvedPolicy): ChannelDraftCard {
-  const view = buildResumeView(doc, policy, 'channel-draft');
+export function buildChannelDraftCard(
+  doc: PolicyResumeDocument,
+  policy: ResolvedPolicy,
+  options?: Pick<ResumeVisibilityOptions, 'allowOptInIds'>,
+): ChannelDraftCard {
+  const view = buildResumeView(doc, policy, 'channel-draft', options);
   const fields: Record<string, string> = {};
   const put = (key: string, value?: string) => { if (value?.trim()) fields[key] = value.trim(); };
   const hints = [...policy.track.hints];
+  if (!policy.packLoaded && policy.domainFamily !== 'general') {
+    hints.push(policy.track.enforceEeo ? 'Using the general industry template until the domain pack loads.' : '当前使用通用行业模板（领域包加载后将切换专属表达）');
+  }
   for (const block of view.extensionBlocks) {
     if (block.kind !== 'channel-dossier') continue;
     for (const { fields: dossier } of block.entries) for (const key of policy.track.draftDossierFields) {
@@ -436,8 +501,12 @@ export function buildChannelDraftCard(doc: PolicyResumeDocument, policy: Resolve
 
   switch (policy.track.id) {
     case 'cn-platform-card': {
-      const evidence = [...tags, ...brief].find((text) => text.trim() && text.length <= 78);
-      const greeting = boundedText(120, [policy.pack.greeting.intro, job ? `希望应聘「${job}」` : '', evidence ? `${policy.pack.greeting.evidenceLabel}：${evidence}` : '', '方便时期待沟通']);
+      const intro = [policy.pack.greeting.intro, job ? '希望应聘「' + job + '」' : ''];
+      const label = policy.pack.greeting.evidenceLabel + '：';
+      const bullets = view.experience.flatMap(({ bullets }) => bullets.map(({ text }) => text));
+      const evidence = [...bullets.filter((text) => /\d/.test(text)), ...brief.filter((text) => /\d/.test(text)), ...active, ...tags, ...brief]
+        .find((text) => text.trim() && text.length <= 78 && boundedText(120, [...intro, label + text]).includes(label));
+      const greeting = boundedText(120, [...intro, evidence ? label + evidence : '', '方便时期待沟通']);
       return { ...card, title: 'BOSS 直聘 / 猎聘在线简历字段卡', greeting };
     }
     case 'cn-institutional': {

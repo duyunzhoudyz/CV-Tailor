@@ -45,6 +45,9 @@ export const StrategyFocusSchema = z.enum([
   'confidential-mask',
 ]);
 
+export const PreferredPageLimitSchema = z.enum(['auto', '1-page', '2-page', 'unlimited-cv']);
+export type PreferredPageLimit = z.infer<typeof PreferredPageLimitSchema>;
+
 export const TargetProfileSchema = z.object({
   careerStage: CareerStageSchema.default('employed-active'),
   roleCategory: RoleCategorySchema.default('frontend'),
@@ -54,7 +57,7 @@ export const TargetProfileSchema = z.object({
   availabilityStatus: z.string().optional().default(''),
   strategyFocus: z.array(StrategyFocusSchema).default([]),
   preferredMethodology: z.enum(['auto', 'XYZ', 'STAR', 'CAR']).default('auto'),
-  preferredPageLimit: z.enum(['auto', '1-page', '2-page']).default('auto'),
+  preferredPageLimit: PreferredPageLimitSchema.default('auto'),
 });
 
 export const ImportMetaSchema = z.object({
@@ -194,8 +197,8 @@ export const ExtensionBlockSchema = z.object({
   title: z.string(),
   visibility: EvidenceVisibilitySchema.optional(),
   entries: z.array(ExtensionBlockEntrySchema),
-}).transform((block) => block.kind === 'channel-dossier' && block.visibility === undefined
-  ? { ...block, visibility: 'private' as const }
+}).transform((block) => block.kind === 'channel-dossier' && block.visibility !== 'private'
+  ? { ...block, visibility: 'review-before-share' as const }
   : block);
 export type ExtensionBlock = z.infer<typeof ExtensionBlockSchema>;
 
@@ -217,8 +220,6 @@ export type EvidenceRecord = z.infer<typeof EvidenceRecordSchema>;
 
 export const SectionSlotSchema = z.object({ ref: z.string().min(1), visible: z.boolean() });
 export type SectionSlot = z.infer<typeof SectionSlotSchema>;
-export const PreferredPageLimitSchema = z.enum(['auto', '1-page', '2-page', 'unlimited-cv']);
-export type PreferredPageLimit = z.infer<typeof PreferredPageLimitSchema>;
 
 export const LayoutPreferencesSchema = z.object({
   templateId: z.string().default('ats-standard'),
@@ -721,6 +722,10 @@ function normalizeParsedResumeDocument(parsed: z.infer<typeof ResumeDocumentSche
       targetIndustry: (parsed.targetProfile?.targetIndustry || '').trim(),
       availabilityStatus: (parsed.targetProfile?.availabilityStatus || '').trim(),
     },
+    ...(parsed.audienceProfile && { audienceProfile: {
+      ...parsed.audienceProfile,
+      states: [...new Set(parsed.audienceProfile.states)].sort(),
+    } }),
     customSections: (parsed.customSections || []).map((cs) => ({
       ...cs,
       title: cs.title.trim(),
@@ -803,19 +808,25 @@ function normalizeParsedResumeDocument(parsed: z.infer<typeof ResumeDocumentSche
   };
 }
 
-const PLATFORM_DOSSIER_KEYS = ['expectedSalary', 'earliestStartDate'] as const;
-const INSTITUTIONAL_DOSSIER_KEYS = [
-  'politicalStatus', 'nativePlace', 'ethnicity', 'birthDate', 'gender', 'maritalStatus', 'photoSpecNote',
-] as const;
+export const channelDossierFields = {
+  'cn-institutional': ['politicalStatus', 'nativePlace', 'ethnicity', 'birthDate', 'gender', 'maritalStatus', 'photoSpecNote'],
+  'cn-platform-card': ['expectedSalary', 'earliestStartDate'],
+  'international-en': ['linkedinUrl', 'workAuthorization'],
+} as const satisfies Partial<Record<SubmissionTrackId, readonly string[]>>;
+export type DossierField = (typeof channelDossierFields)[keyof typeof channelDossierFields][number];
+
 const PRIVATE_FIELD_NAMES = new Set([
-  ...PLATFORM_DOSSIER_KEYS, ...INSTITUTIONAL_DOSSIER_KEYS,
-  'currentSalary', 'workAuthorization', 'linkedinUrl', 'licenseNo',
+  ...Object.values(channelDossierFields).flat().map((key) => key.toLowerCase()),
+  'currentsalary', 'desiredsalary', 'licenseno', 'idnumber', 'certificatenumber',
 ]);
+const PRIVATE_FIELD_IN_TEXT = new RegExp('\\b(?:' + [...PRIVATE_FIELD_NAMES].join('|') + ')\\b', 'i');
+const SENSITIVE_NUMBER_KEY = /^(?:licen[cs]e|id|identity|certificate|passport|document|credential)(?:no|number)$/i;
+export const HIGH_ENTROPY_IDENTIFIER = /^(?=.{6,}$)(?:(?=.*[a-z])(?=.*\d)[a-z\d_./#-]+|\d{8,})$/i;
 
 export interface ResumeVisibilityOptions {
   purpose: 'a4-pdf' | 'public-export' | 'byok' | 'channel-draft';
   track?: SubmissionTrackId;
-  allowOptInIds?: string[];
+  allowOptInIds?: readonly string[];
 }
 
 /** The sharing view never carries the raw import, opaque backup data or private evidence excerpts. */
@@ -825,49 +836,76 @@ export function sanitizeResumeForVisibility(doc: ResumeDocument, options: Resume
     extensionBlocks, evidenceRecords, ...view
   } = ResumeDocumentSchema.parse(doc);
   const optIns = new Set(options.allowOptInIds);
-  const track = options.track;
-  const dossierKeys = options.purpose !== 'channel-draft' ? undefined
-    : track === 'cn-platform-card' ? PLATFORM_DOSSIER_KEYS
-    : track === 'cn-institutional' ? INSTITUTIONAL_DOSSIER_KEYS : undefined;
-  const canShare = (visibility: EvidenceVisibility, id: string, channelDossier = false) =>
-    visibility === 'shareable' || ((visibility === 'review-before-share' || channelDossier) && optIns.has(id));
+  const { track, purpose } = options;
+  const dossierKeys: readonly string[] = purpose === 'channel-draft' && track && Object.hasOwn(channelDossierFields, track)
+    ? channelDossierFields[track as keyof typeof channelDossierFields] : [];
   const hidden = new Set(view.layout.sectionSlots?.filter((slot) => !slot.visible).map(({ ref }) => ref));
   const blockedEvidenceIds = new Set<string>();
   const blockedSourceIds = new Set<string>();
+  const ambiguousSources = new Set<string>();
+  const numbers = new Set<string>();
   const blocks = extensionBlocks.flatMap((block): ExtensionBlock[] => {
     const dossier = block.kind === 'channel-dossier';
-    const blockVisible = (!dossier || dossierKeys !== undefined) && !hidden.has(`block:${block.id}`) &&
-      (block.visibility === undefined || canShare(block.visibility, block.id, dossier));
-    if (!blockVisible || dossier) blockedSourceIds.add(block.id);
+    const blockAllowed = !hidden.has('block:' + block.id) && block.visibility !== 'private' && (!dossier || dossierKeys.length > 0);
     const entries = block.entries.flatMap((entry): ExtensionBlockEntry[] => {
-      const entryVisible = entry.visibility === undefined
-        ? block.visibility !== undefined || canShare('review-before-share', entry.id)
-        : canShare(entry.visibility, entry.id, dossier);
-      if (!blockVisible || !entryVisible || dossier) {
+      const optedIn = optIns.has(block.id) || optIns.has(entry.id);
+      const allowed = blockAllowed && entry.visibility !== 'private' &&
+        (optedIn || (block.visibility !== 'review-before-share' && entry.visibility !== 'review-before-share'));
+      const fields = Object.fromEntries(Object.entries(entry.fields).filter(([key, value]) => {
+        if (value === undefined) return false;
+        const safeKey = dossier ? dossierKeys.includes(key) : !PRIVATE_FIELD_NAMES.has(key.toLowerCase());
+        if ((block.kind === 'credentials' && /^licenseNo$/i.test(key)) ||
+            (dossier && (!allowed || !safeKey) && SENSITIVE_NUMBER_KEY.test(key))) {
+          for (const raw of Array.isArray(value) ? value : [value]) {
+            if (typeof raw === 'boolean') continue;
+            const text = String(raw).trim();
+            if (text && (block.kind === 'credentials' || HIGH_ENTROPY_IDENTIFIER.test(text))) {
+              numbers.add(text);
+              // Oversized decimal identifiers may already have been rounded by JSON number parsing.
+              if (/^\d+$/.test(text) && Number.isFinite(Number(text))) numbers.add(String(Number(text)));
+            }
+          }
+        }
+        return safeKey;
+      }));
+      if (!allowed || !Object.keys(fields).length) {
         blockedSourceIds.add(entry.id);
+        ambiguousSources.add(block.id);
+        ambiguousSources.add(block.kind);
         for (const id of entry.evidenceIds ?? []) blockedEvidenceIds.add(id);
+        return [];
       }
-      if (!blockVisible || !entryVisible) return [];
-      const keys: readonly string[] = dossierKeys ?? [];
-      const fields = Object.fromEntries(Object.entries(entry.fields).filter(([key, value]) =>
-        value !== undefined && (dossier ? keys.includes(key) : !PRIVATE_FIELD_NAMES.has(key))));
-      if (!Object.keys(fields).length) return [];
       return [{ ...entry, fields }];
     });
-    const title = dossier ? (track === 'cn-platform-card' ? '平台卡片信息' : '报名表信息') : block.title;
-    return entries.length ? [{ ...block, title, entries }] : [];
+    if (!entries.length) {
+      blockedSourceIds.add(block.id);
+      ambiguousSources.add(block.kind);
+      return [];
+    }
+    const title = !dossier ? block.title : track === 'cn-institutional' ? '报名表信息'
+      : track === 'cn-platform-card' ? '平台卡片信息' : 'Application details';
+    return [{ ...block, title, entries }];
   });
 
+  const numberPattern = numbers.size ? new RegExp([...numbers].map((number) => {
+    const literal = number.replace(/[.*+?^${}()|[\]\\]/g, (character) => '\\' + character);
+    return HIGH_ENTROPY_IDENTIFIER.test(number) ? literal : '(?<![a-z0-9])' + literal + '(?![a-z0-9])';
+  }).join('|'), 'i') : undefined;
+  const sensitive = (text: string) => PRIVATE_FIELD_IN_TEXT.test(text) || numberPattern?.test(text);
   const records = evidenceRecords.flatMap((record): EvidenceRecord[] => {
-    if (blockedEvidenceIds.has(record.id) || !canShare(record.visibility, record.id)) return [];
+    if (blockedEvidenceIds.has(record.id) || record.visibility === 'private' ||
+        (record.visibility === 'review-before-share' && !optIns.has(record.id))) return [];
     const source = record.sourceRef;
-    if (source && (source.section === 'channel-dossier' || blockedSourceIds.has(source.section.replace(/^block:/, '')) ||
-      hidden.has(`core:${source.section}`) || hidden.has(source.section) ||
-      (source.itemId !== undefined && (blockedSourceIds.has(source.itemId) || hidden.has(`custom:${source.itemId}`))) ||
-      source.fieldPath?.split(/[./\[\]]+/).some((key) => PRIVATE_FIELD_NAMES.has(key)))) return [];
-    const value = Object.fromEntries(Object.entries(record.value).filter(([key, field]) =>
-      field !== undefined && !PRIVATE_FIELD_NAMES.has(key)));
-    if (!Object.keys(value).length) return [];
+    if (source) {
+      const sourceId = source.section.replace(/^block:/, '');
+      if (blockedSourceIds.has(sourceId) || hidden.has('core:' + source.section) || hidden.has(source.section) ||
+          hidden.has('custom:' + source.section) || (!source.itemId && ambiguousSources.has(sourceId)) ||
+          (source.itemId && (blockedSourceIds.has(source.itemId) || hidden.has('custom:' + source.itemId))) ||
+          (source.fieldPath && sensitive(source.fieldPath))) return [];
+    }
+    const value = Object.fromEntries(Object.entries(record.value).filter(([, field]) => field !== undefined));
+    if (!Object.keys(value).length || sensitive(record.label) || Object.entries(value).some(([key, field]) =>
+      sensitive(key) || sensitive(String(field)))) return [];
     if (!source) return [{ ...record, value }];
     const { excerpt: _excerpt, ...sourceRef } = source;
     return [{ ...record, value, sourceRef }];

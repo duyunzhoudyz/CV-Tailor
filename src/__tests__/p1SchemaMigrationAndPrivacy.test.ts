@@ -8,11 +8,13 @@ import {
   exportToJsonResume,
   exportToMarkdown,
   importResumeJson,
+  maskDocumentForPrivacy,
 } from '../core/importExport';
 import {
   computeResumeContentFingerprint,
   migrateAndNormalizeResume,
   sanitizeResumeForVisibility,
+  TargetProfileSchema,
   type ResumeDocument,
 } from '../core/resumeSchema';
 import { DEFAULT_RESUME_DOCUMENT } from '../core/sampleResumes';
@@ -23,6 +25,8 @@ import {
   DOC_ITEM_PREFIX,
   RESUME_MIGRATION_BACKUP_PREFIX,
   SNAPSHOTS_KEY,
+  archiveCorruptPayload,
+  clearResumeMigrationBackups,
   commitActiveResumeRecovery,
   createSnapshot,
   createStorageEnvelope,
@@ -175,6 +179,10 @@ describe('Schema 2.0 migration and raw preservation', () => {
     expect(restoreResumeMigrationBackup(ACTIVE_RESUME_KEY, 'stale').ok).toBe(false);
     expect(restoreResumeMigrationBackup(ACTIVE_RESUME_KEY, current).ok).toBe(true);
     expect(localStorage.getItem(ACTIVE_RESUME_KEY)).toBe(originals[ACTIVE_RESUME_KEY]);
+    clearResumeMigrationBackups();
+    expect(localStorage.getItem(ACTIVE_RESUME_KEY)).toBe(originals[ACTIVE_RESUME_KEY]);
+    expect(localStorage.getItem(SNAPSHOTS_KEY)).not.toBeNull();
+    expect(Object.keys(localStorage).filter((key) => key.startsWith(RESUME_MIGRATION_BACKUP_PREFIX))).toEqual([]);
   });
 
   it('keeps original roots if validation, backup quota or last_good write fails', () => {
@@ -199,6 +207,31 @@ describe('Schema 2.0 migration and raw preservation', () => {
     expect(localStorage.getItem(ACTIVE_RESUME_LAST_GOOD_KEY)).toBe(backup);
   });
 
+  it('reclaims corrupt backups before preserving legacy slots and skips a redundant snapshot copy when quota is tight', () => {
+    const legacy = legacyFixture('1.0');
+    const primary = JSON.stringify(legacy);
+    localStorage.setItem(ACTIVE_RESUME_KEY, primary);
+    localStorage.setItem(SNAPSHOTS_KEY, JSON.stringify([{ id: 'old', label: '旧快照', savedAt: date, fingerprint: 'old', overallScore: 70, document: legacy }]));
+    const corrupt = archiveCorruptPayload('previous', 'invalid payload', 'parse error');
+    const setItem = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      if (key === RESUME_MIGRATION_BACKUP_PREFIX + SNAPSHOTS_KEY || (key === RESUME_MIGRATION_BACKUP_PREFIX + ACTIVE_RESUME_KEY && this.getItem(corrupt.key))) {
+        throw new DOMException('quota', 'QuotaExceededError');
+      }
+      setItem.call(this, key, value);
+    });
+    const current = { ...cvFixture(), id: legacy.id };
+    expect(saveActiveResume(current)).toMatchObject({ ok: true });
+    expect(readCorruptBackupRaw(corrupt.key)).toBeNull();
+    expect(localStorage.getItem(RESUME_MIGRATION_BACKUP_PREFIX + ACTIVE_RESUME_KEY)).toBe(primary);
+    const oldSnapshot = loadSnapshotsSafe().snapshots[0];
+    expect(saveSnapshotsSafe([oldSnapshot, createSnapshot(current, { label: '新快照', overallScore: 90 })])).toMatchObject({
+      ok: true, warning: 'SNAPSHOT_MIGRATION_BACKUP_SKIPPED',
+    });
+    expect(loadSnapshotsSafe().snapshots.map(({ label }) => label)).toEqual(expect.arrayContaining(['旧快照', '新快照']));
+    expect(saveActiveResume({ ...current, title: '再次保存' })).toMatchObject({ ok: true });
+  });
+
   it('recovers from a corrupt primary using legacy last_good without rewriting the backup slot', () => {
     const corrupt = '{"data":';
     const backup = JSON.stringify(legacyFixture('1.0'), null, 2);
@@ -217,7 +250,7 @@ describe('P1 backup, disclosure and comparison', () => {
     const doc = cvFixture();
     const backup = exportNativeResumeJson(doc);
     expect(backup).toContain('PATTERN-LICENSE');
-    expect(doc.extensionBlocks?.at(-1)?.visibility).toBe('private');
+    expect(doc.extensionBlocks?.at(-1)?.visibility).toBe('review-before-share');
     expect(importResumeJson(`\uFEFF${backup}`)).toStrictEqual(doc);
     expect(importResumeJson(exportNativeResumeJson({ ...doc, schemaVersion: '1.1' }))).toStrictEqual({ ...doc, schemaVersion: '1.1' });
   });
@@ -230,6 +263,49 @@ describe('P1 backup, disclosure and comparison', () => {
     expect(result.extensionBlocks?.find(({ id }) => id === 'paper')?.entries[0].evidenceIds).toEqual(['paper-proof']);
     expect(result.extensionBlocks?.find(({ id }) => id === 'credential')?.entries[0].fields.name).toBe('Medical License');
     expect(doc.extensionBlocks?.find(({ id }) => id === 'credential')?.entries[0].fields.licenseNo).toBe('PATTERN-LICENSE');
+  });
+
+  it('blocks unlinked sensitive numbers, mixed-case private keys and evidence of hidden slots', () => {
+    const doc = cvFixture();
+    Object.assign(doc.extensionBlocks![0].entries[0].fields, { LICENSEno: 'LIC.2026#4321', idNumber: 'ID-LITERAL', CertificateNumber: 'CERT-LITERAL' });
+    doc.extensionBlocks!.at(-1)!.entries[0].fields.IDNumber = '110108199408881234';
+    doc.evidenceRecords!.push(...[
+      { id: 'label-leak', label: '核验 LIC.2026#4321' },
+      { id: 'value-leak', label: '已核验', value: { serial: 110108199408881234 } },
+      { id: 'original-number-leak', label: '已核验', value: { number: 'PATTERN-LICENSE' } },
+      { id: 'key-in-value', label: '已核验', value: { text: 'contains eXpectedSalary' } },
+      { id: 'hidden-source', label: '隐藏教育证明', sourceRef: { section: 'education' } },
+      { id: 'unauthorized-source', label: '渠道证明', sourceRef: { section: 'block:dossier', itemId: 'dossier-entry' } },
+    ].map(({ id, label, value, sourceRef }) => ({ id, label, value: value ?? { checked: true }, sourceRef,
+      kind: 'text' as const, visibility: 'shareable' as const, state: 'document-checked' as const })));
+    const result = sanitizeResumeForVisibility(doc, { purpose: 'byok', allowOptInIds: ['dossier'] });
+    expect(result.evidenceRecords?.map(({ id }) => id)).toEqual(['paper-proof']);
+    expect(JSON.stringify(result.extensionBlocks)).not.toMatch(/LIC.2026|ID-LITERAL|CERT-LITERAL|110108199408/);
+  });
+
+  it('redacts hidden experience employers and portfolio links in preview objects and actual DOCX', async () => {
+    const doc = cvFixture();
+    doc.layout.sectionSlots!.push({ ref: 'core:experience', visible: false });
+    doc.experience[0].company = '明文雇主研究中心';
+    doc.basics.fullName = '周隐名';
+    doc.basics.summary = '总结来自明文雇主研究中心，见 https://personal-work.example.test/case';
+    const portfolio = doc.extensionBlocks!.find(({ id }) => id === 'portfolio')!;
+    portfolio.title = '公开作品 · 周隐名';
+    Object.assign(portfolio.entries[0].fields, { link: 'https://personal-work.example.test/case', url: 'https://portfolio-alt.example.test/page',
+      tags: ['周隐名', '研究成果'], note: '详见 portfolio-alt.example.test/page' });
+    doc.evidenceRecords!.push({ id: 'public-note', kind: 'text', label: '周隐名的作品证据', value: { note: '见 personal-work.example.test/case' }, visibility: 'shareable', state: 'user-confirmed' });
+    const masked = maskDocumentForPrivacy(doc);
+    expect(masked.experience).toEqual([]);
+    expect(masked.preservedUnknownFields).toBeUndefined();
+    expect(masked.extensionBlocks?.find(({ id }) => id === 'portfolio')?.entries[0].fields).toMatchObject({ link: '', url: '', tags: expect.arrayContaining(['研究成果']) });
+    expect(masked.evidenceRecords?.map(({ id }) => id)).toContain('public-note');
+    const zip = await JSZip.loadAsync(await readResumeBlob(await exportToDocxBlob(doc, { privacyMask: true })));
+    for (const output of [JSON.stringify(masked), await zip.file('word/document.xml')!.async('string')]) {
+      expect(output).toContain('公开作品');
+      for (const secret of [...secrets, '明文雇主研究中心', '周隐名', 'personal-work.example.test', 'portfolio-alt.example.test']) {
+        expect(output).not.toContain(secret);
+      }
+    }
   });
 
   it('excludes private data in all public formats and produces ordered, readable Markdown and Word sections', async () => {
@@ -275,6 +351,29 @@ describe('P1 backup, disclosure and comparison', () => {
     expect(platform).not.toContain('PATTERN-MARITAL');
   });
 
+  it('enforces block and entry opt-in for international channel drafts, including forged shareable dossiers', () => {
+    const doc = cvFixture();
+    const dossier = doc.extensionBlocks!.at(-1)!;
+    dossier.visibility = 'shareable';
+    Object.assign(dossier.entries[0].fields, { linkedinUrl: 'https://linkedin.example.test/alex', workAuthorization: 'Permit held' });
+    dossier.entries.push({ id: 'other-entry', fields: { workAuthorization: 'Other permit' } });
+    expect(migrateAndNormalizeResume(doc).extensionBlocks?.at(-1)?.visibility).toBe('review-before-share');
+    expect(exportChannelDraftMarkdown(doc, 'international-en')).not.toContain('Permit held');
+    const draft = exportChannelDraftMarkdown(doc, 'international-en', ['dossier-entry']);
+    expect(draft).toContain('Permit held');
+    expect(draft).toContain('https://linkedin.example.test/alex');
+    expect(draft).not.toMatch(/Other permit|PATTERN-POLITICAL/);
+    dossier.visibility = 'private';
+    expect(exportChannelDraftMarkdown(doc, 'international-en', ['dossier', 'dossier-entry'])).not.toContain('Permit held');
+  });
+
+  it('retains publication title, publisher, full date, URL and abstract through public JSON Resume exchange', () => {
+    const publication = { name: 'Cohort follow-up', publisher: 'Clinical Studies', releaseDate: '2025-09-24',
+      url: 'https://example.test/paper', summary: 'Retrospective analysis.' };
+    const input = JSON.stringify({ basics: { name: 'Researcher' }, publications: [publication] });
+    expect(exportToJsonResume(importResumeJson(input)).publications).toEqual([publication]);
+  });
+
   it('reports stable-ID field changes and order, and merges without raising disclosure', () => {
     const before = cvFixture();
     const after = structuredClone(before);
@@ -308,9 +407,43 @@ describe('P1 backup, disclosure and comparison', () => {
     expect(merged.customSections).toEqual(before.customSections);
   });
 
+  it.each(['private', 'review-before-share'] as const)('keeps a one-sided %s block lock on newly imported entries', (visibility) => {
+    const base = cvFixture();
+    const incoming = structuredClone(base);
+    const portfolio = base.extensionBlocks!.find(({ id }) => id === 'portfolio')!;
+    portfolio.visibility = visibility;
+    incoming.extensionBlocks!.find(({ id }) => id === 'portfolio')!.entries.push({
+      id: 'new-entry', visibility: 'shareable', fields: { title: '新条目不能自动披露' },
+    });
+    const merged = mergeResumeEvidence(base, incoming);
+    expect(merged.extensionBlocks?.find(({ id }) => id === 'portfolio')).toMatchObject({ visibility, entries: expect.arrayContaining([
+      expect.objectContaining({ id: 'new-entry', visibility }),
+    ]) });
+    expect(exportToMarkdown(merged)).not.toContain('新条目不能自动披露');
+    const draft = exportChannelDraftMarkdown(merged, 'cn-institutional', ['portfolio', 'new-entry']);
+    if (visibility === 'private') expect(draft).not.toContain('新条目不能自动披露');
+    else expect(draft).toContain('新条目不能自动披露');
+  });
+
+  it('accounts for layout visibility, order and CV page limits in comparisons', () => {
+    const base = cvFixture();
+    const incoming = structuredClone(base);
+    incoming.layout.sectionSlots!.reverse();
+    incoming.layout.sectionSlots![0].visible = false;
+    incoming.layout.preferredPageLimit = '2-page';
+    incoming.targetProfile = TargetProfileSchema.parse({ ...base.targetProfile, preferredPageLimit: 'unlimited-cv' });
+    const report = diffResumeDocuments(base, incoming);
+    expect(report.basicsChanges.map(({ field }) => field)).toEqual(['layout.sectionSlots', 'layout.preferredPageLimit', 'targetProfile.preferredPageLimit']);
+    expect(report.basicsChanges[0].after).toContain('block:dossier（隐藏）');
+    expect(report.summary.totalChanges).toBe(3);
+  });
+
   it('fingerprints the audience, evidence, blocks and layout independently', () => {
     const doc = cvFixture();
     const base = computeResumeContentFingerprint(doc);
+    const reordered = structuredClone(doc);
+    reordered.audienceProfile!.states = ['student', 'employed', 'student'];
+    expect(computeResumeContentFingerprint(reordered)).toBe(base);
     const edits: Array<(copy: ResumeDocument) => void> = [
       (copy) => { copy.audienceProfile!.states.push('leading'); },
       (copy) => { copy.extensionBlocks![0].entries[0].fields.validUntil = '2040'; },

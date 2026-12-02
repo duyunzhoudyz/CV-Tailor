@@ -59,7 +59,8 @@ export type StorageWriteErrorCode =
 export type StorageWriteWarningCode =
   | 'LAST_GOOD_SKIPPED'
   | 'INDEX_SYNC_FAILED'
-  | 'INDEX_CORRUPT_RECOVERED';
+  | 'INDEX_CORRUPT_RECOVERED'
+  | 'SNAPSHOT_MIGRATION_BACKUP_SKIPPED';
 
 export type StorageWriteResult =
   | { ok: true; warning?: StorageWriteWarningCode; warnings?: StorageWriteWarningCode[]; message?: string }
@@ -427,21 +428,27 @@ function isLegacyResumeSlot(key: string, raw: string): boolean {
 }
 
 /** First legacy bytes per slot are kept outside the quota-evictable corruption ring. */
-function prepareResumeSlotReplacement(key: string, raw: string | null): { ok: true; legacy: boolean } | StorageFailure {
+function prepareResumeSlotReplacement(key: string, raw: string | null, protectedBackupKey?: string): (StorageWriteSuccess & { legacy: boolean }) | StorageFailure {
   if (raw === null || !isLegacyResumeSlot(key, raw)) return { ok: true, legacy: false };
   const storage = getLocalStorage();
   if (!storage) return { ok: false, error: 'STORAGE_UNAVAILABLE' };
   const backupKey = `${RESUME_MIGRATION_BACKUP_PREFIX}${key}`;
+  let skippedSnapshotBackup = false;
   try {
     if (storage.getItem(backupKey) === null) {
-      const backup = writeStorageItem(storage, backupKey, raw);
-      if (!backup.ok) return backup;
+      const backup = safeSetItem(backupKey, raw, protectedBackupKey);
+      if (!backup.ok) {
+        if (key !== SNAPSHOTS_KEY || backup.error !== 'QUOTA_EXCEEDED') return backup;
+        skippedSnapshotBackup = true;
+      }
     }
     if (storage.getItem(key) !== raw) return { ok: false, error: 'WRITE_FAILED', message: '升级备份期间原始数据已变化' };
   } catch (err) {
     return { ok: false, error: 'STORAGE_UNAVAILABLE', message: err instanceof Error ? err.message : String(err) };
   }
-  return { ok: true, legacy: true };
+  return skippedSnapshotBackup
+    ? { ok: true, legacy: true, warning: 'SNAPSHOT_MIGRATION_BACKUP_SKIPPED', message: '存储空间不足，已跳过旧快照的额外原始备份。' }
+    : { ok: true, legacy: true };
 }
 
 export function readResumeMigrationBackupRaw(sourceKey: string): string | null {
@@ -466,6 +473,16 @@ export function exportResumeMigrationBackup(): string {
     if (raw !== null) roots.set(source, raw);
   }
   return JSON.stringify(Object.fromEntries(roots), null, 2);
+}
+
+/** Deletes the redundant migration copies while leaving live résumés and snapshots intact. */
+export function clearResumeMigrationBackups(): void {
+  const storage = getLocalStorage();
+  if (!storage) return;
+  for (let i = storage.length - 1; i >= 0; i--) {
+    const key = storage.key(i);
+    if (key?.startsWith(RESUME_MIGRATION_BACKUP_PREFIX)) safeRemoveItem(key);
+  }
 }
 
 /** Restore a selected original only after the caller checks the live value it will replace. */
@@ -606,7 +623,7 @@ function syncIndexedDocument(
   const key = getDocItemKey(doc.id);
   const previous = readStorageItem(key);
   if (!previous.ok) return previous;
-  const original = prepareResumeSlotReplacement(key, previous.raw);
+  const original = prepareResumeSlotReplacement(key, previous.raw, index.backupKey);
   if (!original.ok) return original;
   const itemRaw = serializeDocItem(envelope, nextMeta);
   const itemRes = safeSetItem(key, itemRaw, index.backupKey);
@@ -705,10 +722,10 @@ function writeActiveResumeSlots(
     preserveBackup = !hasManagedCopy(backupDoc.doc);
   }
 
-  const original = prepareResumeSlotReplacement(ACTIVE_RESUME_KEY, previousPrimary.raw);
+  const original = prepareResumeSlotReplacement(ACTIVE_RESUME_KEY, previousPrimary.raw, protectedBackupKey);
   if (!original.ok) return original;
   const originalBackup = preserveBackup || !backup?.ok ? undefined
-    : prepareResumeSlotReplacement(ACTIVE_RESUME_LAST_GOOD_KEY, backup.raw);
+    : prepareResumeSlotReplacement(ACTIVE_RESUME_LAST_GOOD_KEY, backup.raw, protectedBackupKey);
   if (originalBackup?.ok === false) return originalBackup;
   if (original.legacy || originalBackup?.legacy) {
     const current = readStorageItem(ACTIVE_RESUME_KEY);
@@ -968,7 +985,7 @@ function writeDocIndex({ raw: expected, backupKey }: WritableDocIndex, entries: 
   const current = readStorageItem(DOC_INDEX_KEY);
   if (!current.ok) return current;
   if (current.raw !== expected) return indexCorruptBlocked('文档索引已变化，未覆盖原始数据');
-  const original = prepareResumeSlotReplacement(DOC_INDEX_KEY, expected);
+  const original = prepareResumeSlotReplacement(DOC_INDEX_KEY, expected, backupKey);
   if (!original.ok) return original;
   const raw = JSON.stringify({ ...createStorageEnvelope(entries), generation: DOC_INDEX_GENERATION });
   const write = safeSetItem(DOC_INDEX_KEY, raw, backupKey);
@@ -1101,7 +1118,7 @@ function prepareDocIndexForWrite(): WritableDocIndex | StorageFailure {
     }
     if (storage.getItem(DOC_INDEX_KEY) !== index.raw) return indexCorruptBlocked('文档索引已变化，未覆盖原始数据');
 
-    const original = index.status === 'valid' ? prepareResumeSlotReplacement(DOC_INDEX_KEY, index.raw) : undefined;
+    const original = index.status === 'valid' ? prepareResumeSlotReplacement(DOC_INDEX_KEY, index.raw, backup?.key) : undefined;
     if (original?.ok === false) return original;
     const raw = JSON.stringify({ ...createStorageEnvelope(entries), generation: DOC_INDEX_GENERATION });
     const write = safeSetItem(DOC_INDEX_KEY, raw, backup?.key);
@@ -1235,7 +1252,7 @@ function saveIndexedDocument(
   }
 
   const itemRaw = serializeDocItem(itemEnvelope, nextMeta);
-  const original = prepareResumeSlotReplacement(itemKey, previousItem.raw);
+  const original = prepareResumeSlotReplacement(itemKey, previousItem.raw, index.backupKey);
   if (!original.ok) return original;
   const itemRes = safeSetItem(itemKey, itemRaw, index.backupKey);
   if (!itemRes.ok) return itemRes;
@@ -1463,7 +1480,7 @@ function deleteIndexedDocument(id: string): StorageWriteResult {
       if (previous.raw === null) continue;
       const parsed = parseResumeFromRawText(previous.raw);
       if (!parsed.ok || parsed.doc.id !== meta.id) continue;
-      const original = prepareResumeSlotReplacement(key, previous.raw);
+      const original = prepareResumeSlotReplacement(key, previous.raw, index.backupKey);
       if (!original.ok) {
         rollbackDelete();
         return original;
@@ -1752,6 +1769,7 @@ export function saveSnapshotsSafe(snapshots: StoredResumeSnapshot[]): StorageWri
   if (result.ok) {
     observedSnapshotIds = new Set(merged.keys());
     callerSnapshotIds = new Set(snapshots.map(({ id }) => id));
+    if (original?.warning) return mergeWriteWarnings(result, original);
   }
   return result;
 }

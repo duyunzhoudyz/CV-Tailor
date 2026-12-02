@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ResumeDocumentSchema } from '../core/resumeSchema';
+import { ResumeDocumentSchema, sanitizeResumeForVisibility } from '../core/resumeSchema';
 import {
   buildChannelDraftCard, buildResumeView, evaluateHardGateReadiness, inferAudienceCoordinates, preloadDomainPack, resolvePolicySync,
   type DomainFamilyId, type ExtensionBlock, type HardGateCheck, type PolicyResumeDocument, type SubmissionTrackId,
@@ -46,19 +46,19 @@ describe('策略合成与按需分包', () => {
   it('公告优先于用户展示选择，轨道红线优先于两者', () => {
     const policy = resolvePolicySync({ submissionTrack: 'international-en', careerStage: 'campus-grad',
       postingPolicy: { paper: 'Letter', preferredPageLimit: '2-page', showAvatar: true, sectionPriority: ['core:skills'] },
-      userOverrides: { paper: 'A4', preferredPageLimit: '1-page', showAvatar: true, sectionPriority: ['core:certifications'], institutionalPdfFields: ['licenseNo'] },
+      userOverrides: { paper: 'A4', preferredPageLimit: '1-page', showAvatar: true, sectionPriority: ['core:certifications'] },
     });
-    expect(policy).toMatchObject({ paper: 'Letter', preferredPageLimit: '2-page', showAvatar: false, institutionalPdfFields: [] });
+    expect(policy).toMatchObject({ paper: 'Letter', preferredPageLimit: '2-page', showAvatar: false });
     expect(policy.sectionPriority.slice(0, 4)).toEqual(['core:skills', 'core:certifications', 'core:education', 'core:projects']);
     expect(policy.decisions).toEqual(expect.arrayContaining([expect.objectContaining({ field: 'showAvatar', source: 'track' }), expect.objectContaining({ field: 'paper', source: 'posting' })]));
   });
 
-  it('体制中性动词豁免不改变核心防伪约束，按用途开放白名单', () => {
-    const policy = resolvePolicySync({ submissionTrack: 'cn-institutional', userOverrides: { institutionalPdfFields: ['politicalStatus'] } });
+  it('体制中性动词豁免不改变防伪约束，婚育字段仅列入渠道白名单', () => {
+    const policy = resolvePolicySync({ submissionTrack: 'cn-institutional' });
     expect(policy.track.anonymousPublicExam).toBe(true);
     expect(policy.track.exemptNeutralVerbs).toEqual(['负责', '配合', '参与']);
     expect(policy.invariants).toEqual({ preventFabrication: true, preventResponsibilityEscalation: true, privateByDefault: true });
-    expect(policy.institutionalPdfFields).toEqual(['politicalStatus']);
+    expect(policy.track.draftDossierFields).toContain('maritalStatus');
   });
 
   it('学术默认优先采用轨道成果，并接受并存的阶段状态', () => {
@@ -74,6 +74,9 @@ describe('策略合成与按需分包', () => {
   ] as const)('独立预加载 %s 且共用 %s 缓存', async (domainFamily, alias, id) => {
     const before = resolvePolicySync({ domainFamily });
     expect(before).toMatchObject({ domainFamily, packLoaded: false, pack: { id: 'general' } });
+    const channel = resolvePolicySync({ domainFamily, submissionTrack: 'cn-platform-card' });
+    const notice = '当前使用通用行业模板（领域包加载后将切换专属表达）';
+    expect(buildChannelDraftCard(doc(), channel).hints).toContain(notice);
     const pending = preloadDomainPack(domainFamily);
     expect(preloadDomainPack(alias)).toBe(pending);
     const pack = await pending;
@@ -81,6 +84,7 @@ describe('策略合成与按需分包', () => {
     expect(pack.domainFamilies).toContain(alias);
     expect(resolvePolicySync({ domainFamily: alias }).pack).toBe(pack);
     expect(resolvePolicySync({ domainFamily })).toMatchObject({ packLoaded: true, pack });
+    expect(buildChannelDraftCard(doc(), resolvePolicySync({ domainFamily, submissionTrack: 'cn-platform-card' })).hints).not.toContain(notice);
     expect(resolvePolicySync({ domainFamily }).versionKey).not.toBe(before.versionKey);
   });
 
@@ -89,6 +93,16 @@ describe('策略合成与按需分包', () => {
     const two = resolvePolicySync({ postingPolicy: { jd: ' 本科学历 ' }, states: ['leading', 'employed'] });
     expect(one.versionKey).toBe(two.versionKey);
     expect(one.versionKey).not.toBe(resolvePolicySync({ states: two.states, postingPolicy: { jd: '硕士学历' } }).versionKey);
+  });
+
+  it.each(['a4-pdf', '__proto__'])('非法轨道 %s 回落至 ATS，显式默认阶段与省略后的策略一致', (invalid) => {
+    const policy = resolvePolicySync({ submissionTrack: invalid as SubmissionTrackId });
+    expect(policy.track.id).toBe('cn-ats-resume');
+    expect(policy.decisions).toContainEqual(expect.objectContaining({ field: 'track', reason: expect.stringContaining('回退') }));
+    const implicit = resolvePolicySync({});
+    const explicit = resolvePolicySync({ careerStage: 'employed-active' });
+    expect(implicit.states).toEqual(['employed', 'job-seeking']);
+    expect(implicit.versionKey).toBe(explicit.versionKey);
   });
 });
 
@@ -104,6 +118,8 @@ describe('多信号推断', () => {
     ['交互设计师', '流光设计工作室', '作品集', 'design-creative-media', 'cn-ats-resume'],
     ['数控焊工', '装备生产车间', '特种作业证', 'skilled-trades-frontline', 'cn-ats-resume'],
     ['公立医院护士', '县人民医院', '护士执业证', 'healthcare-pharma', 'cn-institutional'],
+    ['临床监查员 CRA', '恒瑞医药股份有限公司', '', 'healthcare-pharma', 'cn-ats-resume'],
+    ['综合岗', '市税务局', '党务', 'public-sector-education', 'cn-institutional'],
     ['BOSS 直聘大客户销售', '某商贸公司', '新签客户', 'sales-service-retail', 'cn-platform-card'],
     ['Frontend engineer', 'Example Software', '', 'software-ai', 'international-en'],
   ])('%s 路由到对应行业与渠道', (targetRole, company, credential, domainFamily, submissionTrack) => {
@@ -117,6 +133,15 @@ describe('多信号推断', () => {
       experience: [job({ company: '某人民医院', role: '主治医师' }), job({ id: 'ai', company: '某科技有限公司' })],
       skills: [{ id: 's', category: '技术', items: ['PyTorch'] }] }));
     expect(result).toMatchObject({ domainFamily: 'healthcare-pharma', secondaryDomainFamily: 'software-ai', capsule: '医疗卫生 · 临床/学术长 CV' });
+  });
+
+  it('非空目标岗位不遮蔽医生头衔，独立论文题录增强学术轨信号', () => {
+    const base = doc();
+    expect(inferAudienceCoordinates(doc({ targetRole: '消化内科专病岗', basics: { ...base.basics, headline: '主治医师' },
+      experience: [job({ company: '人民医院' })] }))).toMatchObject({ domainFamily: 'healthcare-pharma', submissionTrack: 'academic-clinical-cv' });
+    expect(inferAudienceCoordinates(doc({ experience: [job({ company: '材料研究院' })],
+      extensionBlocks: [block('publications', { title: '材料论文', venue: 'SCI', category: '基金项目' })] })))
+      .toMatchObject({ domainFamily: 'academic-research', submissionTrack: 'academic-clinical-cv' });
   });
 
   it('空白与仅有默认前端职类的母版低置信回退通用', () => {
@@ -146,6 +171,31 @@ describe('硬门槛可投性', () => {
     const result = readiness(doc({ targetJd: '任职要求：本科及以上学历，临床医学专业\n3年以上工作经验', education: [education()], experience: [job()] }));
     expect(result).toMatchObject({ status: 'ready', effectiveFullTimeMonths: 36 });
     expect(['degree', 'major', 'years', 'education'].map((key) => result.check(key as HardGateCheck['kind']))).toEqual(['ready', 'ready', 'ready', 'ready']);
+  });
+
+  it('专业基础不是专业限制，且临床医学满足并列专业条件', () => {
+    const resume = doc({ education: [education({ degree: '全日制硕士' })] });
+    const baseline = readiness({ ...resume, targetJd: '本科及以上学历，具备扎实的专业基础' });
+    expect(baseline.status).toBe('ready');
+    expect(baseline.check('major')).toBeUndefined();
+    const qualified = readiness({ ...resume, targetJd: '全日制本科及以上学历，熟悉临床医学与内科学专业' });
+    expect(qualified.status).toBe('ready');
+    expect(qualified.check('major')).toBe('ready');
+  });
+
+  it('985/211 任一可核验的标识可满足条件，缺标识则待核实', () => {
+    const candidateEducation = education({ degree: '全日制硕士', honors: '211 工程院校' });
+    const candidate = doc({ targetJd: '全日制本科及以上学历，985、211 院校毕业', education: [candidateEducation] });
+    expect(readiness(candidate).check('degree')).toBe('ready');
+    expect(readiness({ ...candidate, education: [{ ...candidateEducation, honors: '' }] }).check('degree')).toBe('warning');
+  });
+
+  it('识别编号党员条件和临床年限条件', () => {
+    const candidate = doc({ targetJd: '1. 中共党员；\n2. 具有3年临床工作经历；', education: [education()],
+      experience: [job({ endDate: '2020.12' })], extensionBlocks: [block('channel-dossier', { politicalStatus: '群众' }, 'private')] });
+    const report = readiness(candidate, 'cn-institutional');
+    expect(report.check('political-status')).toBe('blocked');
+    expect(report.check('years')).toBe('blocked');
   });
 
   it('明确低于学历与专业不符各自拦截', () => {
@@ -215,6 +265,15 @@ describe('硬门槛可投性', () => {
     expect(readiness(doc({ targetJd: '须具有主任医师职称', extensionBlocks: [block('credentials', { name: '副主任医师', status: 'active' })] })).check('credential')).toBe('warning');
   });
 
+  it('同序列高级职称满足明确的及以上要求，未确认的其他证书显示提示', () => {
+    const result = readiness(doc({ targetJd: '须具有主治医师及以上职称', education: [education()], extensionBlocks: [
+      block('credentials', { name: '副主任医师', status: 'active' }),
+      block('credentials', { name: '另一证书', status: 'claimed' }, undefined, 'other-cert'),
+    ] }));
+    expect(result.check('credential')).toBe('ready');
+    expect(result.checks).toContainEqual(expect.objectContaining({ kind: 'credential', status: 'warning', requirement: '另一证书', note: expect.stringContaining('待核实') }));
+  });
+
   it.each([['中共党员', 'ready'], ['群众', 'blocked'], ['中共预备党员', 'blocked'], ['', 'warning']] as const)('体制硬门槛核验政治面貌 %s', (politicalStatus, expected) => {
     const master = doc({ targetJd: '必须为中共党员', extensionBlocks: [block('channel-dossier', { politicalStatus }, 'private')] });
     expect(readiness(master, 'cn-institutional').check('political-status')).toBe(expected);
@@ -241,6 +300,22 @@ describe('硬门槛可投性', () => {
   it('海外 EEO 拦截公开的年龄或政治个人属性', () => {
     const input = doc({ customSections: [{ id: 'profile', title: 'Additional profile', items: ['Age: 29'] }] });
     expect(readiness(input, 'international-en').check('eeo')).toBe('blocked');
+  });
+
+  it('国际轨移除个人属性出生月，同时完整保留专业描述及起止年月', () => {
+    const clinical = 'Enrolled 240 male and female patients in Phase II trial.';
+    const base = doc({ experience: [job({ bullets: [{ id: 'trial', text: clinical }] })], education: [education()] });
+    const policy = resolvePolicySync({ submissionTrack: 'international-en' });
+    expect(readiness(base, 'international-en').status).toBe('ready');
+    const candidate = { ...base, customSections: [{ id: 'personal', title: 'Personal details', items: ['1992-07', '1992年7月', '1992.07'] }] };
+    expect(readiness(candidate, 'international-en').check('eeo')).toBe('blocked');
+    const view = buildResumeView(candidate, policy, 'a4-pdf');
+    expect(view.experience[0].bullets[0].text).toBe(clinical);
+    expect(view.education[0].startDate).toBe('2015.09');
+    expect(view.customSections[0].items).toEqual([]);
+    const selfIntro = { ...base, basics: { ...base.basics, summary: '1992.07\nMaintained records.' } };
+    expect(readiness(selfIntro, 'international-en').check('eeo')).toBe('blocked');
+    expect(buildResumeView(selfIntro, policy, 'a4-pdf').basics.summary).toBe('Maintained records.');
   });
 
   it.each([['submitted', 'warning'], ['published', 'ready']] as const)('学术成果 %s 正确评估取得状态', (status, expected) => {
@@ -278,9 +353,11 @@ describe('一份母版按用途投影', () => {
 
   it('编辑与本地审计保留原始受保护数据', () => {
     for (const purpose of ['editor', 'audit'] as const) {
-      const view = buildResumeView(sharedMaster(), resolvePolicySync(), purpose);
-      expect(JSON.stringify(view.extensionBlocks)).toContain('LIC-2025-6123');
-      expect(JSON.stringify(view.extensionBlocks)).toContain('中共党员');
+      const master = sharedMaster();
+      const view = buildResumeView(master, resolvePolicySync({ submissionTrack: 'international-en' }), purpose);
+      expect(view.basics).toEqual(master.basics);
+      expect(view.extensionBlocks).toEqual(master.extensionBlocks);
+      expect(view.evidenceRecords).toEqual(master.evidenceRecords);
     }
   });
 
@@ -302,21 +379,48 @@ describe('一份母版按用途投影', () => {
     expect(view.sectionSlots.slice(0, 3).map(({ ref }) => ref)).toEqual(['block:publications', 'block:credentials', 'block:title']);
   });
 
-  it('体制 PDF 指定字段 opt-in 与 BYOK 隔离', () => {
-    const policy = resolvePolicySync({ submissionTrack: 'cn-institutional', userOverrides: { institutionalPdfFields: ['licenseNo', 'politicalStatus'] } });
+  it('投影复用核心可见性：渠道授权可按条目，PDF 和 BYOK 永远隔离报名表', () => {
     const master = sharedMaster();
-    const pdf = JSON.stringify(buildResumeView(master, policy, 'a4-pdf'));
-    expect(pdf).toContain('LIC-2025-6123');
-    expect(pdf).toContain('中共党员');
-    expect(pdf).not.toContain('22–25k');
-    const byok = JSON.stringify(buildResumeView(master, policy, 'byok'));
-    expect(byok).not.toContain('LIC-2025-6123');
-    expect(byok).not.toContain('中共党员');
+    const policy = resolvePolicySync({ submissionTrack: 'cn-institutional' });
+    const allowOptInIds = ['channel-dossier-entry', 'portfolio', 'private'];
+    expect(buildResumeView(master, policy, 'channel-draft', { allowOptInIds }).extensionBlocks).not.toContainEqual(expect.objectContaining({ kind: 'channel-dossier' }));
+    master.extensionBlocks![0].visibility = 'shareable';
+    master.extensionBlocks!.push(block('publications', { title: '未指定可见性的论文' }));
+    master.layout.sectionSlots = [{ ref: 'core:experience', visible: false }];
+    master.evidenceRecords![0].sourceRef = { section: 'experience', itemId: 'job' };
+    master.evidenceRecords!.push({ id: 'number', visibility: 'shareable', label: '证书备注', value: { other: 'LIC-2025-6123' }, kind: 'text', state: 'user-confirmed' });
+    for (const purpose of ['a4-pdf', 'byok', 'public-export', 'channel-draft'] as const) {
+      const view = buildResumeView(master, policy, purpose, { allowOptInIds });
+      const sanitized = sanitizeResumeForVisibility(master, { purpose, track: policy.track.id, allowOptInIds });
+      expect(view.extensionBlocks).toEqual(sanitized.extensionBlocks);
+      expect(view.evidenceRecords).toEqual([]);
+      expect(view.extensionBlocks.some(({ kind }) => kind === 'channel-dossier')).toBe(purpose === 'channel-draft');
+      expect(JSON.stringify(view)).not.toMatch(/LIC-2025-6123|private-work/);
+    }
+  });
+
+  it('移除敏感子句和证号但保留学校、医院、日期、群众与业务数字', () => {
+    const master = sharedMaster();
+    Object.assign(master.extensionBlocks![0].entries[0].fields, { nativePlace: '北京', politicalStatus: '群众', currentSalary: '25' });
+    master.basics.summary = '北京大学毕业；政治面貌：群众；籍贯：北京；期望薪资：25k；婚育：已婚未育；负责胃镜早筛。';
+    master.education[0].school = '北京大学';
+    Object.assign(master.experience[0], { company: '北京大学第一医院', endDate: '2025.09', bullets: [
+      { id: 'patients', text: '负责北京院区胃镜早筛门诊，年接诊群众 2,500 例' },
+      { id: 'outcomes', text: '术后并发症发生率下降 25%' },
+      { id: 'license', text: '参照编号 LIC-2025-6123 核对记录' },
+    ] });
+    const view = buildResumeView(master, resolvePolicySync(), 'a4-pdf');
+    expect(view.education[0].school).toBe('北京大学');
+    expect(view.experience[0]).toMatchObject({ company: '北京大学第一医院', endDate: '2025.09' });
+    expect(view.experience[0].bullets.map(({ text }) => text)).toEqual([
+      '负责北京院区胃镜早筛门诊，年接诊群众 2,500 例', '术后并发症发生率下降 25%', '参照编号 [已隐藏] 核对记录',
+    ]);
+    expect(view.basics.summary).toBe('北京大学毕业；负责胃镜早筛。');
   });
 
   it('公考匿名 PDF 强制隐藏本人姓名、学校、邮箱、头像与报名字段', () => {
     const master = { ...sharedMaster(), targetJd: '本次选调须提交公考匿名材料' };
-    const policy = resolvePolicySync({ submissionTrack: 'cn-institutional', userOverrides: { institutionalPdfFields: ['licenseNo', 'politicalStatus'] } });
+    const policy = resolvePolicySync({ submissionTrack: 'cn-institutional' });
     const view = buildResumeView(master, policy, 'a4-pdf');
     expect(view.showAvatar).toBe(false);
     for (const value of ['李敏', '江南医科大学', 'li@example.test', '中共党员', 'LIC-2025-6123']) expect(JSON.stringify(view)).not.toContain(value);
@@ -325,13 +429,15 @@ describe('一份母版按用途投影', () => {
   it('平台字段卡用行业招呼语，保留完整证实数字并仅取 dossier 薪资与到岗', async () => {
     await preloadDomainPack('healthcare-pharma');
     const master = sharedMaster();
-    master.extensionBlocks = master.extensionBlocks?.filter(({ kind }) => kind !== 'credentials');
+    master.extensionBlocks![0].visibility = 'review-before-share';
+    master.experience[0].bullets = [{ id: 'endo', text: '年完成胃肠镜 3200 例' }];
     const policy = resolvePolicySync({ submissionTrack: 'cn-platform-card', domainFamily: 'healthcare-pharma' });
-    const card = buildChannelDraftCard(master, policy);
+    const card = buildChannelDraftCard(master, policy, { allowOptInIds: ['channel-dossier'] });
     expect(card.fields).toMatchObject({ expectedSalary: '22–25k', earliestStartDate: '2026-02', fullTimeExperience: '36 个月全职经历' });
-    expect(card.tags).toEqual(['随访 1,245 人次']);
+    expect(card.tags).toContain('执业医师资格证');
     expect(card.greeting).toContain('临床或科研岗位');
-    expect(card.greeting).toContain('1,245 人次');
+    expect(card.greeting).toContain('年完成胃肠镜 3200 例');
+    expect(card.greeting).not.toContain('执业医师资格证');
     expect(card.greeting!.length).toBeLessThanOrEqual(120);
     expect(JSON.stringify(card)).not.toContain('currentSalary');
   });
@@ -347,7 +453,9 @@ describe('一份母版按用途投影', () => {
   });
 
   it('体制草稿实名填写，摘要匿名且给出时间空档、证件照提示', () => {
-    const card = buildChannelDraftCard(sharedMaster(), resolvePolicySync({ submissionTrack: 'cn-institutional' }));
+    const master = sharedMaster();
+    master.extensionBlocks![0].visibility = 'review-before-share';
+    const card = buildChannelDraftCard(master, resolvePolicySync({ submissionTrack: 'cn-institutional' }), { allowOptInIds: ['channel-dossier'] });
     expect(card.fields).toMatchObject({ fullName: '李敏', gender: '女', birthDate: '1992-07', ethnicity: '汉族', nativePlace: '江南', politicalStatus: '中共党员', degree: '本科', major: '临床医学', professionalTitles: '主治医师', practiceQualifications: '执业医师资格证' });
     expect(card.fields).not.toHaveProperty('expectedSalary');
     expect(card.summary).not.toMatch(/李敏|江南医科大学|LIC-2025-6123/);
@@ -359,7 +467,8 @@ describe('一份母版按用途投影', () => {
     const master = sharedMaster();
     master.enTranslation = { basics: { fullName: 'Min Li', headline: 'Physician', summary: 'Maintained clinical records.' }, education: { edu: { school: 'Medical University', degree: 'Bachelor', major: 'Medicine' } } };
     const policy = resolvePolicySync({ submissionTrack: 'international-en', userOverrides: { showAvatar: true, paper: 'Letter' } });
-    const card = buildChannelDraftCard(master, policy);
+    master.extensionBlocks![0].visibility = 'review-before-share';
+    const card = buildChannelDraftCard(master, policy, { allowOptInIds: ['channel-dossier-entry'] });
     expect(card.fields).toMatchObject({ fullName: 'Min Li', targetRole: 'Physician', workAuthorization: 'Work permit held', linkedinUrl: 'https://linkedin.com/in/example' });
     expect(JSON.stringify(card)).not.toMatch(/\p{Script=Han}|22–25k|LIC-2025-6123/u);
     const pdf = buildResumeView(master, policy, 'a4-pdf');

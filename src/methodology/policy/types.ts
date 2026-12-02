@@ -1,74 +1,15 @@
-import type { CareerStage, ResumeDocument, ResumeSectionKey } from '../../core/resumeSchema';
+import type {
+  AudienceProfile, CareerStage, CareerStateFlag, DomainFamilyId, DossierField, EvidenceRecord, ExtensionBlock,
+  ExtensionBlockKind, PreferredPageLimit, ResumeDocument, ResumeSectionKey, ResumeVisibilityOptions, SectionSlot, SubmissionTrackId,
+} from '../../core/resumeSchema';
 
-export type SubmissionTrackId = 'cn-ats-resume' | 'cn-platform-card' | 'cn-institutional' | 'academic-clinical-cv' | 'international-en';
-export type DomainFamilyId = 'general' | 'software-ai' | 'product-growth' | 'finance-legal-consulting' | 'hardware-manufacturing-eng' | 'healthcare-pharma' | 'academic-research' | 'public-sector-education' | 'sales-service-retail' | 'design-creative-media' | 'skilled-trades-frontline';
-export type CareerStateFlag = 'student' | 'employed' | 'job-seeking' | 'self-employed' | 'on-break' | 'returning' | 'switching' | 'leading' | 'confidential' | 'immediate';
-export type EvidenceVisibility = 'private' | 'review-before-share' | 'shareable';
-export type EvidenceSourceState = 'imported' | 'user-confirmed' | 'document-checked' | 'unresolved';
-export type ExtensionBlockKind = 'publications' | 'credentials' | 'clinical-practice' | 'portfolio' | 'leadership-scope' | 'channel-dossier';
-export type PreferredPageLimit = 'auto' | '1-page' | '2-page' | 'unlimited-cv';
-
-export interface AudienceProfile {
-  domainFamily: DomainFamilyId;
-  secondaryDomainFamily?: DomainFamilyId;
-  submissionTrack: SubmissionTrackId;
-  states: CareerStateFlag[];
-  userConfirmed?: boolean;
-}
-
-export interface ExtensionBlockEntry {
-  id: string;
-  fields: Record<string, string | number | boolean | string[] | undefined>;
-  visibility?: EvidenceVisibility;
-  evidenceIds?: string[];
-}
-
-export interface ExtensionBlock {
-  id: string;
-  kind: ExtensionBlockKind;
-  kindVersion: number;
-  title: string;
-  visibility?: EvidenceVisibility;
-  entries: ExtensionBlockEntry[];
-}
-
-export interface EvidenceRecord {
-  id: string;
-  kind: 'quantity' | 'credential' | 'outcome' | 'text';
-  label: string;
-  value: Record<string, string | number | boolean | undefined>;
-  sourceRef?: {
-    section: string;
-    itemId?: string;
-    fieldPath?: string;
-    excerpt?: string;
-  };
-  state: EvidenceSourceState;
-  visibility: EvidenceVisibility;
-}
-
-export interface SectionSlot {
-  ref: string;
-  visible: boolean;
-}
-
-export interface ResumeDocumentP1Extensions {
-  audienceProfile: AudienceProfile;
-  extensionBlocks: ExtensionBlock[];
-  evidenceRecords: EvidenceRecord[];
-  layout: { sectionSlots?: SectionSlot[] };
-}
-
-// Keep accepting legacy documents while W1A adds sectionSlots and unlimited-cv.
-export type PolicyResumeDocument = Omit<ResumeDocument, 'layout' | 'targetProfile'> &
-  Partial<Omit<ResumeDocumentP1Extensions, 'layout'>> & {
-    layout: ResumeDocument['layout'] & ResumeDocumentP1Extensions['layout'];
-    targetProfile: Omit<ResumeDocument['targetProfile'], 'preferredPageLimit'> & { preferredPageLimit: PreferredPageLimit };
-  };
+export type {
+  SubmissionTrackId, DomainFamilyId, CareerStateFlag, EvidenceVisibility, EvidenceSourceState, ExtensionBlockKind,
+  PreferredPageLimit, AudienceProfile, ExtensionBlockEntry, ExtensionBlock, EvidenceRecord, SectionSlot, DossierField,
+} from '../../core/resumeSchema';
+export type PolicyResumeDocument = ResumeDocument;
 
 export type SectionPriority = `core:${ResumeSectionKey}` | `block:${ExtensionBlockKind}`;
-export type DossierField = 'politicalStatus' | 'nativePlace' | 'ethnicity' | 'birthDate' | 'gender' | 'maritalStatus' | 'expectedSalary' | 'currentSalary' | 'earliestStartDate' | 'workAuthorization' | 'linkedinUrl' | 'photoSpecNote';
-export type InstitutionalPdfField = 'politicalStatus' | 'nativePlace' | 'photoSpecNote' | 'licenseNo';
 export type PaperSize = 'A4' | 'Letter';
 
 export interface DomainPack {
@@ -125,7 +66,7 @@ export interface ResolvePolicyInput {
   submissionTrack?: SubmissionTrackId;
   states?: readonly CareerStateFlag[];
   postingPolicy?: PostingPolicy;
-  userOverrides?: PresentationPreferences & { institutionalPdfFields?: readonly InstitutionalPdfField[] };
+  userOverrides?: PresentationPreferences;
 }
 
 export interface ResolvedPolicy {
@@ -142,7 +83,6 @@ export interface ResolvedPolicy {
   preferredPageLimit: PreferredPageLimit;
   paper: PaperSize;
   showAvatar: boolean;
-  institutionalPdfFields: readonly InstitutionalPdfField[];
   jd?: string;
   invariants: Readonly<{ preventFabrication: true; preventResponsibilityEscalation: true; privateByDefault: true }>;
   decisions: readonly {
@@ -187,7 +127,7 @@ export interface ChannelDraftCard {
   hints: readonly string[];
 }
 
-export type ResumeViewPurpose = 'editor' | 'audit' | 'byok' | 'a4-pdf' | 'channel-draft';
+export type ResumeViewPurpose = 'editor' | 'audit' | ResumeVisibilityOptions['purpose'];
 export interface ResumeProjectedView extends Pick<ResumeDocument, 'basics' | 'experience' | 'projects' | 'skills' | 'education' | 'certifications' | 'customSections'> {
   purpose: ResumeViewPurpose;
   track: SubmissionTrackId;

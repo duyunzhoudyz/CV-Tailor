@@ -4,6 +4,7 @@ import {
   type ExtensionBlock,
   type ExtensionBlockEntry,
   ResumeDocument,
+  type channelDossierFields,
   type ResumeSectionKey,
   ResumeLocale,
   RoleLevelSchema,
@@ -138,6 +139,7 @@ const EXTENSION_FIELD_LABELS: Record<string, readonly [string, string]> = {
   ethnicity: ['民族', 'Ethnicity'], birthDate: ['出生年月', 'Date of birth'], gender: ['性别', 'Gender'],
   maritalStatus: ['婚育状况', 'Marital and parental status'], expectedSalary: ['期望薪资', 'Expected salary'],
   earliestStartDate: ['最快到岗时间', 'Earliest start date'], photoSpecNote: ['证件照规格', 'Photo requirements'],
+  linkedinUrl: ['LinkedIn', 'LinkedIn'], workAuthorization: ['工作许可', 'Work authorization'],
 };
 
 function formatExtensionEntry(fields: ExtensionBlockEntry['fields'], locale: ResumeLocale, omitted: readonly string[] = []): string {
@@ -202,7 +204,7 @@ function jsonResumeExtensionEntries(block: ExtensionBlock, locale: ResumeLocale)
       case 'publications':
         publications.push({
           name, publisher: text('venue'), releaseDate: fields.year === undefined ? undefined : String(fields.year), url: text('link'),
-          summary: formatExtensionEntry(fields, locale, ['title', 'name', 'venue', 'year', 'link']) || undefined,
+          summary: [text('summary'), formatExtensionEntry(fields, locale, ['title', 'name', 'venue', 'year', 'link', 'summary'])].filter(Boolean).join(' · ') || undefined,
         });
         break;
       case 'portfolio':
@@ -331,11 +333,11 @@ export function exportToMarkdown(doc: ResumeDocument): string {
   return renderResumeMarkdown(sanitizeResumeForVisibility(doc, { purpose: 'public-export' }));
 }
 
-/** Channel-only fields are opt-in by block or entry ID; selecting a track does not authorize disclosure. */
+/** Only opted-in, non-private dossier entries can expose the selected channel's allowed fields. */
 export function exportChannelDraftMarkdown(
   doc: ResumeDocument,
-  track: 'cn-platform-card' | 'cn-institutional',
-  allowOptInIds?: string[],
+  track: keyof typeof channelDossierFields,
+  allowOptInIds?: readonly string[],
 ): string {
   return renderResumeMarkdown(sanitizeResumeForVisibility(doc, { purpose: 'channel-draft', track, allowOptInIds }));
 }
@@ -779,6 +781,19 @@ export function createResumePrivacyRedactorWithOptions(
     for (const proj of doc.projects) {
       for (const v of collectUrlVariants(proj.link)) addLiteral(v);
     }
+    for (const block of doc.extensionBlocks ?? []) for (const { fields } of block.entries) {
+      for (const [key, value] of Object.entries(fields)) {
+        if (!/^(?:link|url|linkedinUrl|nativePlace)$/i.test(key)) continue;
+        for (const text of Array.isArray(value) ? value : [value]) {
+          if (typeof text !== 'string') continue;
+          if (/^nativePlace$/i.test(key)) {
+            if (includeLocations) for (const variant of collectLocationVariants(text)) addLiteral(variant, true);
+          } else {
+            for (const variant of collectUrlVariants(text)) addLiteral(variant);
+          }
+        }
+      }
+    }
 
     if (includeEmployers) {
       for (const exp of doc.experience) {
@@ -950,17 +965,19 @@ export function maskEmployerName(company: string, index: number, locale: ResumeL
  * 并对摘要、经历要点、项目、技能、自定义章节及英文翻译做全正文递归擦除。
  */
 export function maskDocumentForPrivacy(doc: ResumeDocument): ResumeDocument {
-  const normalized = normalizeResumeDocument(doc);
+  return maskPublicResume(doc, createResumePrivacyRedactor(doc));
+}
+
+function maskPublicResume(doc: ResumeDocument, redact: (text: string) => string): ResumeDocument {
+  const maskedExpIdToIndex = new Map(doc.experience.map(({ id }, index) => [id, index]));
+  const normalized = sanitizeResumeForVisibility(doc, { purpose: 'public-export' });
   const locale = normalized.locale || 'zh-CN';
-  const redact = createResumePrivacyRedactor(normalized);
   const redactOpt = (value: string | undefined) => (value === undefined ? undefined : redact(value));
 
-  const maskedExpIdToIndex = new Map<string, number>();
   const maskedExperience = normalized.experience.map((exp, idx) => {
-    maskedExpIdToIndex.set(exp.id, idx);
     return {
       ...exp,
-      company: maskEmployerName(exp.company, idx, locale, normalized.enTranslation?.experience?.[exp.id]?.company),
+      company: maskEmployerName(exp.company, maskedExpIdToIndex.get(exp.id) ?? idx, locale, normalized.enTranslation?.experience?.[exp.id]?.company),
       role: redact(exp.role),
       department: redact(exp.department || ''),
       location: '',
@@ -1159,6 +1176,17 @@ export function maskDocumentForPrivacy(doc: ResumeDocument): ResumeDocument {
     certifications: maskedCertifications,
     customSections: maskedCustomSections,
     enTranslation: maskedEnTranslation,
+    extensionBlocks: normalized.extensionBlocks?.map((block) => ({
+      ...block, title: redact(block.title), entries: block.entries.map((entry) => ({
+        ...entry, fields: Object.fromEntries(Object.entries(entry.fields).map(([key, value]) => [key,
+          /^(?:link|url|linkedinUrl)$/i.test(key) ? '' : Array.isArray(value) ? value.map(redact) : typeof value === 'string' ? redact(value) : value,
+        ])),
+      })),
+    })),
+    evidenceRecords: normalized.evidenceRecords?.map((record) => ({
+      ...record, label: redact(record.label), value: Object.fromEntries(Object.entries(record.value)
+        .map(([key, value]) => [key, typeof value === 'string' ? redact(value) : value])),
+    })),
     layout: {
       ...normalized.layout,
       showAvatar: false,
@@ -1416,11 +1444,8 @@ export async function exportToDocxBlob(
   doc: ResumeDocument,
   options?: DocxExportOptions
 ): Promise<Blob> {
-  const baseNormalized = sanitizeResumeForVisibility(doc, { purpose: 'public-export' });
-  const normalized = options?.privacyMask
-    ? maskDocumentForPrivacy(baseNormalized)
-    : baseNormalized;
-  const redact = options?.privacyMask ? createResumePrivacyRedactor(baseNormalized) : undefined;
+  const redact = options?.privacyMask ? createResumePrivacyRedactor(doc) : undefined;
+  const normalized = redact ? maskPublicResume(doc, redact) : sanitizeResumeForVisibility(doc, { purpose: 'public-export' });
   const locale = normalized.locale || 'zh-CN';
   const en = normalized.enTranslation;
   const manifest = getTemplateManifest(normalized.layout.templateId);
@@ -2457,17 +2482,27 @@ export function importResumeJson(rawJsonText: string, fallbackBase?: ResumeDocum
     const certList = Array.isArray(jr.certificates) ? jr.certificates : [];
     const pubList = Array.isArray(jr.publications) ? jr.publications : [];
 
-    // Restore exported publications back into customSections for lossless round-trip
     const customSectionMap = new Map<string, string[]>();
+    const publicationEntries: ExtensionBlockEntry[] = [];
     for (const pub of pubList) {
       const rawName = stringField(pub?.name).trim();
       if (!rawName) continue;
+      const venue = stringField(pub.publisher).trim();
+      const year = stringField(pub.releaseDate).trim();
+      const link = stringField(pub.url).trim();
+      const summary = stringField(pub.summary).trim();
       const tagged = rawName.match(/^\[([^\]]+)\]\s*(.+)$/);
-      const title = tagged ? tagged[1].trim() : '发表论文与扩展成果';
-      const itemText = tagged ? tagged[2].trim() : rawName;
-      const list = customSectionMap.get(title) || [];
-      list.push(itemText);
-      customSectionMap.set(title, list);
+      if (tagged && !venue && !year && !link && !summary) {
+        // Bracketed names without bibliographic details encode legacy custom sections.
+        const title = tagged[1].trim();
+        const list = customSectionMap.get(title) ?? [];
+        list.push(tagged[2].trim());
+        customSectionMap.set(title, list);
+      } else {
+        publicationEntries.push({ id: createStableId('imp-publication'), fields: {
+          title: rawName, venue: venue || undefined, year: year || undefined, link: link || undefined, summary: summary || undefined,
+        } });
+      }
     }
     const customSections = Array.from(customSectionMap.entries()).map(([title, items]) => ({
       id: createStableId('imp-cs'),
@@ -2535,6 +2570,9 @@ export function importResumeJson(rawJsonText: string, fallbackBase?: ResumeDocum
         warnings: [],
       },
       customSections,
+      extensionBlocks: publicationEntries.length ? [{
+        id: createStableId('imp-publications'), kind: 'publications', kindVersion: 1, title: '发表论文与扩展成果', entries: publicationEntries,
+      }] : [],
       unmappedNotes: '',
       updatedAt: new Date().toISOString(),
       basics: {
