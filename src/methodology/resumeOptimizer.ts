@@ -414,13 +414,20 @@ export function computeReadableDiff(beforeText: string, afterText: string): Diff
 /**
  * Shared concise truthfulness redlines (≤ 180 Chinese chars) for both Prompt #2 and Prompt #3.
  */
-export function buildSharedTruthfulnessRedlines(): string {
+export function buildSharedTruthfulnessRedlines(
+  roleCategory?: TargetProfile['roleCategory']
+): string {
+  const isNonTech = roleCategory !== undefined && !isTechRoleCategory(roleCategory);
   return [
     '真实性红线：',
     '①锁定原文与已核实事实的数字及比较符/分位口径，严禁四则运算推导新百分比或倍数；',
     '②职责同级替换具体动词，无带队证据禁升级「主导/统筹/独立负责」；',
-    '③禁脑补交付进度（按期交付/提前上线）或细分技术手段（如改缓存扩写为多级缓存分层）；',
-    '④无原文或本条技术栈证据绝不强塞JD词；',
+    isNonTech
+      ? '③禁脑补交付进度（按期交付/提前完成）或原文未提及的细分方法与工具；'
+      : '③禁脑补交付进度（按期交付/提前上线）或细分技术手段（如改缓存扩写为多级缓存分层）；',
+    isNonTech
+      ? '④无原文或本条经历证据绝不强塞JD词；'
+      : '④无原文或本条技术栈证据绝不强塞JD词；',
     '⑤禁用「赋能/抓手/闭环/沉淀/撬动/显著提升/大幅优化」套话。',
   ].join('');
 }
@@ -453,6 +460,19 @@ function normalizeScopedFactEntriesForSingleBullet(
     .filter((f) => f.answer.length > 0);
 }
 
+function isTechRoleCategory(roleCategory: TargetProfile['roleCategory']): boolean {
+  return (
+    roleCategory === 'backend' ||
+    roleCategory === 'frontend' ||
+    roleCategory === 'ai-algorithm'
+  );
+}
+
+function buildNonTechJargonGuard(roleCategory: TargetProfile['roleCategory']): string {
+  if (isTechRoleCategory(roleCategory)) return '';
+  return '- 【行业文风守卫（非研发岗必守）】严禁将非软件/非互联网业务硬改写成「高并发、解耦、链路、抓手、赋能、沉淀、颗粒度、P99、QPS、LCP、SLA」等程序员或互联网大厂黑话；保持目标行业真实专业表达与得体语态。';
+}
+
 export function buildSingleBulletPrompts(params: {
   bulletText: string;
   contextTitle: string;
@@ -473,6 +493,8 @@ export function buildSingleBulletPrompts(params: {
   const stageProfile = getCareerStageProfile(profile.careerStage);
   const roleProfile = getRoleCategoryProfile(profile.roleCategory);
   const upgradePack = getRoleLevelUpgradeExamples(profile.roleLevel, profile.roleCategory);
+  const isTechRole = isTechRoleCategory(profile.roleCategory);
+  const nonTechJargonGuard = buildNonTechJargonGuard(profile.roleCategory);
   const jdKeywords = extractJdKeywords(params.targetJd, profile.roleCategory).slice(0, 14);
   const focusNotes = profile.strategyFocus
     .map((f) => STRATEGY_FOCUS_OPTIONS.find((opt) => opt.id === f)?.description)
@@ -499,7 +521,7 @@ export function buildSingleBulletPrompts(params: {
     .join('|');
 
   const canonicalKeyObj: Record<string, unknown> = {
-    v: '2.0',
+    v: '2.1',
     bulletText: normalizeRewriteBullet(params.bulletText),
     contextTitle: params.contextTitle.trim(),
     techStack: [...params.techStack].sort(),
@@ -525,10 +547,14 @@ export function buildSingleBulletPrompts(params: {
 
   const frameworkInstruction =
     params.framework === 'XYZ'
-      ? '采用 Google XYZ 法则：以具体专业执行动词起笔，呈现「核心产出（X）+ 具体技术/方法手段（Y）+ 已核实量化结果（Z）」。'
+      ? isTechRole
+        ? '采用 Google XYZ 法则：以具体专业执行动词起笔，呈现「核心产出（X）+ 具体技术/方法手段（Y）+ 已核实量化结果（Z）」。'
+        : '采用 XYZ 量化成果结构：以具体专业执行动词起笔，呈现「核心产出（X）+ 具体专业方法/执行手段（Y）+ 已核实成果结果（Z）」。'
       : params.framework === 'STAR'
         ? '采用紧凑单句 STAR 法则：凝练交代「业务约束痛点（S/T）+ 个人职责范围内的关键动作（A）+ 已核实结果（R）」。'
-        : '采用 CAR 法则：聚焦「严苛约束或瓶颈挑战（C）+ 根因定位与改造动作（A）+ 已核实稳定性或性能收益（R）」。';
+        : isTechRole
+          ? '采用 CAR 法则：聚焦「严苛约束或瓶颈挑战（C）+ 根因定位与改造动作（A）+ 已核实稳定性或性能收益（R）」。'
+          : '采用 CAR 攻坚结构：聚焦「核心约束或业务难题（C）+ 根因分析与改进举措（A）+ 已核实质量、合规或效率收益（R）」。';
 
   const safeSubcategory = sanitizeUntrustedText(profile.roleSubcategory || '', 80);
   const safeIndustry = sanitizeUntrustedText(profile.targetIndustry || '', 80);
@@ -576,11 +602,11 @@ export function buildSingleBulletPrompts(params: {
 求职画像：
 - 状态：${stageProfile.label}（${stageProfile.promptGuidance}）
 - 岗位与职级：${roleProfile.label} · 「${roleLevelLabel}」（${roleProfile.promptGuidance}）
-${focusNotes.length > 0 ? `- 策略侧重：${focusNotes.join('；')}` : ''}
+${focusNotes.length > 0 ? `- 策略侧重：${focusNotes.join('；')}` : ''}${nonTechJargonGuard ? `\n${nonTechJargonGuard}` : ''}
 
 ${upgradePack.promptSnippet}
 
-${buildSharedTruthfulnessRedlines()}
+${buildSharedTruthfulnessRedlines(profile.roleCategory)}
 ${lengthCeilingLine}
 
 执行要求：
@@ -1169,17 +1195,18 @@ export async function optimizeFullResumeBatchWithByok(params: {
   ]
 }`;
 
+    const batchNonTechJargonGuard = buildNonTechJargonGuard(profile.roleCategory);
     const systemPrompt = `你是首席简历优化顾问，对指定批次的简历内容执行协同精修。
 
 求职画像：
 - 状态：${stageProfile.label}（${stageProfile.promptGuidance}）
 - 岗位与职级：${roleProfile.label} · 「${batchLevelLabel}」（${roleProfile.promptGuidance}）
 ${batchFocusNotes.length > 0 ? `- 策略侧重：${batchFocusNotes.join('；')}` : ''}
-- 输出语言：${params.doc.locale === 'en-US' ? 'English' : '简体中文'}
+- 输出语言：${params.doc.locale === 'en-US' ? 'English' : '简体中文'}${batchNonTechJargonGuard ? `\n${batchNonTechJargonGuard}` : ''}
 
 ${upgradePack.promptSnippet}
 
-${buildSharedTruthfulnessRedlines()}
+${buildSharedTruthfulnessRedlines(profile.roleCategory)}
 ${lengthCeilingLine}
 
 执行准则：
@@ -1705,14 +1732,33 @@ export function buildLocalDeterministicRewriteSuggestion(params: {
           '提升'
         );
 
+  const isTechRole = isTechRoleCategory(profile.roleCategory);
+  const campusKpiHint = isTechRole
+    ? '如压测 QPS/延迟改善、实验指标提升或代码覆盖率达 X%'
+    : profile.roleSubcategory === 'healthcare-clinical'
+      ? '如临床跟诊/管床病例 X 例、病历规范合格率 Y% 或参与课题/论文产出 Z 篇'
+      : profile.roleSubcategory === 'education-training'
+        ? '如实习累计授课 X 课时、教案/课件打磨 Y 份或班级测评优秀率提升 Z%'
+        : profile.roleSubcategory === 'manufacturing-eng'
+          ? '如课程设计/样件加工精度控制 X mm、实验一次合格率 Y% 或专业竞赛名次'
+          : profile.roleCategory === 'general-function'
+            ? '如实习整理底稿/合同 X 份、调研样本 Y 人、流程整理耗时缩短 Z 小时或竞赛奖项'
+            : profile.roleCategory === 'product' ||
+                profile.roleCategory === 'operations' ||
+                profile.roleCategory === 'design'
+              ? '如校园/实习项目触达 X 人、有效调研样本 Y 份、活动转化或作品交付量 Z'
+              : '如课题/竞赛成果、课程或实习交付量 X 份、调研样本量 Y 人或教学/跟诊实绩';
+
   const stageKpiHint =
     profile.careerStage === 'campus-intern' || profile.careerStage === 'campus-grad'
-      ? '如压测 QPS/延迟改善、实验指标提升或代码覆盖率达 X%'
+      ? campusKpiHint
       : profile.strategyFocus.includes('confidential-mask') ||
           profile.careerStage === 'employed-passive'
-        ? '如同比提升 X% 或千万级规模（在职脱敏建议用比例/量级区间）'
+        ? '如同比提升 X% 或量级区间（在职脱敏建议用相对比例/量级区间）'
         : profile.careerStage === 'management-upgrade' || profile.roleLevel === 'director-exec'
-          ? '如统筹 X 人团队、覆盖 Y 条业务线、实现人效/营收提升 Z%'
+          ? profile.roleCategory === 'general-business'
+            ? '如带队 X 人班组/科室、覆盖 Y 项重点任务、保障交付准时率/合格率达 Z%'
+            : '如统筹 X 人团队、覆盖 Y 条业务线、实现人效/营收提升 Z%'
           : roleProfile.kpiPlaceholderHint;
 
   const needsMetric =

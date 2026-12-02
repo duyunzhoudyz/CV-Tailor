@@ -6,7 +6,16 @@ import {
 import { applyManualEnglishOverlayEdit } from '../core/bilingualTranslator';
 
 export function isPredominantlyChinese(text: string): boolean {
-  return /[\u4e00-\u9fa5]{4,}/.test(text);
+  const cjkCount = (text.match(/[\u4e00-\u9fff]/g) || []).length;
+  if (cjkCount === 0) return false;
+  const latinCount = (text.match(/[A-Za-z]/g) || []).length;
+  if (cjkCount >= 6) {
+    return latinCount <= cjkCount * 12;
+  }
+  if (/[\u4e00-\u9fff]{4,}/.test(text)) {
+    return latinCount <= cjkCount * 8;
+  }
+  return cjkCount >= 2 && cjkCount * 3 >= latinCount;
 }
 
 export function hasActiveEnglishOverlay(doc: ResumeDocument): boolean {

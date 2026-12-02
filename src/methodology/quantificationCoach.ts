@@ -27,6 +27,18 @@ export type QuantMetricUnit =
   | '小时'
   | '天'
   | '%'
+  | '万元'
+  | '亿元'
+  | '元'
+  | '人'
+  | '例'
+  | '台'
+  | '篇'
+  | '课时'
+  | '件'
+  | '单'
+  | '家'
+  | 'mm'
   | 'MB'
   | 'KB'
   | '条产线'
@@ -44,6 +56,7 @@ export interface MetricCalculationInput {
   unit: QuantMetricUnit;
   confidentialMask?: boolean;
   locale?: ResumeLocale;
+  roleCategory?: RoleCategory;
 }
 
 export interface ComputedMetricOption {
@@ -91,6 +104,8 @@ export interface CampusProxyPreset {
   metricLabel: string;
   metricLabelEn: string;
   unit: QuantMetricUnit;
+  domainTag?: 'tech' | 'business' | 'medical-research' | 'education-humanities' | 'engineering-mfg';
+  roleCategories?: readonly RoleCategory[];
 }
 
 export type EvidenceSlotType = 'scale' | 'mechanism' | 'impact';
@@ -183,19 +198,81 @@ export const QUANT_DIMENSION_META: Record<QuantDimension, QuantDimensionMeta> = 
   cost: {
     id: 'cost',
     label: '成本与资源',
-    labelEn: 'Cost & Footprint',
+    labelEn: 'Cost & Resources',
     shortLabel: '成本资源',
     shortLabelEn: 'Cost',
-    promptQuestion: '包体积 / 内存占用 / 机器资源或人工工时由多少压降到多少？',
-    promptQuestionEn: 'How much did bundle size, memory footprint, infra spend, or manual hours drop?',
-    defaultMetricLabel: '构建产物包体积',
-    defaultMetricLabelEn: 'bundle footprint',
+    promptQuestion: '经费开销、采购/资源消耗或人工工时由多少压降到多少？',
+    promptQuestionEn: 'How much did budget spend, resource consumption, or manual hours drop?',
+    defaultMetricLabel: '资源与工时成本',
+    defaultMetricLabelEn: 'resource & effort cost',
     defaultMode: 'before-after',
-    defaultUnit: 'MB',
-    exampleHint: '如：首屏包体积 4.8MB → 1.4MB，或周度人工工时 12 小时 → 2 小时',
-    exampleHintEn: 'e.g. initial bundle 4.8MB -> 1.4MB, or weekly manual effort 12h -> 2h',
+    defaultUnit: '小时',
+    exampleHint: '如：周度人工工时 12 小时 → 2 小时，或年度费用/预算 120 万元 → 85 万元',
+    exampleHintEn: 'e.g. weekly manual effort 12h -> 2h, or annual spend $120K -> $85K',
   },
 };
+
+function isTechQuantRole(roleCategory?: RoleCategory): boolean {
+  return (
+    roleCategory === 'backend' ||
+    roleCategory === 'frontend' ||
+    roleCategory === 'ai-algorithm'
+  );
+}
+
+/**
+ * Returns role-aware dimension metadata so engineering roles retain infra/bundle examples
+ * while non-tech roles receive general business/budget/effort defaults.
+ */
+export function getQuantDimensionMeta(
+  dimension: QuantDimension,
+  roleCategory?: RoleCategory
+): QuantDimensionMeta {
+  const base = QUANT_DIMENSION_META[dimension];
+  if (dimension === 'cost') {
+    if (isTechQuantRole(roleCategory)) {
+      return {
+        ...base,
+        promptQuestion: '包体积 / 内存占用 / 机器资源或人工工时由多少压降到多少？',
+        promptQuestionEn: 'How much did bundle size, memory footprint, infra spend, or manual hours drop?',
+        defaultMetricLabel: '构建产物包体积',
+        defaultMetricLabelEn: 'bundle footprint',
+        defaultUnit: 'MB',
+        exampleHint: '如：首屏包体积 4.8MB → 1.4MB，或周度人工工时 12 小时 → 2 小时',
+        exampleHintEn: 'e.g. initial bundle 4.8MB -> 1.4MB, or weekly manual effort 12h -> 2h',
+      };
+    }
+    if (
+      roleCategory === 'general-function' ||
+      roleCategory === 'operations' ||
+      roleCategory === 'product' ||
+      roleCategory === 'management'
+    ) {
+      return {
+        ...base,
+        promptQuestion: '年度经费、采购/税务成本或人工工时由多少压降到多少？',
+        promptQuestionEn: 'How much did operating spend, procurement/tax cost, or manual effort drop?',
+        defaultMetricLabel: '业务费用成本',
+        defaultMetricLabelEn: 'operating cost',
+        defaultUnit: '万元',
+        exampleHint: '如：年度采购/税务成本 120 万元 → 85 万元，或月度人工工时 24 小时 → 6 小时',
+        exampleHintEn: 'e.g. annual operating cost 120 -> 85 (10k CNY), or monthly effort 24h -> 6h',
+      };
+    }
+  }
+  return base;
+}
+
+export function getQuantDimensionMetaMap(
+  roleCategory?: RoleCategory
+): Record<QuantDimension, QuantDimensionMeta> {
+  return {
+    efficiency: getQuantDimensionMeta('efficiency', roleCategory),
+    scale: getQuantDimensionMeta('scale', roleCategory),
+    quality: getQuantDimensionMeta('quality', roleCategory),
+    cost: getQuantDimensionMeta('cost', roleCategory),
+  };
+}
 
 export const QUANT_UNIT_OPTIONS: ReadonlyArray<{
   value: QuantMetricUnit;
@@ -208,6 +285,18 @@ export const QUANT_UNIT_OPTIONS: ReadonlyArray<{
   { value: '小时', label: '小时', enLabel: 'h' },
   { value: '天', label: '天', enLabel: 'days' },
   { value: '%', label: '%（百分点防呆）', enLabel: '% (pp-safe)' },
+  { value: '万元', label: '万元', enLabel: '10k CNY' },
+  { value: '亿元', label: '亿元', enLabel: '100M CNY' },
+  { value: '元', label: '元', enLabel: 'CNY' },
+  { value: '人', label: '人', enLabel: 'people' },
+  { value: '例', label: '例（病例/案例）', enLabel: 'cases' },
+  { value: '台', label: '台（手术/设备）', enLabel: 'units' },
+  { value: '篇', label: '篇（论文/稿件）', enLabel: 'papers' },
+  { value: '课时', label: '课时', enLabel: 'class hours' },
+  { value: '件', label: '件（案件/材料）', enLabel: 'items' },
+  { value: '单', label: '单（订单/工单）', enLabel: 'orders' },
+  { value: '家', label: '家（客户/门店）', enLabel: 'clients' },
+  { value: 'mm', label: 'mm（公差/尺寸）', enLabel: 'mm' },
   { value: 'MB', label: 'MB', enLabel: 'MB' },
   { value: 'KB', label: 'KB', enLabel: 'KB' },
   { value: '条产线', label: '条产线', enLabel: 'product lines' },
@@ -226,6 +315,8 @@ export const CAMPUS_PROXY_PRESETS: ReadonlyArray<CampusProxyPreset> = [
     metricLabel: '接口压测 P99 延迟',
     metricLabelEn: 'benchmark P99 latency',
     unit: 'ms',
+    domainTag: 'tech',
+    roleCategories: ['backend', 'frontend', 'ai-algorithm'],
   },
   {
     id: 'campus-qps',
@@ -236,6 +327,8 @@ export const CAMPUS_PROXY_PRESETS: ReadonlyArray<CampusProxyPreset> = [
     metricLabel: '核心接口压测吞吐',
     metricLabelEn: 'benchmark throughput',
     unit: 'QPS',
+    domainTag: 'tech',
+    roleCategories: ['backend', 'frontend', 'ai-algorithm'],
   },
   {
     id: 'campus-coverage',
@@ -246,6 +339,8 @@ export const CAMPUS_PROXY_PRESETS: ReadonlyArray<CampusProxyPreset> = [
     metricLabel: '核心模块单测覆盖率',
     metricLabelEn: 'unit test coverage',
     unit: '%',
+    domainTag: 'tech',
+    roleCategories: ['backend', 'frontend', 'ai-algorithm'],
   },
   {
     id: 'campus-bundle',
@@ -256,8 +351,143 @@ export const CAMPUS_PROXY_PRESETS: ReadonlyArray<CampusProxyPreset> = [
     metricLabel: '首屏构建包体积',
     metricLabelEn: 'initial bundle size',
     unit: 'KB',
+    domainTag: 'tech',
+    roleCategories: ['backend', 'frontend', 'ai-algorithm'],
+  },
+  {
+    id: 'campus-biz-survey',
+    label: '调研/访谈样本量 (人)',
+    labelEn: 'Research sample size (people)',
+    dimension: 'scale',
+    mode: 'single-scale',
+    metricLabel: '有效调研与访谈样本',
+    metricLabelEn: 'validated survey sample',
+    unit: '人',
+    domainTag: 'business',
+    roleCategories: ['product', 'operations', 'management', 'general-function', 'design', 'general-business'],
+  },
+  {
+    id: 'campus-biz-deliverable',
+    label: '实习/课题交付量 (件)',
+    labelEn: 'Internship deliverables (items)',
+    dimension: 'scale',
+    mode: 'single-scale',
+    metricLabel: '独立输出报告与方案',
+    metricLabelEn: 'completed deliverables',
+    unit: '件',
+    domainTag: 'business',
+    roleCategories: ['product', 'operations', 'management', 'general-function', 'design', 'general-business'],
+  },
+  {
+    id: 'campus-biz-efficiency',
+    label: '材料整理耗时缩短 (小时)',
+    labelEn: 'Prep cycle reduction (h)',
+    dimension: 'efficiency',
+    mode: 'before-after',
+    metricLabel: '单次材料与数据整理耗时',
+    metricLabelEn: 'data & report prep time',
+    unit: '小时',
+    domainTag: 'business',
+    roleCategories: ['product', 'operations', 'management', 'general-function', 'design', 'general-business'],
+  },
+  {
+    id: 'campus-med-cases',
+    label: '临床跟诊/病例数 (例)',
+    labelEn: 'Clinical case volume (cases)',
+    dimension: 'scale',
+    mode: 'single-scale',
+    metricLabel: '跟诊与病历整理规模',
+    metricLabelEn: 'clinical cases assisted',
+    unit: '例',
+    domainTag: 'medical-research',
+    roleCategories: ['general-business'],
+  },
+  {
+    id: 'campus-research-papers',
+    label: '科研论文/文稿产出 (篇)',
+    labelEn: 'Publications / articles (papers)',
+    dimension: 'scale',
+    mode: 'single-scale',
+    metricLabel: '参与撰写与发表论文/稿件',
+    metricLabelEn: 'papers & manuscripts authored',
+    unit: '篇',
+    domainTag: 'medical-research',
+    roleCategories: ['general-business', 'operations'],
+  },
+  {
+    id: 'campus-edu-hours',
+    label: '试讲/实习授课课时 (课时)',
+    labelEn: 'Teaching practice hours',
+    dimension: 'scale',
+    mode: 'single-scale',
+    metricLabel: '实习与支教累计授课',
+    metricLabelEn: 'student-teaching hours',
+    unit: '课时',
+    domainTag: 'education-humanities',
+    roleCategories: ['general-business'],
+  },
+  {
+    id: 'campus-mfg-tolerance',
+    label: '样件加工精度控制 (mm)',
+    labelEn: 'Prototype tolerance (mm)',
+    dimension: 'quality',
+    mode: 'before-after',
+    metricLabel: '课程样件尺寸偏差',
+    metricLabelEn: 'prototype tolerance deviation',
+    unit: 'mm',
+    domainTag: 'engineering-mfg',
+    roleCategories: ['general-business'],
+  },
+  {
+    id: 'campus-mfg-yield',
+    label: '实验/样件一次合格率 (%)',
+    labelEn: 'Experiment pass rate (%)',
+    dimension: 'quality',
+    mode: 'before-after',
+    metricLabel: '实验与样件一次通过率',
+    metricLabelEn: 'first-pass experiment yield',
+    unit: '%',
+    domainTag: 'engineering-mfg',
+    roleCategories: ['general-business'],
   },
 ];
+
+/**
+ * Returns campus proxy presets tailored to roleCategory/roleSubcategory so technical benchmark presets
+ * (P99/QPS/unit-test coverage/bundle size) are strictly scoped to technical R&D tracks.
+ */
+export function getCampusProxyPresetsForRole(
+  roleCategory?: RoleCategory,
+  roleSubcategory?: string
+): CampusProxyPreset[] {
+  if (isTechQuantRole(roleCategory)) {
+    return CAMPUS_PROXY_PRESETS.filter((preset) => preset.domainTag === 'tech');
+  }
+  const nonTech = CAMPUS_PROXY_PRESETS.filter((preset) => preset.domainTag !== 'tech');
+  if (roleCategory === 'general-business') {
+    const preferredTag =
+      roleSubcategory === 'healthcare-clinical'
+        ? 'medical-research'
+        : roleSubcategory === 'education-training'
+          ? 'education-humanities'
+          : roleSubcategory === 'manufacturing-eng'
+            ? 'engineering-mfg'
+            : null;
+    if (preferredTag) {
+      const primary = nonTech.filter((preset) => preset.domainTag === preferredTag);
+      const secondary = nonTech.filter((preset) => preset.domainTag === 'business');
+      return [...primary, ...secondary];
+    }
+    return nonTech;
+  }
+  if (roleCategory) {
+    const matched = nonTech.filter(
+      (preset) => !preset.roleCategories || preset.roleCategories.includes(roleCategory)
+    );
+    if (matched.length > 0) return matched;
+  }
+  return nonTech.filter((preset) => preset.domainTag === 'business');
+}
 
 const PLACEHOLDER_BRIDGE_REGEX = new RegExp(
   `(?:(?:^|[，,；;])\\s*(?:最终交付|根治瓶颈并达成|达成|实现|带来|提升|降低|降至|[dD]elivering|[aA]chieving|[cC]utting)?\\s*)?(?:${METRIC_PLACEHOLDER_REGEX.source})`,
@@ -331,7 +561,12 @@ function formatInputNumber(value: number): string {
 }
 
 function formatValueWithUnit(value: number, unit: QuantMetricUnit, isEn: boolean): string | null {
-  const displayValue = isEn && unit === '万用户' ? roundOneDecimal(value * 10) : value;
+  const displayValue =
+    isEn && (unit === '万用户' || unit === '万元')
+      ? roundOneDecimal(value * 10)
+      : isEn && unit === '亿元'
+        ? roundOneDecimal(value * 100)
+        : value;
   if (!Number.isFinite(displayValue)) return null;
   const numStr = formatInputNumber(displayValue);
   if (value > 0 && Number(numStr) === 0) return null;
@@ -342,6 +577,7 @@ function formatValueWithUnit(value: number, unit: QuantMetricUnit, isEn: boolean
       case '%':
       case 'MB':
       case 'KB':
+      case 'mm':
         return `${numStr}${unit}`;
       case 'QPS':
         return `${numStr} QPS`;
@@ -351,6 +587,28 @@ function formatValueWithUnit(value: number, unit: QuantMetricUnit, isEn: boolean
         return `${numStr} h`;
       case '天':
         return `${numStr} days`;
+      case '万元':
+        return `${numStr}K CNY`;
+      case '亿元':
+        return `${numStr}M CNY`;
+      case '元':
+        return `${numStr} CNY`;
+      case '人':
+        return `${numStr} people`;
+      case '例':
+        return `${numStr} cases`;
+      case '台':
+        return `${numStr} units`;
+      case '篇':
+        return `${numStr} papers`;
+      case '课时':
+        return `${numStr} class hours`;
+      case '件':
+        return `${numStr} items`;
+      case '单':
+        return `${numStr} orders`;
+      case '家':
+        return `${numStr} clients`;
       case '条产线':
         return `${numStr} product lines`;
       case '个模块':
@@ -365,6 +623,7 @@ function formatValueWithUnit(value: number, unit: QuantMetricUnit, isEn: boolean
     case '%':
     case 'MB':
     case 'KB':
+    case 'mm':
       return `${numStr}${unit}`;
     case 'QPS':
       return `${numStr} QPS`;
@@ -377,15 +636,19 @@ function isTimeUnit(unit: QuantMetricUnit): boolean {
   return unit === 'ms' || unit === 's' || unit === '分钟' || unit === '小时' || unit === '天';
 }
 
-function sanitizeMetricLabel(rawLabel: string, dimension: QuantDimension, isEn: boolean): string {
+function sanitizeMetricLabel(
+  rawLabel: string,
+  dimension: QuantDimension,
+  isEn: boolean,
+  roleCategory?: RoleCategory
+): string {
   const cleaned = stripUnfilledPlaceholders(rawLabel)
     .replace(/[，,；;。.!?！？\r\n]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   if (cleaned) return cleaned;
-  return isEn
-    ? QUANT_DIMENSION_META[dimension].defaultMetricLabelEn
-    : QUANT_DIMENSION_META[dimension].defaultMetricLabel;
+  const meta = getQuantDimensionMeta(dimension, roleCategory);
+  return isEn ? meta.defaultMetricLabelEn : meta.defaultMetricLabel;
 }
 
 function fuseBulletWithPhrase(
@@ -503,7 +766,12 @@ export function computeQuantificationOptions(
 ): ComputedMetricOption[] {
   if (!input) return [];
   const isEn = input.locale === 'en-US';
-  const metricLabel = sanitizeMetricLabel(input.metricLabel || '', input.dimension, isEn);
+  const metricLabel = sanitizeMetricLabel(
+    input.metricLabel || '',
+    input.dimension,
+    isEn,
+    input.roleCategory
+  );
   const maskFirst = Boolean(input.confidentialMask);
 
   if (input.mode === 'single-scale') {

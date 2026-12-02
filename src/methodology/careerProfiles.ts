@@ -1838,10 +1838,14 @@ export const DEGREE_OPTIONS = [
   { value: '本科 · 理学学士', label: '本科 · 理学学士' },
   { value: '本科 · 管理学学士', label: '本科 · 管理学学士' },
   { value: '本科 · 文学/艺术学士', label: '本科 · 文学/艺术学士' },
+  { value: '本科 · 医学/法学/教育/经济学士', label: '本科 · 医学/法学/教育/经济学士' },
   { value: '硕士研究生', label: '硕士研究生' },
   { value: '博士研究生', label: '博士研究生' },
+  { value: '博士后', label: '博士后' },
   { value: 'MBA / EMBA', label: 'MBA / EMBA' },
   { value: '专科', label: '专科' },
+  { value: '中专 / 技校', label: '中专 / 技校' },
+  { value: '高中', label: '高中' },
 ];
 
 export function getCareerStageProfile(stage: CareerStage): CareerStageProfile {
@@ -1853,6 +1857,7 @@ export function getRoleCategoryProfile(category: RoleCategory): RoleCategoryProf
 }
 
 const ZH_DIGIT_YEARS: Record<string, number> = {
+  零: 0,
   一: 1,
   二: 2,
   两: 2,
@@ -1866,68 +1871,110 @@ const ZH_DIGIT_YEARS: Record<string, number> = {
   十: 10,
 };
 
+const ZH_YEARS_NUM_PATTERN =
+  '(?:[一二两三四]十[一二三四五六七八九]?|十[一二三四五六七八九]?|[一二两三四五六七八九])';
+
+function parseZhYearsNumber(raw: string): number | null {
+  const token = raw.trim();
+  if (!token) return null;
+  if (token === '十') return 10;
+  if (token.length === 1) {
+    return ZH_DIGIT_YEARS[token] ?? null;
+  }
+  const tenIdx = token.indexOf('十');
+  if (tenIdx === -1) return null;
+  const tensPart = token.slice(0, tenIdx);
+  const onesPart = token.slice(tenIdx + 1);
+  const tens = tensPart ? ZH_DIGIT_YEARS[tensPart] : 1;
+  const ones = onesPart ? ZH_DIGIT_YEARS[onesPart] : 0;
+  if (tens === undefined || ones === undefined) return null;
+  const value = tens * 10 + ones;
+  return value > 0 && value <= 50 ? value : null;
+}
+
+const ZH_YOE_SUFFIX_RE = new RegExp(
+  `(?<![一二两三四五六七八九十零〇])(${ZH_YEARS_NUM_PATTERN})\\s*余?\\s*年`
+);
+const ZH_TEXT_EXP_SUFFIX_RE = new RegExp(
+  `(?<![一二两三四五六七八九十零〇])(${ZH_YEARS_NUM_PATTERN})\\s*余?年[\\u4e00-\\u9fa5A-Za-z\\s]{0,10}(?:工作|研发|开发|从业|临床|诊疗|教学|执教|护理|产品|设计|运营|管理|算法|实战|一线)?经验`
+);
+const ZH_WORK_PREFIX_RE = new RegExp(
+  `(?:从医|行医|教龄|工龄|驾龄|执业|护龄|从业|临床工作|临床一线工作|教学工作|护理工作)\\s*(?:满|近|约|超|超过|逾)?\\s*(${ZH_YEARS_NUM_PATTERN})\\s*余?年`
+);
+const ZH_PARTY_PREFIX_RE = new RegExp(
+  `党龄\\s*(?:满|近|约|超|超过|逾)?\\s*(${ZH_YEARS_NUM_PATTERN})\\s*余?年`
+);
+
 function parseExplicitYearsOfExperience(yoeRaw: string, combinedText: string): number | null {
   const cleanedYoe = yoeRaw.trim();
   if (cleanedYoe) {
     const bareNum = cleanedYoe.match(/^(\d+(?:\.\d+)?)\+?$/);
     if (bareNum) {
       const val = Number.parseFloat(bareNum[1]);
-      if (Number.isFinite(val) && val >= 0 && val < 45) return val;
+      if (Number.isFinite(val) && val >= 0 && val <= 50) return val;
     }
-    const yoeNum = cleanedYoe.match(/(?<!\d)(\d+(?:\.\d+)?)\s*\+?\s*(?:年|years?\b|yrs?\b)/i);
+    const yoeNum = cleanedYoe.match(/(?<!\d)(\d+(?:\.\d+)?)\s*\+?\s*(?:余?年|years?\b|yrs?\b)/i);
     if (yoeNum) {
       const val = Number.parseFloat(yoeNum[1]);
-      if (Number.isFinite(val) && val >= 0 && val < 45) return val;
+      if (Number.isFinite(val) && val >= 0 && val <= 50) return val;
     }
-    const zhYoe = cleanedYoe.match(/([一二两三四五六七八九十])\s*年/);
-    if (zhYoe && ZH_DIGIT_YEARS[zhYoe[1]] !== undefined) {
-      return ZH_DIGIT_YEARS[zhYoe[1]];
+    const zhYoe = cleanedYoe.match(ZH_YOE_SUFFIX_RE);
+    if (zhYoe) {
+      const parsed = parseZhYearsNumber(zhYoe[1]);
+      if (parsed !== null) return parsed;
     }
   }
 
   const textNum = combinedText.match(
-    /(?<!\d)(\d{1,2}(?:\.\d+)?)\s*\+?\s*(?:余?年[\u4e00-\u9fa5A-Za-z\s]{0,12}(?:工作|研发|开发|从业|产品|设计|运营|管理|算法|实战)?经验|years?\s+(?:of\s+)?experience)/i
+    /(?<!\d)(\d{1,2}(?:\.\d+)?)\s*\+?\s*(?:余?年[\u4e00-\u9fa5A-Za-z\s]{0,12}(?:工作|研发|开发|从业|临床|诊疗|教学|执教|护理|产品|设计|运营|管理|算法|实战|一线)?经验|years?\s+(?:of\s+)?experience)/i
   );
   if (textNum) {
     const val = Number.parseFloat(textNum[1]);
-    if (Number.isFinite(val) && val >= 0 && val < 45) return val;
+    if (Number.isFinite(val) && val >= 0 && val <= 50) return val;
   }
 
-  const zhText = combinedText.match(/([一二两三四五六七八九十])\s*余?年[\u4e00-\u9fa5A-Za-z\s]{0,8}经验/);
-  if (zhText && ZH_DIGIT_YEARS[zhText[1]] !== undefined) {
-    return ZH_DIGIT_YEARS[zhText[1]];
+  const arabicPrefixNum = combinedText.match(
+    /(?:从医|行医|教龄|工龄|驾龄|执业|护龄|从业|临床工作|临床一线工作|教学工作|护理工作)\s*(?:满|近|约|超|超过|逾)?\s*(\d{1,2}(?:\.\d+)?)\s*\+?\s*余?年/i
+  );
+  if (arabicPrefixNum) {
+    const val = Number.parseFloat(arabicPrefixNum[1]);
+    if (Number.isFinite(val) && val >= 0 && val <= 50) return val;
   }
+
+  const zhText = combinedText.match(ZH_TEXT_EXP_SUFFIX_RE);
+  if (zhText) {
+    const parsed = parseZhYearsNumber(zhText[1]);
+    if (parsed !== null) return parsed;
+  }
+
+  const zhPrefix = combinedText.match(ZH_WORK_PREFIX_RE);
+  if (zhPrefix) {
+    const parsed = parseZhYearsNumber(zhPrefix[1]);
+    if (parsed !== null) return parsed;
+  }
+
+  const arabicPartyNum = combinedText.match(
+    /党龄\s*(?:满|近|约|超|超过|逾)?\s*(\d{1,2}(?:\.\d+)?)\s*\+?\s*余?年/i
+  );
+  if (arabicPartyNum) {
+    const val = Number.parseFloat(arabicPartyNum[1]);
+    if (Number.isFinite(val) && val >= 0 && val <= 50) return val;
+  }
+
+  const zhParty = combinedText.match(ZH_PARTY_PREFIX_RE);
+  if (zhParty) {
+    const parsed = parseZhYearsNumber(zhParty[1]);
+    if (parsed !== null) return parsed;
+  }
+
   return null;
 }
 
-function estimateFullTimeExperienceYears(
-  experienceDates: Array<{ startDate: string; endDate: string; role?: string; employmentType?: string }> | undefined,
-  explicitYears: number | null,
-): number | null {
-  if (!experienceDates?.length) return explicitYears;
-  const intervals: Array<[number, number]> = [];
-  let excludedCount = 0;
-
-  for (const item of experienceDates) {
-    if (
-      item.employmentType === 'internship' ||
-      item.employmentType === 'part-time' ||
-      item.employmentType === 'freelance' ||
-      /(?:实习|兼职|自由职业|\bintern(?:ship)?\b|\bpart[- ]time\b|\bfreelance\b)/i.test(item.role || '')
-    ) {
-      excludedCount += 1;
-      continue;
-    }
-    const startIdx = parseDateToMonthIndex(item.startDate || '');
-    const endIdx = parseDateToMonthIndex(item.endDate || '');
-    if (startIdx !== null && endIdx !== null && endIdx >= startIdx) {
-      intervals.push([startIdx, endIdx]);
-    }
-  }
-
-  intervals.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+function mergeMonthIntervals(intervals: Array<[number, number]>): number {
+  if (intervals.length === 0) return 0;
+  const sorted = [...intervals].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   const merged: Array<[number, number]> = [];
-  for (const [s, e] of intervals) {
+  for (const [s, e] of sorted) {
     const prev = merged[merged.length - 1];
     if (prev && s <= prev[1]) {
       prev[1] = Math.max(prev[1], e);
@@ -1935,12 +1982,74 @@ function estimateFullTimeExperienceYears(
       merged.push([s, e]);
     }
   }
-  const totalFullTimeMonths = merged.reduce((sum, [s, e]) => sum + Math.max(1, e - s + 1), 0);
+  return merged.reduce((sum, [s, e]) => sum + Math.max(1, e - s + 1), 0);
+}
 
-  // With excluded roles, prefer dated full-time work; otherwise keep the stated years if a full-time role exists.
-  if (!excludedCount && explicitYears !== null) return explicitYears;
+function estimateFullTimeExperienceYears(
+  experienceDates: Array<{ startDate: string; endDate: string; role?: string; employmentType?: string }> | undefined,
+  explicitYears: number | null,
+): number | null {
+  if (!experienceDates?.length) return explicitYears;
+  const fullTimeIntervals: Array<[number, number]> = [];
+  const freelanceIntervals: Array<[number, number]> = [];
+  let internOrPartTimeCount = 0;
+  let freelanceCount = 0;
+
+  for (const item of experienceDates) {
+    const roleText = item.role || '';
+    const isInternOrPartTime =
+      item.employmentType === 'internship' ||
+      item.employmentType === 'part-time' ||
+      /(?:实习|兼职|\bintern(?:ship)?\b|\bpart[- ]time\b)/i.test(roleText);
+    if (isInternOrPartTime) {
+      internOrPartTimeCount += 1;
+      continue;
+    }
+
+    const isFreelance =
+      item.employmentType === 'freelance' ||
+      /(?:自由职业|独立顾问|独立设计师|\bfreelance\b)/i.test(roleText);
+
+    const startIdx = parseDateToMonthIndex(item.startDate || '');
+    const endIdx = parseDateToMonthIndex(item.endDate || '');
+
+    if (isFreelance) {
+      freelanceCount += 1;
+      if (startIdx !== null && endIdx !== null && endIdx >= startIdx) {
+        freelanceIntervals.push([startIdx, endIdx]);
+      }
+      continue;
+    }
+
+    if (startIdx !== null && endIdx !== null && endIdx >= startIdx) {
+      fullTimeIntervals.push([startIdx, endIdx]);
+    }
+  }
+
+  const totalFullTimeMonths = mergeMonthIntervals(fullTimeIntervals);
+  const totalFreelanceMonths = mergeMonthIntervals(freelanceIntervals);
+
+  // Pure freelance / project-based professionals: distinguish professional practice years from contract full-time years
+  // and never zero out explicit yearsOfExperience or computable freelance duration.
+  if (freelanceCount > 0 && freelanceCount === experienceDates.length) {
+    if (explicitYears !== null) return explicitYears;
+    return totalFreelanceMonths > 0 ? totalFreelanceMonths / 12 : null;
+  }
+
+  if (freelanceCount > 0) {
+    if (internOrPartTimeCount === 0 && explicitYears !== null) return explicitYears;
+    const combinedPracticeMonths = mergeMonthIntervals([
+      ...fullTimeIntervals,
+      ...freelanceIntervals,
+    ]);
+    if (combinedPracticeMonths > 0) return combinedPracticeMonths / 12;
+    return internOrPartTimeCount === 0 ? explicitYears : 0;
+  }
+
+  // With internship/part-time roles excluded, prefer dated full-time work; otherwise keep stated years if a full-time role exists.
+  if (!internOrPartTimeCount && explicitYears !== null) return explicitYears;
   if (totalFullTimeMonths) return totalFullTimeMonths / 12;
-  return excludedCount === experienceDates.length ? 0 : explicitYears;
+  return internOrPartTimeCount === experienceDates.length ? 0 : explicitYears;
 }
 
 /**
@@ -1968,6 +2077,42 @@ export function inferTargetProfileFromContent(input: {
   let roleCategory: RoleCategory = 'general-business';
   let roleSubcategory = '';
 
+  const hasExplicitTechLead =
+    /(?:前端|后端|服务端|全栈|算法|大模型|机器学习|深度学习|人工智能|架构师|开发工程师|研发工程师|软件工程师|程序员|运维|测试|\bdevops\b|\bsre\b|\bdba\b|\bfront[ -]?end\b|\bback[ -]?end\b|\bfull[ -]?stack\b|software\s+engineer|ai\s+engineer|ml\s+engineer|algorithm|data\s+scientist)/i.test(
+      roleLead
+    );
+  const hasExplicitLegalLead = /(?:法务|律师|合规经理|合规主管|合规总监|合规专员|法务总监)/i.test(roleLead);
+  const hasClinicalRoleLead =
+    /(?:主治医师|住院医师|住院医|副主任医师|主任医师|执业医师|临床医师|临床医生|全科医师|医师|医生|护士长|护理部主任|护理部|主管护师|护师|护士|临床药师|执业药师|消化内科|心内科|神经内科|呼吸内科|内分泌科|普外科|骨科|妇产科|儿科|急诊科|重症医学|麻醉科|超声科|放射科|口腔科|眼科|皮肤科|中医科|医务科|医务处|\bphysician\b|attending\s+doctor|resident\s+physician|\bclinician\b|registered\s+nurse)/i.test(
+      roleLead
+    );
+  const hasClinicalContext =
+    /(?:三甲医院|三级甲等|人民医院|附属医院|医院|临床一线|临床诊疗|消化内科|心内科|普外科|骨科|外科|内科|门诊|病房|主刀|查房|病历|规培|执业医师|护理部)/i.test(
+      combined
+    );
+  const hasEmbeddedHardwareSignal =
+    /(?:嵌入式|固件|单片机|车规|车载|\bbms\b|\bmcu\b|\bfpga\b|\basic\b|\bpcb\b|\bstm32\b|\bfreertos\b|\brtos\b|\bcan\s*总线\b|汽车电子|工业自动化|\bplc\b)/i.test(
+      combined
+    );
+  const hasNonSoftwarePmSignal =
+    /(?:产线|施工|建筑|土木|基建|厂房|工程项目|制造|机电|硬件|车规|新能源|临床|医疗|医药|试验|市政|\bepc\b)/i.test(
+      combined
+    ) &&
+    /(?:\bpm\b|项目经理|项目主管|项目总监)/i.test(combined) &&
+    !/(?:产品经理|产品负责人|\bproduct\s+manager\b|\bsaas\b|\bplg\b|\bprd\b)/i.test(combined);
+  const hasFunctionalRoleLead =
+    /(?:财务|会计|税务|审计|\bcfo\b|\bcpa\b|\bcfa\b|法务|律师|合规|风控|人力资源|\bhr\b|\bhrd\b|\bhrbp\b|招聘|薪酬|绩效|供应链|采购|行政|投研|宏观经济|行业研究|证券分析|战略咨询|管理咨询)/i.test(
+      roleLead
+    );
+  const hasEducationRoleLead =
+    /(?:教师|老师|教研|教研组长|班主任|讲师|副教授|教授|辅导员|校长|教导主任|年级组长|助教|培训师)/i.test(
+      roleLead
+    );
+  const hasManufacturingRoleLead =
+    /(?:机械|电气|自动化|硬件|结构工程|工艺|制造|土木|建筑工程|车间主任|班组长|厂长|生产经理|生产总监|制造总监|数控|电工|焊工|技师|质量工程|造价|监理)/i.test(
+      roleLead
+    );
+
   const isAiResearcher =
     /(?:ai|人工智能|算法|大模型|llm|rag|机器学习|深度学习|多模态|nlp|自然语言|计算机视觉|computer\s+vision|强化学习|pytorch|数据科学)[\s\S]{0,18}研究员|研究员[\s\S]{0,18}(?:ai|人工智能|算法|大模型|llm|rag|机器学习|深度学习|多模态|nlp|自然语言|计算机视觉|computer\s+vision|强化学习|pytorch)/i.test(
       combined,
@@ -1977,7 +2122,29 @@ export function inferTargetProfileFromContent(input: {
       combined,
     ) || isAiResearcher;
 
-  if (hasAiDomainSignal) {
+  if (
+    hasClinicalRoleLead ||
+    (hasClinicalContext &&
+      /(?:医师|医生|主治|住院医|护师|护士|药师|消化内科|心内科|外科|临床)/i.test(combined) &&
+      !hasExplicitTechLead &&
+      !hasExplicitLegalLead)
+  ) {
+    roleCategory = 'general-business';
+    roleSubcategory = 'healthcare-clinical';
+  } else if (
+    hasEmbeddedHardwareSignal &&
+    !/(?:后端|服务端|\bback[ -]?end\b|微服务|分布式存储|云原生|kubernetes|\bk8s\b|前端|\bfront[ -]?end\b)/i.test(
+      roleLead
+    )
+  ) {
+    roleCategory = 'general-business';
+    roleSubcategory = 'manufacturing-eng';
+  } else if (hasNonSoftwarePmSignal) {
+    roleCategory = 'general-business';
+    roleSubcategory = /(?:临床|医疗|医药|试验)/i.test(combined)
+      ? 'healthcare-clinical'
+      : 'manufacturing-eng';
+  } else if (hasAiDomainSignal) {
     roleCategory = 'ai-algorithm';
     roleSubcategory = 'llm-agent-rag';
   } else if (
@@ -1989,7 +2156,7 @@ export function inferTargetProfileFromContent(input: {
     roleSubcategory = /(?:\bai\b|大模型|\bllm\b)/i.test(combined) ? 'ai-frontend' : 'react-workbench';
   } else if (
     hasGoSignal ||
-    /(?:后端|服务端|\bback[ -]?end\b|golang|\bjava\b|分布式|微服务|(?<!交互|信息|视觉|品牌|组织)架构师|云原生|\bsre\b|\bdevops\b|(?<!万得|wind\s*|临床|医药|文献)数据库|\bdba\b|c\+\+|\brust\b)/i.test(
+    /(?:后端|服务端|\bback[ -]?end\b|golang|\bjava\b|分布式|微服务|(?<!交互|信息|视觉|品牌|组织)架构师|云原生|\bsre\b|\bdevops\b|(?<!万得|wind\s*|临床|医药|文献|材料|基因组?|生物|化学|科学|科研|学术|实验|病例|样本|专利|药理|分子|蛋白|公共|行业)数据库|\bdba\b|c\+\+|\brust\b)/i.test(
       combined,
     )
   ) {
@@ -1997,7 +2164,9 @@ export function inferTargetProfileFromContent(input: {
     roleSubcategory =
       hasGoSignal || /(?:golang|分布式)/i.test(combined)
         ? 'go-distributed'
-        : /(?:数据库|\bdba\b)/i.test(combined)
+        : /(?:(?<!万得|wind\s*|临床|医药|文献|材料|基因组?|生物|化学|科学|科研|学术|实验|病例|样本|专利|药理|分子|蛋白|公共|行业)数据库|\bdba\b)/i.test(
+              combined
+            )
           ? 'storage-database'
           : 'java-microservice';
   } else if (/(?:产品经理|产品负责人|\bpm\b|\bsaas\b|\bplg\b|商业化产品|\bprd\b)/i.test(combined)) {
@@ -2006,15 +2175,56 @@ export function inferTargetProfileFromContent(input: {
   } else if (/(?:\bui\b|\bux\b|交互设计|视觉设计|设计系统|figma|品牌设计)/i.test(combined)) {
     roleCategory = 'design';
     roleSubcategory = 'product-ux';
-  } else if (/(?:用户运营|内容运营|活动运营|增长运营|新媒体运营|电商运营|私域|投放|\bgmv\b|\broas\b|市场营销|渠道运营)/i.test(combined) || (/(?:运营|增长|市场)/i.test(roleLead) && !/(?:医院运营|临床|财务|审计|制造)/i.test(combined))) {
+  } else if (
+    /(?:用户运营|内容运营|活动运营|增长运营|新媒体运营|电商运营|私域|投放|\bgmv\b|\broas\b|市场营销|渠道运营)/i.test(
+      combined
+    ) ||
+    (/(?:运营|增长|市场)/i.test(roleLead) &&
+      !/(?:医院运营|临床|财务|审计|制造|车间|产线|施工)/i.test(combined))
+  ) {
     roleCategory = 'operations';
     roleSubcategory = 'user-growth-ops';
-  } else if (/(?:总监|\bvp\b|\bcto\b|\bgm\b|事业部负责人|研发负责人|产研负责人|技术负责人|\bp&l\b|团队管理)/i.test(combined)) {
-    roleCategory = 'management';
-    roleSubcategory = 'eng-director';
-  } else if (/(?:\bhr\b|hrbp|人力资源|招聘|财务|会计|税务|审计|\bcpa\b|\bcfa\b|法务|合规|律师|供应链|采购|战略咨询|管理咨询|投研|宏观经济|行业研究|证券分析|风控|行政)/i.test(combined)) {
+  } else if (hasFunctionalRoleLead) {
     roleCategory = 'general-function';
-    roleSubcategory = /(?:财务|会计|税务|审计|\bcpa\b|\bcfa\b|投研|宏观经济|行业研究|证券)/i.test(combined)
+    roleSubcategory = /(?:财务|会计|税务|审计|\bcfo\b|\bcpa\b|\bcfa\b|投研|宏观经济|行业研究|证券)/i.test(
+      combined
+    )
+      ? 'finance-audit'
+      : /(?:法务|合规|律师|风控)/i.test(combined)
+        ? 'legal-compliance'
+        : /(?:供应链|采购|行政)/i.test(combined)
+          ? 'supply-chain'
+          : /(?:战略咨询|管理咨询)/i.test(combined)
+            ? 'consulting-biz'
+            : 'hr-talent';
+  } else if (hasEducationRoleLead) {
+    roleCategory = 'general-business';
+    roleSubcategory = 'education-training';
+  } else if (hasManufacturingRoleLead) {
+    roleCategory = 'general-business';
+    roleSubcategory = 'manufacturing-eng';
+  } else if (
+    /(?:总监|\bvp\b|\bcto\b|\bgm\b|事业部负责人|研发负责人|产研负责人|技术负责人|\bp&l\b|团队管理)/i.test(
+      combined
+    )
+  ) {
+    roleCategory = 'management';
+    roleSubcategory = /(?:研发|技术|\bcto\b|工程|\bengineering\b|架构|基础架构)/i.test(combined)
+      ? 'eng-director'
+      : /(?:产品|产研|\bcpo\b)/i.test(combined)
+        ? 'product-director'
+        : /(?:\bpmo\b|项目群|交付管理|项目总监)/i.test(combined)
+          ? 'pmo-delivery'
+          : 'business-gm';
+  } else if (
+    /(?:\bhr\b|hrbp|人力资源|招聘|财务|会计|税务|审计|\bcpa\b|\bcfa\b|法务|合规|律师|供应链|采购|战略咨询|管理咨询|投研|宏观经济|行业研究|证券分析|风控|行政)/i.test(
+      combined
+    )
+  ) {
+    roleCategory = 'general-function';
+    roleSubcategory = /(?:财务|会计|税务|审计|\bcpa\b|\bcfa\b|投研|宏观经济|行业研究|证券)/i.test(
+      combined
+    )
       ? 'finance-audit'
       : /(?:法务|合规|律师|风控)/i.test(combined)
         ? 'legal-compliance'
@@ -2025,7 +2235,7 @@ export function inferTargetProfileFromContent(input: {
   } else if (/(?:教师|老师|教研|讲师|班主任|教学|课程)/i.test(combined)) {
     roleCategory = 'general-business';
     roleSubcategory = 'education-training';
-  } else if (/(?:机械|电气|自动化|硬件|结构工程|工艺|制造|土木|建筑工程)/i.test(combined)) {
+  } else if (/(?:机械|电气|自动化|硬件|结构工程|工艺|制造|土木|建筑工程|车间|班组|数控|焊工|电工|技师)/i.test(combined)) {
     roleCategory = 'general-business';
     roleSubcategory = 'manufacturing-eng';
   }
@@ -2035,9 +2245,11 @@ export function inferTargetProfileFromContent(input: {
   const stageCorpus = `${combined} ${yoe}`;
   const currentYear = new Date().getFullYear();
 
-  const explicitGradMatch = /应届|校招|秋招|春招|管培生|\b(?:fresh|new|recent)\s+grad(?:uate)?\b/i.test(stageCorpus) ||
-    Array.from(stageCorpus.matchAll(/(?<!\d)(\d{4})\s*届/g), (match) => Number(match[1]))
-      .some((year) => year >= currentYear - 1 && year <= currentYear + 3);
+  const explicitGradMatch =
+    /应届|校招|秋招|春招|管培生|\b(?:fresh|new|recent)\s+grad(?:uate)?\b/i.test(stageCorpus) ||
+    Array.from(stageCorpus.matchAll(/(?<!\d)(\d{4})\s*届/g), (match) => Number(match[1])).some(
+      (year) => year >= currentYear - 1 && year <= currentYear + 3
+    );
   const explicitInternMatch =
     /(找实习|暑期实习|日常实习|实习生|在读|大二|大三|研一|研二|博一|博二|\bintern(?:ship)?\b)/i.test(
       stageCorpus
@@ -2047,11 +2259,19 @@ export function inferTargetProfileFromContent(input: {
   const effectiveYears = estimateFullTimeExperienceYears(input.experienceDates, explicitYears);
   const hasCampusExperienceRange = effectiveYears === null || effectiveYears < 2;
 
-  if ((explicitInternMatch && hasCampusExperienceRange) || (input.educationEndYear && input.educationEndYear > currentYear && !explicitGradMatch && (effectiveYears === null || effectiveYears < 1))) {
+  if (
+    (explicitInternMatch && hasCampusExperienceRange) ||
+    (input.educationEndYear &&
+      input.educationEndYear > currentYear &&
+      !explicitGradMatch &&
+      (effectiveYears === null || effectiveYears < 1))
+  ) {
     careerStage = 'campus-intern';
   } else if (
     (explicitGradMatch && hasCampusExperienceRange) ||
-    (input.educationEndYear && input.educationEndYear >= currentYear && (effectiveYears === null || effectiveYears < 1.5))
+    (input.educationEndYear &&
+      input.educationEndYear >= currentYear &&
+      (effectiveYears === null || effectiveYears < 1.5))
   ) {
     careerStage = 'campus-grad';
   } else if (/(总监|\bvp\b|\bsvp\b|\bcto\b|\bgm\b|带队|管理半径|p&l)/i.test(combined)) {
@@ -2059,9 +2279,43 @@ export function inferTargetProfileFromContent(input: {
   } else if (/(转岗|跨行|转行)/i.test(combined)) {
     careerStage = 'career-switch';
   } else if (input.experienceDates && input.experienceDates.length > 0) {
-    const latest = input.experienceDates[0];
-    if (latest.endDate && !/^(至今|现在|目前|在职|present|current|now)$/i.test(latest.endDate.trim())) {
-      careerStage = 'unemployed-immediate';
+    const presentEndRegex = /^(?:至今|现在|目前|在职|present|current|now|to\s*date|ongoing)$/i;
+    const hasOngoingExperience = input.experienceDates.some((entry) =>
+      presentEndRegex.test((entry.endDate || '').trim())
+    );
+    const hasUndatedLatestOrFullTime =
+      !(input.experienceDates[0]?.endDate || '').trim() ||
+      input.experienceDates.some(
+        (entry) =>
+          entry.employmentType !== 'internship' &&
+          !(entry.endDate || '').trim()
+      );
+    if (!hasOngoingExperience && !hasUndatedLatestOrFullTime) {
+      const nowDate = new Date();
+      const nowMonthIdx = nowDate.getFullYear() * 12 + (nowDate.getMonth() + 1);
+      const validEndIndices = input.experienceDates
+        .map((entry) => parseDateToMonthIndex((entry.endDate || '').trim()))
+        .filter((idx): idx is number => idx !== null);
+      const hasAnyNonEmptyEndDate = input.experienceDates.some(
+        (entry) => (entry.endDate || '').trim().length > 0
+      );
+      if (validEndIndices.length > 0) {
+        const latestEndIdx = Math.max(...validEndIndices);
+        const hasInSchoolSignal = Boolean(
+          (input.educationEndYear && input.educationEndYear > currentYear) ||
+            /(?:在读|攻读|脱产进修|enrolled|pursuing)/i.test(stageCorpus)
+        );
+        if (latestEndIdx <= nowMonthIdx) {
+          const monthsSinceLastEnd = nowMonthIdx - latestEndIdx;
+          if (monthsSinceLastEnd >= 4 && !hasInSchoolSignal) {
+            careerStage = 'career-gap';
+          } else {
+            careerStage = 'unemployed-immediate';
+          }
+        }
+      } else if (hasAnyNonEmptyEndDate) {
+        careerStage = 'unemployed-immediate';
+      }
     }
   }
 
@@ -2071,13 +2325,13 @@ export function inferTargetProfileFromContent(input: {
   } else if (careerStage === 'campus-grad') {
     roleLevel = 'junior';
   } else if (
-    /(总监|副总裁|\bvp\b|\bsvp\b|\bcto\b|\bceo\b|\bcpo\b|\bgm\b|总经理|事业部负责人|业务线负责人|\bdirector\b|head\s+of|p&l)/i.test(
+    /(总监|副总裁|\bvp\b|\bsvp\b|\bcto\b|\bcfo\b|\bceo\b|\bcpo\b|\bgm\b|总经理|事业部负责人|业务线负责人|\bdirector\b|head\s+of|p&l)/i.test(
       combined
     )
   ) {
     roleLevel = 'director-exec';
   } else if (
-    /(首席|架构师|tech\s*lead|team\s*lead|\bstaff\b|\bprincipal\b|技术负责人|研发负责人|产研负责人|团队负责人|主管|engineering\s*manager|(?<!产品|客户|项目|运营|商务|公关|渠道|销售|招聘|财务|人事|行政)经理)/i.test(
+    /(首席|架构师|tech\s*lead|team\s*lead|\bstaff\b|\bprincipal\b|技术负责人|研发负责人|产研负责人|团队负责人|主管|护理部主任|科室主任|车间主任|厂长|engineering\s*manager|(?<!产品|客户|项目|运营|商务|公关|渠道|销售|招聘|财务|人事|行政)经理)/i.test(
       roleLead || combined
     )
   ) {
