@@ -1323,15 +1323,14 @@ const METRIC_DOMAIN_PATTERNS: ReadonlyArray<readonly [MetricSemanticDomain, RegE
 const GENERIC_METRIC_NOUN_STRIP_REGEX =
   /(?:响应耗时|响应时间|响应速度|响应延迟|接口响应|延迟|时延|耗时|时间|时长|速度|周期|吞吐量?|并发量?|流量|请求量|调用量|比例|比率|百分比|幅度|降幅|跌幅|增幅|涨幅|倍率|倍数|指标|数据|结果|表现|性能|效率|水平|接口|系统|服务|模块|链路|平台|页面|应用|\b(?:api|service|system|module|pipeline|platform|page|app|metric|rate|ratio|percentage|latency|duration|time|response|performance|efficiency)\b)/gi;
 
-const DECREASE_DIRECTION_REGEX =
-  /(?:降低|下降|降了|下跌|暴跌|下挫|下滑|回落|走低|缩小|缩窄|缩短|压降|减少|缩减|削减|节省|节约|压缩|降幅|跌幅|收敛|\b(?:down|downsiz(?:e|ed|ing)|reduc(?:e|ed|ing|tion)|cut(?:ting)?|lower(?:ed|ing)?|decreas(?:e|ed|ing)|drop(?:ped)?|fell|fall(?:en|ing)?|declin(?:e|ed|ing)|sav(?:e|ed|ing)|shrink|narrow(?:ed|ing)?|less)\b)/i;
-
-const INCREASE_DIRECTION_REGEX =
-  /(?:提升|提高|增长(?!团队|部门|小组|策略|业务线)|增加|上涨|上升|飙升|上扬|攀升|走高|扩充|扩大|增幅|涨幅|翻倍|\b(?:up|expand(?:ed|ing)?|increas(?:e|ed|ing)|rise|rose|risen|rising|grew|growth(?!\s+(?:team|department|strategy))|lift(?:ed|ing)?|boost(?:ed)?|rais(?:e|ed|ing)|higher|more)\b)/i;
+const PHRASAL_DIRECTION_PREFIX = String.raw`\b(?:set|sets|setting|spun|spin|backed|back|cleaned|clean|sped|speed|followed|follow|scal(?:e[ds]?|ing)|ramped|ramp|stepped|step|shut|broke|break|locked|lock|picked|pick|built|build|brought|bring|stood|stand|wired|wire|hooked|hook|wrapped|wrap)\s+`;
+const DECREASE_DIRECTION_REGEX = new RegExp(String.raw`(?:降低|下降|降了|下跌|暴跌|下挫|下滑|回落|走低|缩小|缩窄|缩短|压降|减少|缩减|削减|节省|节约|压缩|降幅|跌幅|收敛|\b(?:(?<!${PHRASAL_DIRECTION_PREFIX})down|downsiz(?:e|ed|ing)|reduc(?:e|ed|ing|tion)|cut(?:ting)?|lower(?:ed|ing)?|decreas(?:e|ed|ing)|drop(?:ped)?|fell|fall(?:en|ing)?|declin(?:e|ed|ing)|sav(?:e|ed|ing)|shrink|narrow(?:ed|ing)?|less)\b)`, 'i');
+const INCREASE_DIRECTION_REGEX = new RegExp(String.raw`(?:提升|提高|增长(?!团队|部门|小组|策略|业务线)|增加|上涨|上升|飙升|上扬|攀升|走高|扩充|扩大|增幅|涨幅|翻倍|\b(?:(?<!${PHRASAL_DIRECTION_PREFIX})up(?!\s+to\b)|expand(?:ed|ing)?|increas(?:e|ed|ing)|rise|rose|risen|rising|grew|growth(?!\s+(?:team|department|strategy))|lift(?:ed|ing)?|boost(?:ed|ing)?|rais(?:e|ed|ing)|higher|more)\b)`, 'i');
 
 const DIRECTION_NEGATION = /(?:不再|并未|没有|停止|\b(?:no\s+longer|did\s+not|not)\b)\s*/;
 const NEGATED_DECREASE = new RegExp(`${DIRECTION_NEGATION.source}${DECREASE_DIRECTION_REGEX.source}`, 'i');
 const NEGATED_INCREASE = new RegExp(`${DIRECTION_NEGATION.source}${INCREASE_DIRECTION_REGEX.source}`, 'i');
+const SCALING_DIRECTION = new RegExp(String.raw`(${DIRECTION_NEGATION.source})?\bscal(?:e[ds]?|ing)\s+(up|down)\b`, 'i');
 
 const SPEEDUP_DIRECTION_REGEX =
   /(?:提速|加快|加速|效率提升|性能提升|\b(?:faster|speedup|accelerat(?:e|ed|ing))\b)/i;
@@ -1361,8 +1360,14 @@ function detectClaimDirection(
   const increase = INCREASE_DIRECTION_REGEX.test(local);
   if (decrease !== increase) return decrease ? 'decrease' : 'increase';
   if (/^\s*(?:的\s*)?(?:降低|下降|下跌|暴跌|下挫|下滑|回落|走低|缩小|缩窄|降幅|跌幅|reduction\b|decrease\b|drop\b|down\b)/i.test(after)) return 'decrease';
-  if (/^\s*(?:的\s*)?(?:提升|增长|增加|上涨|上升|飙升|上扬|攀升|走高|增幅|涨幅|increase\b|growth\b|up\b)/i.test(after)) return 'increase';
+  if (/^\s*(?:的\s*)?(?:提升|增长|增加|上涨|上升|飙升|上扬|攀升|走高|增幅|涨幅|increase\b|growth\b|up\b(?!\s+to\b))/i.test(after)) return 'increase';
   if (/\boptimi[sz](?:ed?|ing)\b.{0,48}\b(?:latency|bundle\s+size|response\s+time)\s+by\s*$/i.test(local)) return 'decrease';
+  // Scaling can be the metric itself, but not when another verb states the measured direction.
+  const scaling = !decrease && !increase && SCALING_DIRECTION.exec(local);
+  if (scaling) {
+    const down = scaling[2].toLowerCase() === 'down';
+    return scaling[1] ? (down ? 'not-decrease' : 'not-increase') : (down ? 'decrease' : 'increase');
+  }
   return '';
 }
 
@@ -1608,8 +1613,13 @@ function isDerivedClaimHomologousToBaseline(
 
   // 1. Direction consistency check
   const pairDecreased = pair.afterVal < pair.beforeVal;
-  const hasDecreaseWord = DECREASE_DIRECTION_REGEX.test(localText);
-  const hasIncreaseWord = INCREASE_DIRECTION_REGEX.test(localText);
+  let hasDecreaseWord = DECREASE_DIRECTION_REGEX.test(localText);
+  let hasIncreaseWord = INCREASE_DIRECTION_REGEX.test(localText);
+  if (!hasDecreaseWord && !hasIncreaseWord) {
+    const scaling = SCALING_DIRECTION.exec(localText)?.[2].toLowerCase();
+    hasDecreaseWord = scaling === 'down';
+    hasIncreaseWord = scaling === 'up';
+  }
   const hasSpeedupWord = SPEEDUP_DIRECTION_REGEX.test(localText);
 
   if (kind === 'percent') {
@@ -2184,38 +2194,84 @@ const CREDENTIAL_PATTERNS = [
   SCOPED_STANDARD_REGEX,
 ];
 const PENDING_PUBLICATION = /投稿|在投|在审|送审|审稿中|待发表|尚?未(?:发表|录用|见刊)|返修|大修|小修|\b(?:submitted|under review|pending (?:publication|acceptance)|accepted\s+for\s+review|not\s+(?:yet\s+)?(?:published|accepted))\b/i;
-const PENDING_CREDENTIAL = /报考|备考|在考|在培|规培中|认定中|准备考取|拟.{0,12}取得|待取得|正在申请|尚?未(?:取得|获得|通过|持有)|没有|暂无|并非|无(?:证书|资格|执业医师|注册会计师)|非(?:执业医师|注册会计师)|\b(?:studying for|preparing for|not yet|candidate|sitting|pending|expired)\b/i;
+const PENDING_CREDENTIAL = /报考|备考|在考|在培|规培中|认定中|准备考取|拟.{0,12}取得|待取得|正在申请|已(?:过期|失效)|(?:审核|申请|考试)中|预计.{0,12}(?:取得|通过|拿证|考取)|尚?未(?:取得|获得|通过|持有)|没有|暂无|并非|无(?:证书|资格|执业医师|注册会计师)|非(?:执业医师|注册会计师)|\b(?:studying for|preparing|not yet|candidate|sitting|pending|expired|in\s+progress)\b|(?:^|\s)(?:无|非|否|none|n\/a)\s*$/i;
 const PUBLICATION_ACHIEVED = /发表|录用|刊登|见刊|刊出|已(?:被)?接收|\b(?:published|in\s+press|accepted(?!\s+for\s+review))\b/i;
 const CREDENTIAL_ACHIEVED = /具备|拥有|持证|持有|取得|获得|考取|获证|通过|\b(?:certified|licensed|earned|obtained)\b/i;
 const NEGATED_PUBLICATION_ACHIEVEMENT = /(?:[未待拟]|不曾|计划|准备|尚未|正在)(?:发表|录用|刊登|见刊|刊出|接收)|\b(?:not\s+(?:yet\s+)?(?:been\s+)?(?:published|accepted)|accepted\s+for\s+review)\b/gi;
-const NEGATED_CREDENTIAL_ACHIEVEMENT = /(?:尚未|未|不曾|计划|准备|不|拟.{0,12}|待)(?:具备|拥有|持证|持有|取得|获得|考取|获证|通过)|\bnot\s+(?:yet\s+)?(?:been\s+)?(?:certified|licensed|earned|obtained)\b/gi;
-const CREDENTIAL_TRAILING_STATUS = /(?:报考中|备考中|在考|在培|规培中|认定中|\b(?:candidate|sitting(?:\s+\d{4})?|pending(?: certification)?|expired)\b)\s*$/i;
+const NEGATED_CREDENTIAL_ACHIEVEMENT = /(?:尚未|未|不曾|计划|准备|不|(?:拟|预计).{0,12}|待)(?:具备|拥有|持证|持有|取得|获得|考取|获证|通过)|\bnot\s+(?:yet\s+)?(?:been\s+)?(?:certified|licensed|earned|obtained)\b/gi;
+const CREDENTIAL_TRAILING_STATUS = new RegExp(`(?:${PENDING_CREDENTIAL.source}|(?:报考|备考)中|\\b(?:sitting\\s+\\d{4}|pending certification)\\b)\\s*$`, 'i');
 const CREDENTIAL_ENTITY = /证书|资格|执照|职称|规培|持证|认证|\b(?:certifications?|certificates?|licen[cs]es?|licensure|qualifications?)\b/i;
-const ATTACHED_STATUS = /^(?:在培|规培中|备考(?:中)?|报考(?:中)?|在考|认定中|尚?未(?:取得|获得|通过|持有)|待取得|待发表|在审|投稿中|在投|\b(?:candidate|sitting(?:\s+\d{4})?|pending(?: certification| publication| acceptance)?|expired|under review|accepted for review)\b)\s*(?:[,，]|$)/i;
-const PAPER_COUNT = /(\d+)\s*(?:篇|(?:papers?|publications?|articles?)\b)/gi;
+const PAPER_COUNT = /(\d+|[一二两三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九])\s*篇|\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:papers?|publications?|articles?)\b/gi;
+const EN_PAPER_COUNTS = 'one two three four five six seven eight nine ten'.split(' ');
+const ZH_PAPER_DIGITS = '零一二三四五六七八九';
+const PUBLICATION_RANK = /\b(SCI|SSCI|CSSCI)(?:\s*(?:Q([1-4])\b|([一二三四1-4])区))?|\bCCF\s*[-–]?\s*([ABC])\b/gi;
+const PUBLICATION_ROLES: ReadonlyArray<readonly [string, RegExp]> = [
+  ['co-first-author', /共同(?:第?一作者|一作)|共一(?:作者)?|\b(?:co[- ]first[- ]author|joint first[- ]author)\b/gi],
+  ['first-author', /第一作者|一作|\b(?:first|1st)[- ]author\b/gi],
+  ['corresponding-author', /通讯作者|通信作者|\bcorresponding[- ]author\b/gi],
+];
+const PUBLICATION_KNOWN_VENUE = /\b(?:nature(?:\s+(?:medicine|communications))?|cvpr|neurips|icml|iclr|iccv|eccv|acl|emnlp|aaai|ijcai|kdd|lancet|jama|nejm|pnas)\b/gi;
+const PUBLICATION_EXPLICIT_VENUE = /《([^》]+)》|(?:投稿[至于到]?|在投|送审[至于到]?|发表[在于]|录用于|\b(?:[Pp]ublished|[Aa]ccepted|[Ss]ubmitted|[Uu]nder review|[Ii]n press)\s+(?:in|at|to)\b)\s*(?:([A-Z][A-Za-z-]+(?:[ \t]+(?:[A-Z][A-Za-z-]+|(?:of|for|the)(?=[ \t]+[A-Z])))*)|([\p{Script=Han}]{1,24}?(?:杂志|学报|期刊|会议|年会)))/gu;
 
 function splitStatusClauses(text: string): string[] {
   // Acronyms and standalone status qualifiers belong to the preceding claim, not independent evidence.
   return splitOwnershipClauses(text.normalize('NFKC').replace(/\(([^()]*)\)|\[([^\[\]]*)\]|【([^【】]*)】/g,
     (_, parens, brackets, lenticular) => {
       const content = (parens ?? brackets ?? lenticular).trim();
-      return /^(?:CPA|CFA|PMP|FRM|ACCA|CKA|CKAD|CKS|CISSP)$/i.test(content) || ATTACHED_STATUS.test(content)
-        ? ` ${content}` : `；${content}；`;
+      const attached = /^(?:CPA|CFA|PMP|FRM|ACCA|CKA|CKAD|CKS|CISSP)$/i.test(content) ||
+        PENDING_CREDENTIAL.test(content) || PENDING_PUBLICATION.test(content) ||
+        content.search(PUBLICATION_KNOWN_VENUE) >= 0 || /^《[^》]+》$/.test(content);
+      return attached ? ` ${splitOwnershipClauses(content).join(' ')}` : `；${content}；`;
     }).replace(/[()[\]【】]/g, '；'));
 }
 
 interface PublicationClaim {
   clause: string;
-  key: string;
+  facets: string[];
   count: number;
 }
 
-function publicationClaim(clause: string): PublicationClaim {
+function publicationVenuePattern(clauses: string[]): RegExp {
+  const names = new Set<string>();
+  for (const clause of clauses) {
+    for (const [, quoted, english, chinese] of clause.matchAll(PUBLICATION_EXPLICIT_VENUE)) {
+      const name = (quoted ?? english ?? chinese).trim().replace(/^the\s+/i, '').toLowerCase();
+      if (name && (quoted || name.search(PUBLICATION_RANK) < 0)) names.add(name);
+    }
+  }
+  if (names.size === 0) return PUBLICATION_KNOWN_VENUE;
+  const explicit = [...names].sort((a, b) => b.length - a.length)
+    .map((name) => escapeRegexLiteral(name).replace(/\s+/g, '\\s+')).join('|');
+  return new RegExp(`(?<![a-z0-9])(?:${explicit})(?![a-z0-9])|${PUBLICATION_KNOWN_VENUE.source}`, 'gi');
+}
+
+function publicationClaim(clause: string, venuePattern: RegExp): PublicationClaim {
+  const facets = new Set<string>();
   let count = 0;
-  const key = clause.replace(PAPER_COUNT, (_, amount: string) => { count += Number(amount); return ' '; })
-    .replace(/已(?:被)?|另有|发表|录用|刊登|见刊|刊出|接收|期刊|论文|\b(?:published|accepted|in press|papers?|publications?|articles?|the|an?|was|were|been|in|at|to|for|of)\b/gi, ' ')
-    .replace(/[^\p{L}\p{N}]+/gu, '').toLowerCase();
-  return { clause, key, count: count || 1 };
+  for (const [, zh, en] of clause.matchAll(PAPER_COUNT)) {
+    const amount = zh ?? en.toLowerCase();
+    if (/^\d/.test(amount)) count += Number(amount);
+    else if (en) count += EN_PAPER_COUNTS.indexOf(amount) + 1;
+    else {
+      const [first, last] = amount.replace('两', '二').split('十');
+      count += last === undefined ? ZH_PAPER_DIGITS.indexOf(first) :
+        (first ? ZH_PAPER_DIGITS.indexOf(first) : 1) * 10 + ZH_PAPER_DIGITS.indexOf(last);
+    }
+  }
+  for (const [, index, q, zone, ccf] of clause.matchAll(PUBLICATION_RANK)) {
+    if (ccf) facets.add(`ccf-${ccf.toLowerCase()}`);
+    else {
+      const rank = index.toLowerCase();
+      facets.add(rank);
+      if (q || zone) facets.add(`${rank}q${q ?? (/[1-4]/.test(zone) ? zone : '一二三四'.indexOf(zone) + 1)}`);
+    }
+  }
+  let roleText = clause;
+  for (const [role, pattern] of PUBLICATION_ROLES) {
+    roleText = roleText.replace(pattern, () => { facets.add(role); return ' '; });
+  }
+  for (const [venue] of clause.matchAll(venuePattern)) facets.add(`venue:${venue.toLowerCase().replace(/\s+/g, ' ')}`);
+  return { clause, facets: [...facets].sort(), count: count || 1 };
 }
 
 function publicationAchieved(clause: string): boolean {
@@ -2255,15 +2311,15 @@ function detectCredentialAndStatusRisks(input: BulletRiskAuditInput, factsText: 
   const held = new Set<string>();
   const pending = new Set<string>();
   const candidateKeys = rewrittenClauses.map(credentialKeys);
-  const publicationCandidates = rewrittenClauses.filter(publicationAchieved).map(publicationClaim);
+  const publicationCandidates = rewrittenClauses.filter(publicationAchieved);
   const unnamedCredentialCandidates = rewrittenClauses.filter((clause, index) =>
     candidateKeys[index].size === 0 && CREDENTIAL_ENTITY.test(clause) && credentialAchieved(clause));
 
   if (candidateKeys.some((keys) => keys.size) || publicationCandidates.length || unnamedCredentialCandidates.length) {
     const sources = new Set((doc ? [...grounded, buildFullResumeSkillEvidenceText(doc)] : grounded)
       .flatMap((source) => source ? splitStatusClauses(source) : []));
-    const publications = new Map<string, number>();
-    let hasPendingPublication = false;
+    const publishedClauses: string[] = [];
+    const submittedClauses: string[] = [];
     let hasPendingCredential = false;
     let unnamedCredentials = 0;
     for (const clause of sources) {
@@ -2271,13 +2327,10 @@ function detectCredentialAndStatusRisks(input: BulletRiskAuditInput, factsText: 
       const published = publicationAchieved(clause);
       const pendingPublication = !published && PENDING_PUBLICATION.test(clause);
       const pendingCredential = !credentialAchieved(clause) && PENDING_CREDENTIAL.test(clause);
-      hasPendingPublication ||= pendingPublication;
       hasPendingCredential ||= pendingCredential && (keys.size > 0 || CREDENTIAL_ENTITY.test(clause));
       for (const key of keys.keys()) (pendingCredential || pendingPublication ? pending : held).add(key);
-      if (published) {
-        const { key, count } = publicationClaim(clause);
-        publications.set(key, Math.max(publications.get(key) ?? 0, count));
-      }
+      if (published) publishedClauses.push(clause);
+      else if (pendingPublication) submittedClauses.push(clause);
       if (keys.size === 0 && CREDENTIAL_ENTITY.test(clause) && credentialAchieved(clause)) unnamedCredentials++;
     }
     const warned = new Set<string>();
@@ -2295,21 +2348,31 @@ function detectCredentialAndStatusRisks(input: BulletRiskAuditInput, factsText: 
       }
     }
 
-    if (hasPendingPublication) {
+    if (submittedClauses.length && publicationCandidates.length) {
+      // Learn explicitly cited venues from both statuses, but only published clauses supply evidence.
+      const venuePattern = publicationVenuePattern([...publishedClauses, ...submittedClauses, ...publicationCandidates]);
+      const uniquePublications = new Map<string, PublicationClaim>();
+      for (const clause of publishedClauses) {
+        const claim = publicationClaim(clause, venuePattern);
+        const key = JSON.stringify(claim.facets);
+        if (claim.count > (uniquePublications.get(key)?.count ?? 0)) uniquePublications.set(key, claim);
+      }
+      const publications = [...uniquePublications.values()].sort((a, b) => a.facets.length - b.facets.length);
       const originalClauses = splitStatusClauses(originalText);
       const originalOnlyPending = originalClauses.some((clause) => PENDING_PUBLICATION.test(clause)) &&
         !originalClauses.some(publicationAchieved);
-      // Spend evidence once; named venues/facets must be present in published evidence, not just submitted evidence.
-      for (const candidate of publicationCandidates.sort((a, b) => b.key.length - a.key.length)) {
+      const candidates = publicationCandidates.map((clause) => publicationClaim(clause, venuePattern));
+      // Spend each publication once, reserving more specific evidence for more specific claims.
+      for (const candidate of candidates.sort((a, b) => b.facets.length - a.facets.length)) {
         let remaining = candidate.count;
-        for (const [key, count] of publications) {
-          if (candidate.key && key !== candidate.key) continue;
-          const used = Math.min(remaining, count);
-          publications.set(key, count - used);
+        for (const source of publications) {
+          if (!source.count || !candidate.facets.every((facet) => source.facets.includes(facet))) continue;
+          const used = Math.min(remaining, source.count);
+          source.count -= used;
           remaining -= used;
           if (remaining === 0) break;
         }
-        if (remaining > 0 || (!candidate.key && originalOnlyPending)) {
+        if (remaining > 0 || (!candidate.facets.length && originalOnlyPending)) {
           warn(candidate.clause, '改写将投稿或审稿状态升级为发表或录用，请核实后再采纳。');
           break;
         }
