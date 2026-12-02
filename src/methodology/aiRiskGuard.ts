@@ -141,11 +141,25 @@ const DATE_EXEMPTION_REGEX =
   /(?<![\d.,¥$€])(?:19\d{2}|20\d{2}|2100)(?:\s*年(?:\d{1,2}月)?(?:\d{1,2}日)?|[./-](?:0?[1-9]|1[0-2])(?:[./-]\d{1,2})?)(?![\d%万亿倍])/g;
 
 const DECIMAL = String.raw`(?<![\d.])(?:[+−-]\s*)?\d+(?:,\d{3})*(?:\.\d+)?`;
-const CURRENCY_PREFIX = String.raw`(?:[¥￥$€£]|\b(?:CNY|RMB|USD|EUR|GBP|HKD|JPY)\b)`;
+const CURRENCY_CODE = 'CNY|RMB|USD|EUR|GBP|HKD|JPY';
+const CURRENCY_PREFIX = String.raw`(?:[¥￥$€£]|\b(?:${CURRENCY_CODE})\b)`;
 const CURRENCY_SCALE = '万亿|万|亿|千|百|thousand|million|billion|[kmwb]';
-const ZH_UNITS = '个?百分点|基点|秒|分钟|小时|万亿元|万元|亿元|千元|美元|人民币|元|倍|万亿|万平|万|亿|千|天|周|个月|月|年|次|人团队|人员|人次|人数|人|个|条|家|套|款|项|份|篇|台|例|张\\s*(?:病床|床位)|床|课时|节|件|单|户|座|吨|公里|毫克|微克|千克|公斤|克|毫升|升|毫米|厘米|米|节点|实例|业务线|模块|组件|页面|客户|用户|日活|月活';
-const EN_UNITS = 'percentage points?|percent|pp|pt|bps|ms|s|qps|tps|rpm|rps|fps|x|gb|tb|mb|stars?|years?|months?|weeks?|days?|users?|customers?|clients?|people|employees?|members?|engineers?|teams?|projects?|services?|modules?|pages?|[kwmb]|kg|mg|[μµu]g|ng|pg|g|mL|[μµu]L|dL|L|mm|cm|[μµu]m|nm|km|ha|m[²³23]|kWh|Wh|kW|W|MPa|kPa|Pa|mmHg|mol|mmol|dB|IU|Hz|kHz|MHz|GHz|FTEs?|oz|lbs?|psi';
-const CLAIM_UNIT = String.raw`(?:[%％°℃]|${ZH_UNITS}|(?:${EN_UNITS})(?![A-Za-z0-9]))`;
+const ZH_CURRENCY = '美金|美元|人民币|港元|港币|欧元|英镑|日元|元';
+const EN_CURRENCY = 'dollars?|euros?|pounds?|yen|yuan';
+const CURRENCY_SUFFIX = `(?:${ZH_CURRENCY}|(?:${CURRENCY_CODE}|${EN_CURRENCY})(?![A-Za-z0-9]))`;
+const SUFFIX_CURRENCY_VALUE = String.raw`(?:(?:${CURRENCY_SCALE})\s*)?${CURRENCY_SUFFIX}`;
+const PREFIX_CURRENCY_KEY = new RegExp(String.raw`^([¥$€£]|${CURRENCY_CODE})([+-]?\d+(?:\.\d+)?)(${CURRENCY_SCALE})?$`, 'i');
+const SUFFIX_CURRENCY_KEY = new RegExp(String.raw`^([+-]?\d+(?:\.\d+)?)\+?(${CURRENCY_SCALE})?(${ZH_CURRENCY}|${CURRENCY_CODE}|${EN_CURRENCY})$`, 'i');
+const CURRENCY_CODES: Readonly<Record<string, string>> = {
+  '¥': 'cny', rmb: 'cny', 人民币: 'cny', 元: 'cny', yuan: 'cny',
+  '$': 'usd', 美元: 'usd', 美金: 'usd', dollar: 'usd', dollars: 'usd',
+  '€': 'eur', 欧元: 'eur', euro: 'eur', euros: 'eur',
+  '£': 'gbp', 英镑: 'gbp', pound: 'gbp', pounds: 'gbp',
+  港元: 'hkd', 港币: 'hkd', 日元: 'jpy', yen: 'jpy',
+};
+const ZH_UNITS = '个?百分点|基点|秒|分钟|小时|倍|万亿|万平|万|亿|千|天|周|个月|月|年|次|人团队|人员|人次|人数|人|个|条|家|套|款|项|份|篇|台|例|张\\s*(?:病床|床位)|床|课时|节|件|单|户|座|吨|公里|毫克|微克|千克|公斤|克|毫升|升|毫米|厘米|米|节点|实例|业务线|模块|组件|页面|客户|用户|日活|月活';
+const EN_UNITS = 'percentage points?|percent|pp|pt|bps|ms|s|qps|tps|rpm|rps|fps|x|gb|tb|mb|stars?|years?|months?|weeks?|days?|users?|customers?|clients?|people|employees?|members?|engineers?|teams?|projects?|services?|modules?|pages?|papers?|publications?|[kwmb]|kg|mg|[μµu]g|ng|pg|g|mL|[μµu]L|dL|L|mm|cm|[μµu]m|nm|km|ha|m[²³23]|kWh|Wh|kW|W|MPa|kPa|Pa|mmHg|mol|mmol|dB|IU|Hz|kHz|MHz|GHz|FTEs?|oz|lbs?|psi';
+const CLAIM_UNIT = String.raw`(?:[%％°℃]|${SUFFIX_CURRENCY_VALUE}|${ZH_UNITS}|(?:${EN_UNITS})(?![A-Za-z0-9]))`;
 const CLAIM_WITH_UNIT = String.raw`${DECIMAL}(?:\s*\+)?(?:\s*[A-Za-zμµ]{1,6}(?:[/^·][A-Za-zμµ0-9]{1,6})+|\s*${CLAIM_UNIT}|[A-Za-zμµ][A-Za-zμµ0-9²³/^·]*)`;
 const NUMERIC_CLAIM_REGEX = new RegExp([
   String.raw`${CURRENCY_PREFIX}\s*${DECIMAL}(?:\s*(?:${CURRENCY_SCALE})(?![A-Za-z]))?`,
@@ -159,10 +173,15 @@ const METRIC_NUMBER_PREFIX_REGEX = new RegExp(String.raw`^(?:(?:\b(?:P9[059]|P50
 
 // Prefix throughput syntax such as "峰值 QPS 达到 1800" / "TPS 达 5000" so QPS numbers carry throughput family.
 const PREFIX_THROUGHPUT_CLAIM_REGEX =
-  /\b(QPS|TPS|RPM|RPS|FPS)\s*(?:峰值|均值|平均)?\s*(?:<=|>=|≤|≥|<|>|达到?|为|约|突破|超|稳定在|保持在)?\s*([+−-]?\d+(?:,\d{3})*(?:\.\d+)?)(?!\s*(?:%|％|个?百分点|ms|s\b|秒|倍|万|亿|k|m|w|b))/gi;
+  /\b(QPS|TPS|RPM|RPS|FPS)\s*(?:峰值|均值|平均)?\s*(?:<=|>=|≤|≥|<|>|达到?|为|约|突破|超|稳定在|保持在|(?:提(?:升)?|提高|降(?:低)?)?[至到])?\s*([+−-]?\d+(?:,\d{3})*(?:\.\d+)?)(?!\d|\.\d|\s*(?:%|％|个?百分点|ms|s\b|秒|倍|万|亿|k|m|w|b))/gi;
 
 const ARROW_COMPARISON_REGEX =
   new RegExp(String.raw`(${DECIMAL})\s*(${CLAIM_UNIT})?\s*(?:->|→|降至|降到|缩短至|缩短到|压降至|压降到|提至|提升至|提升到)\s*(${DECIMAL})\s*(${CLAIM_UNIT})?`, 'gi');
+
+// A coordinated “and [metric] by” can share the verb of the preceding “from X to Y”.
+const EN_COORDINATED_METRIC_DELTA = new RegExp(
+  String.raw`\bfrom\s+${DECIMAL}\s*(?:${CLAIM_UNIT})?\s+to\s+${DECIMAL}\s*(?:${CLAIM_UNIT})?\s+and\s+(?:[A-Za-z-]+\s+){0,6}(?:rate|time|latency|size|costs?)\s+by\s*$`, 'i',
+);
 
 // Broader baseline pair extractor for DERIVED_RATIO (supports "由 480ms 降至 60ms", "480ms -> 60ms", "from 480ms to 60ms").
 const EXACT_BASELINE_PAIR_REGEX =
@@ -800,14 +819,13 @@ function classifyCanonicalClaim(norm: string): {
     .replace(/^(?:p9[059]|p50|sla|nps|roi|auc|ndcg|f1|top)(?:<=|>=|≤|≥|<|>|达|约|为|降至|提至|提升至)?/i, '')
     .replace(/^前/, '');
 
-  const prefixCurrency = core.match(/^([¥$€£]|cny|rmb|usd|eur|gbp|hkd|jpy)([+-]?\d+(?:\.\d+)?)(万亿|万|亿|千|百|thousand|million|billion|k|m|w|b)?$/);
-  const suffixCurrency = prefixCurrency ? null : core.match(/^([+-]?\d+(?:\.\d+)?)\+?(万亿|万|亿|千|百|k|m|w|b)?(美元|人民币|元)$/);
+  const prefixCurrency = core.match(PREFIX_CURRENCY_KEY);
+  const suffixCurrency = prefixCurrency ? null : core.match(SUFFIX_CURRENCY_KEY);
   if (prefixCurrency || suffixCurrency) {
     const unit = prefixCurrency?.[1] ?? suffixCurrency![3];
     const value = prefixCurrency?.[2] ?? suffixCurrency![1];
     const scale = prefixCurrency ? prefixCurrency[3] : suffixCurrency![2];
-    const codes: Readonly<Record<string, string>> = { '¥': 'cny', rmb: 'cny', 人民币: 'cny', 元: 'cny', '$': 'usd', 美元: 'usd', '€': 'eur', '£': 'gbp' };
-    const code = codes[unit] ?? unit;
+    const code = CURRENCY_CODES[unit.toLowerCase()] ?? unit;
     const amount = shiftDecimal(value, Math.log10(getScaleFactor(scale ?? '') ?? 1));
     return { family: 'currency', normalizedValue: `${code}:${amount}`, numericValue: Number(amount), unitSubkind: code };
   }
@@ -926,7 +944,7 @@ function classifyCanonicalClaim(norm: string): {
 
   // 8. Count (人 / 个 / 项 / 家 / 次 / 台 / 天 / 周 / 月 / 年 及同类计数词)
   const countMatch = core.match(
-    /^([+-]?\d+(?:\.\d+)?)\+?(人团队|人员|人次|人数|人|个月|业务线|个|条|家|套|款|项|份|篇|台|例|床|张(?:病床|床位)|课时|节|件|单|户|座|次|天|周|月|年|节点|实例|模块|组件|页面|客户|用户|日活|月活|stars?|years?|months?|weeks?|days?|users?|customers?|clients?|people|employees?|members?|engineers?|teams?|projects?|services?|modules?|pages?)$/i
+    /^([+-]?\d+(?:\.\d+)?)\+?(人团队|人员|人次|人数|人|个月|业务线|个|条|家|套|款|项|份|篇|台|例|床|张(?:病床|床位)|课时|节|件|单|户|座|次|天|周|月|年|节点|实例|模块|组件|页面|客户|用户|日活|月活|stars?|years?|months?|weeks?|days?|users?|customers?|clients?|people|employees?|members?|engineers?|teams?|projects?|services?|modules?|pages?|papers?|publications?)$/i
   );
   if (countMatch) {
     const num = Number.parseFloat(countMatch[1]);
@@ -949,6 +967,8 @@ function classifyCanonicalClaim(norm: string): {
             people: '人',
             module: '模块',
             page: '页面',
+            paper: '篇',
+            publication: '篇',
           } as Record<string, string>
         )[rawUnit] ?? rawUnit;
       return {
@@ -963,7 +983,8 @@ function classifyCanonicalClaim(norm: string): {
   // Unconverted units remain part of the signature, including units outside the conversion table.
   const unitMatch = core.match(/^([+-]?\d+(?:\.\d+)?)(?:\+)?([^\d.].*)?$/);
   if (unitMatch) {
-    const [, value, unit] = unitMatch;
+    const [, value, rawUnit] = unitMatch;
+    const unit = rawUnit?.replace(/[μµ](?=[gl](?:$|[^a-z]))/g, 'u');
     const num = Number(value);
     if (Number.isFinite(num)) {
       return unit
@@ -1201,8 +1222,10 @@ function extractContextualNumericClaims(
     const clausePrefix = workingMasked.slice(prevNumEndInClause, cand.numStart);
     prevNumEndInClause = cand.numEnd;
     const { sigs, family, numericValue } = extractCanonicalNumberSignature(cand.sigClaimText ?? cleaned);
+    const parallelPrefix = /^\s*and\s/i.test(clausePrefix) ? workingMasked.slice(clauseStart, cand.numStart) : '';
+    const directionPrefix = EN_COORDINATED_METRIC_DELTA.test(parallelPrefix) ? parallelPrefix : clausePrefix;
     const direction = cand.arrowGroupId === undefined
-      ? detectClaimDirection(cand.coreValueText, clausePrefix, workingMasked.slice(cand.numEnd, cand.numEnd + 20))
+      ? detectClaimDirection(cand.coreValueText, directionPrefix, workingMasked.slice(cand.numEnd, cand.numEnd + 20), family, comparator)
       : '';
     if (sigs[0].startsWith('percent:%:') && /(?:绝对(?:变化|变动|增幅|降幅)|按百分点|\babsolute\s+(?:change|increase|decrease|reduction)\b)/i.test(clausePrefix)) {
       sigs[0] = sigs[0].replace('percent:%:', 'percent:pp:');
@@ -1295,10 +1318,10 @@ const GENERIC_METRIC_NOUN_STRIP_REGEX =
   /(?:响应耗时|响应时间|响应速度|响应延迟|接口响应|延迟|时延|耗时|时间|时长|速度|周期|吞吐量?|并发量?|流量|请求量|调用量|比例|比率|百分比|幅度|降幅|跌幅|增幅|涨幅|倍率|倍数|指标|数据|结果|表现|性能|效率|水平|接口|系统|服务|模块|链路|平台|页面|应用|\b(?:api|service|system|module|pipeline|platform|page|app|metric|rate|ratio|percentage|latency|duration|time|response|performance|efficiency)\b)/gi;
 
 const DECREASE_DIRECTION_REGEX =
-  /(?:降低|下降|缩小|缩窄|缩短|压降|减少|缩减|削减|节省|节约|压缩|降幅|跌幅|收敛|\b(?:reduc(?:e|ed|ing|tion)|cut(?:ting)?|lower(?:ed|ing)?|decreas(?:e|ed|ing)|drop(?:ped)?|sav(?:e|ed|ing)|shrink|narrow(?:ed|ing)?|less)\b)/i;
+  /(?:降低|下降|降了|下跌|下滑|回落|走低|缩小|缩窄|缩短|压降|减少|缩减|削减|节省|节约|压缩|降幅|跌幅|收敛|\b(?:reduc(?:e|ed|ing|tion)|cut(?:ting)?|lower(?:ed|ing)?|decreas(?:e|ed|ing)|drop(?:ped)?|fell|fall(?:en|ing)?|declin(?:e|ed|ing)|sav(?:e|ed|ing)|shrink|narrow(?:ed|ing)?|less)\b)/i;
 
 const INCREASE_DIRECTION_REGEX =
-  /(?:提升|提高|增长|增加|上涨|扩充|扩大|增幅|涨幅|翻倍|\b(?:increas(?:e|ed|ing)|grew|growth|lift(?:ed)?|boost(?:ed)?|rais(?:e|ed)|higher|more)\b)/i;
+  /(?:提升|提高|增长(?!团队|部门|小组|策略|业务线)|增加|上涨|上升|攀升|走高|扩充|扩大|增幅|涨幅|翻倍|\b(?:increas(?:e|ed|ing)|rise|rose|risen|rising|grew|growth(?!\s+(?:team|department|strategy))|lift(?:ed|ing)?|boost(?:ed)?|rais(?:e|ed|ing)|higher|more)\b)/i;
 
 const SPEEDUP_DIRECTION_REGEX =
   /(?:提速|加快|加速|效率提升|性能提升|\b(?:faster|speedup|accelerat(?:e|ed|ing))\b)/i;
@@ -1306,16 +1329,28 @@ const SPEEDUP_DIRECTION_REGEX =
 const SUBCLAUSE_CONJ_SPLIT_REGEX =
   /(?:并且|同时|以及|且|(?<![合吞兼一相])并(?!发|行|购|列|存)|与|和|及|\band\b|\bwhile\b)/gi;
 
-function detectClaimDirection(raw: string, before: string, after: string): NumericDirection {
+function detectClaimDirection(
+  raw: string,
+  before: string,
+  after: string,
+  family: ContextualNumericClaim['family'],
+  comparator: NumericComparator,
+): NumericDirection {
   if (raw.startsWith('-')) return 'decrease';
   if (raw.startsWith('+')) return 'increase';
-  const local = before.split(SUBCLAUSE_CONJ_SPLIT_REGEX).at(-1)?.slice(-32)
-    .replace(/\b(?:more|less|lower|higher)\s+than\b/gi, '') ?? '';
+  // List conjunctions also join metric objects (e.g. “节省税务与采购成本”).
+  const local = before.split(/并且|同时|(?<![合吞兼一相])并(?!发|行|购|列|存)|\b(?:while|whereas|but)\b/i).at(-1)!
+    .replace(/\b(?:more|less|lower|higher)\s+than\b/gi, '');
+  // “QPS 提升至” reports an attained throughput level, as does “QPS 到”.
+  if (family === 'throughput' && /(?:提(?:升)?|提高)[至到]\s*$/.test(local)) return '';
+  // A duration capped at X (“耗时缩短至 X 以内”) is an upper bound on the result.
+  if (family === 'latency' && comparator === 'lte' && /(?:缩短|压降|降(?:低)?)[至到]\s*$/.test(local)) return '';
   const decrease = DECREASE_DIRECTION_REGEX.test(local);
   const increase = INCREASE_DIRECTION_REGEX.test(local);
   if (decrease !== increase) return decrease ? 'decrease' : 'increase';
-  if (/^\s*(?:的\s*)?(?:降低|下降|缩小|缩窄|降幅|跌幅|reduction\b|decrease\b|drop\b)/i.test(after)) return 'decrease';
-  if (/^\s*(?:的\s*)?(?:提升|增长|增加|增幅|涨幅|increase\b|growth\b)/i.test(after)) return 'increase';
+  if (/^\s*(?:的\s*)?(?:降低|下降|下跌|下滑|回落|走低|缩小|缩窄|降幅|跌幅|reduction\b|decrease\b|drop\b)/i.test(after)) return 'decrease';
+  if (/^\s*(?:的\s*)?(?:提升|增长|增加|上涨|上升|攀升|走高|增幅|涨幅|increase\b|growth\b)/i.test(after)) return 'increase';
+  if (/\boptimi[sz](?:ed?|ing)\b.{0,48}\b(?:latency|bundle\s+size|response\s+time)\s+by\s*$/i.test(local)) return 'decrease';
   return '';
 }
 
@@ -2135,11 +2170,11 @@ const CREDENTIAL_PATTERNS = [
   /\b(?:SCI|SSCI|CSSCI)\s*(?:Q[1-4]\b|[一二三四1-4]区)/gi,
   SCOPED_STANDARD_REGEX,
 ];
-const PENDING_PUBLICATION = /投稿|在审|送审|审稿中|待发表|\b(?:submitted|under review|pending publication)\b/i;
-const PENDING_CREDENTIAL = /报考|备考|准备考取|拟取得|正在申请|尚未|未(?:取得|获得|通过|持有)|无(?:证书|资格|执业医师)|非执业医师|\b(?:studying for|preparing for|not yet|pending certification)\b/i;
-const PUBLICATION_ACHIEVED = /发表|录用|刊登|\b(?:published|accepted for publication)\b/i;
-const CREDENTIAL_ACHIEVED = /持有|取得|获得|考取|获证|(?:已|成功)?通过|\b(?:certified|licensed|earned|obtained)\b/i;
-const STATUS_NOT_ACHIEVED = /(?:[未无拟待]|不曾|计划|准备|尚未|正在)(?:取得|获得|持有|通过|发表|录用|刊登|考取)|待发表|(?:\bnot\s+(?:yet\s+)?)(?:certified|licensed|published|accepted)\b/i;
+const PENDING_PUBLICATION = /投稿|在投|在审|送审|审稿中|待发表|返修|大修|小修|\b(?:submitted|under review|pending publication|accepted\s+for\s+review)\b/i;
+const PENDING_CREDENTIAL = /报考|备考|准备考取|拟取得|待取得|正在申请|尚未|未(?:取得|获得|通过|持有)|无(?:证书|资格|执业医师)|非执业医师|\b(?:studying for|preparing for|not yet|pending certification)\b/i;
+const PUBLICATION_ACHIEVED = /发表|录用|刊登|见刊|刊出|已(?:被)?接收|\b(?:published|in\s+press|accepted(?!\s+for\s+review))\b/i;
+const CREDENTIAL_ACHIEVED = /具备|拥有|持证|持有|取得|获得|考取|获证|(?:已|成功)?通过|\b(?:certified|licensed|earned|obtained)\b/i;
+const STATUS_NOT_ACHIEVED = /(?:[未无拟待]|不曾|计划|准备|尚未|正在)(?:取得|获得|持有|通过|发表|录用|刊登|考取|见刊|刊出|接收)|不具备|(?:\bnot\s+(?:yet\s+)?)(?:certified|licensed|published|accepted)\b/i;
 const CLINICAL_OWNERSHIP = /(?:独立|独自|单独)(?:主刀|开展|实施|操作|完成)|主刀/gi;
 
 function detectCredentialAndStatusRisks(input: BulletRiskAuditInput, factsText: string): AiRiskWarning[] {
@@ -2160,15 +2195,21 @@ function detectCredentialAndStatusRisks(input: BulletRiskAuditInput, factsText: 
     ...(input.extraNumericSources ?? []).map(({ text }) => text)];
   const proposal = rewrittenText.normalize('NFKC');
   let evidenceClauses: string[] | undefined;
+  const getEvidenceClauses = () => {
+    if (evidenceClauses === undefined) {
+      const sources = doc ? [...grounded, buildFullResumeSkillEvidenceText(doc)] : grounded;
+      evidenceClauses = sources.flatMap((source) => source ? splitOwnershipClauses(source) : []);
+    }
+    return evidenceClauses;
+  };
   for (const pattern of CREDENTIAL_PATTERNS) {
     const candidateMatches = [...proposal.matchAll(pattern)];
     if (candidateMatches.length === 0) continue;
-    evidenceClauses ??= grounded.concat(doc ? buildFullResumeSkillEvidenceText(doc) : '')
-      .flatMap((source) => source ? splitOwnershipClauses(source) : []);
     const held = new Set<string>();
     const pending = new Set<string>();
-    for (const clause of evidenceClauses) {
-      const destination = PENDING_CREDENTIAL.test(clause) || STATUS_NOT_ACHIEVED.test(clause) ? pending : held;
+    for (const clause of getEvidenceClauses()) {
+      const destination = PENDING_CREDENTIAL.test(clause) || PENDING_PUBLICATION.test(clause) || STATUS_NOT_ACHIEVED.test(clause)
+        ? pending : held;
       for (const [claim] of clause.matchAll(pattern)) destination.add(label(claim));
     }
     const warned = new Set<string>();
@@ -2177,8 +2218,8 @@ function detectCredentialAndStatusRisks(input: BulletRiskAuditInput, factsText: 
       if (held.has(key) || warned.has(key)) continue;
       if (!pending.has(key)) {
         warn(claim, `改写新增了简历和已核实事实中未出现的资格、认证或标准「${claim}」，请核实后再采纳。`);
-      } else if (rewrittenClauses.some((clause) => CREDENTIAL_ACHIEVED.test(clause) && !PENDING_CREDENTIAL.test(clause)
-        && !STATUS_NOT_ACHIEVED.test(clause) && Array.from(clause.matchAll(pattern)).some(([word]) => label(word) === key))) {
+      } else if (rewrittenClauses.some((clause) => !PENDING_CREDENTIAL.test(clause) && !PENDING_PUBLICATION.test(clause)
+        && !STATUS_NOT_ACHIEVED.test(clause) && [...clause.matchAll(pattern)].some(([word]) => label(word) === key))) {
         warn(claim, `简历中「${claim}」的依据仍为未取得或正在报考，请核实后再采纳。`);
       }
       warned.add(key);
@@ -2189,9 +2230,12 @@ function detectCredentialAndStatusRisks(input: BulletRiskAuditInput, factsText: 
     [PENDING_PUBLICATION, PUBLICATION_ACHIEVED, '改写将投稿或审稿状态升级为发表或录用，请核实后再采纳。'],
     [PENDING_CREDENTIAL, CREDENTIAL_ACHIEVED, '改写将未取得或正在报考的资质写成已取得，请核实后再采纳。'],
   ] as const) {
-    if (!originalClauses.some((clause) => pending.test(clause))) continue;
-    const upgraded = rewrittenClauses.find((clause) => achieved.test(clause) && !pending.test(clause)
-      && !STATUS_NOT_ACHIEVED.test(clause) && !originalClauses.includes(clause));
+    const candidates = rewrittenClauses.filter((clause) => achieved.test(clause) && !pending.test(clause)
+      && !STATUS_NOT_ACHIEVED.test(clause));
+    if (!candidates.length) continue;
+    const sources = getEvidenceClauses();
+    if (!sources.some((clause) => pending.test(clause))) continue;
+    const upgraded = candidates.find((clause) => !sources.includes(clause));
     if (upgraded) warn(upgraded, message);
   }
 
@@ -2304,11 +2348,9 @@ export function auditAiBulletProposal(input: BulletRiskAuditInput): BulletRiskAu
 
     const ctxKey = `${item.statQualifier}|${item.comparator}`;
     const sources = new Set<string>();
+    const context = `${ctxKey}|${item.direction ?? ''}`;
     for (const entry of matchedEntries) {
-      for (const direction of ['', 'increase', 'decrease'] as const) {
-        if (item.direction && direction && direction !== item.direction) continue;
-        for (const source of entry.contexts.get(`${ctxKey}|${direction}`) ?? []) sources.add(source);
-      }
+      for (const source of entry.contexts.get(context) ?? []) sources.add(source);
     }
     if (sources.size === 0) {
       const key = `${normalizeClaimKey(item.raw)}|${ctxKey}`;

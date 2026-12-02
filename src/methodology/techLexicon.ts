@@ -297,7 +297,7 @@ export function findGoHighlightSpans(text: string): Array<{ start: number; end: 
 
 const C_LANGUAGE_PEER = String.raw`(?:C\+\+(?:\d{2})?|C#|Java(?:Script)?|Python|Rust|Go(?:lang)?|Kotlin|Swift|TypeScript|Ruby|PHP|Fortran|汇编)`;
 const C_LANGUAGE_SEPARATOR = String.raw`\s*(?:[,，、/+&]|与|和|及|\band\b|\bor\b)\s*`;
-const C_LANGUAGE_PATTERN = String.raw`(?<![A-Za-z0-9.#+-])(?<!维生素\s*|法考\s*|安全员\s*)C(?![A-Za-z0-9+#.-]|\s*(?:端|轮|证|照|类份额|反应蛋白))(?:(?=\s*语言|${C_LANGUAGE_SEPARATOR}${C_LANGUAGE_PEER}(?![A-Za-z0-9+#]))|(?<=嵌入式\s*C|\bLinux\s+C|(?<![A-Za-z0-9])${C_LANGUAGE_PEER}${C_LANGUAGE_SEPARATOR}C))`;
+const C_LANGUAGE_PATTERN = String.raw`(?<![A-Za-z0-9.#+-])(?<!维生素\s*|法考\s*|安全员\s*)C(?![A-Za-z0-9+#.-]|\s*(?:端|轮|证|照|类份额|反应蛋白))(?:(?=\s*(?:语言|编程|开发|程序|代码|固件|驱动|指针|内存|标准库|编写)|${C_LANGUAGE_SEPARATOR}${C_LANGUAGE_PEER}(?![A-Za-z0-9+#]))|(?<=嵌入式\s*C|\bLinux\s+C|(?<![A-Za-z0-9])${C_LANGUAGE_PEER}${C_LANGUAGE_SEPARATOR}C))`;
 const C_LANGUAGE_REGEX = new RegExp(C_LANGUAGE_PATTERN, 'u');
 
 function matchesCLanguageInText(corpus: string, isSkillToken = false): boolean {
@@ -668,8 +668,8 @@ function getAllRoleZhKeywords(): string[] {
   return cachedAllRoleZhKeywords;
 }
 
-const CHINESE_REQUIREMENT_SLOT = /(?<!不|无需|无须)(?:熟练掌握|熟悉|精通|掌握|具备|具有|持有|独立完成|擅长)\s*([\u4e00-\u9fff][\u4e00-\u9fff、]{1,55})/g;
-const GENERIC_CHINESE_REQUIREMENT = /^(?:相关|一定|较强|良好|优秀|出色|扎实|丰富|高度|熟练|工作|团队合作|团队协作|学习能力|沟通|执行力|责任心|抗压|吃苦|敬业|职业素养|职业道德|不限|优先|以上|以下|经验|能力|要求|条件|技能|知识|基础|证书|资格)/;
+const CHINESE_REQUIREMENT_SLOT = /(?<!不|无需|无须|不需要)(?:熟练掌握|熟悉|精通|掌握|具备|具有|持有|独立完成|擅长|负责|参与|协助|从事|开展|主导|推动|组织)\s*([\u4e00-\u9fff][\u4e00-\u9fff、]{1,55})/g;
+const GENERIC_CHINESE_REQUIREMENT = /相关|一定|较强|良好|优秀|出色|扎实|丰富|高度|熟练|团队合作|团队协作|学习能力|沟通|执行力|责任心|抗压|吃苦|敬业|职业素养|职业道德|不限|优先|以上|以下|经验|能力|要求|条件|技能|知识|其它|其他|交办|临时|基本|日常|^工作$|^基础$|^证书$|^资格$/;
 
 function extractChineseRequirementPhrases(text: string): string[] {
   const phrases: string[] = [];
@@ -677,8 +677,11 @@ function extractChineseRequirementPhrases(text: string): string[] {
     const requirement = match[1].split(/(?:的人员|者优先|优先考虑|等(?:相关)?(?:能力|经验)|并(?:能|可|具备|具有)|能够)/, 1)[0];
     for (const part of requirement.split(/、|以及|和|及(?!时)|与/)) {
       const phrase = part.replace(/^(?:使用|运用|进行|从事|开展|独立完成)*/, '')
-        .replace(/(?:等|的)?(?:相关)?(?:工作经验|岗位经验|经验|专业知识|实务能力|能力|技能|流程|要求|工作|知识|操作|基础|者|等)+$/, '');
-      if (phrase.length >= 2 && phrase.length <= 12 && !GENERIC_CHINESE_REQUIREMENT.test(phrase)) {
+        .replace(/^[\u4e00-\u9fff]{2,8}?(?:病房|病区|科室)(?:内|的)?(?=[\u4e00-\u9fff]{2})/, '')
+        .replace(/(?:等|的)?(?:相关)?(?:工作经验|岗位经验|经验|专业知识|实务能力|能力|技能|流程|要求|工作|知识|操作|基础|执行|者|等)+$/, '')
+        .replace(/(?<=[\u4e00-\u9fff]{4})(?:识读|编程|维护)$/, '')
+        .replace(/(?<=[\u4e00-\u9fff]{6})规范$/, '');
+      if (phrase.length >= 2 && phrase.length <= 16 && !GENERIC_CHINESE_REQUIREMENT.test(phrase)) {
         phrases.push(phrase);
       }
     }
@@ -766,7 +769,7 @@ export function extractTechTermsFromText(
       candidates.push(phrase);
     }
   }
-  if (candidates.length === 0 || (candidates.length < 3 && !/[A-Za-z]/.test(cleaned))) {
+  if (candidates.filter((term) => /[\u4e00-\u9fff]/.test(term)).length < 3) {
     candidates.push(...extractChineseRequirementPhrases(cleaned));
   }
 
