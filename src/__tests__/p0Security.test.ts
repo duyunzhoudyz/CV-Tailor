@@ -875,7 +875,8 @@ describe('P0-1 Security Redline Suite', () => {
       expect(shouldSkipRecentLicenseVerify(deviceToken)).toBe(true);
       const verify = { action: 'verify', deviceToken, ...deviceA, deviceId };
       const early = await processLicenseAction(verify, store, { ...options, nowSec: nowSec + hour });
-      expect(early.payload.renewedDeviceToken).toBe(deviceToken);
+      expect(verifyDeviceTokenSignature(String(early.payload.renewedDeviceToken), { ...options, nowSec: nowSec + hour }))
+        .toMatchObject({ iat: nowSec + hour, exp: nowSec + day });
       const next = await processLicenseAction(verify, store, { ...options, nowSec: nowSec + day });
       expect(parseTicketExpiry(String(next.payload.renewedDeviceToken))).toBe(nowSec + 8 * day);
       const lifetime = await processLicenseAction({ ...redeem, licenseKey: generateSignedShopKey('lifetime', undefined, secret) }, store, { ...options, nowSec: nowSec + 31 * day });

@@ -1465,10 +1465,11 @@ export function commitSnapshotsRecovery(result: LoadSnapshotsResult): CommitReco
 }
 
 let observedSnapshotIds: Set<string> | undefined;
+let callerSnapshotIds: Set<string> | undefined;
 
 export function loadSnapshotsSafe(options?: LoadActiveResumeOptions): LoadSnapshotsResult {
   const result = readSnapshots(safeGetItem(SNAPSHOTS_KEY), options?.heal ?? true);
-  observedSnapshotIds = new Set(result.snapshots.map(({ id }) => id));
+  callerSnapshotIds = observedSnapshotIds = new Set(result.snapshots.map(({ id }) => id));
   return result;
 }
 
@@ -1574,19 +1575,33 @@ export function saveSnapshotsSafe(snapshots: StoredResumeSnapshot[]): StorageWri
   const current = readStorageItem(SNAPSHOTS_KEY);
   if (!current.ok) return current;
   const stored = readSnapshots(current.raw, false);
+  const recovery = pendingSnapshotsRecoveryPlans.get(stored);
+  const backup = recovery ? ensureCorruptPayloadArchived(SNAPSHOTS_KEY, recovery.expectedRaw, recovery.reason) : undefined;
+  if (recovery && !backup) return { ok: false, error: 'WRITE_FAILED', message: '无法备份损坏的快照槽，未覆盖原始数据' };
   const storedIds = new Set(stored.snapshots.map(({ id }) => id));
   const merged = new Map<string, StoredResumeSnapshot>();
-  // The caller can only remove entries this tab has seen. Preserve additions from other tabs.
   for (const snapshot of snapshots) {
-    if (stored.recoveredFromCorruption || !observedSnapshotIds?.has(snapshot.id) || storedIds.has(snapshot.id)) {
-      merged.set(snapshot.id, snapshot);
-    }
+    const known = observedSnapshotIds?.has(snapshot.id) || callerSnapshotIds?.has(snapshot.id);
+    if (stored.recoveredFromCorruption || !known || storedIds.has(snapshot.id)) merged.set(snapshot.id, snapshot);
   }
+  // Only IDs previously returned to or supplied by the caller can be removed by omission.
   for (const snapshot of stored.snapshots) {
-    if (!observedSnapshotIds?.has(snapshot.id) && !merged.has(snapshot.id)) merged.set(snapshot.id, snapshot);
+    if (!callerSnapshotIds?.has(snapshot.id) && !merged.has(snapshot.id)) merged.set(snapshot.id, snapshot);
   }
-  const result = safeSetItem(SNAPSHOTS_KEY, JSON.stringify(createStorageEnvelope([...merged.values()])));
-  if (result.ok && observedSnapshotIds) observedSnapshotIds = new Set(snapshots.map(({ id }) => id));
+  const savedAtMs = ({ savedAt }: StoredResumeSnapshot) => {
+    const timestamp = Date.parse(savedAt);
+    return Number.isFinite(timestamp) ? timestamp : -Infinity;
+  };
+  const ordered = [...merged.values()].sort((a, b) => savedAtMs(b) - savedAtMs(a));
+  const serialized = JSON.stringify(createStorageEnvelope(ordered));
+  if (recovery && safeGetItem(SNAPSHOTS_KEY) !== current.raw) {
+    return { ok: false, error: 'WRITE_FAILED', message: '快照槽在备份期间发生变化，请重试' };
+  }
+  const result = safeSetItem(SNAPSHOTS_KEY, serialized, backup?.key);
+  if (result.ok) {
+    observedSnapshotIds = new Set(merged.keys());
+    callerSnapshotIds = new Set(snapshots.map(({ id }) => id));
+  }
   return result;
 }
 
