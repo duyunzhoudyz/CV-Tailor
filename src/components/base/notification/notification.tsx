@@ -113,6 +113,8 @@ export interface NotificationViewportProps
   position?: NotificationPosition;
   /** @deprecated Use `position` instead. */
   placement?: Extract<NotificationPosition, "bottom-left" | "bottom-right">;
+  /** Exempts the portaled viewport from React Aria ariaHideOutside inert/aria-hidden and FocusScope trapping. */
+  "data-react-aria-top-layer"?: "true" | "false";
 }
 
 const STATUS_ICON: Record<NotificationStatus, IconComponent> = {
@@ -370,6 +372,7 @@ export function NotificationViewport({
       layoutRoot
       dir={direction}
       aria-label={ariaLabel}
+      data-react-aria-top-layer="true"
       className={cx(
         "pointer-events-none fixed z-100 flex w-[min(400px,calc(100vw-24px))] flex-col gap-3",
         VIEWPORT_POSITION[resolvedPosition],

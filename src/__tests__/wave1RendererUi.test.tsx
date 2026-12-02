@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { DEFAULT_RESUME_DOCUMENT } from '../core/sampleResumes';
 import type { ResumeDocument } from '../core/resumeSchema';
 import { RESUME_TEMPLATES } from '../templates/templateCatalog';
@@ -38,11 +38,13 @@ function createMockRect(top: number, height: number, width = 794, left = 0): DOM
 }
 
 describe('Wave 1 · W1-C Renderer, One-Page 6mm Dead Zone, Overlay Z-Index & Print CSS', () => {
-  it('[P0-5] enforces Drawer(z-[900]) < Modal(z-[1000]) < Toaster(z-[1200]) and keeps Modal open when clicking Toast close button', () => {
+  it('[P0-5] enforces Drawer(z-[900]) < Modal(z-[1000]) < Toaster(z-[1200]), marks Toaster top-layer (never inert/aria-hidden), and keeps Modal open when clicking Toast controls', async () => {
     const onModalOpenChange = vi.fn();
+    const onToastAction = vi.fn();
 
     render(
       <>
+        <main data-testid="background-app-root">背景主应用</main>
         <Drawer isOpen onOpenChange={vi.fn()}>
           <DrawerHeader title="抽屉标题" />
           <DrawerBody>抽屉内容</DrawerBody>
@@ -56,7 +58,10 @@ describe('Wave 1 · W1-C Renderer, One-Page 6mm Dead Zone, Overlay Z-Index & Pri
     );
 
     act(() => {
-      toast.success('保存成功', { duration: Infinity });
+      toast.success('保存成功', {
+        duration: Infinity,
+        actions: [{ label: '查看详情', onClick: onToastAction }],
+      });
     });
 
     const toastRegion = screen.getByRole('region', { name: 'Notifications' });
@@ -67,6 +72,24 @@ describe('Wave 1 · W1-C Renderer, One-Page 6mm Dead Zone, Overlay Z-Index & Pri
     expect(drawerOverlay).not.toBeNull();
     expect(modalOverlay).not.toBeNull();
     expect(toastCard).not.toBeNull();
+
+    // Wait for Modal/Drawer React Aria ariaHideOutside effect to settle on background nodes
+    const bgRoot = screen.getByTestId('background-app-root');
+    await waitFor(() => {
+      // Background app root IS hidden/inert by React Aria's ModalOverlay ariaHideOutside
+      const bgHidden =
+        bgRoot.getAttribute('aria-hidden') === 'true' ||
+        bgRoot.hasAttribute('inert') ||
+        Boolean(bgRoot.closest('[aria-hidden="true"], [inert]'));
+      expect(bgHidden).toBe(true);
+      // Toaster viewport is explicitly exempted via data-react-aria-top-layer="true"
+      expect(toastRegion).toHaveAttribute('data-react-aria-top-layer', 'true');
+      expect((toastRegion as HTMLElement & { inert?: boolean }).inert).not.toBe(true);
+      expect(toastRegion.hasAttribute('inert')).toBe(false);
+      expect(toastRegion.getAttribute('aria-hidden')).not.toBe('true');
+      expect(toastRegion.closest('[inert]')).toBeNull();
+      expect(toastRegion.closest('[aria-hidden="true"]')).toBeNull();
+    });
 
     expect(drawerOverlay?.className).toContain('z-[900]');
     expect(modalOverlay?.className).toContain('z-[1000]');
@@ -82,7 +105,12 @@ describe('Wave 1 · W1-C Renderer, One-Page 6mm Dead Zone, Overlay Z-Index & Pri
     expect(extractZ(drawerOverlay!.className)).toBeLessThan(extractZ(modalOverlay!.className));
     expect(extractZ(modalOverlay!.className)).toBeLessThan(extractZ(toastRegion.className));
 
-    // Clicking the Toast close button must NOT dismiss the underlying React Aria Modal
+    // Clicking a Toast action button and close button must work and NOT dismiss the underlying React Aria Modal
+    const actionBtn = screen.getByRole('button', { name: '查看详情' });
+    fireEvent.pointerDown(actionBtn);
+    fireEvent.click(actionBtn);
+    expect(onToastAction).toHaveBeenCalledTimes(1);
+
     const dismissToastBtn = screen.getByRole('button', { name: 'Dismiss notification' });
     fireEvent.pointerDown(dismissToastBtn);
     fireEvent.mouseDown(dismissToastBtn);
@@ -383,5 +411,89 @@ describe('Wave 1 · W1-C Renderer, One-Page 6mm Dead Zone, Overlay Z-Index & Pri
     expect(reducedMotionBlock).not.toContain('0.01ms !important');
     expect(reducedMotionBlock).toContain('.animate-spin');
     expect(reducedMotionBlock).toContain('[data-keep-loading-motion="true"]');
+  });
+
+  it('[P1/P2] preserves 上海交通大学 and Go1.22 under privacyMask, omits empty skill groups, and applies resume-print-ink-safe-sidebar on product-growth-pro right aside', () => {
+    const doc: ResumeDocument = structuredClone(DEFAULT_RESUME_DOCUMENT);
+    doc.basics.location = '上海';
+    doc.basics.email = 'dev.lead@example.com';
+    doc.basics.phone = '138-0013-8000';
+    doc.basics.website = 'https://portfolio.example.com/u/dev';
+    doc.basics.summary = '毕业于上海交通大学，现居上海，联系邮箱 dev.lead@example.com。';
+    doc.education[0].school = '上海交通大学';
+    doc.education[0].location = '上海';
+    doc.experience[0].company = 'Go';
+    doc.experience[0].techStack = ['Go', 'Go1.22', 'dev.lead@example.com', 'https://portfolio.example.com/u/dev'];
+    doc.projects[0].techStack = ['Go1.22', '138-0013-8000'];
+    doc.skills = [
+      { id: 'sk-empty', category: '孤立空分组标题', items: ['   ', ''] },
+      {
+        id: 'sk-valid',
+        category: '核心后端（dev.lead@example.com）',
+        items: ['Go', 'Go1.22', 'https://portfolio.example.com/u/dev'],
+      },
+    ];
+
+    const { container } = render(
+      <ResumeSheetRenderer
+        document={doc}
+        previewTemplateId="product-growth-pro"
+        privacyMask
+      />
+    );
+
+    // 1. 上海交通大学 preserved in both education and summary while standalone 上海 is redacted
+    const eduSection = container.querySelector<HTMLElement>('[data-resume-section="education"]');
+    expect(eduSection?.textContent).toContain('上海交通大学');
+    expect(eduSection?.textContent).not.toContain('[已脱敏]交通大学');
+
+    const summarySection = container.querySelector<HTMLElement>('[data-resume-section="summary"]');
+    expect(summarySection?.textContent).toContain('上海交通大学');
+    expect(summarySection?.textContent).not.toContain('[已脱敏]交通大学');
+    expect(summarySection?.textContent).not.toContain('dev.lead@example.com');
+    expect(summarySection?.textContent).toContain('现居[已脱敏]');
+
+    // 2. Empty skill group is filtered out; contact/link redacted in skills & techStack without harming Go / Go1.22
+    const skillsSection = container.querySelector<HTMLElement>('[data-resume-section="skills"]');
+    expect(skillsSection).not.toBeNull();
+    expect(skillsSection?.textContent).not.toContain('孤立空分组标题');
+    expect(skillsSection?.textContent).toContain('Go1.22');
+    expect(skillsSection?.textContent).not.toContain('dev.lead@example.com');
+    expect(skillsSection?.textContent).not.toContain('portfolio.example.com');
+
+    const expSection = container.querySelector<HTMLElement>('[data-resume-section="experience"]');
+    expect(expSection?.textContent).toContain('Go1.22');
+    expect(expSection?.textContent).not.toContain('dev.lead@example.com');
+    expect(expSection?.textContent).not.toContain('portfolio.example.com');
+
+    const projSection = container.querySelector<HTMLElement>('[data-resume-section="projects"]');
+    expect(projSection?.textContent).toContain('Go1.22');
+    expect(projSection?.textContent).not.toContain('138-0013-8000');
+
+    // 3. product-growth-pro (metric-split) right sidebar has resume-print-ink-safe-sidebar + data-sidebar-side="right"
+    const rightAside = container.querySelector<HTMLElement>('aside[data-resume-flow-column="sidebar"]');
+    expect(rightAside).not.toBeNull();
+    expect(rightAside).toHaveAttribute('data-sidebar-side', 'right');
+    expect(rightAside?.className).toContain('resume-print-ink-safe-sidebar');
+    cleanup();
+
+    // 4. en-US privacyMask uses English [Redacted] placeholder instead of Chinese [已脱敏]
+    const enDoc: ResumeDocument = structuredClone(doc);
+    enDoc.locale = 'en-US';
+    enDoc.basics.fullName = 'Alex Mercer';
+    enDoc.basics.location = 'New York';
+    enDoc.enTranslation = {
+      basics: {
+        summary: 'Alex Mercer lives in New York near New Yorktown, reach dev.lead@example.com.',
+      },
+    };
+    const { container: enContainer } = render(
+      <ResumeSheetRenderer document={enDoc} previewTemplateId="ats-standard" privacyMask />
+    );
+    const enSummary = enContainer.querySelector<HTMLElement>('[data-resume-section="summary"]');
+    expect(enSummary?.textContent).toContain('[Redacted]');
+    expect(enSummary?.textContent).not.toContain('[已脱敏]');
+    expect(enSummary?.textContent).toContain('New Yorktown');
+    expect(enSummary?.textContent).not.toContain('dev.lead@example.com');
   });
 });

@@ -24,6 +24,7 @@ import {
 import {
   buildSafeExportBasename,
   createResumePrivacyRedactor,
+  createResumePrivacyRedactorWithOptions,
   exportAuditReportToMarkdown,
   exportToDocxBlob,
   exportToJsonResume,
@@ -53,6 +54,7 @@ import {
   getRoleCategoryProfile,
 } from './methodology/careerProfiles';
 import {
+  type BatchBulletDiffItem,
   BatchPolishResult,
   buildLocalBatchPolishProposal,
   optimizeFullResumeBatchWithByok,
@@ -348,9 +350,19 @@ function hasCustomSectionOrder(doc: ResumeDocument): boolean {
   return currentOrder.some((section, index) => section !== baseOrder[index]);
 }
 
+type BatchBulletSection = 'experience' | 'projects';
+
+function buildCompositeBulletKey(
+  section: BatchBulletSection,
+  itemId: string,
+  bulletId: string
+): string {
+  return `${section}:${itemId}:${bulletId}`;
+}
+
 interface BatchBulletSourceSnapshot {
   textSnapshot: string;
-  section: 'experience' | 'project';
+  section: BatchBulletSection;
   parentId: string;
   parentFingerprint: string;
 }
@@ -449,7 +461,7 @@ function buildBatchSourceSnapshot(doc: ResumeDocument): BatchSourceSnapshot {
       exp.endDate,
     ]);
     for (const b of exp.bullets) {
-      bulletSnapshots[b.id] = {
+      bulletSnapshots[buildCompositeBulletKey('experience', exp.id, b.id)] = {
         textSnapshot: normalizeTextForComparison(b.text),
         section: 'experience',
         parentId: exp.id,
@@ -465,9 +477,9 @@ function buildBatchSourceSnapshot(doc: ResumeDocument): BatchSourceSnapshot {
       proj.endDate,
     ]);
     for (const b of proj.bullets) {
-      bulletSnapshots[b.id] = {
+      bulletSnapshots[buildCompositeBulletKey('projects', proj.id, b.id)] = {
         textSnapshot: normalizeTextForComparison(b.text),
-        section: 'project',
+        section: 'projects',
         parentId: proj.id,
         parentFingerprint,
       };
@@ -490,28 +502,35 @@ function isPureDerivedRatioAudit(audit: BulletRiskAuditResult): boolean {
   );
 }
 
-function buildLiveBulletLookup(
-  doc: ResumeDocument
-): Map<
-  string,
-  {
-    text: string;
-    section: 'experience' | 'project';
-    parentId: string;
-    parentFingerprint: string;
-    techStack: string[];
-  }
-> {
-  const map = new Map<
-    string,
-    {
-      text: string;
-      section: 'experience' | 'project';
-      parentId: string;
-      parentFingerprint: string;
-      techStack: string[];
+interface LiveBulletEntry {
+  bulletId: string;
+  text: string;
+  section: BatchBulletSection;
+  parentId: string;
+  parentTitle: string;
+  parentContextTitle: string;
+  parentFingerprint: string;
+  techStack: string[];
+}
+
+interface LiveBulletLookup {
+  byCompositeKey: Map<string, LiveBulletEntry>;
+  byBulletId: Map<string, LiveBulletEntry[]>;
+}
+
+function buildLiveBulletLookup(doc: ResumeDocument): LiveBulletLookup {
+  const byCompositeKey = new Map<string, LiveBulletEntry>();
+  const byBulletId = new Map<string, LiveBulletEntry[]>();
+  const register = (entry: LiveBulletEntry) => {
+    const compositeKey = buildCompositeBulletKey(entry.section, entry.parentId, entry.bulletId);
+    byCompositeKey.set(compositeKey, entry);
+    const list = byBulletId.get(entry.bulletId);
+    if (list) {
+      list.push(entry);
+    } else {
+      byBulletId.set(entry.bulletId, [entry]);
     }
-  >();
+  };
   for (const exp of doc.experience) {
     const parentFingerprint = JSON.stringify([
       normalizeTextForComparison(exp.company),
@@ -519,11 +538,16 @@ function buildLiveBulletLookup(
       exp.startDate,
       exp.endDate,
     ]);
+    const parentTitle = normalizeTextForComparison(exp.company);
+    const parentContextTitle = normalizeTextForComparison(`${exp.company} · ${exp.role}`);
     for (const b of exp.bullets) {
-      map.set(b.id, {
+      register({
+        bulletId: b.id,
         text: b.text,
         section: 'experience',
         parentId: exp.id,
+        parentTitle,
+        parentContextTitle,
         parentFingerprint,
         techStack: exp.techStack,
       });
@@ -536,17 +560,52 @@ function buildLiveBulletLookup(
       proj.startDate,
       proj.endDate,
     ]);
+    const parentTitle = normalizeTextForComparison(proj.name);
     for (const b of proj.bullets) {
-      map.set(b.id, {
+      register({
+        bulletId: b.id,
         text: b.text,
-        section: 'project',
+        section: 'projects',
         parentId: proj.id,
+        parentTitle,
+        parentContextTitle: parentTitle,
         parentFingerprint,
         techStack: proj.techStack,
       });
     }
   }
-  return map;
+  return { byCompositeKey, byBulletId };
+}
+
+function resolveLiveBulletEntry(
+  detailItem: Pick<BatchBulletDiffItem, 'bulletId' | 'section' | 'itemId' | 'originalText' | 'contextTitle'>,
+  lookup: LiveBulletLookup
+): LiveBulletEntry | undefined {
+  if (detailItem.section && detailItem.itemId) {
+    return lookup.byCompositeKey.get(
+      buildCompositeBulletKey(detailItem.section, detailItem.itemId, detailItem.bulletId)
+    );
+  }
+  const candidates = lookup.byBulletId.get(detailItem.bulletId) ?? [];
+  if (candidates.length <= 1) return candidates[0];
+
+  const normalizedContext = normalizeTextForComparison(detailItem.contextTitle);
+  const byContext = normalizedContext
+    ? candidates.filter(
+        (candidate) =>
+          candidate.parentContextTitle === normalizedContext ||
+          candidate.parentTitle === normalizedContext
+      )
+    : [];
+  const contextPool = byContext.length > 0 ? byContext : candidates;
+  if (contextPool.length === 1) return contextPool[0];
+
+  const normalizedOriginal = normalizeTextForComparison(detailItem.originalText);
+  const byText = contextPool.filter(
+    (candidate) => normalizeTextForComparison(candidate.text) === normalizedOriginal
+  );
+  if (byText.length === 1) return byText[0];
+  return undefined;
 }
 
 function isBatchSummaryStale(
@@ -566,17 +625,14 @@ function isBatchSummaryStale(
 }
 
 function isBatchBulletStale(
-  bulletId: string,
-  detailOriginalText: string,
-  liveLookup: Map<
-    string,
-    { text: string; section: 'experience' | 'project'; parentId: string; parentFingerprint: string }
-  >,
+  detailItem: Pick<BatchBulletDiffItem, 'bulletId' | 'section' | 'itemId' | 'originalText' | 'contextTitle'>,
+  liveLookup: LiveBulletLookup,
   snapshot?: BatchSourceSnapshot
 ): boolean {
-  const live = liveLookup.get(bulletId);
+  const live = resolveLiveBulletEntry(detailItem, liveLookup);
   if (!live) return true;
-  const snap = snapshot?.bulletSnapshots[bulletId];
+  const compositeKey = buildCompositeBulletKey(live.section, live.parentId, live.bulletId);
+  const snap = snapshot?.bulletSnapshots[compositeKey];
   if (snap) {
     if (
       live.section !== snap.section ||
@@ -588,7 +644,7 @@ function isBatchBulletStale(
     }
     return false;
   }
-  return normalizeTextForComparison(live.text) !== normalizeTextForComparison(detailOriginalText);
+  return normalizeTextForComparison(live.text) !== normalizeTextForComparison(detailItem.originalText);
 }
 
 function computeStaleBatchKeys(
@@ -605,7 +661,7 @@ function computeStaleBatchKeys(
   }
   const liveLookup = buildLiveBulletLookup(current);
   for (const item of proposal.detailedUpdates) {
-    if (isBatchBulletStale(item.bulletId, item.originalText, liveLookup, snapshot)) {
+    if (isBatchBulletStale(item, liveLookup, snapshot)) {
       staleKeys.push(item.bulletId);
     }
   }
@@ -734,6 +790,60 @@ function escapeRegExpForRedaction(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+const PROTECTED_HYPHENATED_TECH_TERMS = new Set([
+  'ai-driven',
+  'ai-powered',
+  'ai-native',
+  'ai-based',
+  'ai-assisted',
+  'ai-first',
+  'on-call',
+  'on-prem',
+  'on-premise',
+  'on-premises',
+  'on-site',
+  'on-demand',
+  'on-device',
+  'in-house',
+  'in-memory',
+  'in-app',
+  'in-place',
+  'in-order',
+  'in-flight',
+  'in-browser',
+  'data-driven',
+  'data-intensive',
+  'data-centric',
+  'data-first',
+  'data-pipeline',
+  'open-source',
+  'open-ended',
+  'open-api',
+  'open-telemetry',
+]);
+
+const PROTECTED_HYPHENATED_TECH_REGEX = new RegExp(
+  `(?<![\\p{Script=Latin}\\p{M}-])(?:${Array.from(PROTECTED_HYPHENATED_TECH_TERMS)
+    .sort((a, b) => b.length - a.length)
+    .map(escapeRegExpForRedaction)
+    .join('|')})(?![\\p{Script=Latin}\\p{M}-])`,
+  'giu'
+);
+
+const CHINESE_UNIVERSITY_NEGATIVE_LOOKAHEAD =
+  '(?!大学|学院|交通大学|理工大学|师范|医科大学|中学)';
+
+function extractEnclosingHyphenatedWord(text: string, start: number, end: number): string | null {
+  const isWordOrHyphen = (ch: string) => /[\p{Script=Latin}\p{M}-]/u.test(ch);
+  let left = start;
+  while (left > 0 && isWordOrHyphen(text[left - 1])) left -= 1;
+  let right = end;
+  while (right < text.length && isWordOrHyphen(text[right])) right += 1;
+  const candidate = text.slice(left, right).replace(/^-+|-+$/g, '');
+  if (!candidate.includes('-')) return null;
+  return candidate.toLowerCase();
+}
+
 /**
  * Produces a fully privacy-redacted document for print/PDF cloning by redacting body prose
  * (summary, headline, experience/project bullets, custom sections, certifications, translations),
@@ -743,6 +853,10 @@ function escapeRegExpForRedaction(value: string): string {
 export function buildRedactedPrintDocument(source: ResumeDocument): ResumeDocument {
   const isEnglish = source.locale === 'en-US';
   const baseRedactor = createResumePrivacyRedactor(source);
+  const contactBaseRedactor = createResumePrivacyRedactorWithOptions([source], {
+    includeEmployers: false,
+    includeLocations: false,
+  });
   const placeholders = {
     name: isEnglish ? '[Redacted]' : '[已脱敏]',
     phone: isEnglish ? '[Phone Redacted]' : '[电话已脱敏]',
@@ -813,46 +927,140 @@ export function buildRedactedPrintDocument(source: ResumeDocument): ResumeDocume
     )
   ).sort((a, b) => b.length - a.length);
 
-  const namePattern = (token: string) => {
-    const escaped = escapeRegExpForRedaction(token);
-    return /^[A-Za-z]+$/.test(token)
-      ? `(?<![A-Za-z])${escaped}(?![A-Za-z])`
-      : escaped;
+  const normalizeTokenKey = (token: string) => token.toLowerCase().replace(/\s+/g, ' ').trim();
+  const buildNamedTokenPattern = (token: string, kind: 'city' | 'company' | 'name') => {
+    const parts = token.split(/\s+/).filter(Boolean);
+    if (parts.length === 0) return '';
+    const pattern = parts.map(escapeRegExpForRedaction).join('\\s+');
+    if (parts.every((part) => /^[\p{Script=Latin}\p{M}]+$/u.test(part))) {
+      const latinLetter = '[\\p{Script=Latin}\\p{M}]';
+      return `(?<!${latinLetter})${pattern}(?!${latinLetter})`;
+    }
+    if (kind === 'city' && /\p{Script=Han}$/u.test(parts[parts.length - 1])) {
+      return `${pattern}${CHINESE_UNIVERSITY_NEGATIVE_LOOKAHEAD}`;
+    }
+    return pattern;
   };
   const nameKinds = new Map<string, 'city' | 'company' | 'name'>();
-  for (const token of locationTokens) nameKinds.set(token.toLowerCase(), 'city');
-  for (const token of employerTokens) nameKinds.set(token.toLowerCase(), 'company');
+  for (const token of locationTokens) nameKinds.set(normalizeTokenKey(token), 'city');
+  for (const token of employerTokens) nameKinds.set(normalizeTokenKey(token), 'company');
+  const personNameTokens: string[] = [];
   for (const rawName of [source.basics.fullName, source.enTranslation?.basics?.fullName]) {
-    const name = rawName?.normalize('NFKC').trim().toLowerCase();
-    if (name) nameKinds.set(name, 'name');
+    const name = rawName?.normalize('NFKC').trim();
+    if (name) {
+      const key = normalizeTokenKey(name);
+      nameKinds.set(key, 'name');
+      if (!personNameTokens.includes(key)) personNameTokens.push(key);
+    }
   }
   const namedTokens = [...nameKinds.keys()].sort((a, b) => b.length - a.length);
-  const privatePatterns = new RegExp([
-    '(?<email>[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,})',
-    `(?<phone>${[...phonePatterns, '(?<!\\d)(?:\\+?86[\\s().-]*)?0?1[3-9]\\d[\\s().-]*\\d{4}[\\s().-]*\\d{4}(?!\\d)'].join('|')})`,
-    linkTokens.length && `(?<link>${linkTokens.map(escapeRegExpForRedaction).join('|')})`,
-    namedTokens.length && `(?<privateName>${namedTokens.map(namePattern).join('|')})`,
-  ].filter(Boolean).join('|'), 'gi');
+  const genericCnPhonePattern =
+    '(?<!\\d)(?:(?:\\+|00)\\s*86[\\s().–—-]*)?0?1[3-9]\\d[\\s().–—-]*\\d{4}[\\s().–—-]*\\d{4}(?!\\d)';
+  const emailGroup = '(?<email>[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,})';
+  const phoneGroup = `(?<phone>${[...phonePatterns, genericCnPhonePattern].join('|')})`;
+  const linkGroup = linkTokens.length
+    ? `(?<link>${[...linkTokens.map(escapeRegExpForRedaction), '\\b(?:https?:\\/\\/|www\\.)[^\\s,;，；)]+'].join('|')})`
+    : '(?<link>\\b(?:https?:\\/\\/|www\\.)[^\\s,;，；)]+)';
+
+  const privatePatterns = new RegExp(
+    [
+      emailGroup,
+      phoneGroup,
+      linkGroup,
+      namedTokens.length &&
+        `(?<privateName>${namedTokens
+          .map((token) => buildNamedTokenPattern(token, nameKinds.get(token) ?? 'name'))
+          .filter(Boolean)
+          .join('|')})`,
+    ]
+      .filter(Boolean)
+      .join('|'),
+    'giu'
+  );
+
+  const contactOnlyPatterns = new RegExp(
+    [
+      emailGroup,
+      phoneGroup,
+      linkGroup,
+      personNameTokens.length &&
+        `(?<privateName>${personNameTokens
+          .sort((a, b) => b.length - a.length)
+          .map((token) => buildNamedTokenPattern(token, 'name'))
+          .filter(Boolean)
+          .join('|')})`,
+    ]
+      .filter(Boolean)
+      .join('|'),
+    'giu'
+  );
+
+  const localize = (text: string) => (isEnglish ? text.replaceAll('[已脱敏]', '[Redacted]') : text);
+
+  const runProtectedBaseRedactor = (segment: string, redactorFn: (input: string) => string): string => {
+    if (!segment) return segment;
+    const savedTerms: string[] = [];
+    const guarded = segment.replace(PROTECTED_HYPHENATED_TECH_REGEX, (term) => {
+      const idx = savedTerms.length;
+      savedTerms.push(term);
+      return `\uE000${idx}\uE001`;
+    });
+    const redacted = localize(redactorFn(guarded));
+    if (savedTerms.length === 0) return redacted;
+    return redacted.replace(/\uE000(\d+)\uE001/g, (_, idxStr: string) => savedTerms[Number(idxStr)] ?? '');
+  };
 
   const redactStr = (value: string): string => {
     if (!value) return value;
     const normalized = value.normalize('NFKC');
-    const localize = (text: string) => isEnglish ? text.replaceAll('[已脱敏]', '[Redacted]') : text;
     let out = '';
     let start = 0;
     for (const match of normalized.matchAll(privatePatterns)) {
       const groups = match.groups!;
-      const token = match[0].toLowerCase();
-      const kind = groups.email ? 'email' : groups.phone ? 'phone' : groups.link ? 'link' : nameKinds.get(token) ?? 'name';
+      const tokenKey = normalizeTokenKey(match[0]);
+      const kind = groups.email
+        ? 'email'
+        : groups.phone
+          ? 'phone'
+          : groups.link
+            ? 'link'
+            : (nameKinds.get(tokenKey) ?? 'name');
       const end = match.index + match[0].length;
-      out += localize(baseRedactor(normalized.slice(start, match.index)));
-      // A reference to open-source software is not a reference to an employer or city called Open.
-      out += (kind === 'company' || kind === 'city') && token === 'open' && /^-source(?![A-Za-z])/i.test(normalized.slice(end))
-        ? match[0]
-        : placeholders[kind];
+      out += runProtectedBaseRedactor(normalized.slice(start, match.index), baseRedactor);
+      const enclosingHyphenated =
+        kind === 'company' || kind === 'city'
+          ? extractEnclosingHyphenatedWord(normalized, match.index, end)
+          : null;
+      const shouldPreserveHyphenated = Boolean(
+        enclosingHyphenated && PROTECTED_HYPHENATED_TECH_TERMS.has(enclosingHyphenated)
+      );
+      out += shouldPreserveHyphenated ? match[0] : placeholders[kind];
       start = end;
     }
-    return out + localize(baseRedactor(normalized.slice(start)));
+    return out + runProtectedBaseRedactor(normalized.slice(start), baseRedactor);
+  };
+
+  // Structured techStack & skills redact only contact/email/link/identity, preserving short tech tokens like "Go" / "Go1.22"
+  const redactStructuredContactStr = (value: string): string => {
+    if (!value) return value;
+    const normalized = value.normalize('NFKC');
+    let out = '';
+    let start = 0;
+    for (const match of normalized.matchAll(contactOnlyPatterns)) {
+      const groups = match.groups!;
+      const kind = groups.email
+        ? 'email'
+        : groups.phone
+          ? 'phone'
+          : groups.link
+            ? 'link'
+            : 'name';
+      const end = match.index + match[0].length;
+      out += localize(contactBaseRedactor(normalized.slice(start, match.index)));
+      out += placeholders[kind];
+      start = end;
+    }
+    return out + localize(contactBaseRedactor(normalized.slice(start)));
   };
 
   const masked = maskDocumentForPrivacy(source);
@@ -867,7 +1075,7 @@ export function buildRedactedPrintDocument(source: ResumeDocument): ResumeDocume
       ...masked.experience[idx],
       role: redactStr(exp.role),
       department: exp.department ? redactStr(exp.department) : exp.department,
-      techStack: exp.techStack.map(redactStr),
+      techStack: exp.techStack.map(redactStructuredContactStr),
       bullets: exp.bullets.map((b) => ({ ...b, text: redactStr(b.text) })),
     })),
     projects: source.projects.map((proj, idx) => ({
@@ -875,8 +1083,13 @@ export function buildRedactedPrintDocument(source: ResumeDocument): ResumeDocume
       name: redactStr(proj.name),
       role: redactStr(proj.role),
       summary: proj.summary ? redactStr(proj.summary) : proj.summary,
-      techStack: proj.techStack.map(redactStr),
+      techStack: proj.techStack.map(redactStructuredContactStr),
       bullets: proj.bullets.map((b) => ({ ...b, text: redactStr(b.text) })),
+    })),
+    skills: source.skills.map((group) => ({
+      ...group,
+      category: redactStructuredContactStr(group.category),
+      items: group.items.map(redactStructuredContactStr),
     })),
     certifications: source.certifications.map((c) => redactStr(c)),
     customSections: (source.customSections || []).map((cs, idx) => ({
@@ -907,7 +1120,7 @@ export function buildRedactedPrintDocument(source: ResumeDocument): ResumeDocume
                     ...masked.enTranslation?.experience?.[expId],
                     role: expEn.role && redactStr(expEn.role),
                     department: expEn.department && redactStr(expEn.department),
-                    techStack: expEn.techStack?.map(redactStr),
+                    techStack: expEn.techStack?.map(redactStructuredContactStr),
                     bullets: expEn.bullets
                       ? Object.fromEntries(
                           Object.entries(expEn.bullets).map(([bId, bText]) => [
@@ -928,7 +1141,7 @@ export function buildRedactedPrintDocument(source: ResumeDocument): ResumeDocume
                     ...masked.enTranslation?.projects?.[pId],
                     name: pEn.name && redactStr(pEn.name),
                     role: pEn.role && redactStr(pEn.role),
-                    techStack: pEn.techStack?.map(redactStr),
+                    techStack: pEn.techStack?.map(redactStructuredContactStr),
                     summary: pEn.summary ? redactStr(pEn.summary) : pEn.summary,
                     bullets: pEn.bullets
                       ? Object.fromEntries(
@@ -938,6 +1151,18 @@ export function buildRedactedPrintDocument(source: ResumeDocument): ResumeDocume
                           ])
                         )
                       : undefined,
+                  },
+                ])
+              )
+            : undefined,
+          skills: source.enTranslation.skills
+            ? Object.fromEntries(
+                Object.entries(source.enTranslation.skills).map(([skId, skEn]) => [
+                  skId,
+                  {
+                    ...masked.enTranslation?.skills?.[skId],
+                    category: skEn.category ? redactStructuredContactStr(skEn.category) : skEn.category,
+                    items: skEn.items?.map(redactStructuredContactStr),
                   },
                 ])
               )
@@ -1478,6 +1703,8 @@ const AppInner: React.FC = () => {
   } | null>(null);
   const [pendingBatchReview, setPendingBatchReview] = useState<PendingBatchReviewState | null>(null);
   const batchAbortControllerRef = useRef<AbortController | null>(null);
+  const batchReviewSessionSeqRef = useRef(0);
+  const avatarLoadedDocIdRef = useRef<string | null>(null);
   const translationAbortRef = useRef<AbortController | null>(null);
   const bootLicenseToastSentRef = useRef(false);
   const licenseStateRef = useRef(licenseState);
@@ -2081,6 +2308,7 @@ const AppInner: React.FC = () => {
 
   useEffect(() => {
     return () => {
+      batchReviewSessionSeqRef.current += 1;
       batchAbortControllerRef.current?.abort();
       batchAbortControllerRef.current = null;
       translationAbortRef.current?.abort();
@@ -2108,6 +2336,7 @@ const AppInner: React.FC = () => {
     setBatchStreamStatus(null);
     setDeliveryPackAutoExportTask(null);
     setDeliveryPackInitialRedacted(undefined);
+    batchReviewSessionSeqRef.current += 1;
     batchAbortControllerRef.current?.abort();
     batchAbortControllerRef.current = null;
     setIsBatchRunning(false);
@@ -2179,12 +2408,23 @@ const AppInner: React.FC = () => {
   }, [appRoute, resumeDoc, cancelAutosaveTimer, commitActiveDocNow]);
 
   // Load persisted portrait avatar for the current document from IndexedDB (revoking Blob URLs on switch/unmount)
+  // Always respect resumeDoc.basics.hasAvatar so restoring a foreign or avatar-less snapshot never leaks the old portrait
+  // while keeping the IndexedDB blob intact for Ctrl+Z undo restoration.
   useEffect(() => {
     let cancelled = false;
     let objectUrl: string | null = null;
-    setAvatarUrl(null);
+    if (!resumeDoc.basics.hasAvatar) {
+      avatarLoadedDocIdRef.current = null;
+      setAvatarUrl(null);
+      return;
+    }
+    const switchedDoc = avatarLoadedDocIdRef.current !== resumeDoc.id;
+    if (switchedDoc) {
+      setAvatarUrl(null);
+    }
     void loadAvatarBlob(resumeDoc.id).then((stored) => {
       if (cancelled) return;
+      avatarLoadedDocIdRef.current = resumeDoc.id;
       if (typeof stored === 'string') {
         setAvatarUrl(stored);
       } else if (stored instanceof Blob) {
@@ -2200,7 +2440,9 @@ const AppInner: React.FC = () => {
         URL.revokeObjectURL(objectUrl);
       }
     };
-  }, [resumeDoc.id, avatarReloadTick]);
+  }, [resumeDoc.id, resumeDoc.basics.hasAvatar, avatarReloadTick]);
+
+  const effectiveAvatarUrl = resumeDoc.basics.hasAvatar === true ? avatarUrl : null;
 
   // Flush pending edits synchronously before tab closes or unmount; never resurrect deleted docs or discard failed writes
   useEffect(() => {
@@ -2931,6 +3173,7 @@ const AppInner: React.FC = () => {
   };
 
   const handleCancelBatchRewrite = useCallback(() => {
+    batchReviewSessionSeqRef.current += 1;
     batchAbortControllerRef.current?.abort();
     batchAbortControllerRef.current = null;
     setIsBatchRunning(false);
@@ -2943,6 +3186,12 @@ const AppInner: React.FC = () => {
    * even when a valid BYOK API key is configured.
    */
   const handleRunLocalOfflineTrial = useCallback(() => {
+    batchReviewSessionSeqRef.current += 1;
+    batchAbortControllerRef.current?.abort();
+    batchAbortControllerRef.current = null;
+    setIsBatchRunning(false);
+    setBatchStreamStatus(null);
+
     const current = latestResumeDocRef.current;
     const batchSource = resolveLocalizedResumeView(current);
     const sourceSnapshot = buildBatchSourceSnapshot(batchSource);
@@ -2972,11 +3221,16 @@ const AppInner: React.FC = () => {
       });
       return;
     }
+    const sessionSeq = ++batchReviewSessionSeqRef.current;
     const startDoc = resolveLocalizedResumeView(latestResumeDocRef.current);
     const startSnapshot = buildBatchSourceSnapshot(startDoc);
     const currentFacts = extractFactAnswerList(startDoc.verifiedFacts);
     const hasByokReady = isByokConfigUsable(byokConfig);
     if (!hasByokReady) {
+      batchAbortControllerRef.current?.abort();
+      batchAbortControllerRef.current = null;
+      setIsBatchRunning(false);
+      setBatchStreamStatus(null);
       const localBatch = buildLocalBatchPolishProposal(
         startDoc,
         mode === 'low-score-trial' ? 3 : 8
@@ -2994,14 +3248,12 @@ const AppInner: React.FC = () => {
     const controller = new AbortController();
     batchAbortControllerRef.current = controller;
     const startDocId = startDoc.id;
-    const startContentFingerprint = getResumeContentFingerprint(startDoc);
-    const hasBatchSourceMutated = () => {
+    const shouldAbortRemainingChunks = () => {
+      if (sessionSeq !== batchReviewSessionSeqRef.current || controller.signal.aborted) {
+        return true;
+      }
       const live = latestResumeDocRef.current;
-      return (
-        live.id !== startDocId ||
-        (live.enTranslation !== startDoc.enTranslation ||
-          getResumeContentFingerprint(resolveLocalizedResumeView(live)) !== startContentFingerprint)
-      );
+      return live.id !== startDocId || live.locale !== startDoc.locale;
     };
 
     setIsBatchRunning(true);
@@ -3015,10 +3267,10 @@ const AppInner: React.FC = () => {
         verifiedFacts: startDoc.verifiedFacts,
         signal: controller.signal,
         getLatestDoc: () => latestResumeDocRef.current,
-        isDocumentChanged: hasBatchSourceMutated,
-        shouldHaltDispatch: hasBatchSourceMutated,
+        isDocumentChanged: shouldAbortRemainingChunks,
+        shouldHaltDispatch: shouldAbortRemainingChunks,
         onStreamProgress: (info) => {
-          if (!controller.signal.aborted) {
+          if (!controller.signal.aborted && sessionSeq === batchReviewSessionSeqRef.current) {
             if (uiLocaleRef.current === 'en-US') {
               setBatchStreamStatus(
                 info.streamedChars > 0
@@ -3031,7 +3283,7 @@ const AppInner: React.FC = () => {
           }
         },
         onProgress: (info) => {
-          if (!controller.signal.aborted) {
+          if (!controller.signal.aborted && sessionSeq === batchReviewSessionSeqRef.current) {
             if (info.totalChunks <= 1) {
               setBatchStreamStatus(tRef.current('studio.batch.verifyingRiskGuard'));
             } else if (info.failedBulletIds.length > 0) {
@@ -3058,7 +3310,12 @@ const AppInner: React.FC = () => {
         },
       });
       const liveAfter = latestResumeDocRef.current;
-      if (!controller.signal.aborted && liveAfter.id === startDocId) {
+      if (
+        !controller.signal.aborted &&
+        sessionSeq === batchReviewSessionSeqRef.current &&
+        liveAfter.id === startDocId &&
+        liveAfter.locale === startDoc.locale
+      ) {
         const arrivalStaleKeys = computeStaleBatchKeys(
           resolveLocalizedResumeView(liveAfter), batchRes, startSnapshot
         );
@@ -3084,7 +3341,11 @@ const AppInner: React.FC = () => {
         }
       }
     } catch (err) {
-      if (controller.signal.aborted || latestResumeDocRef.current.id !== startDocId) {
+      if (
+        controller.signal.aborted ||
+        sessionSeq !== batchReviewSessionSeqRef.current ||
+        latestResumeDocRef.current.id !== startDocId
+      ) {
         return;
       }
       if (err instanceof ByokClientError) {
@@ -3145,7 +3406,6 @@ const AppInner: React.FC = () => {
 
     const liveView = resolveLocalizedResumeView(current);
     const isSameLocale = current.locale === sourceSnapshot.locale;
-    const detailedById = new Map(proposal.detailedUpdates.map((item) => [item.bulletId, item]));
     const selectedSet = new Set(selection.selectedBulletIds);
     const liveBulletLookup = buildLiveBulletLookup(liveView);
 
@@ -3185,33 +3445,45 @@ const AppInner: React.FC = () => {
     }
 
     // 2. Validate & resolve selected bullets (experience & projects) against live source snapshot + Risk Guard
+    // Key verified writes by composite `${section}:${itemId}:${bulletId}` so duplicate bullet.id values
+    // across different experiences/projects can never cross-write rewrites or verified numbers.
     const verifiedBulletWrites = new Map<
       string,
       { text: string; methodologyTag: ResumeDocument['experience'][number]['bullets'][number]['methodologyTag'] }
     >();
+    const seenCompositeKeys = new Set<string>();
+    const matchedSelectedIds = new Set<string>();
 
-    for (const bulletId of selectedSet) {
-      const detailItem = detailedById.get(bulletId);
-      const liveEntry = liveBulletLookup.get(bulletId);
+    for (const detailItem of proposal.detailedUpdates) {
+      const bulletId = detailItem.bulletId;
+      if (!selectedSet.has(bulletId)) continue;
+      matchedSelectedIds.add(bulletId);
+      const liveEntry = resolveLiveBulletEntry(detailItem, liveBulletLookup);
       if (
         !isSameLocale ||
-        !detailItem ||
         !liveEntry ||
-        isBatchBulletStale(bulletId, detailItem.originalText, liveBulletLookup, sourceSnapshot)
+        isBatchBulletStale(detailItem, liveBulletLookup, sourceSnapshot)
       ) {
         staleSkippedKeys.add(bulletId);
         continue;
       }
+      const compositeKey = buildCompositeBulletKey(liveEntry.section, liveEntry.parentId, bulletId);
+      if (seenCompositeKeys.has(compositeKey)) continue;
+      seenCompositeKeys.add(compositeKey);
       const candidateText = (selection.editedBullets?.[bulletId] ?? detailItem.rewrittenText).trim();
       if (!candidateText || findRemainingPlaceholders(candidateText).length > 0) {
         blockedRiskCount += 1;
         continue;
       }
-      const scopedFacts = resolveScopedVerifiedFacts(current.verifiedFacts, {
-        section: liveEntry.section === 'experience' ? 'experience' : 'projects',
-        itemId: liveEntry.parentId,
-        bulletId,
-      }, current);
+      const scopedFacts = resolveScopedVerifiedFacts(
+        current.verifiedFacts,
+        {
+          section: liveEntry.section,
+          itemId: liveEntry.parentId,
+          bulletId,
+        },
+        current
+      );
       const check = verifyEditedCandidate(liveEntry.text, candidateText, scopedFacts, {
         techStack: liveEntry.techStack,
       });
@@ -3222,11 +3494,17 @@ const AppInner: React.FC = () => {
         blockedRiskCount += 1;
         continue;
       }
-      verifiedBulletWrites.set(bulletId, {
+      verifiedBulletWrites.set(compositeKey, {
         text: candidateText,
         methodologyTag: detailItem.frameworkApplied,
       });
       appliedCount += 1;
+    }
+
+    for (const bulletId of selectedSet) {
+      if (!matchedSelectedIds.has(bulletId)) {
+        staleSkippedKeys.add(bulletId);
+      }
     }
 
     const staleSkippedCount = staleSkippedKeys.size;
@@ -3268,11 +3546,32 @@ const AppInner: React.FC = () => {
       for (const section of ['experience', 'projects'] as const) {
         for (const entry of current[section]) {
           const writes: Record<string, string> = {};
+          const tagWrites = new Map<
+            string,
+            ResumeDocument['experience'][number]['bullets'][number]['methodologyTag']
+          >();
           for (const bullet of entry.bullets) {
-            const hit = verifiedBulletWrites.get(bullet.id);
-            if (hit) writes[bullet.id] = hit.text;
+            const compositeKey = buildCompositeBulletKey(section, entry.id, bullet.id);
+            const hit = verifiedBulletWrites.get(compositeKey);
+            if (hit) {
+              writes[bullet.id] = normalizeBulletText(hit.text);
+              tagWrites.set(bullet.id, hit.methodologyTag);
+            }
           }
           if (Object.keys(writes).length === 0) continue;
+          nextDoc = {
+            ...nextDoc,
+            [section]: nextDoc[section].map((item) =>
+              item.id === entry.id
+                ? {
+                    ...item,
+                    bullets: item.bullets.map((b) =>
+                      tagWrites.has(b.id) ? { ...b, methodologyTag: tagWrites.get(b.id) } : b
+                    ),
+                  }
+                : item
+            ),
+          };
           const blockId = `${section === 'experience' ? 'exp' : 'proj'}:${entry.id}`;
           nextDoc = applyManualEnglishOverlayEdit(nextDoc, blockId, (overlay) => ({
             ...overlay,
@@ -3287,16 +3586,29 @@ const AppInner: React.FC = () => {
         }
       }
     } else {
-      const applyBullet = (bullet: ResumeDocument['experience'][number]['bullets'][number]) => {
-        const hit = verifiedBulletWrites.get(bullet.id);
-        return hit ? { ...bullet, ...hit, text: normalizeBulletText(hit.text) } : bullet;
-      };
+      const applyEntryBullets = (
+        section: BatchBulletSection,
+        entryId: string,
+        bullets: ResumeDocument['experience'][number]['bullets']
+      ) =>
+        bullets.map((bullet) => {
+          const hit = verifiedBulletWrites.get(
+            buildCompositeBulletKey(section, entryId, bullet.id)
+          );
+          return hit ? { ...bullet, ...hit, text: normalizeBulletText(hit.text) } : bullet;
+        });
       nextDoc = {
         ...current,
         updatedAt: new Date().toISOString(),
         basics: nextSummary === undefined ? current.basics : { ...current.basics, summary: nextSummary },
-        experience: current.experience.map((entry) => ({ ...entry, bullets: entry.bullets.map(applyBullet) })),
-        projects: current.projects.map((entry) => ({ ...entry, bullets: entry.bullets.map(applyBullet) })),
+        experience: current.experience.map((entry) => ({
+          ...entry,
+          bullets: applyEntryBullets('experience', entry.id, entry.bullets),
+        })),
+        projects: current.projects.map((entry) => ({
+          ...entry,
+          bullets: applyEntryBullets('projects', entry.id, entry.bullets),
+        })),
       };
     }
     updateResumeDoc(nextDoc, false);
@@ -3390,35 +3702,68 @@ const AppInner: React.FC = () => {
   );
 
   const handleAdoptMissingKeyword = (kw: string) => {
+    const trimmedKw = kw.trim();
+    if (!trimmedKw) return;
     const current = latestResumeDocRef.current;
     const isEnglish = current.locale === 'en-US';
-    const first = current.skills[0] ?? {
-      id: createStableId('sk'), category: isEnglish ? 'Skills' : '核心技能', items: [],
-    };
-    const keyword = kw.toLowerCase();
+    const keyword = trimmedKw.toLowerCase();
+
     if (isEnglish && current.enTranslation) {
+      const alreadyExists = current.skills.some((group) => {
+        const translated = current.enTranslation?.skills?.[group.id];
+        const effectiveItems = translated?.items?.some((item) => item.trim())
+          ? translated.items
+          : group.items;
+        return effectiveItems.some((item) => item.trim().toLowerCase() === keyword);
+      });
+      if (alreadyExists) return;
+
+      const hadExistingGroups = current.skills.length > 0;
+      const first = current.skills[0] ?? {
+        id: createStableId('sk'),
+        category: '核心技能',
+        items: [],
+      };
       const translated = current.enTranslation.skills?.[first.id];
-      const items = translated?.items?.some((item) => item.trim()) ? translated.items : first.items;
-      if (!items.some((item) => item.toLowerCase() === keyword)) {
-        // A new overlay group needs a structural row ID; the adopted term stays in English only.
-        const baseDoc = current.skills.length ? current : { ...current, skills: [first] };
-        const nextDoc = applyManualEnglishOverlayEdit(baseDoc, `skill:${first.id}`, (overlay) => ({
-          ...overlay,
-          skills: {
-            ...overlay.skills,
-            [first.id]: { category: current.skills.length ? translated?.category : first.category, items: [...items, kw] },
+      const existingFirstItems = translated?.items?.some((item) => item.trim())
+        ? translated.items
+        : first.items;
+      // A new overlay group needs a Chinese structural row ID with empty items; adopted English title & keyword stay in enTranslation only.
+      const baseDoc = hadExistingGroups ? current : { ...current, skills: [first] };
+      const nextDoc = applyManualEnglishOverlayEdit(baseDoc, `skill:${first.id}`, (overlay) => ({
+        ...overlay,
+        skills: {
+          ...overlay.skills,
+          [first.id]: {
+            category: hadExistingGroups ? translated?.category : 'Skills',
+            items: [...existingFirstItems, trimmedKw],
           },
-        }));
-        updateResumeDoc(nextDoc, false);
-      }
-    } else if (!first.items.some((item) => item.toLowerCase() === keyword)) {
-      updateResumeDoc({
+        },
+      }));
+      updateResumeDoc(nextDoc, false);
+      toast.success(t('studio.toast.keywordAdded', { keyword: trimmedKw }));
+      return;
+    }
+
+    const alreadyExists = current.skills.some((group) =>
+      group.items.some((item) => item.trim().toLowerCase() === keyword)
+    );
+    if (alreadyExists) return;
+
+    const first = current.skills[0] ?? {
+      id: createStableId('sk'),
+      category: isEnglish ? 'Skills' : '核心技能',
+      items: [],
+    };
+    updateResumeDoc(
+      {
         ...current,
         updatedAt: new Date().toISOString(),
-        skills: [{ ...first, items: [...first.items, kw] }, ...current.skills.slice(1)],
-      }, false);
-    }
-    toast.success(t('studio.toast.keywordAdded', { keyword: kw }));
+        skills: [{ ...first, items: [...first.items, trimmedKw] }, ...current.skills.slice(1)],
+      },
+      false
+    );
+    toast.success(t('studio.toast.keywordAdded', { keyword: trimmedKw }));
   };
 
   const a4Scale = zoomPercent / 100;
@@ -5621,7 +5966,7 @@ const AppInner: React.FC = () => {
               document={resumeDoc}
               audit={auditReport}
               byokConfig={byokConfig}
-              avatarUrl={avatarUrl}
+              avatarUrl={effectiveAvatarUrl}
               onAvatarChange={setAvatarUrl}
               focusTarget={focusTarget}
               onConsumeFocusTarget={() => setFocusTarget(null)}
@@ -5693,28 +6038,47 @@ const AppInner: React.FC = () => {
                   onLocateIssue={handleLocateIssue}
                   onInsertCoachedBullet={(target, bulletText, tag) => {
                     const current = latestResumeDocRef.current;
+                    const normalizedText = normalizeBulletText(bulletText);
+                    const sectionKey = target.section === 'experience' ? 'experience' : 'projects';
+                    if (!current[sectionKey].some((item) => item.id === target.id)) return;
                     const newBullet = {
                       id: createStableId('coached'),
-                      text: bulletText,
+                      text: normalizedText,
                       methodologyTag: tag,
                     };
-                    if (target.section === 'experience') {
-                      updateResumeDoc({
-                        ...current,
-                        updatedAt: new Date().toISOString(),
-                        experience: current.experience.map((e) =>
-                          e.id === target.id ? { ...e, bullets: [...e.bullets, newBullet] } : e
-                        ),
-                      });
-                    } else {
-                      updateResumeDoc({
-                        ...current,
-                        updatedAt: new Date().toISOString(),
-                        projects: current.projects.map((p) =>
-                          p.id === target.id ? { ...p, bullets: [...p.bullets, newBullet] } : p
-                        ),
-                      });
+                    let nextDoc: ResumeDocument =
+                      sectionKey === 'experience'
+                        ? {
+                            ...current,
+                            updatedAt: new Date().toISOString(),
+                            experience: current.experience.map((e) =>
+                              e.id === target.id ? { ...e, bullets: [...e.bullets, newBullet] } : e
+                            ),
+                          }
+                        : {
+                            ...current,
+                            updatedAt: new Date().toISOString(),
+                            projects: current.projects.map((p) =>
+                              p.id === target.id ? { ...p, bullets: [...p.bullets, newBullet] } : p
+                            ),
+                          };
+                    if (current.locale === 'en-US' && current.enTranslation) {
+                      const blockId = `${sectionKey === 'experience' ? 'exp' : 'proj'}:${target.id}`;
+                      nextDoc = applyManualEnglishOverlayEdit(nextDoc, blockId, (overlay) => ({
+                        ...overlay,
+                        [sectionKey]: {
+                          ...overlay[sectionKey],
+                          [target.id]: {
+                            ...overlay[sectionKey]?.[target.id],
+                            bullets: {
+                              ...overlay[sectionKey]?.[target.id]?.bullets,
+                              [newBullet.id]: normalizedText,
+                            },
+                          },
+                        },
+                      }));
                     }
+                    updateResumeDoc(nextDoc, false);
                     toast.success(t('studio.toast.coachedBulletInserted'));
                   }}
                   masterDocument={masterDocument}
@@ -7291,7 +7655,7 @@ const AppInner: React.FC = () => {
                           ? freeExportAccentColor
                           : previewAccentColor || previewLayoutPatch?.accentColor || null
                       }
-                      avatarUrl={avatarUrl}
+                      avatarUrl={effectiveAvatarUrl}
                       transitionKey={canvasTransitionKey}
                       overflowMm={
                         physicalMetrics?.measured === false
@@ -7339,7 +7703,7 @@ const AppInner: React.FC = () => {
                             highlightMetrics={highlightMetrics}
                             previewTemplateId={exportTemplateId}
                             previewAccentColor={freeExportAccentColor}
-                            avatarUrl={avatarUrl}
+                            avatarUrl={effectiveAvatarUrl}
                             thumbnailMode
                           />
                         </div>
@@ -7485,7 +7849,7 @@ const AppInner: React.FC = () => {
             previewTemplate={currentTemplate}
             previewAccentColor={previewAccentColor || previewLayoutPatch?.accentColor || currentTemplate.defaultAccent}
             fallbackTemplate={exportTemplate}
-            avatarUrl={avatarUrl}
+            avatarUrl={effectiveAvatarUrl}
             privacyMask={proExportRedactedOverride ?? privacyMask}
             highlightMetrics={highlightMetrics}
             onUnlockAndExport={() => {
@@ -7730,11 +8094,24 @@ const AppInner: React.FC = () => {
             onRestoreSnapshot={(snap) => {
               const current = latestResumeDocRef.current;
               const restored = snap.document;
-              const importMeta = current.id === restored.id && current.importMeta?.rawText && !restored.importMeta?.rawText
+              const isSameSourceDoc = current.id === restored.id;
+              const importMeta = isSameSourceDoc && current.importMeta?.rawText && !restored.importMeta?.rawText
                 ? { ...(restored.importMeta ?? current.importMeta), rawText: current.importMeta.rawText }
                 : restored.importMeta;
+              const restoredBasics = isSameSourceDoc
+                ? restored.basics
+                : { ...restored.basics, hasAvatar: false };
               resetTransientDocState();
-              updateResumeDoc({ ...restored, id: current.id, importMeta, updatedAt: new Date().toISOString() }, false);
+              updateResumeDoc(
+                {
+                  ...restored,
+                  id: current.id,
+                  basics: restoredBasics,
+                  importMeta,
+                  updatedAt: new Date().toISOString(),
+                },
+                false
+              );
               toast.success(t('studio.toast.snapshotRestored', { label: snap.label }));
             }}
             onDeleteSnapshot={(id) => {
