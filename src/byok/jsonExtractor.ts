@@ -24,6 +24,14 @@ function stripThoughtBlocks(text: string): string {
     if (depth !== 0) break;
     bodyStart = opening.lastIndex = closes.lastIndex;
   }
+  if (bodyStart === 0 && !/^(?:\{|```)/.test(text.trimStart())) {
+    closes.lastIndex = 0;
+    for (let tag = closes.exec(text); tag; tag = closes.exec(text)) {
+      if (!tag[2]) continue;
+      if (tag[1]) bodyStart = closes.lastIndex;
+      break;
+    }
+  }
   text = text.slice(bodyStart);
 
   // Mask complete strings without shifting tag offsets. Broken quotes in reasoning can still precede a real close.

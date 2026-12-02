@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_BYOK_CONFIG } from '@/byok/byokClient';
 import * as jsonExtractor from '@/byok/jsonExtractor';
-import { DEFAULT_TARGET_PROFILE, type ResumeDocument, type RoleCategory, type RoleLevel } from '@/core/resumeSchema';
+import { DEFAULT_TARGET_PROFILE, normalizeDateToken, type ResumeDocument, type RoleCategory, type RoleLevel } from '@/core/resumeSchema';
 import { DEFAULT_RESUME_DOCUMENT } from '@/core/sampleResumes';
 import { verifyEditedCandidate } from '@/methodology/aiRiskGuard';
 import {
@@ -17,6 +17,7 @@ import {
   isPublicSectorInterviewContext,
   runAdvisoryConsultWithByok,
 } from '@/methodology/interviewPrepEngine';
+import { analyzeJdGapWithMaster } from '@/methodology/jdGapAnalyzer';
 import { isPredominantlyChinese } from '@/methodology/localizedView';
 import {
   CAMPUS_PROXY_PRESETS,
@@ -973,7 +974,7 @@ describe('P0 Batch B · Profile Inference, Audit Fairness, Quantification, Optim
 
       for (const tc of publicSectorCases) {
         const doc = cloneBaseDoc();
-        doc.basics.fullName = '王明月';
+        doc.basics.fullName = '王 明月';
         doc.targetRole = tc.targetRole;
         doc.basics.headline = tc.headline;
         doc.targetJd = tc.targetJd;
@@ -1018,7 +1019,7 @@ describe('P0 Batch B · Profile Inference, Audit Fairness, Quantification, Optim
 
       // 2) BYOK path: masks school & name on input side AND scrubs disobedient LLM output
       const byokPublicDoc = cloneBaseDoc();
-      byokPublicDoc.basics.fullName = '王明月';
+      byokPublicDoc.basics.fullName = '王 明月';
       byokPublicDoc.targetRole = '省直机关选调生';
       byokPublicDoc.basics.headline = '选调生候选人';
       byokPublicDoc.basics.summary = '我是王明月，毕业于山东大学法学院，长期参与社区基层治理调研。';
@@ -1111,6 +1112,7 @@ describe('P0 Batch B · Profile Inference, Audit Fairness, Quantification, Optim
         fetchImpl: mockByokFetch as unknown as typeof fetch,
       });
       expect(capturedUserPrompt).not.toContain('王明月');
+      expect(capturedUserPrompt).not.toContain('王 明月');
       expect(capturedUserPrompt).not.toContain('山东大学');
       expect(byokPack.pitch1Min).not.toContain('王明月');
       expect(byokPack.pitch1Min).not.toContain('山东大学');
@@ -1328,6 +1330,47 @@ describe('P0 Batch B · Profile Inference, Audit Fairness, Quantification, Optim
       expect(levelOrder[chiefPhysician.roleLevel]).toBeGreaterThanOrEqual(levelOrder[associateChiefPhysician.roleLevel]);
       expect(levelOrder[chiefPhysician.roleLevel]).toBeGreaterThanOrEqual(levelOrder[nurseInCharge.roleLevel]);
       expect(levelOrder[associateChiefPhysician.roleLevel]).toBeGreaterThanOrEqual(levelOrder[nurseInCharge.roleLevel]);
+    });
+
+    it.each(['目前在职', '迄今', '截至目前', '仍在职', '至 今', 'currently', 'up to now'])('用「%s」计算连续全职工龄并保持在职状态', (endDate) => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date(2026, 11, 3));
+      const doc = cloneBaseDoc();
+      doc.targetProfile = { ...DEFAULT_TARGET_PROFILE, careerStage: 'employed-active' };
+      doc.basics.yearsOfExperience = '';
+      doc.targetJd = '要求 4 年以上后端开发经验，熟悉 Go。';
+      const entry = { ...doc.experience[0], employmentType: 'full-time' as const, role: '后端开发工程师' };
+      doc.experience = [
+        { ...entry, id: 'ongoing', startDate: '2023.07', endDate },
+        { ...entry, id: 'previous', startDate: '2021.07', endDate: '2023.06' },
+      ];
+      expect(normalizeDateToken(endDate)).toBe('至今');
+      expect(analyzeJdGapWithMaster({ currentDoc: doc }).tieredJd?.hardGates)
+        .toContainEqual(expect.objectContaining({ kind: 'years', resumeStatus: 'matched' }));
+      expect(auditResumeDocument(doc).actionableChecklist.map(({ id }) => id)).not.toContain('stage-employed-date-mismatch');
+    });
+
+    it('JD 差距与审计同时保留含非资质否定词的七项实证', () => {
+      const doc = cloneBaseDoc();
+      doc.targetJd = '要求精通 Go、Kafka、PostgreSQL、Redis、PyTorch、Serverless，熟悉无菌操作。';
+      doc.targetProfile = { ...DEFAULT_TARGET_PROFILE, roleCategory: 'general-function' };
+      doc.basics.summary = '';
+      doc.basics.headline = '';
+      doc.education = [];
+      doc.projects = [];
+      doc.certifications = [];
+      doc.customSections = [];
+      doc.experience = [{ ...doc.experience[0], company: '云岫科技', role: '研发工程师', techStack: [], bullets: [
+        '使用 Go 与 Kafka 重构实时计费引擎（预计全年节省算力成本 120 万）',
+        'Achieved no data loss during PostgreSQL cluster migration',
+        'Built a candidate recall service with PyTorch handling 50k pending requests',
+      ].map((text, index) => ({ id: `keyword-${index}`, text })) }];
+      doc.skills = [{ id: 'skill-keywords', category: '技能', items: [
+        '非关系型数据库 (Redis, MongoDB)', '无服务器架构 (Serverless)', '无菌操作',
+      ] }];
+      const expected = ['Go', 'Kafka', 'PostgreSQL', 'Redis', 'PyTorch', 'Serverless', '无菌'].sort();
+      expect(analyzeJdGapWithMaster({ currentDoc: doc }).matchedKeywords.sort()).toEqual(expected);
+      expect(auditResumeDocument(doc).jdMatch.matchedKeywords.sort()).toEqual(expected);
     });
 
     it('preserves case-sensitive C/TS/Node experience proof, detects 17-char short Chinese JD as low-coverage, classifies block-level nice-to-have Rust, and strips non-held/pending CPA certs in resumeAuditEngine', () => {

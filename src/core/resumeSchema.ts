@@ -414,6 +414,9 @@ const EN_MONTH_MAP: Record<string, string> = {
   december: '12',
 };
 
+export const PRESENT_END_DATE_REGEX =
+  /^(?:至今|至\s*今|迄今|目前|现在|目前在职|仍在职|在职|截至目前|present|current|currently|ongoing|to\s+date|up\s+to\s+now|now)$/i;
+
 /**
  * Normalizes dates, whitespace, and punctuation so identical semantic content always
  * yields a reproducible layout and identical content hash.
@@ -421,7 +424,7 @@ const EN_MONTH_MAP: Record<string, string> = {
 export function normalizeDateToken(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
-  if (/^(至今|现在|目前|在职|present|current|now|ongoing|to\s*date)$/i.test(trimmed)) {
+  if (PRESENT_END_DATE_REGEX.test(trimmed)) {
     return '至今';
   }
   // YYYY.MM.DD / YYYY-MM-DD / YYYY/MM/DD / YYYY年MM月DD日
