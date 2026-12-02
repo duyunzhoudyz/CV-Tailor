@@ -6,7 +6,7 @@ import { Select, SelectItem } from '@/components/base/select/select';
 import { Switch } from '@/components/base/switch/switch';
 import { cx } from '@/utils/cx';
 import { normalizeDateToken, parseDateToMonthIndex } from '@/core/resumeSchema';
-import { useOptionalI18n } from '@/core/i18n';
+import { useOptionalI18n, type UiLocale } from '@/core/i18n';
 
 export interface MonthRangeFieldProps {
   label?: React.ReactNode;
@@ -14,6 +14,7 @@ export interface MonthRangeFieldProps {
   endDate: string;
   onChange: (nextStart: string, nextEnd: string) => void;
   presentLabel?: string;
+  uiLanguage?: UiLocale;
   className?: string;
 }
 
@@ -40,9 +41,11 @@ export const MonthRangeField: React.FC<MonthRangeFieldProps> = ({
   endDate,
   onChange,
   presentLabel: customPresentLabel,
+  uiLanguage,
   className,
 }) => {
-  const isEn = useOptionalI18n()?.locale === 'en-US';
+  const i18nLocale = useOptionalI18n()?.locale;
+  const isEn = (uiLanguage ?? i18nLocale) === 'en-US';
   const presentLabel = isEn
     ? customPresentLabel === '在读' ? 'Currently enrolled' : customPresentLabel && customPresentLabel !== '至今' ? customPresentLabel : 'Present'
     : customPresentLabel ?? '至今';

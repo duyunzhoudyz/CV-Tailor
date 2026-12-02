@@ -741,6 +741,20 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
     const isPreviewing = previewTemplateId === tpl.id;
     const isLocked = tpl.tier === 'pro' && !capabilities.allowProTemplates;
     const craftBadge = FLAGSHIP_CRAFT_BADGES[tpl.id];
+    const thumbAriaLabel = isEnUi
+      ? isLocked
+        ? `Try on Pro template "${tpl.englishCode}"`
+        : `Use template "${tpl.englishCode}"`
+      : isLocked
+        ? `试穿预览 Pro 模板「${tpl.name}」`
+        : `选用模板「${tpl.name}」`;
+    const thumbTitleLabel = isEnUi
+      ? isLocked
+        ? `Try on "${tpl.englishCode}"`
+        : `Apply "${tpl.englishCode}"`
+      : isLocked
+        ? `试穿预览「${tpl.name}」`
+        : `应用「${tpl.name}」`;
 
     return (
       <div
@@ -778,9 +792,7 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
           </div>
           <button
             type="button"
-            aria-label={
-              isLocked ? `试穿预览 Pro 模板「${tpl.name}」` : `选用模板「${tpl.name}」`
-            }
+            aria-label={thumbAriaLabel}
             aria-pressed={isSelected || isPreviewing}
             onClick={() => {
               if (isLocked && onPreviewProTemplate) {
@@ -790,11 +802,9 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
               }
             }}
             className="absolute inset-0 z-10 block size-full cursor-pointer rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-border-focus-ring"
-            title={isLocked ? `试穿预览「${tpl.name}」` : `应用「${tpl.name}」`}
+            title={thumbTitleLabel}
           >
-            <span className="sr-only">
-              {isLocked ? `试穿预览 Pro 模板「${tpl.name}」` : `选用模板「${tpl.name}」`}
-            </span>
+            <span className="sr-only">{thumbAriaLabel}</span>
           </button>
         </div>
 

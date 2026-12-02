@@ -108,6 +108,37 @@ describe('Wave 3 · W3-C Visual Polish, BoardUI Parity, WCAG Touch Targets & A11
     expect(onSelectTemplate).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'ats-standard' }),
     );
+
+    // [Carbon P2-3] In UI: EN, thumbnail overlay buttons localize aria-label, title, and .sr-only via tpl.englishCode with zero Chinese
+    cleanup();
+    localStorage.setItem(UI_LOCALE_STORAGE_KEY, 'en-US');
+    const enView = render(
+      <I18nProvider>
+        <TemplateGalleryPanel
+          document={DEFAULT_RESUME_DOCUMENT}
+          capabilities={EDITION_CATALOG.community}
+          onSelectTemplate={onSelectTemplate}
+          onPreviewProTemplate={onPreviewProTemplate}
+          onChangeLayout={vi.fn()}
+          onOpenUpgradeModal={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    const enThumbButtons = Array.from(
+      enView.container.querySelectorAll<HTMLButtonElement>('button.absolute.inset-0'),
+    );
+    expect(enThumbButtons.length).toBe(RESUME_TEMPLATES.length);
+    for (const btn of enThumbButtons) {
+      expect(btn.getAttribute('aria-label') || '').not.toMatch(/\p{Script=Han}/u);
+      expect(btn.getAttribute('title') || '').not.toMatch(/\p{Script=Han}/u);
+      expect(btn.textContent || '').not.toMatch(/\p{Script=Han}/u);
+    }
+    expect(
+      screen.getByRole('button', { name: 'Try on Pro template "Executive Ivory Pro"' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Use template "ATS Classic"' }),
+    ).toBeInTheDocument();
   });
 
   it('[Neon P2-7] LandingFooter dynamically outputs current year via Date and strips typography overrides across landing sections', () => {
@@ -213,8 +244,16 @@ describe('Wave 3 · W3-C Visual Polish, BoardUI Parity, WCAG Touch Targets & A11
     const bottomFade = screen.getByTestId('hero-curtain-bottom-fade');
     expect(bottomFade).toHaveAttribute('aria-hidden', 'true');
     expect(bottomFade.className).toContain('pointer-events-none');
-    expect(bottomFade.className).toContain('bottom-0');
-    expect(bottomFade.style.background).toContain('linear-gradient');
+    expect(bottomFade.style.maskImage).toBe(
+      'linear-gradient(to bottom, #000 calc(100% - 5rem), transparent 100%)',
+    );
+    expect(bottomFade.style.background).toBe('');
+
+    const curtainSource = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/aha/BeforeAfterCurtainStage.tsx'),
+      'utf-8',
+    );
+    expect(curtainSource).not.toContain('rgba(255, 255, 255');
   });
 
   it('[Neon P1-6 & P2-4] BentoWorkflowSection meets WCAG touch targets on Card 04 tabs and balances Card 04 height with a bottom status footer', () => {

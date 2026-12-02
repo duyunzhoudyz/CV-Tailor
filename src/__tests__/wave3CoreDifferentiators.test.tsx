@@ -1,3 +1,4 @@
+import React from 'react';
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -5,11 +6,12 @@ import JSZip from 'jszip';
 import { ByokClientError, DEFAULT_BYOK_CONFIG } from '@/byok/byokClient';
 import { I18nProvider, UI_LOCALE_STORAGE_KEY } from '@/core/i18n';
 import { buildJobDeliveryPackPreview, exportJobDeliveryPackZip } from '@/core/jobDeliveryPack';
-import { DEFAULT_TARGET_PROFILE, type ResumeDocument } from '@/core/resumeSchema';
+import { DEFAULT_TARGET_PROFILE, type ResumeDocument, type VerifiedFact } from '@/core/resumeSchema';
 import { DEFAULT_RESUME_DOCUMENT } from '@/core/sampleResumes';
 import { BulletEditorRow } from '@/components/editor/BulletEditorRow';
 import { MethodologyClinicPanel } from '@/components/MethodologyClinicPanel';
 import {
+  buildInterviewGroundingCheck,
   buildLocalInterviewPrepPack,
   extractAdoptedVerifiedBulletsForPrep,
   generateInterviewPrepPackWithByok,
@@ -181,37 +183,77 @@ describe('Wave 3 · W3-A Core Differentiators', () => {
       }
     }
 
-    // Two-stage UI flow in BulletEditorRow: click capsule -> enter real facts -> constrained XYZ synthesis
+    // Two-stage UI flow in BulletEditorRow: empty capsule guard -> real fact synthesis -> withdrawn fact block
     const onAppendVerifiedFact = vi.fn();
     const onAdoptRewrite = vi.fn();
-    render(
-      <I18nProvider>
-        <BulletEditorRow
-          docId="doc-w3"
-          bullet={{
-            id: 'b-flat-1',
-            text: '负责订单查询接口日常开发与维护工作。',
-            methodologyTag: 'RAW',
-          }}
-          contextTitle="云矩科技 · 后端工程师"
-          techStack={['Go', 'Redis']}
-          targetRole="高级后端工程师"
-          targetJd=""
-          targetProfile={{ ...DEFAULT_TARGET_PROFILE, roleCategory: 'backend' }}
-          missingJdKeywords={[]}
-          recommendedFramework="XYZ"
-          locale="zh-CN"
-          byokConfig={DEFAULT_BYOK_CONFIG}
-          hasUsableByok={false}
-          targetScope={{ section: 'experience', itemId: 'exp-1', bulletId: 'b-flat-1' }}
-          onUpdateText={vi.fn()}
-          onAdoptRewrite={onAdoptRewrite}
-          onAppendVerifiedFact={onAppendVerifiedFact}
-          onDelete={vi.fn()}
-          onOpenByokModal={vi.fn()}
-        />
-      </I18nProvider>,
-    );
+    const baseDoc: ResumeDocument = {
+      ...structuredClone(DEFAULT_RESUME_DOCUMENT),
+      id: 'doc-w3',
+      verifiedFacts: [],
+    };
+
+    function ControlledBulletHarness({
+      externalFacts,
+    }: {
+      externalFacts?: VerifiedFact[];
+    }) {
+      const [facts, setFacts] = React.useState<VerifiedFact[]>(externalFacts ?? []);
+      React.useEffect(() => {
+        if (externalFacts !== undefined) {
+          setFacts(externalFacts);
+        }
+      }, [externalFacts]);
+
+      const currentDoc = React.useMemo(
+        () => ({ ...baseDoc, verifiedFacts: facts }),
+        [facts],
+      );
+
+      return (
+        <I18nProvider>
+          <BulletEditorRow
+            docId="doc-w3"
+            doc={currentDoc}
+            verifiedFacts={facts}
+            bullet={{
+              id: 'b-flat-1',
+              text: '负责订单查询接口日常开发与维护工作。',
+              methodologyTag: 'RAW',
+            }}
+            contextTitle="云矩科技 · 后端工程师"
+            techStack={['Go', 'Redis']}
+            targetRole="高级后端工程师"
+            targetJd=""
+            targetProfile={{ ...DEFAULT_TARGET_PROFILE, roleCategory: 'backend' }}
+            missingJdKeywords={[]}
+            recommendedFramework="XYZ"
+            locale="zh-CN"
+            byokConfig={DEFAULT_BYOK_CONFIG}
+            hasUsableByok={false}
+            targetScope={{ section: 'experience', itemId: 'exp-1', bulletId: 'b-flat-1' }}
+            onUpdateText={vi.fn()}
+            onAdoptRewrite={onAdoptRewrite}
+            onAppendVerifiedFact={(payload) => {
+              onAppendVerifiedFact(payload);
+              setFacts((prev) => [
+                ...prev,
+                {
+                  id: `vf-${prev.length + 1}`,
+                  question: payload.question || '证据补全',
+                  answer: payload.factText,
+                  targetRef: payload.targetRef,
+                  createdAt: '2026-12-02T00:00:00.000Z',
+                },
+              ]);
+            }}
+            onDelete={vi.fn()}
+            onOpenByokModal={vi.fn()}
+          />
+        </I18nProvider>
+      );
+    }
+
+    const view = render(<ControlledBulletHarness />);
 
     // Check WCAG 2.5.8 touch target classes on XYZ / STAR / CAR segmented items
     const xyzRadio = screen.getByRole('radio', { name: 'XYZ' });
@@ -226,8 +268,18 @@ describe('Wave 3 · W3-A Core Differentiators', () => {
     const factInput = within(slotCoach).getByRole('textbox');
     expect((factInput as HTMLInputElement).value).toBe('业务与流量规模：');
 
+    // [Codex P2-1] Selecting only a micro-capsule prefix (or adding a placeholder) keeps Synthesize disabled!
+    const synthBtn = within(slotCoach).getByRole('button', { name: '约束合成真实 XYZ' });
+    expect(synthBtn).toBeDisabled();
+    await user.type(factInput, '[[待补充]');
+    expect(synthBtn).toBeDisabled();
+    await user.clear(factInput);
+    await user.click(within(slotCoach).getByRole('button', { name: '+ 并发/流量量级' }));
+    expect(synthBtn).toBeDisabled();
+
     await user.type(factInput, '支撑 1600 QPS 峰值，引入多级缓存将 P99 由 380ms 降至 45ms');
-    await user.click(within(slotCoach).getByRole('button', { name: '约束合成真实 XYZ' }));
+    expect(synthBtn).toBeEnabled();
+    await user.click(synthBtn);
 
     expect(onAppendVerifiedFact).toHaveBeenCalledTimes(1);
     expect(onAppendVerifiedFact.mock.calls[0][0]).toMatchObject({
@@ -235,6 +287,30 @@ describe('Wave 3 · W3-A Core Differentiators', () => {
     });
     expect(screen.getByText('零越权 · Risk Clean')).toBeInTheDocument();
 
+    // [Codex P1-2] Withdraw the verified fact from doc.verifiedFacts BEFORE applying -> blocks stale rewrite & prompts regeneration!
+    view.rerender(<ControlledBulletHarness externalFacts={[]} />);
+    expect(screen.queryByText('零越权 · Risk Clean')).not.toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(/所依赖的已核实事实已被删除或撤销/);
+    const applyBtnAfterWithdraw = screen.getByRole('button', { name: '采纳' });
+    expect(applyBtnAfterWithdraw).toBeDisabled();
+    await user.click(applyBtnAfterWithdraw);
+    expect(onAdoptRewrite).not.toHaveBeenCalled();
+
+    // Re-supply verified fact -> unlocks Apply cleanly
+    view.rerender(
+      <ControlledBulletHarness
+        externalFacts={[
+          {
+            id: 'vf-restored',
+            question: '证据补全',
+            answer: '业务与流量规模：支撑 1600 QPS 峰值，引入多级缓存将 P99 由 380ms 降至 45ms',
+            targetRef: 'experience:exp-1:b-flat-1',
+            createdAt: '2026-12-02T00:00:00.000Z',
+          },
+        ]}
+      />,
+    );
+    expect(screen.getByText('零越权 · Risk Clean')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '采纳' }));
     expect(onAdoptRewrite).toHaveBeenCalledTimes(1);
     expect(onAdoptRewrite.mock.calls[0][0]).toContain('1600 QPS');
@@ -480,33 +556,146 @@ describe('Wave 3 · W3-A Core Differentiators', () => {
     expect(capturedUser).toContain('adoptedVerifiedBullets');
     expect(capturedSystem).toContain('adoptedVerifiedBullets');
     expect(onlinePack.pressureQuestions[0].linkedSource).toBe(extracted[0].linkedSource);
+
+    // [Grok P1-3] English BYOK grounding check uses idiomatic English disclaimer prefix + newline (while zh-CN stays backward-compatible)
+    const enDocForGrounding = createCleanEnglishDoc();
+    enDocForGrounding.targetJd += '\nRequired: Cypress.';
+    const checkEn = buildInterviewGroundingCheck(enDocForGrounding, 'en-US');
+    const groundedEnQ = checkEn({
+      id: 'en-unverified-tool',
+      category: 'architecture-depth',
+      question: 'How did you run Cypress regression suites at CloudMatrix Inc.?',
+      whyAsked: 'Check testing depth.',
+      starAnswerFramework: {
+        situationTask: 'Needed browser regression safety.',
+        action: 'I compared Playwright, Cypress, and Selenium before rolling out Cypress.',
+        result: 'Kept INP at 42ms.',
+      },
+      followUpProbes: ['How did you shard suites?', 'How did you debug flakes?'],
+      redFlagsToAvoid: ['Inventing tools not used'],
+      linkedSource: 'CloudMatrix Inc.',
+    });
+    expect(groundedEnQ.question).toMatch(
+      /^\[Reference phrasing only — if not actually used in this role, replace with your real tools or approach\]\nHow did you run Cypress/,
+    );
+    expect(groundedEnQ.starAnswerFramework.action).toMatch(
+      /^\[Reference phrasing only — if not actually used in this role, replace with your real tools or approach\]\nI compared Playwright/,
+    );
+    expect(groundedEnQ.question).not.toMatch(/[\u4e00-\u9fff]/);
+
+    // [Codex P2-2 + P2-3 + Grok P2-1] Stateless placeholder check, qualitative-only probes, and empty-resume honesty
+    const qualDoc = createCleanEnglishDoc();
+    qualDoc.experience[0].bullets = [
+      { id: 'ph-adj-1', text: 'Optimized pipeline [TBD]', methodologyTag: 'XYZ' },
+      { id: 'ph-adj-2', text: 'Scaled worker pool [TBD]', methodologyTag: 'STAR' },
+      {
+        id: 'qual-only-1',
+        text: 'Architected a plugin-based AST schema validator decoupling form rules from UI components.',
+        methodologyTag: 'STAR',
+      },
+    ];
+    qualDoc.projects = [];
+    const qualExtracted = extractAdoptedVerifiedBulletsForPrep(qualDoc);
+    // Both adjacent [TBD] bullets are filtered without stateful /g regex leak
+    expect(qualExtracted.map((b) => b.bulletId)).toEqual(['qual-only-1']);
+    expect(qualExtracted[0].hasMetric).toBe(false);
+
+    const qualPack = buildLocalInterviewPrepPack(qualDoc, undefined, [], { uiLocale: 'en-US' });
+    const qualQuestion = qualPack.pressureQuestions.find(
+      (q) => q.id === 'local-q-verified-qual-only-1',
+    );
+    expect(qualQuestion).toBeDefined();
+    expect(qualQuestion?.question).toContain('core business or technical complexity');
+    expect(qualQuestion?.question).not.toContain('baseline measured');
+
+    const emptyResume = createCleanEnglishDoc();
+    emptyResume.experience = [];
+    emptyResume.projects = [];
+    emptyResume.basics.summary = '';
+    const emptyEnPack = buildLocalInterviewPrepPack(emptyResume, undefined, [], {
+      uiLocale: 'en-US',
+    });
+    expect(emptyEnPack.pitch1Min).toContain('No recorded accomplishment in this resume.');
+    expect(emptyEnPack.pitch3Min).toContain('No recorded accomplishment in this resume.');
+    expect(emptyEnPack.pitch3Min).not.toContain('Delivered core modules');
+
+    const emptyZhPack = buildLocalInterviewPrepPack(
+      { ...emptyResume, locale: 'zh-CN' },
+      undefined,
+      [],
+      { uiLocale: 'zh-CN' },
+    );
+    expect(emptyZhPack.pitch1Min).toContain('简历中暂无已记录要点。');
+    expect(emptyZhPack.pitch3Min).toContain('简历中暂无已记录要点。');
   });
 
-  it('4. jobDeliveryPack includes bilingual Evidence-Lock Receipt and dynamically loads JSZip for valid ZIP output', async () => {
-    // Zh-CN receipt check + redacted ZIP check
+  it('4. jobDeliveryPack audits real unverified numbers & placeholders vs. baseline, filters invalid facts, and aligns EN adopted counts', async () => {
+    // Zh-CN receipt check: filters empty capsule prefix, placeholder fact, and dangling deleted-entry targetRef!
+    const zhBaseline = structuredClone(DEFAULT_RESUME_DOCUMENT);
     const zhDoc = structuredClone(DEFAULT_RESUME_DOCUMENT);
+    // Introduce 1 unverified added number ("提升 77%") on exp-1-b1 + 2 adjacent placeholder bullets on projects
+    zhDoc.experience[0].bullets[0].text = `${zhDoc.experience[0].bullets[0].text.replace(/。$/, '')}，吞吐额外提升 77%。`;
+    zhDoc.projects[0].bullets = [
+      { id: 'adj-ph-1', text: '重构解析管线 [待补充]', methodologyTag: 'XYZ' },
+      { id: 'adj-ph-2', text: '压缩构建产物 [待补充]', methodologyTag: 'CAR' },
+    ];
     zhDoc.verifiedFacts = [
       {
-        id: 'vf-pack-1',
+        id: 'vf-pack-valid',
         question: '耗时对比',
         answer: 'LCP 由 3.4s 降至 1.2s',
         targetRef: 'experience:exp-2:exp-2-b1',
         createdAt: '2026-12-02T00:00:00.000Z',
       },
+      {
+        id: 'vf-empty-capsule',
+        question: '空胶囊前缀',
+        answer: '业务与流量规模：',
+        targetRef: 'experience:exp-1:exp-1-b1',
+        createdAt: '2026-12-02T00:00:00.000Z',
+      },
+      {
+        id: 'vf-placeholder',
+        question: '占位事实',
+        answer: '性能耗时变化：[待补充]',
+        targetRef: 'experience:exp-1:exp-1-b1',
+        createdAt: '2026-12-02T00:00:00.000Z',
+      },
+      {
+        id: 'vf-dangling',
+        question: '已删条目引用',
+        answer: '支撑 3000 QPS',
+        targetRef: 'experience:deleted-exp-99:deleted-b-99',
+        createdAt: '2026-12-02T00:00:00.000Z',
+      },
     ];
     const zhAudit = auditResumeDocument(zhDoc);
-    const zhPreview = buildJobDeliveryPackPreview({
+
+    // Without baselineDoc: explicitly notes no baseline instead of claiming "0 unverified numbers"
+    const zhNoBaseline = buildJobDeliveryPackPreview({
       currentDoc: zhDoc,
       activeTemplateId: 'ats-standard',
       activeTemplateName: 'ATS 标准单栏',
       audit: zhAudit,
       jdGap: analyzeJdGapWithMaster({ currentDoc: zhDoc }),
     });
+    expect(zhNoBaseline.changeReceiptMarkdown).toContain('## 零幻觉证据锁收据（Evidence-Lock Receipt）');
+    expect(zhNoBaseline.changeReceiptMarkdown).toContain('已核实事实数量：1 条');
+    expect(zhNoBaseline.changeReceiptMarkdown).toContain('待补充占位符数量：2 处');
+    // Both adjacent [待补充] project bullets were excluded from adopted bullets (only the 3 clean experience bullets remain)
+    expect(zhNoBaseline.changeReceiptMarkdown).toContain('已采纳方法论要点：3 条');
+    expect(zhNoBaseline.changeReceiptMarkdown).toContain('未提供基线，已按当前已核实事实汇总');
 
-    expect(zhPreview.changeReceiptMarkdown).toContain('## 零幻觉证据锁收据（Evidence-Lock Receipt）');
-    expect(zhPreview.changeReceiptMarkdown).toContain('已核实事实数量：1 条');
-    expect(zhPreview.changeReceiptMarkdown).toContain('已采纳方法论要点：4 条');
-    expect(zhPreview.changeReceiptMarkdown).toContain('0 条未经用户核实的新造数字');
+    // With baselineDoc: accurately reports 1 unverified added number ("77%") and 2 unfilled placeholders
+    const zhPreview = buildJobDeliveryPackPreview({
+      currentDoc: zhDoc,
+      baselineDoc: zhBaseline,
+      activeTemplateId: 'ats-standard',
+      activeTemplateName: 'ATS 标准单栏',
+      audit: zhAudit,
+      jdGap: analyzeJdGapWithMaster({ currentDoc: zhDoc }),
+    });
+    expect(zhPreview.changeReceiptMarkdown).toContain('较基线新增未核实数字 1 处，待补充占位符 2 处');
     expect(zhPreview.changeReceiptMarkdown).toContain('本地隐私优先');
 
     const { blob: zhZipBlob, filename } = await exportJobDeliveryPackZip(zhPreview, zhDoc, {
@@ -519,19 +708,23 @@ describe('Wave 3 · W3-A Core Differentiators', () => {
     expect(zhReceiptFromZip).not.toContain('林知远');
     expect(zhReceiptFromZip).not.toContain('云矩智能科技有限公司');
 
-    // En-US receipt check -> zero Han characters
+    // En-US receipt check with baseline + verified fact grounding -> 0 unverified added numbers & zero Han characters
+    const enBaseline = createCleanEnglishDoc();
     const enDoc = createCleanEnglishDoc();
     enDoc.verifiedFacts = [
       {
         id: 'vf-en-1',
         question: 'Latency baseline',
-        answer: 'INP cut from 280ms to 42ms',
+        answer: 'INP cut from 280ms to 42ms across 120K active sessions',
         targetRef: 'experience:exp-1:en-b-2',
         createdAt: '2026-12-02T00:00:00.000Z',
       },
     ];
+    enDoc.experience[0].bullets[1].text =
+      'Refactored the dual-pane preview pipeline via Web Worker layout scheduling, cutting INP from 280ms to 42ms across 120K active sessions.';
     const enPreview = buildJobDeliveryPackPreview({
       currentDoc: enDoc,
+      baselineDoc: enBaseline,
       activeTemplateId: 'ats-standard',
       activeTemplateName: 'ATS Standard',
       audit: auditResumeDocument(enDoc, { uiLocale: 'en-US' }),
@@ -542,9 +735,28 @@ describe('Wave 3 · W3-A Core Differentiators', () => {
     expect(enPreview.changeReceiptMarkdown).toContain('Adopted methodology bullets: 2');
     expect(enPreview.changeReceiptMarkdown).toContain('[XYZ] CloudMatrix Inc.');
     expect(enPreview.changeReceiptMarkdown).toContain(
-      '0 unverified fabricated numbers · Local-first privacy architecture.',
+      '0 unverified added numbers vs. baseline, 0 unfilled placeholders · Local-first privacy architecture.',
     );
     expect(enPreview.changeReceiptMarkdown).not.toMatch(/\p{Script=Han}/u);
+
+    // [Grok P1-2] EN receipt with untranslated Han adopted bullets reports 0 and "None recorded yet." consistently
+    const untranslatedEnDoc = createCleanEnglishDoc();
+    untranslatedEnDoc.experience[0].bullets = [
+      { id: 'zh-leftover', text: '重构核心管线，将延迟降低 50%。', methodologyTag: 'XYZ' },
+    ];
+    untranslatedEnDoc.projects = [];
+    const untranslatedEnPreview = buildJobDeliveryPackPreview({
+      currentDoc: untranslatedEnDoc,
+      activeTemplateId: 'ats-standard',
+      activeTemplateName: 'ATS Standard',
+      audit: auditResumeDocument(untranslatedEnDoc, { uiLocale: 'en-US' }),
+      jdGap: analyzeJdGapWithMaster({ currentDoc: untranslatedEnDoc }),
+    });
+    expect(untranslatedEnPreview.changeReceiptMarkdown).toContain('Adopted methodology bullets: 0');
+    expect(untranslatedEnPreview.changeReceiptMarkdown).toContain('  - None recorded yet.');
+    expect(untranslatedEnPreview.changeReceiptMarkdown).toContain(
+      'No baseline provided — summarized verified facts & placeholder scan',
+    );
   });
 
   it('5. AtsXrayInspector switches Domestic vs. Global tracks (4-element edu vs. EEO photo/age/political gate) and fixes bilingual deedy-modern-pro multi-column detection', async () => {
@@ -616,6 +828,92 @@ describe('Wave 3 · W3-A Core Differentiators', () => {
     );
     expect(within(simulator).getByText('高危标红 · 防自动拒信')).toBeInTheDocument();
     expect(within(simulator).getByText('海外双栏高权重预警')).toBeInTheDocument();
+
+    // [Grok P1-4 + Codex P1-3] EEO boundary precision: catches "27岁 / 前端工程师", "Age 27", "Date of birth:", "Gender: non-binary", and bilingual overlay; ignores product/research phrases
+    const cleanGlobalBase = createCleanEnglishDoc();
+    cleanGlobalBase.experience[0].bullets[0].text =
+      'Conducted research on target user age 25-35,深入群众调研,服务群众, and improved 已婚用户转化率 by 18%.';
+    const cleanGlobalStructural = evaluateAtsStructuralReadability(
+      cleanGlobalBase,
+      auditResumeDocument(cleanGlobalBase),
+    );
+    const noFalsePositiveEval = evaluateAtsPortalTrack(cleanGlobalBase, cleanGlobalStructural, {
+      track: 'global',
+      locale: 'en-US',
+    });
+    expect(
+      noFalsePositiveEval.checks.find((c) => c.id === 'global-anti-discrimination')?.status,
+    ).toBe('pass');
+
+    for (const [snippet, expectedHit] of [
+      ['27岁 / 前端工程师', 'age / birth date'],
+      ['Age 27 · Staff Engineer', 'age / birth date'],
+      ['Date of birth: 1998.05', 'age / birth date'],
+      ['Gender: non-binary', 'gender'],
+      ['政治面貌：群众', 'political / marital / ethnicity info'],
+      ['共青团员', 'political / marital / ethnicity info'],
+    ] as const) {
+      const probeDoc = structuredClone(cleanGlobalBase);
+      probeDoc.projects[0].summary = snippet;
+      const probeRes = evaluateAtsPortalTrack(probeDoc, cleanGlobalStructural, {
+        track: 'global',
+        locale: 'en-US',
+      });
+      const check = probeRes.checks.find((c) => c.id === 'global-anti-discrimination');
+      expect(check?.status, snippet).toBe('fail');
+      expect(check?.detail, snippet).toContain(expectedHit);
+    }
+
+    // Bilingual visible English summary EEO scan
+    const bilingualEeoDoc = structuredClone(DEFAULT_RESUME_DOCUMENT);
+    bilingualEeoDoc.locale = 'bilingual';
+    bilingualEeoDoc.basics.hasAvatar = false;
+    bilingualEeoDoc.basics.summary = '专注分布式存储与高可用系统研发。';
+    bilingualEeoDoc.enTranslation = {
+      basics: {
+        summary: 'Age 27, Gender: non-binary, distributed systems engineer.',
+      },
+    };
+    const bilingualEeoRes = evaluateAtsPortalTrack(
+      bilingualEeoDoc,
+      evaluateAtsStructuralReadability(bilingualEeoDoc, auditResumeDocument(bilingualEeoDoc)),
+      { track: 'global', locale: 'en-US' },
+    );
+    const biEeoCheck = bilingualEeoRes.checks.find((c) => c.id === 'global-anti-discrimination');
+    expect(biEeoCheck?.status).toBe('fail');
+    expect(biEeoCheck?.detail).toContain('age / birth date');
+    expect(biEeoCheck?.detail).toContain('gender');
+
+    // [Codex P2-4] Domestic track separates full-time, internship, part-time, and freelance without counting freelance/part-time as full-time
+    const campusFreelanceDoc = structuredClone(DEFAULT_RESUME_DOCUMENT);
+    campusFreelanceDoc.targetProfile = {
+      ...DEFAULT_TARGET_PROFILE,
+      careerStage: 'campus-grad',
+    };
+    campusFreelanceDoc.experience = [
+      {
+        ...campusFreelanceDoc.experience[0],
+        role: '前端实习生',
+        employmentType: 'internship',
+      },
+      {
+        ...campusFreelanceDoc.experience[1],
+        role: '独立开源维护者',
+        employmentType: 'freelance',
+      },
+    ];
+    const campusDomesticRes = evaluateAtsPortalTrack(
+      campusFreelanceDoc,
+      evaluateAtsStructuralReadability(campusFreelanceDoc, auditResumeDocument(campusFreelanceDoc)),
+      { track: 'domestic' },
+    );
+    const tenureCheck = campusDomesticRes.checks.find(
+      (c) => c.id === 'domestic-tenure-separation',
+    );
+    expect(tenureCheck?.status).toBe('pass');
+    expect(tenureCheck?.detail).toContain('0 段全职');
+    expect(tenureCheck?.detail).toContain('1 段实习');
+    expect(tenureCheck?.detail).toContain('1 段自由职业');
   });
 
   it('6. MethodologyClinicPanel achieves 0 Chinese residue across tabs in UI: EN, shows compact ATS title, and renders estimatedScoreDelta badges', async () => {

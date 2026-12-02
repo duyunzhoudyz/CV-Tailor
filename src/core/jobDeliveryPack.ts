@@ -1,4 +1,9 @@
-import { METRIC_PLACEHOLDER_REGEX } from '../methodology/aiRiskGuard';
+import {
+  METRIC_PLACEHOLDER_REGEX,
+  buildSummaryExtraNumericSources,
+  resolveScopedVerifiedFacts,
+  verifyEditedCandidate,
+} from '../methodology/aiRiskGuard';
 import { buildLocalInterviewPrepPack } from '../methodology/interviewPrepEngine';
 import { analyzeJdGapWithMaster, isExperienceEvidence, type JdGapAnalysisReport, type MasterEvidenceMatch } from '../methodology/jdGapAnalyzer';
 import { resolveLocalizedResumeView } from '../methodology/localizedView';
@@ -11,7 +16,7 @@ import {
   exportToDocxBlob,
   maskDocumentForPrivacy,
 } from './importExport';
-import type { ResumeDocument } from './resumeSchema';
+import type { ResumeDocument, VerifiedFact } from './resumeSchema';
 import { diffResumeDocuments } from './versionDiff';
 
 interface JobDeliveryPackParams {
@@ -99,6 +104,290 @@ const EN_FIELD_LABELS: Record<string, string> = {
   education: 'Education order', customSections: 'Additional sections', enTranslation: 'English translation',
 };
 
+const EXTRA_PLACEHOLDER_SOURCE =
+  '(?:[\\[［【]\\s*(?:请补充|待补充|请填写|待填写|请确认|待确认)[^\\]］】]*[\\]］】]|[(（]\\s*(?:请补充|待补充|请填写|待填写|请确认|待确认)[^)）]*[)）])';
+
+const COMBINED_PLACEHOLDER_SOURCE = `(?:${METRIC_PLACEHOLDER_REGEX.source}|${EXTRA_PLACEHOLDER_SOURCE})`;
+const STATELESS_PLACEHOLDER_REGEX = new RegExp(COMBINED_PLACEHOLDER_SOURCE);
+
+function hasUnfilledPlaceholder(text: string | undefined): boolean {
+  if (!text) return false;
+  return STATELESS_PLACEHOLDER_REGEX.test(text);
+}
+
+function countUnfilledPlaceholdersInText(text: string | undefined): number {
+  if (!text) return 0;
+  return (text.match(new RegExp(COMBINED_PLACEHOLDER_SOURCE, 'g')) ?? []).length;
+}
+
+const KNOWN_CAPSULE_PROMPT_PREFIXES = [
+  '用户与业务规模：',
+  '业务与流量规模：',
+  '覆盖系统范围：',
+  '场景核心约束：',
+  '业务推进机制：',
+  '核心技术方案：',
+  '关键工程机制：',
+  '个人核心动作：',
+  '核心业务结果：',
+  '性能耗时变化：',
+  '质量稳定结果：',
+  '效率或成本收益：',
+  'Business & user scale:',
+  'System & traffic scale:',
+  'Coverage scope:',
+  'Core constraint:',
+  'Workflow mechanism:',
+  'Technical approach:',
+  'Engineering mechanism:',
+  'Personal contribution:',
+  'Business outcome:',
+  'Latency or cycle change:',
+  'Quality & stability outcome:',
+  'Efficiency or cost impact:',
+] as const;
+
+function stripCapsulePromptPrefixes(raw: string): string {
+  if (!raw) return '';
+  const segments = raw.split(/[；;]+/);
+  const meaningful: string[] = [];
+  for (const seg of segments) {
+    let rest = seg.trim();
+    if (!rest) continue;
+    let strippedAny = true;
+    while (strippedAny && rest) {
+      strippedAny = false;
+      for (const prefix of KNOWN_CAPSULE_PROMPT_PREFIXES) {
+        const cleanPrefix = prefix.trim();
+        if (rest.toLowerCase().startsWith(cleanPrefix.toLowerCase())) {
+          rest = rest.slice(cleanPrefix.length).replace(/^[，,\s]+/, '').trim();
+          strippedAny = true;
+        }
+      }
+    }
+    if (rest && !/^[^：:\r\n]{1,28}[：:]\s*$/.test(rest)) {
+      meaningful.push(rest);
+    }
+  }
+  return meaningful.join('；').trim();
+}
+
+function isFactTargetValidInDoc(targetRef: string | undefined, doc: ResumeDocument): boolean {
+  const rawRef = (targetRef || '').trim();
+  if (!rawRef) return false;
+  const parts = rawRef
+    .split(':')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return false;
+
+  if (parts.length >= 3) {
+    const [sec, itemId, bulletId] = parts;
+    if (sec === 'experience') {
+      const exp = doc.experience.find((e) => e.id === itemId);
+      return Boolean(exp && exp.bullets.some((b) => b.id === bulletId));
+    }
+    if (sec === 'projects' || sec === 'project') {
+      const proj = doc.projects.find((p) => p.id === itemId);
+      return Boolean(proj && (bulletId === 'summary' || proj.bullets.some((b) => b.id === bulletId)));
+    }
+    return false;
+  }
+
+  if (parts.length === 2) {
+    const [sec, targetId] = parts;
+    if (sec === 'basics') return targetId === 'summary';
+    if (sec === 'experience') {
+      return doc.experience.some(
+        (e) => e.id === targetId || e.bullets.some((b) => b.id === targetId),
+      );
+    }
+    if (sec === 'projects' || sec === 'project') {
+      return doc.projects.some(
+        (p) => p.id === targetId || p.bullets.some((b) => b.id === targetId),
+      );
+    }
+    if (sec === 'education') return doc.education.some((ed) => ed.id === targetId);
+    if (sec === 'skills') return doc.skills.some((sk) => sk.id === targetId);
+    return false;
+  }
+
+  const single = parts[0];
+  if (single === 'target' || single === 'basics') return true;
+  if (single === 'experience') return doc.experience.length > 0;
+  if (single === 'projects') return doc.projects.length > 0;
+  if (single === 'skills') return doc.skills.length > 0;
+  if (single === 'education') return doc.education.length > 0;
+  if (single === 'layout') return false;
+
+  // Bare ID: valid only if it uniquely matches one existing item or bullet in the document
+  let matches = 0;
+  for (const exp of doc.experience) {
+    if (exp.id === single) matches += 1;
+    for (const b of exp.bullets) {
+      if (b.id === single) matches += 1;
+    }
+  }
+  for (const proj of doc.projects) {
+    if (proj.id === single) matches += 1;
+    for (const b of proj.bullets) {
+      if (b.id === single) matches += 1;
+    }
+  }
+  return matches === 1;
+}
+
+function filterValidVerifiedFacts(
+  facts: VerifiedFact[] | undefined,
+  doc: ResumeDocument,
+): VerifiedFact[] {
+  if (!facts || facts.length === 0) return [];
+  return facts.filter((fact) => {
+    const rawAnswer = (fact.answer || '').trim();
+    if (!rawAnswer) return false;
+    if (hasUnfilledPlaceholder(rawAnswer)) return false;
+    const stripped = stripCapsulePromptPrefixes(rawAnswer);
+    if (!stripped || !/[\p{L}\p{N}]/u.test(stripped) || hasUnfilledPlaceholder(stripped)) {
+      return false;
+    }
+    return isFactTargetValidInDoc(fact.targetRef, doc);
+  });
+}
+
+function countDocumentPlaceholders(doc: ResumeDocument, viewDoc: ResumeDocument): number {
+  const fragments: string[] = [
+    viewDoc.basics.headline,
+    viewDoc.basics.summary,
+    ...viewDoc.experience.flatMap((e) => [e.company, e.role, ...e.bullets.map((b) => b.text)]),
+    ...viewDoc.projects.flatMap((p) => [
+      p.name,
+      p.role,
+      p.summary || '',
+      ...p.bullets.map((b) => b.text),
+    ]),
+    ...viewDoc.skills.flatMap((s) => [s.category, ...s.items]),
+    ...viewDoc.education.flatMap((ed) => [ed.school, ed.degree, ed.major, ed.honors || '']),
+    ...viewDoc.certifications,
+    ...(viewDoc.customSections || []).flatMap((cs) => [cs.title, ...cs.items]),
+  ];
+
+  if (doc.locale === 'bilingual' && doc.enTranslation) {
+    const en = doc.enTranslation;
+    fragments.push(en.basics?.headline || '', en.basics?.summary || '');
+    for (const exp of Object.values(en.experience ?? {})) {
+      fragments.push(exp.company || '', exp.role || '', ...Object.values(exp.bullets ?? {}));
+    }
+    for (const proj of Object.values(en.projects ?? {})) {
+      fragments.push(
+        proj.name || '',
+        proj.role || '',
+        proj.summary || '',
+        ...Object.values(proj.bullets ?? {}),
+      );
+    }
+    for (const sk of Object.values(en.skills ?? {})) {
+      fragments.push(sk.category || '', ...(sk.items ?? []));
+    }
+    fragments.push(...(en.certifications ?? []));
+    for (const cs of Object.values(en.customSections ?? {})) {
+      fragments.push(cs.title || '', ...(cs.items ?? []));
+    }
+  }
+
+  let count = 0;
+  for (const frag of fragments) {
+    count += countUnfilledPlaceholdersInText(frag);
+  }
+  return count;
+}
+
+function countUnverifiedAddedNumbersAgainstBaseline(params: {
+  currentDoc: ResumeDocument;
+  currentView: ResumeDocument;
+  baselineDoc: ResumeDocument;
+  validFacts: VerifiedFact[];
+  isEn: boolean;
+}): number {
+  const { currentDoc, currentView, baselineDoc, validFacts, isEn } = params;
+  const baselineView = isEn
+    ? resolveLocalizedResumeView({ ...baselineDoc, locale: 'en-US' })
+    : baselineDoc;
+  const auditCurrent = isEn ? currentView : currentDoc;
+
+  let unverifiedCount = 0;
+
+  if (auditCurrent.basics.summary.trim()) {
+    const summaryFacts = resolveScopedVerifiedFacts(
+      validFacts,
+      { section: 'basics' },
+      currentDoc,
+    );
+    const summaryAudit = verifyEditedCandidate(
+      baselineView.basics.summary,
+      auditCurrent.basics.summary,
+      summaryFacts,
+      {
+        extraNumericSources: buildSummaryExtraNumericSources(baselineView),
+      },
+    );
+    unverifiedCount += summaryAudit.unverifiedNumbers.length;
+  }
+
+  const baseExpById = new Map(baselineView.experience.map((e) => [e.id, e]));
+  for (const exp of auditCurrent.experience) {
+    const baseExp = baseExpById.get(exp.id);
+    const baseBulletMap = new Map((baseExp?.bullets ?? []).map((b) => [b.id, b.text]));
+    for (const bullet of exp.bullets) {
+      if (!bullet.text.trim()) continue;
+      const origText = baseBulletMap.get(bullet.id) ?? '';
+      const scopedFacts = resolveScopedVerifiedFacts(
+        validFacts,
+        { section: 'experience', itemId: exp.id, bulletId: bullet.id },
+        currentDoc,
+      );
+      const res = verifyEditedCandidate(origText, bullet.text, scopedFacts, {
+        techStack: baseExp?.techStack ?? [],
+      });
+      unverifiedCount += res.unverifiedNumbers.length;
+    }
+  }
+
+  const baseProjById = new Map(baselineView.projects.map((p) => [p.id, p]));
+  for (const proj of auditCurrent.projects) {
+    const baseProj = baseProjById.get(proj.id);
+    if ((proj.summary || '').trim()) {
+      const projSummaryFacts = resolveScopedVerifiedFacts(
+        validFacts,
+        { section: 'projects', itemId: proj.id },
+        currentDoc,
+      );
+      const summaryRes = verifyEditedCandidate(
+        baseProj?.summary ?? '',
+        proj.summary ?? '',
+        projSummaryFacts,
+        { techStack: baseProj?.techStack ?? [] },
+      );
+      unverifiedCount += summaryRes.unverifiedNumbers.length;
+    }
+    const baseBulletMap = new Map((baseProj?.bullets ?? []).map((b) => [b.id, b.text]));
+    for (const bullet of proj.bullets) {
+      if (!bullet.text.trim()) continue;
+      const origText = baseBulletMap.get(bullet.id) ?? '';
+      const scopedFacts = resolveScopedVerifiedFacts(
+        validFacts,
+        { section: 'projects', itemId: proj.id, bulletId: bullet.id },
+        currentDoc,
+      );
+      const res = verifyEditedCandidate(origText, bullet.text, scopedFacts, {
+        techStack: baseProj?.techStack ?? [],
+      });
+      unverifiedCount += res.unverifiedNumbers.length;
+    }
+  }
+
+  return unverifiedCount;
+}
+
 export function buildJobDeliveryPackPreview(params: JobDeliveryPackParams): JobDeliveryPackPreview {
   const { currentDoc, baselineDoc, masterDoc, activeTemplateId, audit, jdGap, redacted = false } = params;
   const isEn = currentDoc.locale === 'en-US';
@@ -150,15 +439,25 @@ export function buildJobDeliveryPackPreview(params: JobDeliveryPackParams): JobD
     matchedKeywordCount: aligned.matchedKeywords.length,
     recoveredEvidenceCount: recovered.length,
   });
-  const verifiedFactCount = (currentDoc.verifiedFacts ?? []).filter(
-    (fact) => (fact.answer || '').trim().length > 0,
-  ).length;
+  const validVerifiedFacts = filterValidVerifiedFacts(currentDoc.verifiedFacts, currentDoc);
+  const verifiedFactCount = validVerifiedFacts.length;
+  const placeholderCount = countDocumentPlaceholders(currentDoc, currentView);
+  const unverifiedAddedNumberCount = baselineDoc
+    ? countUnverifiedAddedNumbersAgainstBaseline({
+        currentDoc,
+        currentView,
+        baselineDoc,
+        validFacts: validVerifiedFacts,
+        isEn,
+      })
+    : null;
+
   const rawAdoptedBullets = [
     ...currentView.experience.flatMap((exp, expIdx) =>
       exp.bullets.flatMap((bullet, bIdx) => {
         const tag = bullet.methodologyTag ?? currentDoc.experience[expIdx]?.bullets[bIdx]?.methodologyTag;
         const text = (bullet.text || '').trim();
-        if (!tag || tag === 'RAW' || !text || METRIC_PLACEHOLDER_REGEX.test(text)) return [];
+        if (!tag || tag === 'RAW' || !text || hasUnfilledPlaceholder(text)) return [];
         return [{ tag, entryTitle: exp.company || exp.role || (isEn ? 'Experience' : '工作经历'), text }];
       }),
     ),
@@ -166,7 +465,7 @@ export function buildJobDeliveryPackPreview(params: JobDeliveryPackParams): JobD
       proj.bullets.flatMap((bullet, bIdx) => {
         const tag = bullet.methodologyTag ?? currentDoc.projects[projIdx]?.bullets[bIdx]?.methodologyTag;
         const text = (bullet.text || '').trim();
-        if (!tag || tag === 'RAW' || !text || METRIC_PLACEHOLDER_REGEX.test(text)) return [];
+        if (!tag || tag === 'RAW' || !text || hasUnfilledPlaceholder(text)) return [];
         return [{ tag, entryTitle: proj.name || proj.role || (isEn ? 'Project' : '项目经历'), text }];
       }),
     ),
@@ -199,15 +498,16 @@ export function buildJobDeliveryPackPreview(params: JobDeliveryPackParams): JobD
           ]),
     '', '## Evidence-Lock Receipt', '',
     `- Verified facts locked: ${verifiedFactCount}`,
-    `- Adopted methodology bullets: ${rawAdoptedBullets.length}`,
+    `- Unfilled placeholders: ${placeholderCount}`,
+    `- Adopted methodology bullets: ${adoptedBulletsForReceipt.length}`,
     ...(adoptedBulletsForReceipt.length > 0
       ? adoptedBulletsForReceipt.slice(0, 8).map(
           (item) => `  - [${item.tag}] ${md(item.entryTitle)}: ${md(item.text)}`,
         )
-      : rawAdoptedBullets.length === 0
-        ? ['  - None recorded yet.']
-        : []),
-    '- Integrity & privacy pledge: 0 unverified fabricated numbers · Local-first privacy architecture.',
+      : ['  - None recorded yet.']),
+    unverifiedAddedNumberCount !== null
+      ? `- Integrity & privacy audit: ${unverifiedAddedNumberCount} unverified added number${unverifiedAddedNumberCount === 1 ? '' : 's'} vs. baseline, ${placeholderCount} unfilled placeholder${placeholderCount === 1 ? '' : 's'} · Local-first privacy architecture.`
+      : `- Integrity & privacy audit: No baseline provided — summarized verified facts & placeholder scan (${placeholderCount} unfilled placeholder${placeholderCount === 1 ? '' : 's'}) · Local-first privacy architecture.`,
     '', pdfExportNote, '',
   ] : [
     '# 岗位定向变更回执', '',
@@ -230,20 +530,23 @@ export function buildJobDeliveryPackPreview(params: JobDeliveryPackParams): JobD
           ]),
     '', '## 零幻觉证据锁收据（Evidence-Lock Receipt）', '',
     `- 已核实事实数量：${verifiedFactCount} 条`,
+    `- 待补充占位符数量：${placeholderCount} 处`,
     `- 已采纳方法论要点：${adoptedBulletsForReceipt.length} 条`,
     ...(adoptedBulletsForReceipt.length > 0
       ? adoptedBulletsForReceipt.slice(0, 8).map(
           (item) => `  - [${item.tag}] ${md(item.entryTitle)}：${md(item.text)}`,
         )
       : ['  - 暂无已标记采纳的方法论改写要点。']),
-    '- 可信与隐私声明：0 条未经用户核实的新造数字 · 本地隐私优先（零静默上传）。',
+    unverifiedAddedNumberCount !== null
+      ? `- 可信与隐私核查：较基线新增未核实数字 ${unverifiedAddedNumberCount} 处，待补充占位符 ${placeholderCount} 处 · 本地隐私优先（零静默上传）。`
+      : `- 可信与隐私核查：未提供基线，已按当前已核实事实汇总（待补充占位符 ${placeholderCount} 处） · 本地隐私优先（零静默上传）。`,
     '', pdfExportNote, '',
   ]).join('\n');
 
   const matchedEvidence = new Map<string, MasterEvidenceMatch>();
   for (const detail of aligned.details) {
     for (const source of detail.provenSources ?? []) {
-      if (!source.snippet.match(METRIC_PLACEHOLDER_REGEX)) matchedEvidence.set(sourceKey(source), source);
+      if (!hasUnfilledPlaceholder(source.snippet)) matchedEvidence.set(sourceKey(source), source);
     }
   }
   const selectedEvidence = [...matchedEvidence.values()].slice(0, 3);
@@ -251,7 +554,7 @@ export function buildJobDeliveryPackPreview(params: JobDeliveryPackParams): JobD
     ...currentView.experience.flatMap((entry) => entry.bullets.map((bullet) => ({ entryTitle: entry.company, snippet: bullet.text }))),
     ...currentView.projects.flatMap((entry) => entry.bullets.map((bullet) => ({ entryTitle: entry.name, snippet: bullet.text }))),
     { entryTitle: 'Professional summary', snippet: currentView.basics.summary },
-  ].filter(({ snippet }) => snippet.trim() && !snippet.match(METRIC_PLACEHOLDER_REGEX)).slice(0, 3);
+  ].filter(({ snippet }) => snippet.trim() && !hasUnfilledPlaceholder(snippet)).slice(0, 3);
   const coverLetterMarkdown = (isEn ? [
     '# Cover Letter Draft', '',
     `${company ? `Dear ${md(company)} Hiring Team` : 'Dear Hiring Team'},`, '',
@@ -313,7 +616,11 @@ export function buildJobDeliveryPackPreview(params: JobDeliveryPackParams): JobD
   ].join('\n');
 
   const { basics, experience, projects, skills, education, certifications, customSections, enTranslation } = currentDoc;
-  const hasPlaceholder = JSON.stringify({ basics, experience, projects, skills, education, certifications, customSections, enTranslation }).match(METRIC_PLACEHOLDER_REGEX);
+  const hasPlaceholder =
+    placeholderCount > 0 ||
+    hasUnfilledPlaceholder(
+      JSON.stringify({ basics, experience, projects, skills, education, certifications, customSections, enTranslation }),
+    );
   const readinessWarnings = isEn ? [
     'Personalize the cover letter with your reasons for applying.',
     ...(aligned.hasTargetJd ? [] : ['Add a job description to check keyword and evidence alignment.']),
