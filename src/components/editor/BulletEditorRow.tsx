@@ -21,14 +21,15 @@ import {
   RiSparkling2Line,
   RiStopCircleLine,
 } from '@remixicon/react';
-import type {
-  BulletItem,
-  ResumeDocument,
-  ResumeLocale,
-  TargetProfile,
-  VerifiedFact,
+import {
+  createStableId,
+  type BulletItem,
+  type ResumeDocument,
+  type ResumeLocale,
+  type TargetProfile,
+  type VerifiedFact,
 } from '@/core/resumeSchema';
-import { useOptionalI18n, type UiLocale } from '@/core/i18n';
+import { translateUi, useOptionalI18n, type UiLocale } from '@/core/i18n';
 import type { ByokConfig } from '@/byok/byokClient';
 import { ByokClientError } from '@/byok/byokClient';
 import { METRIC_REGEX, type BulletDiagnosticItem } from '@/methodology/resumeAuditEngine';
@@ -36,6 +37,7 @@ import {
   METRIC_PLACEHOLDER_REGEX,
   resolveScopedVerifiedFacts,
   verifyEditedCandidate,
+  type AiRiskWarning,
   type BulletRiskAuditResult,
   type FactTargetScope,
 } from '@/methodology/aiRiskGuard';
@@ -51,7 +53,9 @@ import {
   buildMultiStyleLocalRewrites,
   classifyBulletQuantDimension,
   computeQuantificationOptions,
+  diagnoseBulletEvidenceSlots,
   type ComputedMetricOption,
+  type EvidenceMicroCapsule,
   type LocalRewriteStyle,
   type MetricCalcMode,
   type MultiStyleLocalCandidate,
@@ -162,10 +166,95 @@ function deduplicateRiskWarnings(messages: string[]): string[] {
   );
 }
 
+function formatByokErrorForToast(
+  err: ByokClientError,
+  locale: UiLocale,
+  translate: (key: string) => string,
+  fallbackKey: string
+): { message: string; description?: string } {
+  if (locale !== 'en-US') {
+    return {
+      message: err.message,
+      description: err.actionableFix || undefined,
+    };
+  }
+  const msgKey = `byok.modal.error.${err.code}`;
+  const hintKey = `${msgKey}.hint`;
+  const translatedMsg = translate(msgKey);
+  const translatedHint = translate(hintKey);
+  const upstream = err.details?.upstreamMessage?.trim();
+  const safeUpstream = upstream && !/[\u4e00-\u9fff]/.test(upstream) ? upstream : undefined;
+  return {
+    message: translatedMsg !== msgKey ? translatedMsg : translate(fallbackKey),
+    description: translatedHint !== hintKey ? translatedHint : safeUpstream,
+  };
+}
+
+function formatStructuredRiskWarning(warning: AiRiskWarning, isEn: boolean): string {
+  if (!isEn) return warning.message;
+  const claim = warning.claim;
+  switch (warning.code) {
+    case 'UNFILLED_PLACEHOLDER':
+      return `Unfilled placeholder "${claim}" remains — remove or replace with verified data.`;
+    case 'UNVERIFIED_NUMBER':
+      if (warning.message.includes('统计口径') || warning.message.includes('比较边界')) {
+        return `AI rewrite altered the statistical qualifier or comparison boundary of "${claim}" (e.g. P99/P95/avg or </≤/>/≥). Verify before applying.`;
+      }
+      return `AI rewrite added an unverified numeric claim "${claim}" not grounded in the original bullet or verified facts.`;
+    case 'DERIVED_RATIO': {
+      const pairMatch = warning.message.match(/^由原文\s+(.+?)\s+与\s+(.+?)\s+推导/);
+      if (pairMatch) {
+        return `Derived "${claim}" from ${pairMatch[1]} and ${pairMatch[2]} (not stated verbatim in original text). Confirm accuracy before applying.`;
+      }
+      return `Derived ratio/multiplier "${claim}" is not stated verbatim in the original bullet. Confirm accuracy before applying.`;
+    }
+    case 'OWNERSHIP_ESCALATION':
+      return `Rewrite introduced unsupported ownership phrasing "${claim}". Keep your actual contribution and collaboration scope accurate.`;
+    case 'METRIC_OBJECT_SWAPPED':
+      return `Metric "${claim}" may have drifted across business objects. Verify each figure stays attached to its original target.`;
+    case 'UNVERIFIED_SKILL_ADDED':
+      return `AI rewrite inserted target-JD skill "${claim}" without evidence in this bullet, tech stack, or verified facts.`;
+  }
+}
+
+function localizeRiskWarningText(raw: string, isEn: boolean): string {
+  if (!isEn || !/[\u4e00-\u9fff]/.test(raw)) return raw;
+  const phMatch = raw.match(/未填写的占位「([^」]+)」/);
+  if (phMatch) {
+    return `Unfilled placeholder "${phMatch[1]}" remains — remove or replace with verified data.`;
+  }
+  const numMatch = raw.match(/未出现的数字声明「([^」]+)」/);
+  if (numMatch) {
+    return `AI rewrite added an unverified numeric claim "${numMatch[1]}" not grounded in the original bullet or verified facts.`;
+  }
+  const statMatch = raw.match(/改变了数字「([^」]+)」的统计口径/);
+  if (statMatch) {
+    return `AI rewrite altered the statistical qualifier or comparison boundary of "${statMatch[1]}". Verify before applying.`;
+  }
+  const derivedMatch = raw.match(/^由原文\s+(.+?)\s+与\s+(.+?)\s+推导/);
+  if (derivedMatch) {
+    return `Derived figure from ${derivedMatch[1]} and ${derivedMatch[2]} (not stated verbatim in original text). Confirm accuracy before applying.`;
+  }
+  const ownerMatch = raw.match(/(?:未支撑的职责表述|非主导事项调整为)「([^」]+)」/);
+  if (ownerMatch) {
+    return `Rewrite introduced unsupported ownership phrasing "${ownerMatch[1]}". Keep your actual contribution scope accurate.`;
+  }
+  const swapMatch = raw.match(/将数值「([^」]+)」与其他指标/);
+  if (swapMatch) {
+    return `Metric "${swapMatch[1]}" may have drifted across business objects. Verify each figure matches its original target.`;
+  }
+  const skillMatch = raw.match(/专有工具\/硬技能词「([^」]+)」/);
+  if (skillMatch) {
+    return `AI rewrite inserted target-JD skill "${skillMatch[1]}" without evidence in this bullet, tech stack, or verified facts.`;
+  }
+  return 'Risk Guard flagged an unverified figure or ownership shift in this rewrite. Verify accuracy before applying.';
+}
+
 function evaluateCandidateWithRiskGuard(
   originalText: string,
   candidateText: string,
-  verifiedFactAnswers: string[]
+  verifiedFactAnswers: string[],
+  isEn = false
 ): {
   audit: BulletRiskAuditResult;
   remainingPlaceholders: string[];
@@ -174,13 +263,19 @@ function evaluateCandidateWithRiskGuard(
 } {
   const audit = verifyEditedCandidate(originalText, candidateText, verifiedFactAnswers);
   const remainingPlaceholders = findRemainingPlaceholders(candidateText);
-  const warningMessages = new Set<string>(audit.warnings.map((w) => w.message));
+  const warningMessages = new Set<string>(
+    audit.warnings.map((w) => formatStructuredRiskWarning(w, isEn))
+  );
   const coveredClaims = new Set<string>(
     audit.warnings.filter((w) => w.code === 'UNFILLED_PLACEHOLDER').map((w) => w.claim)
   );
   for (const ph of remainingPlaceholders) {
     if (!coveredClaims.has(ph)) {
-      warningMessages.add(`正文仍有未填写的占位「${ph}」，请删除或替换为已核实的数据。`);
+      warningMessages.add(
+        isEn
+          ? `Unfilled placeholder "${ph}" remains — remove or replace with verified data.`
+          : `正文仍有未填写的占位「${ph}」，请删除或替换为已核实的数据。`
+      );
     }
   }
   return {
@@ -298,7 +393,10 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
     onOpenByokModal,
   }) => {
     const i18n = useOptionalI18n();
-    const isEnUi = (uiLanguage ?? i18n?.locale) === 'en-US';
+    const resolvedUiLocale: UiLocale = (uiLanguage ?? i18n?.locale) === 'en-US' ? 'en-US' : 'zh-CN';
+    const isEnUi = resolvedUiLocale === 'en-US';
+    const translateByKey = (key: string): string =>
+      i18n && uiLanguage === undefined ? i18n.t(key) : translateUi(resolvedUiLocale, key);
     const [framework, setFramework] = useState<'XYZ' | 'STAR' | 'CAR'>(
       bullet.methodologyTag && bullet.methodologyTag !== 'RAW'
         ? bullet.methodologyTag
@@ -315,8 +413,12 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
     const [adoptedFlash, setAdoptedFlash] = useState(false);
     const [issuesExpanded, setIssuesExpanded] = useState(false);
 
-    // Inline 4-dimension quantification coach micro-drawer state
+    // Inline 4-dimension quantification coach micro-drawer + 2-stage evidence slot state
     const [quantDrawerOpen, setQuantDrawerOpen] = useState(false);
+    const [slotFactDraft, setSlotFactDraft] = useState('');
+    const [slotFactPlaceholder, setSlotFactPlaceholder] = useState('');
+    const [localSlotFacts, setLocalSlotFacts] = useState<VerifiedFact[]>([]);
+    const slotFactInputRef = useRef<HTMLInputElement | null>(null);
     const [quantDimension, setQuantDimension] = useState<QuantDimension>('efficiency');
     const [quantMode, setQuantMode] = useState<MetricCalcMode>('before-after');
     const [quantMetricLabel, setQuantMetricLabel] = useState('');
@@ -371,6 +473,9 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
       setAdoptedFlash(false);
       setIssuesExpanded(false);
       setQuantDrawerOpen(false);
+      setSlotFactDraft('');
+      setSlotFactPlaceholder('');
+      setLocalSlotFacts([]);
       setQuantBeforeCommitted(undefined);
       setQuantBeforeDraft(undefined);
       setQuantAfterCommitted(undefined);
@@ -416,6 +521,29 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
       () => classifyBulletQuantDimension(bullet.text, targetProfile.roleCategory),
       [bullet.text, targetProfile.roleCategory]
     );
+
+    const slotDiagnosis = useMemo(
+      () =>
+        diagnoseBulletEvidenceSlots(
+          bullet.text,
+          targetProfile.roleCategory,
+          isEnUi || isEnLocale ? 'en-US' : 'zh-CN'
+        ),
+      [bullet.text, targetProfile.roleCategory, isEnUi, isEnLocale]
+    );
+
+    const mergedVerifiedFacts = useMemo(
+      () => [...(verifiedFacts ?? []), ...localSlotFacts],
+      [verifiedFacts, localSlotFacts]
+    );
+
+    const effectiveFactTargetRef = useMemo(() => {
+      if (factTargetRef && factTargetRef.trim()) return factTargetRef.trim();
+      if (resolvedTargetScope.itemId) {
+        return `${resolvedTargetScope.section}:${resolvedTargetScope.itemId}:${bullet.id}`;
+      }
+      return `${resolvedTargetScope.section}:${bullet.id}`;
+    }, [factTargetRef, resolvedTargetScope, bullet.id]);
 
     const effectiveBefore =
       quantBeforeDraft === null ? undefined : (quantBeforeDraft ?? quantBeforeCommitted);
@@ -463,42 +591,86 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
     if (hasMetricPlaceholder) {
       metricIssueAlreadyListed = true;
       dedupedDiagnostics.push({
-        tag: '含待填指标占位',
-        detail: '含待填指标占位 · 建议替换为真实业务数据，绝不虚构',
+        tag: isEnUi ? 'Unfilled metric slot' : '含待填指标占位',
+        detail: isEnUi
+          ? 'Contains a metric placeholder · Replace with verified figures before applying'
+          : '含待填指标占位 · 建议替换为真实业务数据，绝不虚构',
         tone: 'cyan',
       });
     }
     for (const iss of issues) {
-      if (iss.includes('缺少可验证成果指标')) {
+      const issDetail =
+        isEnUi && /[\u4e00-\u9fff]/.test(iss)
+          ? iss.includes('缺少可验证成果指标')
+            ? 'Missing verifiable outcome metrics (add latency, scale, or conversion baseline).'
+            : iss.includes('被动职责词') || iss.includes('被动弱动词')
+              ? `Opens with passive phrasing${diagnostic?.weakVerbMatched ? ` "${diagnostic.weakVerbMatched}"` : ''}; replace with concrete execution verbs.`
+              : iss.includes('缺少高力度行动动词')
+                ? 'Missing a crisp action verb to clarify your contribution.'
+                : iss.includes('主观模糊词')
+                  ? 'Contains vague qualifiers; replace with verifiable baseline numbers.'
+                  : iss.includes('信息密度偏低')
+                    ? 'Low information density; include both technical mechanism and measurable impact.'
+                    : iss.includes('单条偏长')
+                      ? 'Overly dense single bullet; consider splitting into two focused bullets.'
+                      : 'Needs stronger evidence specificity and verifiable outcome framing.'
+          : iss;
+
+      if (iss.includes('缺少可验证成果指标') || iss.includes('Missing verifiable outcome')) {
         if (metricIssueAlreadyListed) continue;
         metricIssueAlreadyListed = true;
-        dedupedDiagnostics.push({ tag: '缺量化指标', detail: iss, tone: 'orange' });
-      } else if (iss.includes('被动职责词') && diagnostic?.weakVerbMatched) {
         dedupedDiagnostics.push({
-          tag: `弱动词「${diagnostic.weakVerbMatched}」`,
-          detail: iss,
+          tag: isEnUi ? 'Missing metric' : '缺量化指标',
+          detail: issDetail,
           tone: 'orange',
         });
-      } else if (iss.includes('缺少高力度行动动词')) {
-        dedupedDiagnostics.push({ tag: '缺强行动动词', detail: iss, tone: 'orange' });
-      } else if (iss.includes('主观模糊词')) {
-        dedupedDiagnostics.push({ tag: '含模糊词', detail: iss, tone: 'orange' });
-      } else if (iss.includes('信息密度偏低')) {
-        dedupedDiagnostics.push({ tag: '信息密度偏低', detail: iss, tone: 'orange' });
-      } else if (iss.includes('单条偏长')) {
-        dedupedDiagnostics.push({ tag: '单条偏长', detail: iss, tone: 'orange' });
+      } else if (
+        (iss.includes('被动职责词') || iss.includes('被动弱动词') || iss.includes('Opens with passive phrasing')) &&
+        diagnostic?.weakVerbMatched
+      ) {
+        dedupedDiagnostics.push({
+          tag: isEnUi ? `Weak verb "${diagnostic.weakVerbMatched}"` : `弱动词「${diagnostic.weakVerbMatched}」`,
+          detail: issDetail,
+          tone: 'orange',
+        });
+      } else if (iss.includes('缺少高力度行动动词') || iss.includes('Missing a crisp action verb')) {
+        dedupedDiagnostics.push({
+          tag: isEnUi ? 'Missing strong verb' : '缺强行动动词',
+          detail: issDetail,
+          tone: 'orange',
+        });
+      } else if (iss.includes('主观模糊词') || iss.includes('Contains vague qualifiers')) {
+        dedupedDiagnostics.push({
+          tag: isEnUi ? 'Vague wording' : '含模糊词',
+          detail: issDetail,
+          tone: 'orange',
+        });
+      } else if (iss.includes('信息密度偏低') || iss.includes('Low information density')) {
+        dedupedDiagnostics.push({
+          tag: isEnUi ? 'Low density' : '信息密度偏低',
+          detail: issDetail,
+          tone: 'orange',
+        });
+      } else if (iss.includes('单条偏长') || iss.includes('Overly dense single bullet')) {
+        dedupedDiagnostics.push({
+          tag: isEnUi ? 'Bullet too long' : '单条偏长',
+          detail: issDetail,
+          tone: 'orange',
+        });
       } else {
         dedupedDiagnostics.push({
-          tag: iss.length > 14 ? `${iss.slice(0, 14)}…` : iss,
-          detail: iss,
+          tag: issDetail.length > (isEnUi ? 22 : 14) ? `${issDetail.slice(0, isEnUi ? 22 : 14)}…` : issDetail,
+          detail: issDetail,
           tone: 'orange',
         });
       }
     }
     if (!metricIssueAlreadyListed && diagnostic !== undefined && !diagnostic.hasMetric) {
       dedupedDiagnostics.push({
-        tag: '缺量化指标',
-        detail: '缺量化指标 · 可补充提升 % / 耗时 / 规模',
+        tag: isEnUi ? 'Missing metric' : '缺量化指标',
+        detail: isEnUi
+          ? 'Missing verifiable metrics · Add % lift, latency delta, or scale'
+          : '缺量化指标 · 可补充提升 % / 耗时 / 规模',
         tone: 'cyan',
       });
     }
@@ -559,14 +731,95 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
       setSelectedQuantOptionId(null);
     };
 
+    const handleSelectEvidenceCapsule = (capsule: EvidenceMicroCapsule) => {
+      const sep = isEnUi || isEnLocale ? '; ' : '；';
+      setSlotFactPlaceholder(capsule.placeholder);
+      setSlotFactDraft((prev) => {
+        const trimmed = prev.trim();
+        if (!trimmed) return capsule.promptPrefix;
+        if (trimmed.includes(capsule.promptPrefix.trim())) return prev;
+        return `${trimmed.replace(/[；;，,\s]+$/, '')}${sep}${capsule.promptPrefix}`;
+      });
+      if (
+        capsule.suggestedDimension &&
+        effectiveBefore === undefined &&
+        effectiveAfter === undefined &&
+        effectiveSingle === undefined
+      ) {
+        setQuantDimension(capsule.suggestedDimension);
+        if (capsule.suggestedMode) {
+          setQuantMode(capsule.suggestedMode);
+        }
+      }
+      queueMicrotask(() => {
+        slotFactInputRef.current?.focus();
+      });
+    };
+
+    const handleSynthesizeSlotRewrite = () => {
+      const cleanFact = slotFactDraft.trim();
+      if (!cleanFact) return;
+      const questionLabel = isEnUi
+        ? `STAR/XYZ Evidence Slot (${slotDiagnosis.missingSlots.join(', ') || 'verified'})`
+        : `STAR/XYZ 证据槽位补全（${slotDiagnosis.missingSlots.join(' / ') || '已核实'}）`;
+      const factEntry: VerifiedFact = {
+        id: createStableId('fact'),
+        question: questionLabel,
+        answer: cleanFact,
+        targetRef: effectiveFactTargetRef,
+        createdAt: new Date().toISOString(),
+      };
+      const nextFacts = [...mergedVerifiedFacts, factEntry];
+      setLocalSlotFacts((prev) => [...prev, factEntry]);
+      onAppendVerifiedFact?.({
+        targetRef: effectiveFactTargetRef,
+        factText: cleanFact,
+        question: questionLabel,
+      });
+
+      setErrorState(null);
+      clearByokProposalState();
+      const currentText = latestBulletTextRef.current;
+      const candidates = buildMultiStyleLocalRewrites({
+        bulletText: currentText,
+        targetProfile,
+        techStack,
+        verifiedFacts: nextFacts,
+        bulletId: bullet.id,
+        targetScope: resolvedTargetScope,
+        doc,
+        locale,
+      });
+      setSlotFactDraft('');
+      if (candidates.length > 0) {
+        const preferredStyle: LocalRewriteStyle =
+          framework === 'CAR' || framework === 'STAR' ? 'method-car' : 'impact-xyz';
+        const initialStyle =
+          candidates.find((c) => c.style === preferredStyle)?.style ?? candidates[0].style;
+        setLocalProposal({
+          candidates,
+          activeStyle: initialStyle,
+          sourceText: currentText,
+          sourceTextSnapshot: normalizeSnapshotText(currentText),
+          docId: latestDocIdRef.current,
+          bulletId: bullet.id,
+          factTargetRef: latestFactTargetRef.current,
+          framework,
+        });
+      }
+    };
+
     const handleAdoptQuantOption = () => {
       if (!selectedQuantOption) return;
       const meta = QUANT_DIMENSION_META[quantDimension];
-      const cleanLabel = quantMetricLabel.trim() || meta.defaultMetricLabel;
+      const cleanLabel =
+        quantMetricLabel.trim() || (isEnUi ? meta.defaultMetricLabelEn : meta.defaultMetricLabel);
       const verifiedFact = {
         targetRef: factTargetRef || bullet.id,
         factText: selectedQuantOption.verifiedFactText,
-        question: `4 维量化挖掘（${meta.label} · ${cleanLabel}）`,
+        question: isEnUi
+          ? `4D Metric Coach (${meta.labelEn} · ${cleanLabel})`
+          : `4 维量化挖掘（${meta.label} · ${cleanLabel}）`,
       };
       if (onAdoptRewrite) {
         onAdoptRewrite(selectedQuantOption.fusedBulletText, framework, verifiedFact);
@@ -625,7 +878,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
           targetProfile,
           diagnosticIssues: issues,
           missingJdKeywords,
-          verifiedFacts,
+          verifiedFacts: mergedVerifiedFacts,
           targetScope: latestTargetScopeRef.current,
           doc: latestDocRef.current,
           signal: controller.signal,
@@ -653,11 +906,22 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
           return;
         }
         if (err instanceof ByokClientError) {
-          setErrorState({ message: err.message, fix: err.actionableFix });
+          const formatted = formatByokErrorForToast(
+            err,
+            resolvedUiLocale,
+            translateByKey,
+            'common.error'
+          );
+          setErrorState({ message: formatted.message, fix: formatted.description });
         } else {
-          setErrorState({
-            message: err instanceof Error ? err.message : '改写请求失败，请检查模型配置。',
-          });
+          const rawErrMsg = err instanceof Error ? err.message.trim() : '';
+          const safeMsg =
+            rawErrMsg && (!isEnUi || !/[\u4e00-\u9fff]/.test(rawErrMsg))
+              ? rawErrMsg
+              : isEnUi
+                ? 'Rewrite request failed. Check your model settings.'
+                : '改写请求失败，请检查模型配置。';
+          setErrorState({ message: safeMsg });
         }
       } finally {
         if (abortControllerRef.current === controller) {
@@ -675,7 +939,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
         bulletText: currentText,
         targetProfile,
         techStack,
-        verifiedFacts,
+        verifiedFacts: mergedVerifiedFacts,
         bulletId: bullet.id,
         targetScope: resolvedTargetScope,
         doc,
@@ -740,17 +1004,17 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
     );
 
     const verifiedFactAnswers = useMemo(() => {
-      if (!verifiedFacts || verifiedFacts.length === 0) return [];
-      const scoped = resolveScopedVerifiedFacts(verifiedFacts, resolvedTargetScope, doc);
-      if (targetScope || factTargetRef) {
+      if (mergedVerifiedFacts.length === 0) return [];
+      const scoped = resolveScopedVerifiedFacts(mergedVerifiedFacts, resolvedTargetScope, doc);
+      if (targetScope || factTargetRef || localSlotFacts.length > 0) {
         return scoped;
       }
-      const targetRefLess = verifiedFacts
+      const targetRefLess = mergedVerifiedFacts
         .filter((f) => !(f.targetRef && f.targetRef.trim()))
         .map((f) => (f.answer || '').trim())
         .filter(Boolean);
       return Array.from(new Set([...scoped, ...targetRefLess]));
-    }, [verifiedFacts, targetScope, factTargetRef, resolvedTargetScope, doc]);
+    }, [mergedVerifiedFacts, targetScope, factTargetRef, localSlotFacts.length, resolvedTargetScope, doc]);
 
     const proposalBaselineText =
       proposal?.originalText || trackedProposal?.snapshot.sourceTextSnapshot || bullet.text;
@@ -768,7 +1032,8 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
       const liveEval = evaluateCandidateWithRiskGuard(
         proposalBaselineText,
         effectiveProposalText,
-        verifiedFactAnswers
+        verifiedFactAnswers,
+        isEnUi
       );
       if (editedProposalText !== undefined) {
         return {
@@ -781,8 +1046,11 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
             liveEval.warnings.length === 0,
         };
       }
+      const localizedProposalWarnings = (proposal.riskWarnings ?? []).map((w) =>
+        localizeRiskWarningText(w, isEnUi)
+      );
       const mergedWarnings = deduplicateRiskWarnings([
-        ...(proposal.riskWarnings ?? []),
+        ...localizedProposalWarnings,
         ...liveEval.warnings,
       ]);
       const mergedUnverifiedNumbers = Array.from(
@@ -794,7 +1062,11 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
         mergedUnverifiedNumbers.length === 0 &&
         liveEval.remainingPlaceholders.length === 0
       ) {
-        mergedWarnings.push('该改写未通过默认 Risk Guard 校验，请人工核实真实性后再采纳。');
+        mergedWarnings.push(
+          isEnUi
+            ? 'This rewrite did not pass the default Risk Guard check. Please verify accuracy before applying.'
+            : '该改写未通过默认 Risk Guard 校验，请人工核实真实性后再采纳。'
+        );
       }
       return {
         remainingPlaceholders: liveEval.remainingPlaceholders,
@@ -811,6 +1083,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
       effectiveProposalText,
       editedProposalText,
       verifiedFactAnswers,
+      isEnUi,
     ]);
 
     const proposalDiffTokens = useMemo(() => {
@@ -826,9 +1099,10 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
       return evaluateCandidateWithRiskGuard(
         proposalBaselineText,
         proposalDraftText.trim(),
-        verifiedFactAnswers
+        verifiedFactAnswers,
+        isEnUi
       );
-    }, [isEditingProposal, proposal, proposalBaselineText, proposalDraftText, verifiedFactAnswers]);
+    }, [isEditingProposal, proposal, proposalBaselineText, proposalDraftText, verifiedFactAnswers, isEnUi]);
 
     const proposalHasRemainingPlaceholders =
       effectiveProposalGuard.remainingPlaceholders.length > 0;
@@ -930,7 +1204,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
               variant="caption"
               className="tabular-nums"
             >
-              {score} 分
+              {isEnUi ? `${score} pts` : `${score} 分`}
             </Chip>
             {bullet.methodologyTag && bullet.methodologyTag !== 'RAW' ? (
               <Chip color="purple" variant="caption">
@@ -938,20 +1212,29 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
               </Chip>
             ) : null}
             <SegmentedControl
-              aria-label="选择改写方法论"
+              aria-label={isEnUi ? 'Select rewrite framework' : '选择改写方法论'}
               selectedKeys={[framework]}
               onSelectionChange={(keys) => {
                 const first = Array.from(keys)[0];
                 if (first) setFramework(String(first) as 'XYZ' | 'STAR' | 'CAR');
               }}
             >
-              <SegmentedControlItem id="XYZ" className="px-1.5 py-0.5 text-caption-2-medium">
+              <SegmentedControlItem
+                id="XYZ"
+                className="min-h-6 px-1.5 py-0.5 text-caption-2-medium max-sm:min-h-8"
+              >
                 XYZ
               </SegmentedControlItem>
-              <SegmentedControlItem id="STAR" className="px-1.5 py-0.5 text-caption-2-medium">
+              <SegmentedControlItem
+                id="STAR"
+                className="min-h-6 px-1.5 py-0.5 text-caption-2-medium max-sm:min-h-8"
+              >
                 STAR
               </SegmentedControlItem>
-              <SegmentedControlItem id="CAR" className="px-1.5 py-0.5 text-caption-2-medium">
+              <SegmentedControlItem
+                id="CAR"
+                className="min-h-6 px-1.5 py-0.5 text-caption-2-medium max-sm:min-h-8"
+              >
                 CAR
               </SegmentedControlItem>
             </SegmentedControl>
@@ -1045,7 +1328,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                 variant="secondary"
                 size="xs"
                 leadingIcon={RiArrowUpLine}
-                aria-label="上移要点"
+                aria-label={isEnUi ? 'Move bullet up' : '上移要点'}
                 onClick={onMoveUp}
                 className="text-text-secondary hover:text-text-primary"
               />
@@ -1056,7 +1339,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                 variant="secondary"
                 size="xs"
                 leadingIcon={RiArrowDownLine}
-                aria-label="下移要点"
+                aria-label={isEnUi ? 'Move bullet down' : '下移要点'}
                 onClick={onMoveDown}
                 className="text-text-secondary hover:text-text-primary"
               />
@@ -1067,7 +1350,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
               variant="secondary"
               size="xs"
               leadingIcon={RiDeleteBinLine}
-              aria-label="删除此条要点"
+              aria-label={isEnUi ? 'Delete bullet' : '删除此条要点'}
               onClick={onDelete}
               className="text-text-secondary hover:text-text-error-primary"
             />
@@ -1096,12 +1379,22 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                     <RiAlertLine className="size-3.5 shrink-0" aria-hidden />
                   )}
                   <span className="truncate">
-                    {dedupedDiagnostics.length} 项可优化：
+                    {isEnUi
+                      ? `${dedupedDiagnostics.length} tip(s): `
+                      : `${dedupedDiagnostics.length} 项可优化：`}
                     {dedupedDiagnostics.map((d) => d.tag).join(' · ')}
                   </span>
                 </span>
                 <span className="inline-flex shrink-0 items-center gap-0.5 text-caption-2-medium opacity-85">
-                  <span>{issuesExpanded ? '收起' : '建议'}</span>
+                  <span>
+                    {issuesExpanded
+                      ? isEnUi
+                        ? 'Hide'
+                        : '收起'
+                      : isEnUi
+                        ? 'Tips'
+                        : '建议'}
+                  </span>
                   {issuesExpanded ? (
                     <RiArrowUpSLine className="size-3.5" aria-hidden />
                   ) : (
@@ -1118,7 +1411,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                   onClick={openQuantDrawer}
                   className="shrink-0 border-status-cyan-text/30 text-status-cyan-text hover:bg-status-cyan-background/45"
                 >
-                  去量化
+                  {isEnUi ? 'Quantify' : '去量化'}
                 </Button>
               ) : null}
             </div>
@@ -1141,7 +1434,9 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                 </ul>
                 {diagnostic?.suggestion ? (
                   <p className="border-t border-separator-border pt-1.5 text-caption-1-medium text-text-primary">
-                    {diagnostic.suggestion}
+                    {isEnUi && /[\u4e00-\u9fff]/.test(diagnostic.suggestion)
+                      ? `Apply the ${framework} framework: lead with a crisp action verb and ground outcomes with real metrics.`
+                      : diagnostic.suggestion}
                   </p>
                 ) : null}
               </div>
@@ -1150,28 +1445,36 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
         ) : null}
 
         <Textarea
-          aria-label={`编辑履历要点：${contextTitle}`}
+          aria-label={isEnUi ? `Edit résumé bullet: ${contextTitle}` : `编辑履历要点：${contextTitle}`}
           size="small"
           rows={2}
           autoResize
           showCount
           value={bullet.text}
           onChange={(val) => onUpdateText(val)}
-          placeholder="使用强行动动词开头，写清技术/业务手段与可量化结果…"
+          placeholder={
+            isEnUi
+              ? 'Start with a strong action verb, concrete mechanism, and measurable result…'
+              : '使用强行动动词开头，写清技术/业务手段与可量化结果…'
+          }
         />
 
-        {/* Inline 4-Dimension Quantification Coach Micro-Drawer */}
+        {/* Inline 4-Dimension Quantification Coach Micro-Drawer + 2-Stage Evidence Slot Micro-Coach */}
         {quantDrawerOpen ? (
           <section
-            aria-label="引导式 4 维量化挖掘器"
+            aria-label={isEnUi ? 'Guided 4D Quantification Coach' : '引导式 4 维量化挖掘器'}
             className="space-y-2.5 rounded-xl border border-accent-500/30 bg-background-primary-default p-3 text-caption-1-regular"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
                 <RiBarChart2Line className="size-4 shrink-0 text-accent-600" aria-hidden />
-                <span className="text-body-2-semibold text-text-primary">4 维量化挖掘器</span>
+                <span className="text-body-2-semibold text-text-primary">
+                  {isEnUi ? '4D Quantification Coach' : '4 维量化挖掘器'}
+                </span>
                 <Chip color="blue" variant="caption">
-                  推荐：{QUANT_DIMENSION_META[recommendedQuantDim].shortLabel}
+                  {isEnUi
+                    ? `Suggested: ${QUANT_DIMENSION_META[recommendedQuantDim].shortLabelEn}`
+                    : `推荐：${QUANT_DIMENSION_META[recommendedQuantDim].shortLabel}`}
                 </Chip>
               </div>
               <Button
@@ -1179,14 +1482,113 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                 variant="ghost"
                 size="xs"
                 leadingIcon={RiCloseLine}
-                aria-label="收起量化挖掘器"
+                aria-label={isEnUi ? 'Close quantification coach' : '收起量化挖掘器'}
                 onClick={() => setQuantDrawerOpen(false)}
               />
             </div>
 
+            {/* Stage 1 -> Stage 2: STAR/XYZ 3-Slot Evidence Micro-Probes (0 fabricated digits) */}
+            <div
+              data-testid="evidence-slot-coach"
+              className="space-y-2 rounded-xl border border-separator-border bg-background-secondary-default p-2.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <span className="text-caption-1-semibold text-text-primary">
+                  {isEnUi
+                    ? 'STAR/XYZ Evidence Slots (10s Micro-Check)'
+                    : 'STAR/XYZ 证据槽位微追问（10 秒补全真实事实）'}
+                </span>
+                <div className="flex flex-wrap items-center gap-1">
+                  {slotDiagnosis.slotList.map((slotItem) => (
+                    <Chip
+                      key={slotItem.slot}
+                      color={slotItem.present ? 'lime' : 'orange'}
+                      variant="caption"
+                      className="gap-1"
+                      data-slot-status={`${slotItem.slot}:${slotItem.present ? 'present' : 'missing'}`}
+                    >
+                      {slotItem.present ? (
+                        <RiCheckboxCircleLine className="size-3 shrink-0" aria-hidden />
+                      ) : (
+                        <RiAlertLine className="size-3 shrink-0" aria-hidden />
+                      )}
+                      <span>
+                        {slotItem.label}
+                        {slotItem.present
+                          ? isEnUi
+                            ? ' · Ready'
+                            : ' · 已备'
+                          : isEnUi
+                            ? ' · Missing'
+                            : ' · 待补'}
+                      </span>
+                    </Chip>
+                  ))}
+                </div>
+              </div>
+
+              {!slotDiagnosis.allComplete ? (
+                <>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {slotDiagnosis.slotList
+                      .filter((s) => !s.present)
+                      .flatMap((s) => s.capsules)
+                      .map((capsule) => (
+                        <button
+                          key={capsule.id}
+                          type="button"
+                          onClick={() => handleSelectEvidenceCapsule(capsule)}
+                          className="cursor-pointer rounded-full border border-border-button-default bg-background-primary-default px-2.5 py-0.5 text-caption-2-medium text-text-secondary transition-colors outline-none hover:border-border-button-hover hover:text-text-primary focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                        >
+                          + {capsule.label}
+                        </button>
+                      ))}
+                  </div>
+
+                  <div className="flex flex-col gap-1.5 sm:flex-row sm:items-end">
+                    <div className="min-w-0 flex-1">
+                      <Input
+                        ref={slotFactInputRef}
+                        label={
+                          isEnUi
+                            ? 'Real fact notes (never auto-invents figures)'
+                            : '补充真实事实（严格零编造，将受 targetScope 校验后合成）'
+                        }
+                        size="small"
+                        value={slotFactDraft}
+                        onChange={setSlotFactDraft}
+                        placeholder={
+                          slotFactPlaceholder ||
+                          (isEnUi
+                            ? 'Click a quick capsule above or type your real scale / mechanism / outcome…'
+                            : '点选上方微胶囊，直接填入真实并发量级 / 核心机制 / 耗时或稳定性变化…')
+                        }
+                      />
+                    </div>
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      leadingIcon={RiMagicLine}
+                      disabled={!slotFactDraft.trim()}
+                      onClick={handleSynthesizeSlotRewrite}
+                      className="shrink-0"
+                    >
+                      {isEnUi ? 'Synthesize Verified XYZ' : '约束合成真实 XYZ'}
+                    </Button>
+                  </div>
+                </>
+              ) : (
+                <p className="text-caption-1-regular text-status-lime-text">
+                  {isEnUi
+                    ? 'All 3 evidence slots (complexity, mechanism, measurable impact) are grounded.'
+                    : '复杂度、核心机制与结果口径三类证据槽位均已齐备。'}
+                </p>
+              )}
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-2">
               <SegmentedControl
-                aria-label="选择量化挖掘维度"
+                aria-label={isEnUi ? 'Select quantification dimension' : '选择量化挖掘维度'}
                 selectedKeys={[quantDimension]}
                 onSelectionChange={(keys) => {
                   const first = Array.from(keys)[0];
@@ -1199,14 +1601,16 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                     id={dim}
                     className="px-2 py-0.5 text-caption-1-medium"
                   >
-                    {QUANT_DIMENSION_META[dim].shortLabel}
-                    {dim === recommendedQuantDim ? ' · 荐' : ''}
+                    {isEnUi
+                      ? QUANT_DIMENSION_META[dim].shortLabelEn
+                      : QUANT_DIMENSION_META[dim].shortLabel}
+                    {dim === recommendedQuantDim ? (isEnUi ? ' *' : ' · 荐') : ''}
                   </SegmentedControlItem>
                 ))}
               </SegmentedControl>
 
               <SegmentedControl
-                aria-label="选择数值换算模式"
+                aria-label={isEnUi ? 'Select calculation mode' : '选择数值换算模式'}
                 selectedKeys={[quantMode]}
                 onSelectionChange={(keys) => {
                   const first = Array.from(keys)[0];
@@ -1220,24 +1624,26 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                   id="before-after"
                   className="px-2 py-0.5 text-caption-1-medium"
                 >
-                  前后对比
+                  {isEnUi ? 'Before / After' : '前后对比'}
                 </SegmentedControlItem>
                 <SegmentedControlItem
                   id="single-scale"
                   className="px-2 py-0.5 text-caption-1-medium"
                 >
-                  单值规模
+                  {isEnUi ? 'Single Scale' : '单值规模'}
                 </SegmentedControlItem>
               </SegmentedControl>
             </div>
 
             <p className="text-caption-1-regular text-text-secondary">
-              {activeDimMeta.promptQuestion}
+              {isEnUi ? activeDimMeta.promptQuestionEn : activeDimMeta.promptQuestion}
             </p>
 
             {isCampusStage ? (
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-caption-2-medium text-text-tertiary">校招代理指标模板：</span>
+                <span className="text-caption-2-medium text-text-tertiary">
+                  {isEnUi ? 'Campus proxy templates:' : '校招代理指标模板：'}
+                </span>
                 {CAMPUS_PROXY_PRESETS.map((preset) => (
                   <button
                     key={preset.id}
@@ -1245,13 +1651,13 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                     onClick={() => {
                       setQuantDimension(preset.dimension);
                       setQuantMode(preset.mode);
-                      setQuantMetricLabel(preset.metricLabel);
+                      setQuantMetricLabel(isEnUi || isEnLocale ? preset.metricLabelEn : preset.metricLabel);
                       setQuantUnit(preset.unit);
                       setSelectedQuantOptionId(null);
                     }}
                     className="cursor-pointer rounded-md border border-border-button-default bg-background-secondary-default px-2 py-0.5 text-caption-2-medium text-text-secondary transition-colors outline-none hover:border-border-button-hover hover:text-text-primary focus-visible:ring-2 focus-visible:ring-border-focus-ring"
                   >
-                    {preset.label}
+                    {isEnUi ? preset.labelEn : preset.label}
                   </button>
                 ))}
               </div>
@@ -1260,17 +1666,19 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
               <div className="sm:col-span-5">
                 <Input
-                  label="指标口径"
+                  label={isEnUi ? 'Metric label' : '指标口径'}
                   size="small"
                   value={quantMetricLabel}
                   onChange={setQuantMetricLabel}
-                  placeholder={activeDimMeta.defaultMetricLabel}
+                  placeholder={
+                    isEnUi ? activeDimMeta.defaultMetricLabelEn : activeDimMeta.defaultMetricLabel
+                  }
                 />
               </div>
 
               <div className="sm:col-span-3">
                 <Select
-                  label="单位"
+                  label={isEnUi ? 'Unit' : '单位'}
                   size="sm"
                   selectedKey={quantUnit}
                   onSelectionChange={(key) => {
@@ -1281,8 +1689,12 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                   }}
                 >
                   {QUANT_UNIT_OPTIONS.map((u) => (
-                    <SelectItem key={u.value} id={u.value} textValue={u.label}>
-                      {u.label}
+                    <SelectItem
+                      key={u.value}
+                      id={u.value}
+                      textValue={isEnUi ? u.enLabel : u.label}
+                    >
+                      {isEnUi ? u.enLabel : u.label}
                     </SelectItem>
                   ))}
                 </Select>
@@ -1293,11 +1705,11 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                   <div className="sm:col-span-2">
                     <NumberField
                       key={`before-${quantFieldResetKey}`}
-                      label="改造前"
+                      label={isEnUi ? 'Before' : '改造前'}
                       size="small"
                       hideSteppers
                       minValue={0}
-                      placeholder="实测原值"
+                      placeholder={isEnUi ? 'Baseline' : '实测原值'}
                       value={quantBeforeCommitted ?? NaN}
                       onChange={(val) => {
                         const clean = Number.isFinite(val) ? val : undefined;
@@ -1315,11 +1727,11 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                   <div className="sm:col-span-2">
                     <NumberField
                       key={`after-${quantFieldResetKey}`}
-                      label="改造后"
+                      label={isEnUi ? 'After' : '改造后'}
                       size="small"
                       hideSteppers
                       minValue={0}
-                      placeholder="实测新值"
+                      placeholder={isEnUi ? 'Result' : '实测新值'}
                       value={quantAfterCommitted ?? NaN}
                       onChange={(val) => {
                         const clean = Number.isFinite(val) ? val : undefined;
@@ -1339,11 +1751,11 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                 <div className="sm:col-span-4">
                   <NumberField
                     key={`single-${quantFieldResetKey}`}
-                    label="真实数值"
+                    label={isEnUi ? 'Verified value' : '真实数值'}
                     size="small"
                     hideSteppers
                     minValue={0}
-                    placeholder="填写可核实规模数"
+                    placeholder={isEnUi ? 'Enter verified scale' : '填写可核实规模数'}
                     value={quantSingleCommitted ?? NaN}
                     onChange={(val) => {
                       const clean = Number.isFinite(val) ? val : undefined;
@@ -1370,18 +1782,24 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                   setSelectedQuantOptionId(null);
                 }}
               >
-                在职脱敏（优先输出相对变化比例，隐藏敏感绝对基数）
+                {isEnUi
+                  ? 'Confidential mask (prefer relative % change over sensitive raw baselines)'
+                  : '在职脱敏（优先输出相对变化比例，隐藏敏感绝对基数）'}
               </Checkbox>
               <span className="text-caption-2-regular text-text-tertiary">
-                {activeDimMeta.exampleHint}
+                {isEnUi ? activeDimMeta.exampleHintEn : activeDimMeta.exampleHint}
               </span>
             </div>
 
             {quantOptions.length === 0 ? (
               <div className="rounded-lg border border-separator-border bg-background-secondary-default px-2.5 py-2 text-caption-1-regular text-text-tertiary">
                 {quantMode === 'before-after'
-                  ? '请填入真实有效的「改造前」（> 0）与「改造后」数值，系统将自动换算精确比例 / 倍数 / 百分点 (pp)，绝不预设假数字。'
-                  : '请填入大于 0 的真实规模数值，系统将自动生成可核实锚点句式并写入已核实事实库。'}
+                  ? isEnUi
+                    ? 'Enter real Before (> 0) and After figures to compute exact %, multiplier, or percentage points (pp)—zero fake defaults.'
+                    : '请填入真实有效的「改造前」（> 0）与「改造后」数值，系统将自动换算精确比例 / 倍数 / 百分点 (pp)，绝不预设假数字。'
+                  : isEnUi
+                    ? 'Enter a real scale value (> 0) to generate a verified anchor phrase and lock it into verifiedFacts.'
+                    : '请填入大于 0 的真实规模数值，系统将自动生成可核实锚点句式并写入已核实事实库。'}
               </div>
             ) : (
               <div className="space-y-2">
@@ -1419,7 +1837,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                           {isSelected ? (
                             <span className="inline-flex items-center gap-0.5 text-caption-2-medium text-accent-600">
                               <RiCheckLine className="size-3.5" aria-hidden />
-                              已选中
+                              {isEnUi ? 'Selected' : '已选中'}
                             </span>
                           ) : null}
                         </div>
@@ -1435,11 +1853,15 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                   <div className="space-y-1 rounded-lg border border-separator-border bg-background-secondary-default p-2">
                     <div className="flex flex-wrap items-center justify-between gap-1.5">
                       <span className="text-caption-2-medium text-text-tertiary">
-                        融合后完整要点预览
+                        {isEnUi ? 'Fused bullet preview' : '融合后完整要点预览'}
                       </span>
                       <Chip color="lime" variant="caption" className="gap-1">
                         <RiShieldCheckLine className="size-3 shrink-0" aria-hidden />
-                        <span>同步写入已核实事实库 · Risk Guard 绿灯</span>
+                        <span>
+                          {isEnUi
+                            ? 'Saved to verifiedFacts · Risk Guard clean'
+                            : '同步写入已核实事实库 · Risk Guard 绿灯'}
+                        </span>
                       </Chip>
                     </div>
                     <p className="text-caption-1-regular leading-relaxed text-text-primary">
@@ -1452,7 +1874,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
 
             <div className="flex flex-wrap items-center justify-end gap-1.5">
               <Button variant="secondary" size="xs" onClick={() => setQuantDrawerOpen(false)}>
-                取消
+                {isEnUi ? 'Cancel' : '取消'}
               </Button>
               <Button
                 variant="primary"
@@ -1461,7 +1883,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                 disabled={!selectedQuantOption}
                 onClick={handleAdoptQuantOption}
               >
-                融合采纳
+                {isEnUi ? 'Fuse & Apply' : '融合采纳'}
               </Button>
             </div>
           </section>
@@ -1480,7 +1902,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
               </div>
             </div>
             <Button variant="secondary" size="xs" onClick={onOpenByokModal}>
-              去配置 BYOK
+              {isEnUi ? 'Configure BYOK' : '去配置 BYOK'}
             </Button>
           </div>
         ) : null}
@@ -1491,21 +1913,21 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div
                 role="group"
-                aria-label="离线三风格重铸切换"
+                aria-label={isEnUi ? 'Offline 3-style rewrite switcher' : '离线三风格重铸切换'}
                 className="flex flex-wrap items-center gap-1"
               >
                 {localProposal.candidates.map((cand) => {
                   const isActive = cand.style === activeLocalCandidate.style;
                   const shortName =
                     cand.style === 'impact-xyz'
-                      ? isEnLocale
+                      ? isEnUi || isEnLocale
                         ? 'Impact'
                         : '结果前置'
                       : cand.style === 'method-car'
-                        ? isEnLocale
+                        ? isEnUi || isEnLocale
                           ? 'Method'
                           : '方法纵深'
-                        : isEnLocale
+                        : isEnUi || isEnLocale
                           ? 'Concise'
                           : '极简省行';
                   return (
@@ -1534,7 +1956,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                             : 'bg-background-tertiary-default text-text-tertiary'
                         )}
                       >
-                        {formatCharDeltaBadge(cand.charDelta, isEnLocale)}
+                        {formatCharDeltaBadge(cand.charDelta, isEnUi || isEnLocale)}
                       </span>
                     </button>
                   );
@@ -1545,12 +1967,12 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                 {activeLocalCandidate.riskClean ? (
                   <Chip color="lime" variant="caption" className="gap-1">
                     <RiShieldCheckLine className="size-3 shrink-0" aria-hidden />
-                    <span>零越权 · Risk Clean</span>
+                    <span>{isEnUi ? 'Scope Locked · Risk Clean' : '零越权 · Risk Clean'}</span>
                   </Chip>
                 ) : (
                   <Chip color="orange" variant="caption" className="gap-1">
                     <RiShieldFlashLine className="size-3 shrink-0" aria-hidden />
-                    <span>需人工复核</span>
+                    <span>{isEnUi ? 'Review Needed' : '需人工复核'}</span>
                   </Chip>
                 )}
                 {isLocalProposalStale ? (
@@ -1613,7 +2035,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                   onClick={openQuantDrawer}
                   className="shrink-0 text-status-cyan-text"
                 >
-                  补充真实量化数据
+                  {isEnUi ? 'Add verified metrics' : '补充真实量化数据'}
                 </Button>
               ) : null}
             </div>
@@ -1696,7 +2118,9 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                     </div>
                     {proposalHasRemainingPlaceholders ? (
                       <div className="flex flex-wrap items-center gap-1">
-                        <span className="text-text-secondary">残留占位：</span>
+                        <span className="text-text-secondary">
+                          {isEnUi ? 'Remaining placeholders:' : '残留占位：'}
+                        </span>
                         {effectiveProposalGuard.remainingPlaceholders.map((ph) => (
                           <Chip key={ph} color="rose" variant="caption">
                             {ph}
@@ -1706,7 +2130,9 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
                     ) : null}
                     {effectiveProposalGuard.unverifiedNumbers.length > 0 ? (
                       <div className="flex flex-wrap items-center gap-1">
-                        <span className="text-text-secondary">未核实数值：</span>
+                        <span className="text-text-secondary">
+                          {isEnUi ? 'Unverified figures:' : '未核实数值：'}
+                        </span>
                         {effectiveProposalGuard.unverifiedNumbers.map((num) => (
                           <Chip key={num} color="orange" variant="caption">
                             {num}
@@ -1752,7 +2178,7 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
                 <Chip color="blue" variant="caption">
-                  {proposal.frameworkApplied} 改写
+                  {isEnUi ? `${proposal.frameworkApplied} Rewrite` : `${proposal.frameworkApplied} 改写`}
                 </Chip>
                 {isProposalStale ? (
                   <Chip color="orange" variant="caption">
@@ -1899,7 +2325,9 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
 
             {proposal.jdKeywordsAligned.length > 0 ? (
               <div className="flex flex-wrap items-center gap-1">
-                <span className="text-text-tertiary">对齐词：</span>
+                <span className="text-text-tertiary">
+                  {isEnUi ? 'Aligned keywords:' : '对齐词：'}
+                </span>
                 {proposal.jdKeywordsAligned.map((k) => (
                   <Chip key={k} color="lime" variant="caption">
                     {k}
@@ -1910,7 +2338,9 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
 
             {proposal.missingMetricPlaceholders.length > 0 ? (
               <div className="rounded-lg border border-status-orange-text/20 bg-status-orange-background/50 px-2.5 py-1.5 text-status-orange-text">
-                请将 [待补充指标] 替换为真实数据（{proposal.missingMetricPlaceholders.join('；')}）
+                {isEnUi
+                  ? `Replace metric placeholders with verified figures (${proposal.missingMetricPlaceholders.join('; ')})`
+                  : `请将 [待补充指标] 替换为真实数据（${proposal.missingMetricPlaceholders.join('；')}）`}
               </div>
             ) : null}
 

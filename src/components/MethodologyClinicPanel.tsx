@@ -4,7 +4,9 @@ import {
   METHODOLOGY_SPECS,
   MethodologyFramework,
   ResumeAuditReport,
+  auditResumeDocument,
   composeCoachingDraft,
+  getMethodologySpecs,
 } from '../methodology/resumeAuditEngine';
 import {
   createStableId,
@@ -13,7 +15,7 @@ import {
   type VerifiedFact,
 } from '@/core/resumeSchema';
 import { applyManualEnglishOverlayEdit } from '@/core/bilingualTranslator';
-import { useOptionalI18n, type UiLocale } from '@/core/i18n';
+import { translateUi, useOptionalI18n, type UiLocale } from '@/core/i18n';
 import {
   analyzeResumeProseTightening,
   replaceResumeOpeningVerb,
@@ -164,6 +166,15 @@ function formatClinicOnlineError(
       };
     }
     if (err.code === 'AUTH_FAILED' || err.code === 'HTTPS_REQUIRED') {
+      if (isEn) {
+        const enTitle = translateUi('en-US', `byok.modal.error.${err.code}`);
+        const enHint = translateUi('en-US', `byok.modal.error.${err.code}.hint`);
+        return {
+          message: `${enTitle} ${enHint}`.trim(),
+          isMissingKey: false,
+          canRetryOnline: true,
+        };
+      }
       return {
         message: `${stripNonExistentMaxTokensHint(err.message)} ${stripNonExistentMaxTokensHint(err.actionableFix)}`.trim(),
         isMissingKey: false,
@@ -184,13 +195,24 @@ function formatClinicOnlineError(
       err.code === 'CORS_OR_NETWORK' ||
       err.code === 'RATE_LIMIT' ||
       err.code === 'UPSTREAM_ERROR' ||
-      err.code === 'CONTENT_BLOCKED'
+      err.code === 'CONTENT_BLOCKED' ||
+      err.code === 'TIMEOUT' ||
+      err.code === 'MODEL_INVALID' ||
+      err.code === 'OUTPUT_TRUNCATED' ||
+      err.code === 'EMPTY_RESPONSE' ||
+      err.code === 'INVALID_JSON'
     ) {
+      if (isEn) {
+        const enTitle = translateUi('en-US', `byok.modal.error.${err.code}`);
+        return {
+          message: `${enTitle} ${retryGuidanceEn}`.trim(),
+          isMissingKey: false,
+          canRetryOnline: true,
+        };
+      }
       const cleanBase = stripNonExistentMaxTokensHint(err.message);
       return {
-        message: isEn
-          ? `${cleanBase}. ${retryGuidanceEn}`
-          : `${cleanBase}。${retryGuidanceZh}`,
+        message: `${cleanBase}。${retryGuidanceZh}`,
         isMissingKey: false,
         canRetryOnline: true,
       };
@@ -210,9 +232,10 @@ function formatClinicOnlineError(
 
   const rawMsg = err instanceof Error ? stripNonExistentMaxTokensHint(err.message) : '';
   if (isEn) {
+    const safeEnMsg = rawMsg && !/[\u4e00-\u9fff]/.test(rawMsg) ? rawMsg : '';
     return {
-      message: rawMsg
-        ? `${rawMsg} (${retryGuidanceEn})`
+      message: safeEnMsg
+        ? `${safeEnMsg} (${retryGuidanceEn})`
         : `Request could not be completed. ${retryGuidanceEn}`,
       isMissingKey: false,
       canRetryOnline: true,
@@ -340,20 +363,31 @@ function resolveAdvisoryPriorityTarget(
 function adaptEnginePackToSchemaPack(
   enginePack: EngineInterviewPrepPack,
   targetRole: string,
+  isEn = false,
 ): InterviewPrepPack {
   return {
     generatedAt: new Date().toISOString(),
-    targetRole: targetRole || '目标岗位',
+    targetRole: targetRole || (isEn ? 'Target Role' : '目标岗位'),
     intro1Min: enginePack.pitch1Min,
     intro3Min: enginePack.pitch3Min,
     questions: enginePack.pressureQuestions.map((q) => {
-      const parts = [
-        `【S/T 背景目标】${q.starAnswerFramework.situationTask}`,
-        `【A 关键动作】${q.starAnswerFramework.action}`,
-        `【R 量化结果】${q.starAnswerFramework.result}`,
-      ];
+      const parts = isEn
+        ? [
+            `[S/T Context & Goal] ${q.starAnswerFramework.situationTask}`,
+            `[A Key Actions] ${q.starAnswerFramework.action}`,
+            `[R Quantified Result] ${q.starAnswerFramework.result}`,
+          ]
+        : [
+            `【S/T 背景目标】${q.starAnswerFramework.situationTask}`,
+            `【A 关键动作】${q.starAnswerFramework.action}`,
+            `【R 量化结果】${q.starAnswerFramework.result}`,
+          ];
       if (q.redFlagsToAvoid.length > 0) {
-        parts.push(`【避坑红线】${q.redFlagsToAvoid.join('；')}`);
+        parts.push(
+          isEn
+            ? `[Red Flags] ${q.redFlagsToAvoid.join('; ')}`
+            : `【避坑红线】${q.redFlagsToAvoid.join('；')}`,
+        );
       }
       return {
         id: q.id,
@@ -365,13 +399,66 @@ function adaptEnginePackToSchemaPack(
         relatedKeyword: q.linkedSource || undefined,
       };
     }),
-    forcedKeywordNotes: enginePack.keywordDefenseNotes.map(
-      (n) => `[${n.riskLevel === 'high' ? '高风险' : '中风险'}] ${n.keyword}：${n.talkingPoint}`,
+    forcedKeywordNotes: enginePack.keywordDefenseNotes.map((n) =>
+      isEn
+        ? `[${n.riskLevel === 'high' ? 'High Risk' : 'Medium Risk'}] ${n.keyword}: ${n.talkingPoint}`
+        : `[${n.riskLevel === 'high' ? '高风险' : '中风险'}] ${n.keyword}：${n.talkingPoint}`,
     ),
   };
 }
 
-function buildInterviewPrepMarkdown(pack: InterviewPrepPack, candidateName: string): string {
+function buildInterviewPrepMarkdown(
+  pack: InterviewPrepPack,
+  candidateName: string,
+  isEn = false,
+): string {
+  if (isEn) {
+    const lines: string[] = [
+      `# ${candidateName || 'Candidate'} · ${pack.targetRole} Interview Prep Pack`,
+      '',
+      `> Generated at: ${pack.generatedAt}`,
+      '',
+      '## 1. 1-Min Elevator Pitch',
+      '',
+      pack.intro1Min,
+      '',
+      '## 2. 3-Min Deep Pitch',
+      '',
+      pack.intro3Min,
+      '',
+      '## 3. Categorized STAR Pressure Questions',
+      '',
+    ];
+
+    pack.questions.forEach((q, idx) => {
+      const cat = INTERVIEW_CATEGORY_LABELS[q.category]?.en || q.category;
+      lines.push(`### ${idx + 1}. [${cat}] ${q.question}`);
+      if (q.relatedKeyword) {
+        lines.push(`- **Linked Source**: ${q.relatedKeyword}`);
+      }
+      lines.push(`- **Interviewer Intent**: ${q.intent}`);
+      lines.push('');
+      lines.push('**STAR Answer Skeleton**:');
+      lines.push('');
+      lines.push(q.starAnswer);
+      lines.push('');
+      if (q.followUps.length > 0) {
+        lines.push('**Follow-up Probes**:');
+        q.followUps.forEach((f) => lines.push(`- ${f}`));
+        lines.push('');
+      }
+    });
+
+    if (pack.forcedKeywordNotes.length > 0) {
+      lines.push('## 4. Keyword Defense Notes');
+      lines.push('');
+      pack.forcedKeywordNotes.forEach((note) => lines.push(`- ${note}`));
+      lines.push('');
+    }
+
+    return lines.join('\n');
+  }
+
   const lines: string[] = [
     `# ${candidateName || '候选人'} · ${pack.targetRole} 面试弹药库`,
     '',
@@ -460,7 +547,25 @@ function ProseTighteningCard({
     () => analyzeResumeProseTightening(analysisDoc),
     [analysisDoc],
   );
+  const totalEstimatedScoreDelta = useMemo(() => {
+    const widowGain = widowCandidates.reduce(
+      (sum, c) => sum + Math.max(0, c.estimatedScoreDelta ?? 0),
+      0,
+    );
+    const verbGain = repeatedVerbClusters.reduce(
+      (sum, cl) =>
+        sum +
+        cl.occurrences.reduce(
+          (s, occ) => s + Math.max(0, occ.estimatedScoreDelta ?? 0),
+          0,
+        ),
+      0,
+    );
+    return widowGain + verbGain;
+  }, [widowCandidates, repeatedVerbClusters]);
   const counts = [
+    totalEstimatedScoreDelta > 0 &&
+      (isEn ? `+${totalEstimatedScoreDelta} pts` : `+${totalEstimatedScoreDelta} 分`),
     repeatedVerbClusters.length && (isEn ? `${repeatedVerbClusters.length} repeated verbs` : `${repeatedVerbClusters.length} 个重复动词`),
     totalLinesSaveable && (isEn ? `Estimated to save ${totalLinesSaveable} ${totalLinesSaveable === 1 ? 'line' : 'lines'}` : `预计可省 ${totalLinesSaveable} 行`),
     skillPrefixPollutions.length && (isEn ? `${skillPrefixPollutions.length} skill prefixes` : `${skillPrefixPollutions.length} 项技能可清洗`),
@@ -715,7 +820,28 @@ function ProseTighteningCard({
               <ul className="flex flex-col gap-2">
                 {widowCandidates.map((candidate) => (
                   <li key={`${candidate.section}:${candidate.bulletId}`} className="flex flex-col items-start gap-2 rounded-xl border border-separator-border bg-background-secondary-default p-3">
-                    <p className="text-caption-1-medium text-text-secondary">{candidate.parentTitle}</p>
+                    <div className="flex w-full flex-wrap items-center justify-between gap-1.5">
+                      <p className="text-caption-1-medium text-text-secondary">{candidate.parentTitle}</p>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <Chip color="cyan" variant="caption" className="tabular-nums">
+                          {isEn
+                            ? `-${candidate.linesSaved} ${candidate.linesSaved === 1 ? 'line' : 'lines'}`
+                            : `省 ${candidate.linesSaved} 行`}
+                        </Chip>
+                        {(candidate.estimatedScoreDelta ?? 0) > 0 ? (
+                          <Chip
+                            color="lime"
+                            variant="caption"
+                            className="tabular-nums"
+                            data-testid="prose-score-delta-badge"
+                          >
+                            {isEn
+                              ? `+${candidate.estimatedScoreDelta} pts`
+                              : `+${candidate.estimatedScoreDelta} 分`}
+                          </Chip>
+                        ) : null}
+                      </div>
+                    </div>
                     <p className="text-caption-1-semibold text-status-lime-text">
                       {isEn
                         ? `Last line ≈ ${candidate.excessCharsOnLastLine} character widths · Estimated savings ${candidate.linesSaved} ${candidate.linesSaved === 1 ? 'line' : 'lines'}`
@@ -766,7 +892,21 @@ function ProseTighteningCard({
                       );
                       return (
                         <li key={`${occurrence.section}:${occurrence.bulletId}`} className="flex flex-col gap-1 py-2">
-                          <p className="text-caption-1-medium text-text-secondary">{occurrence.parentTitle}</p>
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <p className="text-caption-1-medium text-text-secondary">{occurrence.parentTitle}</p>
+                            {(occurrence.estimatedScoreDelta ?? 0) > 0 ? (
+                              <Chip
+                                color="lime"
+                                variant="caption"
+                                className="tabular-nums"
+                                data-testid="prose-score-delta-badge"
+                              >
+                                {isEn
+                                  ? `+${occurrence.estimatedScoreDelta} pts`
+                                  : `+${occurrence.estimatedScoreDelta} 分`}
+                              </Chip>
+                            ) : null}
+                          </div>
                           <p dir="auto" lang={doc.locale} className="break-words text-body-2-regular text-text-primary">{displayedText}</p>
                           <div className="flex flex-wrap gap-1">
                             {occurrence.recommendedAlternatives.length > 0 ? (
@@ -863,11 +1003,19 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
   const uiLocale: UiLocale = useOptionalI18n()?.locale ?? 'zh-CN';
   const isEn = uiLocale === 'en-US';
   const coachTabLabels = COACH_TAB_LABELS[uiLocale];
+  const methodologySpecs = useMemo(() => getMethodologySpecs(uiLocale), [uiLocale]);
+  const effectiveAudit = useMemo(
+    () =>
+      isEn && audit.dimensions.some((d) => /[\u4e00-\u9fff]/.test(d.label))
+        ? auditResumeDocument(doc, { uiLocale: 'en-US' })
+        : audit,
+    [audit, doc, isEn],
+  );
 
   const [clinicView, setClinicView] = useState<ClinicTabKey>('audit');
   const [showExamples, setShowExamples] = useState(false);
   const [selectedFramework, setSelectedFramework] = useState<MethodologyFramework>(
-    audit.recommendedMethodology || 'XYZ',
+    effectiveAudit.recommendedMethodology || 'XYZ',
   );
   const [coachInputs, setCoachInputs] = useState<Record<string, string>>({});
   const [insertedToast, setInsertedToast] = useState<string>('');
@@ -1018,8 +1166,8 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
   }, [doc, jdGapReport]);
 
   const followUpQuestions = useMemo(
-    () => buildContextualFollowUpQuestions(doc, audit),
-    [doc, audit],
+    () => buildContextualFollowUpQuestions(doc, effectiveAudit, { uiLocale }),
+    [doc, effectiveAudit, uiLocale],
   );
 
   const visibleFollowUpQuestions = useMemo(() => {
@@ -1031,7 +1179,11 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
   }, [followUpQuestions, skippedQuestionIds, verifiedFacts]);
 
   const hasAnyCoachInput = Object.values(coachInputs).some((v) => v.trim().length > 0);
-  const liveDraft = composeCoachingDraft(selectedFramework, coachInputs, doc.locale);
+  const liveDraft = composeCoachingDraft(
+    selectedFramework,
+    coachInputs,
+    isEn ? 'en-US' : doc.locale,
+  );
 
   const handleInsertDraft = () => {
     const target = targetChoices.find((c) => c.key === selectedTargetKey);
@@ -1171,9 +1323,9 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
     const forcedList = Array.from(
       new Set([...adoptedKeywords, ...(jdGapReport?.buriedKeywords.slice(0, 3) || [])]),
     );
-    const enginePack = buildLocalInterviewPrepPack(doc, audit, forcedList);
+    const enginePack = buildLocalInterviewPrepPack(doc, effectiveAudit, forcedList, { uiLocale });
     const targetRole = doc.targetRole.trim() || doc.basics.headline.trim() || (isEn ? 'Target Role' : '目标岗位');
-    commitInterviewPack(adaptEnginePackToSchemaPack(enginePack, targetRole), 'local');
+    commitInterviewPack(adaptEnginePackToSchemaPack(enginePack, targetRole, isEn), 'local');
   };
 
   const handleGenerateByokInterviewPack = async () => {
@@ -1205,7 +1357,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
       const enginePack = await generateInterviewPrepPackWithByok({
         config: byokConfig!,
         doc,
-        audit,
+        audit: effectiveAudit,
         verifiedFacts: verifiedFacts.map((f) => f.answer),
         forcedKeywords: forcedList,
         signal: controller.signal,
@@ -1222,7 +1374,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
         currentDoc.targetRole.trim() ||
         currentDoc.basics.headline.trim() ||
         (isEn ? 'Target Role' : '目标岗位');
-      commitInterviewPack(adaptEnginePackToSchemaPack(enginePack, targetRole), 'byok');
+      commitInterviewPack(adaptEnginePackToSchemaPack(enginePack, targetRole, isEn), 'byok');
     } catch (err) {
       if (
         requestId !== interviewReqSeqRef.current ||
@@ -1255,8 +1407,16 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
     setInterviewError(isEn ? 'Interview prep generation aborted.' : '已中止面试弹药库生成请求。');
   };
 
+  const displayedStrategySummary = useMemo(() => {
+    const raw = effectiveAudit.appliedStrategySummary;
+    if (!isEn || !/[\u4e00-\u9fff]/.test(raw)) return raw;
+    return raw
+      .replace(/企业级\s*AI\s*\/\s*SaaS/g, 'Enterprise AI / SaaS')
+      .replace(/\s*\([^)]*[\u4e00-\u9fff][^)]*\)/g, '');
+  }, [effectiveAudit.appliedStrategySummary, isEn]);
+
   const scoreDelta =
-    typeof baselineScore === 'number' ? audit.overallScore - baselineScore : null;
+    typeof baselineScore === 'number' ? effectiveAudit.overallScore - baselineScore : null;
 
   const tabButtonClass = (active: boolean) =>
     cx(
@@ -1278,7 +1438,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
           onClick={() => setClinicView('audit')}
           className={tabButtonClass(clinicView === 'audit')}
         >
-          {isEn ? `6D Audit (${audit.overallScore})` : `6 维体检（${audit.overallScore}）`}
+          {isEn ? `6D Audit (${effectiveAudit.overallScore})` : `6 维体检（${effectiveAudit.overallScore}）`}
         </Button>
         <Button
           variant="ghost"
@@ -1326,19 +1486,19 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                 <div
                   className={cx(
                     'flex size-11 items-center justify-center rounded-2xl font-mono text-title-3-semibold tabular-nums',
-                    audit.overallScore >= 85
+                    effectiveAudit.overallScore >= 85
                       ? 'bg-status-lime-background text-status-lime-text'
-                      : audit.overallScore >= 72
+                      : effectiveAudit.overallScore >= 72
                         ? 'bg-status-blue-background text-status-blue-text'
                         : 'bg-status-orange-background text-status-orange-text',
                   )}
                 >
-                  {audit.overallScore}
+                  {effectiveAudit.overallScore}
                 </div>
                 <div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <h3 className="text-body-medium text-text-primary">
-                      {isEn ? `Résumé Audit (Grade ${audit.grade})` : `简历体检（${audit.grade} 级）`}
+                      {isEn ? `Résumé Audit (Grade ${effectiveAudit.grade})` : `简历体检（${effectiveAudit.grade} 级）`}
                     </h3>
                     {scoreDelta !== null ? (
                       <Chip
@@ -1352,7 +1512,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                     ) : null}
                   </div>
                   <p className="mt-0.5 text-caption-1-regular text-text-tertiary">
-                    {audit.appliedStrategySummary}
+                    {displayedStrategySummary}
                   </p>
                 </div>
               </div>
@@ -1422,12 +1582,18 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
             </div>
 
             {/* 6 Dimension Compact Meters (unified dim.score aligned with overallScore, /ats, and Markdown export) */}
-            <div className="mt-3.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {audit.dimensions.map((dim) => {
+            <div className="mt-3.5 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+              {effectiveAudit.dimensions.map((dim) => {
                 const hasJdGap =
                   dim.key === 'jdAlignment' && Boolean(jdGapReport?.hasTargetJd);
                 const isQuantDim = dim.key === 'quantification';
                 const displayScore = dim.score;
+                const compactDimLabel =
+                  dim.key === 'ats'
+                    ? isEn
+                      ? 'ATS Structure'
+                      : 'ATS 结构完整'
+                    : dim.label;
                 const displayValueLabel = isEn
                   ? `${dim.score} pts`
                   : `${dim.score} 分`;
@@ -1448,12 +1614,13 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                     className="rounded-xl border border-separator-border bg-background-secondary-default/70 px-3 py-2.5"
                   >
                     <Meter
-                      label={dim.label}
+                      label={compactDimLabel}
                       value={displayScore}
                       minValue={0}
                       maxValue={100}
                       valueLabel={displayValueLabel}
                       size="sm"
+                      className="[&>div:first-child]:gap-1.5"
                       tone={
                         displayScore >= 85
                           ? 'success'
@@ -1469,14 +1636,14 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
             </div>
 
             {/* Clickable Actionable Checklist with Direct Navigation */}
-            {audit.actionableChecklist.length > 0 ? (
+            {effectiveAudit.actionableChecklist.length > 0 ? (
               <div className="mt-4 space-y-2">
                 <h4 className="text-caption-1-semibold text-text-tertiary">
                   {isEn
-                    ? `Actionable Fixes (${audit.actionableChecklist.length})`
-                    : `待优化项（${audit.actionableChecklist.length}）`}
+                    ? `Actionable Fixes (${effectiveAudit.actionableChecklist.length})`
+                    : `待优化项（${effectiveAudit.actionableChecklist.length}）`}
                 </h4>
-                {audit.actionableChecklist.map((item) => (
+                {effectiveAudit.actionableChecklist.map((item) => (
                   <div
                     key={item.id}
                     className="flex flex-wrap items-start justify-between gap-2 rounded-2xl border border-separator-border bg-background-secondary-default/70 p-3"
@@ -2010,7 +2177,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
             </TabList>
 
             {(Object.keys(METHODOLOGY_SPECS) as MethodologyFramework[]).map((key) => {
-              const currentSpec = METHODOLOGY_SPECS[key];
+              const currentSpec = methodologySpecs[key];
               return (
                 <TabPanel key={key} id={key} className="space-y-3.5">
                   <div className="rounded-xl bg-background-secondary-default px-3 py-2 text-caption-1-medium text-accent-600">
@@ -2372,7 +2539,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                 onClick={() =>
                   downloadMarkdownFile(
                     `${doc.basics.fullName || 'resume'}-interview-prep.md`,
-                    buildInterviewPrepMarkdown(activeInterviewPack, doc.basics.fullName),
+                    buildInterviewPrepMarkdown(activeInterviewPack, doc.basics.fullName, isEn),
                   )
                 }
               >

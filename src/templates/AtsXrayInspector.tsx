@@ -32,6 +32,28 @@ import { cx } from '@/utils/cx';
 
 export type AtsCheckStatus = 'pass' | 'warn' | 'fail';
 
+export type AtsPortalTrack = 'domestic' | 'global';
+
+export interface AtsTrackCheckItem {
+  id:
+    | 'domestic-edu-four-elements'
+    | 'domestic-tenure-separation'
+    | 'domestic-portal-fields'
+    | 'global-anti-discrimination'
+    | 'global-english-headings-dates'
+    | 'global-multicolumn-weight';
+  label: string;
+  status: AtsCheckStatus;
+  badge: string;
+  detail: string;
+}
+
+export interface AtsDualTrackReport {
+  track: AtsPortalTrack;
+  score: number;
+  checks: AtsTrackCheckItem[];
+}
+
 export interface AtsStructuralCheckItem {
   id:
     | 'layout-columns'
@@ -112,6 +134,113 @@ export interface MultiColumnSplitSpec {
   rightIncludesCustom: boolean;
 }
 
+/**
+ * Resolves effective rendered content across `zh-CN`, `en-US`, and `bilingual` modes,
+ * mirroring ResumeSheetRenderer's exact fallback rules (`cleanZh || cleanEn`) so bilingual
+ * documents with an empty Chinese base summary and non-empty `enTranslation.basics.summary`
+ * accurately activate multi-column partitions and interleaved stream simulation.
+ */
+export function resolveAtsEffectiveDoc(rawDoc: ResumeDocument): ResumeDocument {
+  if (rawDoc.locale === 'en-US') {
+    return resolveLocalizedResumeView(rawDoc);
+  }
+  const en = rawDoc.enTranslation;
+  if (rawDoc.locale !== 'bilingual' || !en) {
+    return rawDoc;
+  }
+
+  const fallbackStr = (zh: string | undefined, enVal: string | undefined): string => {
+    const cleanZh = (zh || '').trim();
+    if (cleanZh) return zh || '';
+    const cleanEn = (enVal || '').trim();
+    return cleanEn ? enVal || '' : zh || '';
+  };
+
+  const fallbackList = (zh: string[], enList: string[] | undefined): string[] => {
+    if (zh.some((item) => item.trim().length > 0)) return zh;
+    const nonEmptyEn = (enList || []).filter((item) => item.trim().length > 0);
+    return nonEmptyEn.length > 0 ? nonEmptyEn : zh;
+  };
+
+  return {
+    ...rawDoc,
+    basics: {
+      ...rawDoc.basics,
+      fullName: fallbackStr(rawDoc.basics.fullName, en.basics?.fullName),
+      headline: fallbackStr(rawDoc.basics.headline, en.basics?.headline),
+      location: fallbackStr(rawDoc.basics.location, en.basics?.location),
+      yearsOfExperience: fallbackStr(
+        rawDoc.basics.yearsOfExperience,
+        en.basics?.yearsOfExperience,
+      ),
+      summary: fallbackStr(rawDoc.basics.summary, en.basics?.summary),
+    },
+    experience: rawDoc.experience.map((entry) => {
+      const tr = en.experience?.[entry.id];
+      if (!tr) return entry;
+      return {
+        ...entry,
+        company: fallbackStr(entry.company, tr.company),
+        role: fallbackStr(entry.role, tr.role),
+        department: fallbackStr(entry.department, tr.department),
+        location: fallbackStr(entry.location, tr.location),
+        techStack: fallbackList(entry.techStack, tr.techStack),
+        bullets: entry.bullets.map((b) => ({
+          ...b,
+          text: fallbackStr(b.text, tr.bullets?.[b.id]),
+        })),
+      };
+    }),
+    projects: rawDoc.projects.map((entry) => {
+      const tr = en.projects?.[entry.id];
+      if (!tr) return entry;
+      return {
+        ...entry,
+        name: fallbackStr(entry.name, tr.name),
+        role: fallbackStr(entry.role, tr.role),
+        summary: fallbackStr(entry.summary, tr.summary),
+        techStack: fallbackList(entry.techStack, tr.techStack),
+        bullets: entry.bullets.map((b) => ({
+          ...b,
+          text: fallbackStr(b.text, tr.bullets?.[b.id]),
+        })),
+      };
+    }),
+    skills: rawDoc.skills.map((group) => {
+      const tr = en.skills?.[group.id];
+      if (!tr) return group;
+      return {
+        ...group,
+        category: fallbackStr(group.category, tr.category),
+        items: fallbackList(group.items, tr.items),
+      };
+    }),
+    education: rawDoc.education.map((edu) => {
+      const tr = en.education?.[edu.id];
+      if (!tr) return edu;
+      return {
+        ...edu,
+        school: fallbackStr(edu.school, tr.school),
+        degree: fallbackStr(edu.degree, tr.degree),
+        major: fallbackStr(edu.major, tr.major),
+        location: fallbackStr(edu.location, tr.location),
+        gpa: fallbackStr(edu.gpa, tr.gpa),
+        honors: fallbackStr(edu.honors, tr.honors),
+      };
+    }),
+    certifications: fallbackList(rawDoc.certifications, en.certifications),
+    customSections: (rawDoc.customSections || []).map((cs) => {
+      const tr = en.customSections?.[cs.id];
+      if (!tr) return cs;
+      return {
+        ...cs,
+        title: fallbackStr(cs.title, tr.title),
+        items: fallbackList(cs.items, tr.items),
+      };
+    }),
+  };
+}
+
 function formatAtsDateToken(raw: string, docLocale: ResumeDocument['locale']): string {
   const trimmed = (raw || '').trim();
   if (!trimmed) return '';
@@ -152,7 +281,7 @@ export function resolveMultiColumnSplitSpec(
   const mainKeys = new Set<ResumeSectionKey>(['summary', 'experience', 'projects']);
 
   if (manifest.layoutVariant === 'deedy-modern') {
-    const localizedDoc = doc ? resolveLocalizedResumeView(doc) : undefined;
+    const localizedDoc = doc ? resolveAtsEffectiveDoc(doc) : undefined;
     const summaryText = localizedDoc ? localizedDoc.basics.summary.trim() : '';
     const shouldBalanceSummaryLeft =
       orderedSections.includes('summary') &&
@@ -230,7 +359,7 @@ export function evaluateAtsStructuralReadability(
   audit: ResumeAuditReport,
   options?: EvaluateAtsStructuralOptions,
 ): AtsStructuralReadabilityReport {
-  const doc = resolveLocalizedResumeView(rawDoc);
+  const doc = resolveAtsEffectiveDoc(rawDoc);
   const locale: UiLocale = options?.locale ?? 'zh-CN';
   const isEn = locale === 'en-US';
   const resolvedTemplateId = options?.activeTemplateId || doc.layout.templateId;
@@ -570,7 +699,7 @@ export function buildSimulatedInterleavedLines(
   orderedSections: ResumeSectionKey[],
   isEn: boolean,
 ): string[] {
-  const doc = resolveLocalizedResumeView(rawDoc);
+  const doc = resolveAtsEffectiveDoc(rawDoc);
   const split = resolveMultiColumnSplitSpec(manifest, orderedSections, doc);
   const contactLines = [doc.basics.email, doc.basics.phone, doc.basics.location].filter(Boolean);
   const customLines = (doc.customSections || [])
@@ -603,6 +732,399 @@ export function buildSimulatedInterleavedLines(
     }
   }
   return lines;
+}
+
+const EEO_AGE_REGEX =
+  /(?:年龄\s*[:：]?\s*\d{2}|\b\d{2}\s*岁\b|出生(?:年月|日期)|\b(?:age|dob|date\s+of\s+birth)\s*[:：]\s*\d)/i;
+const EEO_GENDER_REGEX =
+  /(?:性别\s*[:：]?\s*[男女]|(?:^|[\s｜|·/，,（(])(?:性别男|性别女|男\s*[/｜|·]\s*\d{2}\s*岁|女\s*[/｜|·]\s*\d{2}\s*岁)(?:$|[\s｜|·/，,）)])|\bgender\s*[:：]\s*(?:male|female|man|woman)\b)/i;
+const EEO_POLITICAL_MARITAL_REGEX =
+  /(?:政治面貌|中共党员|预备党员|共青团员|群众|婚育状况|已婚|未婚|已育|未育|民族\s*[:：]\s*[\u4e00-\u9fff]+|\b(?:marital\s+status|political\s+(?:affiliation|status))\b)/i;
+
+/**
+ * Evaluates portal-specific ATS rules across Domestic (Beisen / Moka / Boss) vs.
+ * Global/MNC (Workday / Greenhouse / Lever) tracks.
+ */
+export function evaluateAtsPortalTrack(
+  rawDoc: ResumeDocument,
+  structuralReport: AtsStructuralReadabilityReport,
+  options?: { track?: AtsPortalTrack; locale?: UiLocale },
+): AtsDualTrackReport {
+  const track: AtsPortalTrack = options?.track ?? 'domestic';
+  const isEn = (options?.locale ?? 'zh-CN') === 'en-US';
+  const doc = resolveAtsEffectiveDoc(rawDoc);
+  const orderedSections = getEffectiveSectionOrder(doc);
+  const orderedSet = new Set<ResumeSectionKey>(orderedSections);
+
+  if (track === 'domestic') {
+    let trackScore = 100;
+    const checks: AtsTrackCheckItem[] = [];
+
+    // 1. Education 4-element completeness: school / degree / major / exact YYYY.MM dates
+    if (!orderedSet.has('education') || doc.education.length === 0) {
+      trackScore -= 28;
+      checks.push({
+        id: 'domestic-edu-four-elements',
+        label: isEn
+          ? 'Education 4-Element Completeness (School / Degree / Major / YYYY.MM)'
+          : '教育四要素完整性（院校 / 学历 / 专业 / 精确年月）',
+        status: 'fail',
+        badge: isEn ? 'Education missing' : '缺教育四要素',
+        detail: isEn
+          ? 'Beisen/Moka portals require complete school, degree, major, and exact YYYY.MM enrollment/graduation dates for degree verification.'
+          : '北森/Moka 网申强校验教育背景，当前未启用或未填写教育经历，建议补齐院校、学历、专业与精确到月的起止时间。',
+      });
+    } else {
+      const missingCoreParts: string[] = [];
+      let hasImpreciseDate = false;
+      doc.education.forEach((edu, idx) => {
+        const prefix = doc.education.length > 1 ? `#${idx + 1} ` : '';
+        if (!edu.school.trim()) missingCoreParts.push(`${prefix}${isEn ? 'school' : '院校'}`);
+        if (!edu.degree.trim()) missingCoreParts.push(`${prefix}${isEn ? 'degree' : '学历'}`);
+        if (!edu.major.trim()) missingCoreParts.push(`${prefix}${isEn ? 'major' : '专业'}`);
+        const startOk = STANDARD_DATE_TOKEN_REGEX.test((edu.startDate || '').trim());
+        const endRaw = (edu.endDate || '').trim();
+        const endOk =
+          STANDARD_DATE_TOKEN_REGEX.test(endRaw) ||
+          endRaw === '至今' ||
+          /^present$/i.test(endRaw);
+        if (!startOk || !endOk) {
+          hasImpreciseDate = true;
+        }
+      });
+
+      if (missingCoreParts.length > 0) {
+        trackScore -= 24;
+        checks.push({
+          id: 'domestic-edu-four-elements',
+          label: isEn
+            ? 'Education 4-Element Completeness (School / Degree / Major / YYYY.MM)'
+            : '教育四要素完整性（院校 / 学历 / 专业 / 精确年月）',
+          status: 'fail',
+          badge: isEn ? 'Missing core element' : '四要素缺项',
+          detail: isEn
+            ? `Missing ${missingCoreParts.join(', ')}. Domestic ATS forms auto-drop incomplete education records during degree screening.`
+            : `教育经历缺失「${missingCoreParts.join('、')}」，北森/Moka 自动回填表单时易导致第一学历或专业硬筛误判。`,
+        });
+      } else if (hasImpreciseDate) {
+        trackScore -= 12;
+        checks.push({
+          id: 'domestic-edu-four-elements',
+          label: isEn
+            ? 'Education 4-Element Completeness (School / Degree / Major / YYYY.MM)'
+            : '教育四要素完整性（院校 / 学历 / 专业 / 精确年月）',
+          status: 'warn',
+          badge: isEn ? 'Month precision needed' : '需精确到年月',
+          detail: isEn
+            ? 'School, degree, and major are present, but enrollment/graduation dates should use exact YYYY.MM format for cohort verification.'
+            : '院校、学历与专业已填，但起止日期未统一为精确 YYYY.MM 格式，可能影响届别与学制自动核验。',
+        });
+      } else {
+        checks.push({
+          id: 'domestic-edu-four-elements',
+          label: isEn
+            ? 'Education 4-Element Completeness (School / Degree / Major / YYYY.MM)'
+            : '教育四要素完整性（院校 / 学历 / 专业 / 精确年月）',
+          status: 'pass',
+          badge: isEn ? '4/4 complete' : '4/4 要素齐全',
+          detail: isEn
+            ? 'All education entries include school, degree, major, and exact YYYY.MM dates for clean Beisen/Moka parsing.'
+            : '院校、学历、专业与精确起止年月四要素完整，北森/Moka 可精准提取第一学历与毕业届别。',
+        });
+      }
+    }
+
+    // 2. Full-time vs. Internship tenure separation (campus vs. social-hire layered check)
+    const stage = doc.targetProfile?.careerStage || 'employed-active';
+    const isCampus = stage === 'campus-intern' || stage === 'campus-grad';
+    const untaggedInternRoles = doc.experience.filter(
+      (exp) =>
+        exp.employmentType !== 'internship' &&
+        /(?:实习|\bintern(?:ship)?\b)/i.test(`${exp.role} ${exp.department || ''}`),
+    );
+    const taggedInternCount = doc.experience.filter(
+      (exp) =>
+        exp.employmentType === 'internship' ||
+        /(?:实习|\bintern(?:ship)?\b)/i.test(`${exp.role} ${exp.department || ''}`),
+    ).length;
+    const fullTimeCount = doc.experience.length - taggedInternCount;
+    const campusHasFullTime = isCampus && fullTimeCount > 0;
+    const socialMixedWithoutYoe =
+      !isCampus &&
+      fullTimeCount > 0 &&
+      taggedInternCount > 0 &&
+      !(doc.basics.yearsOfExperience || '').trim();
+
+    if (untaggedInternRoles.length > 0) {
+      trackScore -= 16;
+      checks.push({
+        id: 'domestic-tenure-separation',
+        label: isEn
+          ? 'Full-Time vs. Internship Tenure Separation'
+          : '全职与实习经历年限剥离（校招 / 社招分层）',
+        status: 'warn',
+        badge: isEn ? 'Untagged internship' : '实习/全职混标',
+        detail: isEn
+          ? `"${untaggedInternRoles[0].company}" mentions internship in title but is marked full-time; switch employmentType to Internship so social-hire tenure isn't miscalculated.`
+          : `「${untaggedInternRoles[0].company}」头衔含实习字样但用工性质仍标为全职，建议切换为「实习」以防国内网申误算社招工龄或引发背调歧义。`,
+      });
+    } else if (campusHasFullTime) {
+      trackScore -= 12;
+      checks.push({
+        id: 'domestic-tenure-separation',
+        label: isEn
+          ? 'Full-Time vs. Internship Tenure Separation'
+          : '全职与实习经历年限剥离（校招 / 社招分层）',
+        status: 'warn',
+        badge: isEn ? 'Campus role tag check' : '校招身份提醒',
+        detail: isEn
+          ? 'Campus/internship profile contains entries marked full-time; mark pre-graduation roles as Internship to preserve fresh-graduate eligibility.'
+          : '当前为校招/实习求职画像，但存在标记为「全职」的经历；在校期间实习建议明确标为实习，避免北森机筛误判丧失应届生资格。',
+      });
+    } else if (socialMixedWithoutYoe) {
+      trackScore -= 10;
+      checks.push({
+        id: 'domestic-tenure-separation',
+        label: isEn
+          ? 'Full-Time vs. Internship Tenure Separation'
+          : '全职与实习经历年限剥离（校招 / 社招分层）',
+        status: 'warn',
+        badge: isEn ? 'Clarify full-time YoE' : '建议明示全职年限',
+        detail: isEn
+          ? `Contains both full-time (${fullTimeCount}) and internship (${taggedInternCount}) stints without explicit Years of Experience in Basics; add full-time YoE to prevent Moka/Boss tenure confusion.`
+          : `同时包含 ${fullTimeCount} 段全职与 ${taggedInternCount} 段实习经历，建议在基础信息写明「全职 X 年经验」，防止社招机筛将实习计入或漏算年限。`,
+      });
+    } else {
+      checks.push({
+        id: 'domestic-tenure-separation',
+        label: isEn
+          ? 'Full-Time vs. Internship Tenure Separation'
+          : '全职与实习经历年限剥离（校招 / 社招分层）',
+        status: 'pass',
+        badge: isEn ? 'Cleanly separated' : '全职/实习清晰剥离',
+        detail: isEn
+          ? `${isCampus ? 'Campus track' : 'Experienced track'}: ${fullTimeCount} full-time and ${taggedInternCount} internship role(s) cleanly typed for domestic ATS tenure calculation.`
+          : `${isCampus ? '校招/实习分层' : '社招全职分层'}：已清晰区分 ${fullTimeCount} 段全职与 ${taggedInternCount} 段实习经历，国内网申工龄核算无歧义。`,
+      });
+    }
+
+    // 3. Domestic portal baseline fields & Boss/Beisen parser compatibility
+    const missingPortalFields: string[] = [];
+    if (!(doc.basics.phone || '').trim()) missingPortalFields.push(isEn ? 'phone' : '手机号');
+    if (!(doc.basics.email || '').trim()) missingPortalFields.push(isEn ? 'email' : '邮箱');
+    const missingSoftFields: string[] = [];
+    if (!(doc.basics.location || '').trim()) missingSoftFields.push(isEn ? 'city' : '意向/所在城市');
+    if (!(doc.basics.yearsOfExperience || '').trim()) {
+      missingSoftFields.push(isEn ? 'YoE / cohort' : '工作年限/毕业届别');
+    }
+
+    if (missingPortalFields.length > 0) {
+      trackScore -= 24;
+      checks.push({
+        id: 'domestic-portal-fields',
+        label: isEn
+          ? 'CN Portal Baseline & Parser Risks (Beisen · Moka · Boss)'
+          : '国内网申基础信息与解析风险（北森 · Moka · Boss）',
+        status: 'fail',
+        badge: isEn ? 'Missing contact' : '缺少核心联系项',
+        detail: isEn
+          ? `Missing ${missingPortalFields.join(', ')}; domestic portals require phone + email for SMS/email interview scheduling.`
+          : `缺少${missingPortalFields.join('、')}，北森/Moka/Boss 无法创建候选人联系卡片或下发笔面试通知。`,
+      });
+    } else if (structuralReport.isMultiColumn || missingSoftFields.length > 0) {
+      trackScore -= structuralReport.isMultiColumn ? 10 : 6;
+      checks.push({
+        id: 'domestic-portal-fields',
+        label: isEn
+          ? 'CN Portal Baseline & Parser Risks (Beisen · Moka · Boss)'
+          : '国内网申基础信息与解析风险（北森 · Moka · Boss）',
+        status: 'warn',
+        badge: structuralReport.isMultiColumn
+          ? isEn
+            ? 'Dual-col form risk'
+            : '双栏回填留意'
+          : isEn
+            ? 'Add city / YoE'
+            : '建议补齐城市/年限',
+        detail: structuralReport.isMultiColumn
+          ? isEn
+            ? 'Multi-column PDFs may scramble field auto-fill on older Beisen web forms; verify parsed fields after upload or use Quick-apply copy.'
+            : '双栏版式在部分传统国企/银行北森网申自动回填时可能跨栏错位，投递时建议配合右上角「网申字段一键复制」核对。'
+          : isEn
+            ? `Consider adding ${missingSoftFields.join(' & ')} so Boss/Moka filters match city and seniority tags immediately.`
+            : `建议补充${missingSoftFields.join('与')}，提升 Boss 直聘与 Moka 城市/年限筛选命中率。`,
+      });
+    } else {
+      checks.push({
+        id: 'domestic-portal-fields',
+        label: isEn
+          ? 'CN Portal Baseline & Parser Risks (Beisen · Moka · Boss)'
+          : '国内网申基础信息与解析风险（北森 · Moka · Boss）',
+        status: 'pass',
+        badge: isEn ? 'CN Portal Ready' : '国内网申就绪',
+        detail: isEn
+          ? 'Phone, email, city, YoE/cohort, and single-column linear stream are ready for Beisen, Moka, and Boss.'
+          : '手机、邮箱、城市、年限/届别齐全且单栏线性流清晰，可直接投递北森、Moka 与 Boss 附件简历。',
+      });
+    }
+
+    return {
+      track,
+      score: Math.max(0, Math.min(100, trackScore)),
+      checks,
+    };
+  }
+
+  // Global / MNC track (Workday / Greenhouse / Lever)
+  let globalScore = 100;
+  const globalChecks: AtsTrackCheckItem[] = [];
+
+  // 1. Strict Anti-Discrimination / EEO Blocker (Avatar photo, age, gender, political/marital status)
+  const hasVisibleAvatar = Boolean(
+    rawDoc.basics.hasAvatar && rawDoc.layout.showAvatar !== false,
+  );
+  const personalScanCorpus = [
+    rawDoc.basics.headline,
+    rawDoc.basics.summary,
+    rawDoc.basics.location,
+    rawDoc.basics.yearsOfExperience || '',
+    doc.basics.headline,
+    doc.basics.summary,
+    rawDoc.unmappedNotes || '',
+    ...(doc.customSections || []).flatMap((cs) => [cs.title, ...cs.items]),
+    ...doc.certifications,
+    ...doc.education.flatMap((ed) => [ed.honors || '']),
+  ].join(' \n ');
+
+  const eeoHits: string[] = [];
+  if (hasVisibleAvatar) {
+    eeoHits.push(isEn ? 'avatar photo (hasAvatar)' : '头像照片（hasAvatar）');
+  }
+  if (EEO_AGE_REGEX.test(personalScanCorpus)) {
+    eeoHits.push(isEn ? 'age / birth date' : '年龄/出生日期');
+  }
+  if (EEO_GENDER_REGEX.test(personalScanCorpus)) {
+    eeoHits.push(isEn ? 'gender' : '性别');
+  }
+  if (EEO_POLITICAL_MARITAL_REGEX.test(personalScanCorpus)) {
+    eeoHits.push(isEn ? 'political / marital / ethnicity info' : '政治面貌/婚育/民族');
+  }
+
+  if (eeoHits.length > 0) {
+    globalScore -= 38;
+    globalChecks.push({
+      id: 'global-anti-discrimination',
+      label: isEn
+        ? 'EEO Anti-Discrimination Gate (Photo / Age / Gender / Political)'
+        : '反歧视合规强拦截（头像照片 / 年龄 / 性别 / 政治面貌）',
+      status: 'fail',
+      badge: isEn ? 'Auto-Reject Risk (EEO)' : '高危标红 · 防自动拒信',
+      detail: isEn
+        ? `Detected ${eeoHits.join(', ')}. US/UK/AU/CA & MNC Workday/Greenhouse portals enforce strict anti-discrimination rules and frequently auto-reject résumés containing photos or protected attributes—disable Avatar and remove personal status fields immediately.`
+        : `检测到「${eeoHits.join('、')}」！英美澳加及跨国外企（Workday / Greenhouse / Lever）严守反歧视合规红线，含头像照片、年龄、性别或政治面貌极易触发 HR 合规自动拒信，请立即关闭头像并删除敏感个人信息！`,
+    });
+  } else {
+    globalChecks.push({
+      id: 'global-anti-discrimination',
+      label: isEn
+        ? 'EEO Anti-Discrimination Gate (Photo / Age / Gender / Political)'
+        : '反歧视合规强拦截（头像照片 / 年龄 / 性别 / 政治面貌）',
+      status: 'pass',
+      badge: isEn ? 'EEO Compliant' : '零敏感项 · EEO 合规',
+      detail: isEn
+        ? 'Zero avatar photo, age, gender, marital, or political attributes detected—compliant with US/UK/AU/CA & MNC screening rules.'
+        : '未检出头像照片、年龄、性别、婚育或政治面貌等敏感个人信息，符合欧美澳加及外企 EEO 合规要求。',
+    });
+  }
+
+  // 2. Standard English section headings & English date compatibility
+  const rawDates = [
+    ...doc.experience.flatMap((e) => [e.startDate, e.endDate]),
+    ...doc.projects.flatMap((p) => [p.startDate, p.endDate]),
+    ...doc.education.flatMap((ed) => [ed.startDate, ed.endDate]),
+  ]
+    .map((d) => (d || '').trim())
+    .filter(Boolean);
+  const hasChineseCustomTitle = (doc.customSections || []).some(
+    (cs) => cs.items.length > 0 && /[\u4e00-\u9fff]/.test(cs.title),
+  );
+  const hasNonStandardGlobalDate = rawDates.some(
+    (d) => !isStandardAtsDate(d) && !/^(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4}$/i.test(d),
+  );
+
+  if (rawDoc.locale === 'zh-CN') {
+    globalScore -= 22;
+    globalChecks.push({
+      id: 'global-english-headings-dates',
+      label: isEn
+        ? 'Standard English Headings & Date Compatibility'
+        : '标准英文章节名与英文日期解析兼容',
+      status: 'fail',
+      badge: isEn ? 'Chinese locale active' : '当前为中文简历模式',
+      detail: isEn
+        ? 'Résumé language is currently zh-CN. Switch résumé locale to English (en-US) so Workday/Greenhouse/Lever receive standard Experience / Education / Skills headings and "Present" date tokens.'
+        : '当前简历语言为中文（zh-CN），海外 Workday / Greenhouse / Lever 英文解析器依赖 Experience / Education / Skills 标准英文标题与 Present 日期标记，建议切换为纯英文（EN）版本投递。',
+    });
+  } else if (rawDoc.locale === 'bilingual' || hasChineseCustomTitle || hasNonStandardGlobalDate) {
+    globalScore -= 10;
+    globalChecks.push({
+      id: 'global-english-headings-dates',
+      label: isEn
+        ? 'Standard English Headings & Date Compatibility'
+        : '标准英文章节名与英文日期解析兼容',
+      status: 'warn',
+      badge: isEn ? 'Prefer pure EN & YYYY.MM' : '建议纯英文与标准日期',
+      detail: isEn
+        ? 'For overseas portals, prefer pure en-US mode over bilingual headings and standardize all dates to YYYY.MM or Present.'
+        : '投递海外本土岗位建议优先导出纯英文（EN）而非中英双语混排标题，并将所有日期统一为 YYYY.MM / Present。',
+    });
+  } else {
+    globalChecks.push({
+      id: 'global-english-headings-dates',
+      label: isEn
+        ? 'Standard English Headings & Date Compatibility'
+        : '标准英文章节名与英文日期解析兼容',
+      status: 'pass',
+      badge: isEn ? 'EN Standard Ready' : '英文标题/日期兼容',
+      detail: isEn
+        ? 'Standard English section headings and YYYY.MM / Present date tokens are clean for Workday, Greenhouse, and Lever.'
+        : '标准英文分区标题与 YYYY.MM / Present 日期格式完备，兼容 Workday、Greenhouse 与 Lever 时间轴解析。',
+    });
+  }
+
+  // 3. Weighted multi-column interleaving warning for global linear ATS parsers
+  if (structuralReport.isMultiColumn) {
+    globalScore -= 22;
+    globalChecks.push({
+      id: 'global-multicolumn-weight',
+      label: isEn
+        ? 'Weighted Multi-Column Interleaving Risk (Workday / Taleo)'
+        : '双栏串栏风险加权提示（Workday / Taleo 严苛权重）',
+      status: 'warn',
+      badge: isEn ? 'High Interleave Weight' : '海外双栏高权重预警',
+      detail: isEn
+        ? `Global ATS engines (especially Workday & legacy Taleo) apply strict linear row extraction where "${structuralReport.templateId}" carries elevated cross-column merge risk; strongly prefer single-column ats-standard.`
+        : `海外主流系统（尤以 Workday、Taleo 为代表）对多栏 PDF 线性按行抽取极为敏感，当前双栏模板（${structuralReport.templateId}）串行风险权重更高，强烈建议切换单栏 ATS 标准模板导出。`,
+    });
+  } else {
+    globalChecks.push({
+      id: 'global-multicolumn-weight',
+      label: isEn
+        ? 'Weighted Multi-Column Interleaving Risk (Workday / Taleo)'
+        : '双栏串栏风险加权提示（Workday / Taleo 严苛权重）',
+      status: 'pass',
+      badge: isEn ? 'Single-Column Optimal' : '单栏线性最优',
+      detail: isEn
+        ? 'Single-column top-down DOM flow carries zero cross-column corruption risk on Workday, Greenhouse, and Lever.'
+        : '当前为严格自上而下单栏线性流，在 Workday、Greenhouse 与 Lever 中具备最佳抗串行稳定性。',
+    });
+  }
+
+  return {
+    track,
+    score: Math.max(0, Math.min(100, globalScore)),
+    checks: globalChecks,
+  };
 }
 
 export interface AtsXrayInspectorProps {
@@ -699,6 +1221,12 @@ interface XrayCopy {
   skillsPillsBadge: string;
   skillsPillsHint: string;
   skillsFallbackCategory: string;
+  portalTrackAria: string;
+  portalTrackTitle: string;
+  portalTrackSubtitle: string;
+  portalTrackDomestic: string;
+  portalTrackGlobal: string;
+  portalTrackScore: (score: number) => string;
 }
 
 const XRAY_COPY: Record<UiLocale, XrayCopy> = {
@@ -770,6 +1298,12 @@ const XRAY_COPY: Record<UiLocale, XrayCopy> = {
     skillsPillsBadge: '视觉胶囊标签视图',
     skillsPillsHint: '人类面试官快速扫读效果',
     skillsFallbackCategory: '专业技能',
+    portalTrackAria: '切换国内外双轨 ATS 仿真模式',
+    portalTrackTitle: '国内外双轨 ATS 渠道专项仿真',
+    portalTrackSubtitle: '按投递渠道切换专项规则：国内严查教育四要素与全职/实习年限剥离；海外/外企严拦照片/年龄/性别等反歧视红线',
+    portalTrackDomestic: '国内网申模式（北森 · Moka · Boss）',
+    portalTrackGlobal: '海外 / 外企模式（Workday · Greenhouse · Lever）',
+    portalTrackScore: (score) => `渠道就绪度 ${score}/100`,
   },
   'en-US': {
     title: 'ATS Machine X-Ray Inspector',
@@ -840,6 +1374,12 @@ const XRAY_COPY: Record<UiLocale, XrayCopy> = {
     skillsPillsBadge: 'Visual pill tags view',
     skillsPillsHint: 'Optimized for human recruiter scanning',
     skillsFallbackCategory: 'Skills',
+    portalTrackAria: 'Switch domestic vs. global ATS simulation track',
+    portalTrackTitle: 'Dual-Track Portal ATS Simulator',
+    portalTrackSubtitle: 'Switch between CN portals (4-element education & internship separation) and Global/MNC portals (EEO photo/age/gender gate & Workday linear flow)',
+    portalTrackDomestic: 'CN Portals (Beisen · Moka · Boss)',
+    portalTrackGlobal: 'Global ATS (Workday · Greenhouse · Lever)',
+    portalTrackScore: (score) => `Track readiness ${score}/100`,
   },
 };
 
@@ -861,6 +1401,7 @@ export const AtsXrayInspector: React.FC<AtsXrayInspectorProps> = ({
   const isEn = locale === 'en-US';
   const copy = XRAY_COPY[locale];
 
+  const [portalTrack, setPortalTrack] = useState<AtsPortalTrack>('domestic');
   const [skillViewMode, setSkillViewMode] = useState<'plain' | 'pills'>('plain');
   const [streamViewMode, setStreamViewMode] = useState<'linear' | 'raw-compare' | 'interleave'>('linear');
 
@@ -869,17 +1410,26 @@ export const AtsXrayInspector: React.FC<AtsXrayInspectorProps> = ({
   const interleaveLeftScrollFade = useScrollFade();
   const interleaveRightScrollFade = useScrollFade();
 
-  const localizedDoc = useMemo(() => resolveLocalizedResumeView(doc), [doc]);
+  const localizedDoc = useMemo(() => resolveAtsEffectiveDoc(doc), [doc]);
   const effectiveTemplateId = activeTemplateId || localizedDoc.layout.templateId;
   const hasRawText = Boolean(rawExtractedText?.trim());
 
   const structuralReport = useMemo(
     () =>
-      evaluateAtsStructuralReadability(localizedDoc, audit, {
+      evaluateAtsStructuralReadability(doc, audit, {
         activeTemplateId: effectiveTemplateId,
         locale,
       }),
-    [localizedDoc, audit, effectiveTemplateId, locale],
+    [doc, audit, effectiveTemplateId, locale],
+  );
+
+  const dualTrackReport = useMemo(
+    () =>
+      evaluateAtsPortalTrack(doc, structuralReport, {
+        track: portalTrack,
+        locale,
+      }),
+    [doc, structuralReport, portalTrack, locale],
   );
 
   const effectiveStreamMode: 'linear' | 'raw-compare' | 'interleave' =
@@ -1248,6 +1798,81 @@ export const AtsXrayInspector: React.FC<AtsXrayInspectorProps> = ({
             <RiShieldCheckLine className="size-3.5" aria-hidden />
             {copy.recognitionLabel(structuralReport.atsDimensionScore)}
           </Chip>
+        </div>
+      </div>
+
+      {/* Dual-Track Portal ATS Simulator (Domestic Beisen/Moka/Boss vs Global Workday/Greenhouse/Lever) */}
+      <div
+        data-testid="ats-dual-track-simulator"
+        className="mt-4 rounded-2xl border border-separator-border bg-background-secondary-default p-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-separator-border pb-3">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-body-medium text-text-primary">{copy.portalTrackTitle}</h3>
+              <Chip
+                color={
+                  dualTrackReport.score >= 90
+                    ? 'lime'
+                    : dualTrackReport.score >= 70
+                      ? 'yellow'
+                      : 'rose'
+                }
+                variant="subtle"
+                className="tabular-nums"
+              >
+                {copy.portalTrackScore(dualTrackReport.score)}
+              </Chip>
+            </div>
+            <p className="mt-0.5 text-caption-1-regular text-text-secondary">
+              {copy.portalTrackSubtitle}
+            </p>
+          </div>
+
+          <SegmentedControl
+            aria-label={copy.portalTrackAria}
+            selectedKeys={new Set([portalTrack])}
+            onSelectionChange={(keys) => {
+              const next = Array.from(keys)[0];
+              if (next === 'domestic' || next === 'global') {
+                setPortalTrack(next);
+              }
+            }}
+          >
+            <SegmentedControlItem id="domestic" className="px-2.5 py-1 text-caption-1-medium">
+              {copy.portalTrackDomestic}
+            </SegmentedControlItem>
+            <SegmentedControlItem id="global" className="px-2.5 py-1 text-caption-1-medium">
+              {copy.portalTrackGlobal}
+            </SegmentedControlItem>
+          </SegmentedControl>
+        </div>
+
+        <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-3">
+          {dualTrackReport.checks.map((item) => (
+            <div
+              key={item.id}
+              data-track-check-id={item.id}
+              data-track-check-status={item.status}
+              className={cx(
+                'flex items-start gap-2.5 rounded-xl border p-3',
+                item.status === 'fail'
+                  ? 'border-border-error-default bg-status-rose-background/35'
+                  : 'border-separator-border bg-background-primary-default',
+              )}
+            >
+              <div className="mt-0.5">{renderStatusIcon(item.status)}</div>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="text-body-2-medium text-text-primary">{item.label}</span>
+                  <Chip color={STATUS_CHIP_COLOR[item.status]} variant="caption">
+                    {item.badge}
+                  </Chip>
+                </div>
+                <p className="mt-1 text-caption-1-regular text-text-secondary">{item.detail}</p>
+              </div>
+            </div>
+          ))}
         </div>
       </div>
 

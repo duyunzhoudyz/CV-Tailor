@@ -24,6 +24,7 @@ import {
 } from '../byok/promptSecurity';
 import {
   AuditTargetRef,
+  METRIC_REGEX,
   ResumeAuditReport,
   auditResumeDocument,
 } from './resumeAuditEngine';
@@ -33,7 +34,12 @@ import {
   getRoleCategoryProfile,
 } from './careerProfiles';
 import { extractJsonObjectFromText } from './resumeOptimizer';
-import { detectUnverifiedJdSkillsAdded } from './aiRiskGuard';
+import {
+  METRIC_PLACEHOLDER_REGEX,
+  detectUnverifiedJdSkillsAdded,
+  resolveScopedVerifiedFacts,
+} from './aiRiskGuard';
+import { resolveLocalizedResumeView } from './localizedView';
 import { matchesTechTerm } from './techLexicon';
 
 export type FollowUpIssueCode =
@@ -711,6 +717,90 @@ export function selectHighRiskForcedKeywords(
     .map((item) => item.kw);
 }
 
+export interface AdoptedVerifiedBulletPrepItem {
+  bulletId: string;
+  section: 'experience' | 'projects';
+  entryId: string;
+  entryTitle: string;
+  text: string;
+  methodologyTag?: 'XYZ' | 'STAR' | 'CAR';
+  hasMetric: boolean;
+  verifiedFactTexts: string[];
+  linkedSource: string;
+  priorityScore: number;
+}
+
+/**
+ * Extracts high-density bullets that either carry an adopted methodology rewrite tag
+ * (`XYZ` / `STAR` / `CAR`) or have entry/bullet-scoped `verifiedFacts`, prioritized so
+ * every standout quantified claim on the résumé receives a targeted interview defense probe.
+ */
+export function extractAdoptedVerifiedBulletsForPrep(
+  doc: ResumeDocument
+): AdoptedVerifiedBulletPrepItem[] {
+  const viewDoc = resolveLocalizedResumeView(doc);
+  const items: AdoptedVerifiedBulletPrepItem[] = [];
+
+  const collectFromSection = (
+    section: 'experience' | 'projects',
+    entryId: string,
+    entryTitle: string,
+    baseBullets: ResumeDocument['experience'][number]['bullets'],
+    viewBullets: ResumeDocument['experience'][number]['bullets']
+  ) => {
+    viewBullets.forEach((viewBullet, idx) => {
+      const rawBase = baseBullets[idx];
+      const tag = viewBullet.methodologyTag ?? rawBase?.methodologyTag;
+      const adoptedTag =
+        tag === 'XYZ' || tag === 'STAR' || tag === 'CAR' ? tag : undefined;
+      const cleanText = (viewBullet.text || '').trim().replace(/\s+/g, ' ');
+      if (!cleanText || METRIC_PLACEHOLDER_REGEX.test(cleanText)) return;
+
+      const scopedFacts = resolveScopedVerifiedFacts(
+        doc.verifiedFacts,
+        { section, itemId: entryId, bulletId: viewBullet.id },
+        doc
+      );
+      const hasMetric = METRIC_REGEX.test(cleanText);
+      if (!adoptedTag && scopedFacts.length === 0) return;
+
+      let priorityScore = 0;
+      if (scopedFacts.length > 0) priorityScore += 45;
+      if (adoptedTag) priorityScore += 30;
+      if (hasMetric) priorityScore += 25;
+      priorityScore += Math.min(12, Math.floor(cleanText.length / 12));
+
+      const resolvedEntryTitle = entryTitle.trim() || (section === 'experience' ? 'Experience' : 'Project');
+      items.push({
+        bulletId: viewBullet.id,
+        section,
+        entryId,
+        entryTitle: resolvedEntryTitle,
+        text: cleanText,
+        methodologyTag: adoptedTag,
+        hasMetric,
+        verifiedFactTexts: scopedFacts,
+        linkedSource: `${resolvedEntryTitle} · ${truncateLabel(cleanText, 28)}`,
+        priorityScore,
+      });
+    });
+  };
+
+  viewDoc.experience.forEach((exp, idx) => {
+    const baseExp = doc.experience[idx] ?? exp;
+    const title = [exp.company, exp.role].filter((s) => s && s.trim()).join(' · ') || exp.company;
+    collectFromSection('experience', exp.id, title, baseExp.bullets, exp.bullets);
+  });
+
+  viewDoc.projects.forEach((proj, idx) => {
+    const baseProj = doc.projects[idx] ?? proj;
+    const title = [proj.name, proj.role].filter((s) => s && s.trim()).join(' · ') || proj.name;
+    collectFromSection('projects', proj.id, title, baseProj.bullets, proj.bullets);
+  });
+
+  return items.sort((a, b) => b.priorityScore - a.priorityScore);
+}
+
 const INTERVIEW_SOURCE_CHECK = '[仅作话术参考，若该段实际未采用请替换为真实工具/方案]';
 
 function hasUnverifiedComparison(text: string, sources: string[]): boolean {
@@ -810,6 +900,16 @@ export async function generateInterviewPrepPackWithByok(params: {
     }))
     .filter((m) => m.before || m.after);
 
+  const adoptedVerifiedBullets = extractAdoptedVerifiedBulletsForPrep(params.doc)
+    .slice(0, 4)
+    .map((item) => ({
+      entryTitle: sanitizeUntrustedText(item.entryTitle, 100),
+      methodologyTag: item.methodologyTag ?? null,
+      text: sanitizeUntrustedText(item.text, 220),
+      verifiedFacts: item.verifiedFactTexts.slice(0, 2).map((f) => sanitizeUntrustedText(f, 180)),
+      linkedSource: sanitizeUntrustedText(item.linkedSource, 120),
+    }));
+
   const existingSkills = stripped.skills.flatMap((s) => s.items).slice(0, 24);
 
   const untrustedPayload = JSON.stringify(
@@ -844,6 +944,7 @@ export async function generateInterviewPrepPackWithByok(params: {
       verifiedFacts: cleanFacts,
       selectedForcedKeywords,
       modifiedBullets: cleanModifiedBullets,
+      adoptedVerifiedBullets,
       weakSpots: audit.bulletDiagnostics
         .filter((b) => b.score < 80)
         .slice(0, 5)
@@ -870,8 +971,13 @@ export async function generateInterviewPrepPackWithByok(params: {
       ? `- 履历改动深挖规则：当前提供 ${cleanModifiedBullets.length} 条 modifiedBullets，请生成 1 道 "resume-change" 题深挖改动背后的真实工程细节。`
       : `- 履历代表经历深挖规则：当前 modifiedBullets 为空数组 []，严禁硬造 category 为 "resume-change" 的题目！请改为基于候选人核心代表经历生成 "architecture-depth" 诚实架构/取舍深挖题。`;
 
+  const adoptedBulletDirective =
+    adoptedVerifiedBullets.length > 0
+      ? `   - 已采纳/核实量化句优先验真（adoptedVerifiedBullets 共 ${adoptedVerifiedBullets.length} 条）：优先针对这些高密度量化要点设计抗拆台追问（统计口径、基线采样与个人贡献边界），并将对应题目的 linkedSource 精准填为该条目的 linkedSource（公司/项目 · 原句摘要）。`
+      : '';
+
   const systemPrompt = `你是资深大厂面试官与候选人面试辅导专家。
-请根据不可信数据块中的候选人画像（求职阶段、学历背景、工作年限）、真实经历、薄弱项、已核实事实（verifiedFacts）、selectedForcedKeywords 与 modifiedBullets，生成紧凑、零造假的「面试弹药库」。
+请根据不可信数据块中的候选人画像（求职阶段、学历背景、工作年限）、真实经历、薄弱项、已核实事实（verifiedFacts）、adoptedVerifiedBullets、selectedForcedKeywords 与 modifiedBullets，生成紧凑、零造假的「面试弹药库」。
 
 求职阶段拷问视角：${stageProfile.label}（${stageProfile.promptGuidance}）
 ${upgradePack.promptSnippet}
@@ -881,7 +987,7 @@ ${upgradePack.promptSnippet}
 2. 条件分支零死锁：
 ${forcedKeywordDirective}
 ${modifiedBulletDirective}
-   - 其余题位结合 weakSpots（"weakness"）与求职阶段核心拷问（"architecture-depth" 或 "behavioral"，贴合校招届别/空窗期/转岗/晋升实际视角）补足至 4 道互异题。
+${adoptedBulletDirective ? `${adoptedBulletDirective}\n` : ''}   - 其余题位结合 weakSpots（"weakness"）与求职阶段核心拷问（"architecture-depth" 或 "behavioral"，贴合校招届别/空窗期/转岗/晋升实际视角）补足至 4 道互异题。
 3. 严禁假前提提问铁律：针对目标 JD 要求但候选人原简历未提及的技术或经历，题干必须采用条件式迁移表述（如：「岗位要求 Kubernetes，结合你现有的 Kafka/Redis 经历，你会如何迁移设计？」）。与具体经历相关的题，linkedSource 必须填该段在输入中的公司或项目全名。仅在 JD、其他经历或通用技能池出现的工具（如 Vitest），严禁写成该段已经使用的确定动作，也不得作为题干前提。
 4. 严禁代编技术参数铁律：在 starAnswerFramework（situationTask / action / result）与自我介绍中，凡原简历与 verifiedFacts **未提供**的具体数值、阈值、Top-K（严禁脑补 top20/top5 等参数）、并发量、分块大小或提升比例，**一律严禁代编**，必须使用 \`[请填入你当时的实际参数/做法]\` 引导槽位提示用户按真实记忆填空。
 5. 严禁在 starAnswerFramework.action 将原文未记载的多方案对比写成既成事实（如「我当时对比了全量重渲染、纯虚拟列表、Worker 异步排版」）。即使原文记载采用某一方案，也不代表对比过其余方案。缺证据时只写「若你当时确实做过方案比较，请填入真实候选方案、比较依据和结论」。
@@ -1012,69 +1118,152 @@ ${buildUntrustedDataGuard([wrapped.tagName])}`;
 export function buildLocalInterviewPrepPack(
   doc: ResumeDocument,
   providedAudit?: ResumeAuditReport,
-  forcedKeywords: string[] = []
+  forcedKeywords: string[] = [],
+  options?: { uiLocale?: 'zh-CN' | 'en-US' }
 ): InterviewPrepPack {
-  const audit = providedAudit ?? auditResumeDocument(doc);
-  const profile = doc.targetProfile || DEFAULT_TARGET_PROFILE;
+  const isEn = options?.uiLocale === 'en-US';
+  const viewDoc = resolveLocalizedResumeView(doc);
+  const audit =
+    providedAudit ??
+    auditResumeDocument(doc, options?.uiLocale ? { uiLocale: options.uiLocale } : undefined);
+  const profile = viewDoc.targetProfile || DEFAULT_TARGET_PROFILE;
   const roleProfile = getRoleCategoryProfile(profile.roleCategory);
-  const levelLabel =
-    ROLE_LEVEL_OPTIONS.find((item) => item.value === profile.roleLevel)?.label || profile.roleLevel;
+  const roleLevelLabelsEn: Record<RoleLevel, string> = {
+    intern: 'Intern',
+    junior: 'Junior',
+    mid: 'Mid-Level',
+    senior: 'Senior',
+    'staff-lead': 'Staff / Tech Lead',
+    'director-exec': 'Director / Executive',
+  };
+  const roleCategoryLabelsEn: Record<RoleCategory, string> = {
+    backend: 'Backend Engineering',
+    frontend: 'Frontend Engineering',
+    'ai-algorithm': 'AI / Machine Learning',
+    product: 'Product Management',
+    design: 'Product / UX Design',
+    operations: 'Growth & Operations',
+    management: 'Engineering / Business Leadership',
+    'general-function': 'Corporate Functions',
+    'general-business': 'Commercial & Business Development',
+  };
+  const roleKpiHintsEn: Record<RoleCategory, string> = {
+    backend: 'e.g. P99 latency reduced from A ms to B ms, peak QPS, SLA availability, or infra cost savings',
+    frontend: 'e.g. LCP improved from A s to B s, INP under X ms, bundle footprint reduced by X%, or delivery cycle speedup',
+    'ai-algorithm': 'e.g. offline AUC/F1 lift, hallucination rate reduction, TTFT/throughput gain, or online A/B conversion delta',
+    product: 'e.g. funnel conversion lift (+X pp), retention improvement, DAU/ARR growth, or launch cycle reduction',
+    design: 'e.g. task completion rate lift, support ticket reduction, design-system adoption across X teams, or usability score',
+    operations: 'e.g. ROI lift, CAC reduction, campaign GMV/retention delta, or SOP automation hours saved',
+    management: 'e.g. squad throughput lift, SLA reliability across X product lines, budget efficiency, or talent retention',
+    'general-function': 'e.g. cycle-time reduction, audit compliance rate, process accuracy, or cross-team SLA adherence',
+    'general-business': 'e.g. pipeline conversion rate, contract renewal rate, revenue growth, or key account expansion',
+  };
+  const levelOption = ROLE_LEVEL_OPTIONS.find((item) => item.value === profile.roleLevel);
+  const levelLabel = isEn
+    ? roleLevelLabelsEn[profile.roleLevel] || profile.roleLevel
+    : levelOption?.label || profile.roleLevel;
+  const roleDisplayLabel = isEn
+    ? roleProfile.labelEn || roleCategoryLabelsEn[profile.roleCategory] || roleProfile.label
+    : roleProfile.label;
+  const kpiHint = isEn
+    ? roleProfile.kpiPlaceholderHintEn || roleKpiHintsEn[profile.roleCategory] || 'e.g. before/after latency, throughput, accuracy, or cost delta'
+    : roleProfile.kpiPlaceholderHint;
 
-  const targetRole = doc.targetRole.trim() || doc.basics.headline.trim() || roleProfile.label;
-  const latestExp = doc.experience[0];
-  const latestProj = doc.projects[0];
-  const topSkills = doc.skills
+  const targetRole =
+    viewDoc.targetRole.trim() || viewDoc.basics.headline.trim() || roleDisplayLabel;
+  const latestExp = viewDoc.experience[0];
+  const latestProj = viewDoc.projects[0];
+  const topSkills = viewDoc.skills
     .flatMap((s) => s.items)
     .filter(Boolean)
     .slice(0, 6);
-  const yoeText = doc.basics.yearsOfExperience?.trim()
-    ? `拥有 ${doc.basics.yearsOfExperience.trim()} 相关实战经验`
-    : `长期深耕${roleProfile.label}方向`;
+  const yoeText = viewDoc.basics.yearsOfExperience?.trim()
+    ? isEn
+      ? `with ${viewDoc.basics.yearsOfExperience.trim()} of hands-on experience`
+      : `拥有 ${viewDoc.basics.yearsOfExperience.trim()} 相关实战经验`
+    : isEn
+      ? `specializing in ${roleDisplayLabel}`
+      : `长期深耕${roleProfile.label}方向`;
+
+  const adoptedVerifiedBullets = extractAdoptedVerifiedBulletsForPrep(doc);
 
   const highlightLine =
+    adoptedVerifiedBullets[0]?.text ||
     latestExp?.bullets[0]?.text ||
     latestProj?.bullets[0]?.text ||
-    doc.basics.summary ||
-    `围绕${targetRole}核心业务场景完成端到端交付`;
+    viewDoc.basics.summary ||
+    (isEn
+      ? `end-to-end delivery across core ${targetRole} workflows`
+      : `围绕${targetRole}核心业务场景完成端到端交付`);
 
-  const pitch1Min = [
-    `面试官您好，我叫${doc.basics.fullName || '候选人'}，应聘${targetRole}（${levelLabel}），${yoeText}。`,
-    latestExp
-      ? `最近一段在${latestExp.company}担任${latestExp.role}，核心代表成果是：${highlightLine}`
-      : `核心代表经历是：${highlightLine}`,
-    topSkills.length > 0
-      ? `日常核心技术与方法栈涵盖 ${topSkills.join('、')}，期待在贵司业务场景中快速落地并创造可度量价值。`
-      : `期待在贵司业务场景中快速落地并创造可度量价值。`,
-  ].join('');
+  const pitch1Min = isEn
+    ? [
+        `Hi, I'm ${viewDoc.basics.fullName || 'the candidate'}, applying for ${targetRole} (${levelLabel}), ${yoeText}. `,
+        latestExp
+          ? `Most recently as ${latestExp.role} at ${latestExp.company}, a representative outcome was: ${highlightLine} `
+          : `A representative outcome from my work is: ${highlightLine} `,
+        topSkills.length > 0
+          ? `My core stack spans ${topSkills.join(', ')}, and I'm excited to deliver measurable impact on your team.`
+          : `I'm excited to bring grounded engineering execution and measurable impact to your team.`,
+      ].join('')
+    : [
+        `面试官您好，我叫${viewDoc.basics.fullName || '候选人'}，应聘${targetRole}（${levelLabel}），${yoeText}。`,
+        latestExp
+          ? `最近一段在${latestExp.company}担任${latestExp.role}，核心代表成果是：${highlightLine}`
+          : `核心代表经历是：${highlightLine}`,
+        topSkills.length > 0
+          ? `日常核心技术与方法栈涵盖 ${topSkills.join('、')}，期待在贵司业务场景中快速落地并创造可度量价值。`
+          : `期待在贵司业务场景中快速落地并创造可度量价值。`,
+      ].join('');
 
-  const expWalkthrough = doc.experience
+  const expWalkthrough = viewDoc.experience
     .slice(0, 2)
-    .map(
-      (exp) =>
-        `在${exp.company}（${exp.startDate}-${exp.endDate}）担任${exp.role}期间，重点推进了${
-          exp.bullets[0]?.text || '核心业务交付'
-        }${exp.bullets[1]?.text ? `；同时${exp.bullets[1].text}` : ''}。`
+    .map((exp) =>
+      isEn
+        ? `At ${exp.company} (${exp.startDate}-${exp.endDate}) as ${exp.role}, I drove ${
+            exp.bullets[0]?.text || 'core feature delivery'
+          }${exp.bullets[1]?.text ? `; additionally, ${exp.bullets[1].text}` : ''}.`
+        : `在${exp.company}（${exp.startDate}-${exp.endDate}）担任${exp.role}期间，重点推进了${
+            exp.bullets[0]?.text || '核心业务交付'
+          }${exp.bullets[1]?.text ? `；同时${exp.bullets[1].text}` : ''}。`
     )
-    .join('');
+    .join(isEn ? ' ' : '');
 
   const projWalkthrough = latestProj
-    ? `此外在「${latestProj.name}」项目中担任${latestProj.role || '核心负责人'}，聚焦${
-        latestProj.bullets[0]?.text || latestProj.summary || '关键方案攻坚'
-      }。`
+    ? isEn
+      ? ` In the "${latestProj.name}" project (${latestProj.role || 'contributor'}), I focused on ${
+          latestProj.bullets[0]?.text || latestProj.summary || 'critical technical execution'
+        }.`
+      : `此外在「${latestProj.name}」项目中担任${latestProj.role || '核心负责人'}，聚焦${
+          latestProj.bullets[0]?.text || latestProj.summary || '关键方案攻坚'
+        }。`
     : '';
 
-  const pitch3Min = [
-    `面试官您好，我叫${doc.basics.fullName || '候选人'}，本次应聘${targetRole}。我从职业背景、代表战功和岗位契合度三个部分向您汇报。`,
-    `第一，整体画像：${yoeText}，核心能力矩阵集中在 ${topSkills.join('、') || roleProfile.label}。${
-      doc.basics.summary ? `简言之，${doc.basics.summary}` : ''
-    }`,
-    `第二，核心战功复盘：${expWalkthrough || '在过往核心项目中持续承担关键模块设计与交付闭环。'}${projWalkthrough}`,
-    `第三，求职动机与目标对齐：我重点关注贵司在${targetRole}方向的业务纵深${
-      audit.jdMatch.matchedKeywords.length > 0
-        ? `，我的实战积累与岗位要求的 ${audit.jdMatch.matchedKeywords.slice(0, 4).join('、')} 高度重合`
-        : ''
-    }，希望能把过往已验证的工程与方法论积累带入团队。`,
-  ].join('\n');
+  const pitch3Min = isEn
+    ? [
+        `Hi, I'm ${viewDoc.basics.fullName || 'the candidate'}, applying for ${targetRole}. I'll walk through my background, representative outcomes, and role alignment.`,
+        `First, profile overview: ${yoeText}, focused on ${topSkills.join(', ') || roleDisplayLabel}.${
+          viewDoc.basics.summary ? ` In short: ${viewDoc.basics.summary}` : ''
+        }`,
+        `Second, key accomplishments: ${expWalkthrough || 'Delivered core modules and measurable reliability improvements across production projects.'}${projWalkthrough}`,
+        `Third, role fit: I'm drawn to your team's depth in ${targetRole}${
+          audit.jdMatch.matchedKeywords.length > 0
+            ? `, where my hands-on track record aligns closely with ${audit.jdMatch.matchedKeywords.slice(0, 4).join(', ')}`
+            : ''
+        }, and I look forward to contributing verified results quickly.`,
+      ].join('\n')
+    : [
+        `面试官您好，我叫${viewDoc.basics.fullName || '候选人'}，本次应聘${targetRole}。我从职业背景、代表战功和岗位契合度三个部分向您汇报。`,
+        `第一，整体画像：${yoeText}，核心能力矩阵集中在 ${topSkills.join('、') || roleProfile.label}。${
+          viewDoc.basics.summary ? `简言之，${viewDoc.basics.summary}` : ''
+        }`,
+        `第二，核心战功复盘：${expWalkthrough || '在过往核心项目中持续承担关键模块设计与交付闭环。'}${projWalkthrough}`,
+        `第三，求职动机与目标对齐：我重点关注贵司在${targetRole}方向的业务纵深${
+          audit.jdMatch.matchedKeywords.length > 0
+            ? `，我的实战积累与岗位要求的 ${audit.jdMatch.matchedKeywords.slice(0, 4).join('、')} 高度重合`
+            : ''
+        }，希望能把过往已验证的工程与方法论积累带入团队。`,
+      ].join('\n');
 
   const pressureQuestions: InterviewStarQuestion[] = [];
   const keywordDefenseNotes: InterviewPrepPack['keywordDefenseNotes'] = [];
@@ -1086,39 +1275,115 @@ export function buildLocalInterviewPrepPack(
 
   for (const kw of cleanForced) {
     const mentionedInResume = isKeywordMentionedInResume(doc, kw);
-    const existingStackHint = topSkills.slice(0, 2).join('/') || roleProfile.label;
+    const existingStackHint = topSkills.slice(0, 2).join('/') || roleDisplayLabel;
     pressureQuestions.push({
       id: `local-q-kw-${computeDeterministicHash(kw).toString(16).slice(0, 6)}`,
       category: 'forced-keyword',
-      question: mentionedInResume
-        ? `你在技能或经历中涉及「${kw}」，请结合真实接触过的场景，讲讲具体实践边界、排查思路与工程取舍？`
-        : `目标岗位要求「${kw}」，结合你现有的 ${existingStackHint} 实战经历，你会如何迁移设计并控制上线风险？`,
-      whyAsked: `面试官会重点核验岗位关键词「${kw}」，确认候选人是具备生产实战经验还是能够基于相近技术栈诚实迁移。`,
-      starAnswerFramework: {
-        situationTask: `界定真实接触过「${kw}」或同类场景的业务约束条件，用 [请填入你当时的实际参数/做法] 补充真实背景，不夸大规模。`,
-        action: `按「问题拆解→备选方案对比→关键实现细节（[请填入你当时的实际参数/做法]）」梳理个人推进过程。`,
-        result: `给出真实可复核的结果或可迁移工程方法；若未在生产直接落地「${kw}」，坦诚说明边界与快速上手验证路径。`,
-      },
-      followUpProbes: [
-        `如果不引入「${kw}」，基于现有技术栈有哪些替代方案？各自的取舍是什么？`,
-        `在故障或极端负载场景下，「${kw}」最容易出现什么瓶颈，如何做兜底降级？`,
-      ],
-      redFlagsToAvoid: [
-        '切忌把概念背诵或未做过的技术虚构为本人主导的线上核心改造',
-        '不要把个人本地 Demo 包装成雇主线上高并发生产实战',
-      ],
-      linkedSource: `关键词验真：${kw}`,
+      question: isEn
+        ? mentionedInResume
+          ? `Your résumé mentions "${kw}". Walk through the exact production context, personal ownership boundary, and trade-offs you handled.`
+          : `The target role requires "${kw}". Drawing from your hands-on experience with ${existingStackHint}, how would you transfer your design and mitigate rollout risk?`
+        : mentionedInResume
+          ? `你在技能或经历中涉及「${kw}」，请结合真实接触过的场景，讲讲具体实践边界、排查思路与工程取舍？`
+          : `目标岗位要求「${kw}」，结合你现有的 ${existingStackHint} 实战经历，你会如何迁移设计并控制上线风险？`,
+      whyAsked: isEn
+        ? `Verifies whether "${kw}" is backed by production depth or honest architectural transferability.`
+        : `面试官会重点核验岗位关键词「${kw}」，确认候选人是具备生产实战经验还是能够基于相近技术栈诚实迁移。`,
+      starAnswerFramework: isEn
+        ? {
+            situationTask: `State the real constraint where you used "${kw}" or an equivalent pattern, filling [insert your actual parameters/setup] without inflating scale.`,
+            action: `Break down problem diagnosis, design trade-offs, and key implementation steps ([insert your actual parameters/setup]).`,
+            result: `Share verifiable outcomes; if "${kw}" wasn't used directly in production, state your boundary honestly and outline a concrete ramp-up validation plan.`,
+          }
+        : {
+            situationTask: `界定真实接触过「${kw}」或同类场景的业务约束条件，用 [请填入你当时的实际参数/做法] 补充真实背景，不夸大规模。`,
+            action: `按「问题拆解→备选方案对比→关键实现细节（[请填入你当时的实际参数/做法]）」梳理个人推进过程。`,
+            result: `给出真实可复核的结果或可迁移工程方法；若未在生产直接落地「${kw}」，坦诚说明边界与快速上手验证路径。`,
+          },
+      followUpProbes: isEn
+        ? [
+            `Without "${kw}", what alternative approach on your existing stack would you choose and what are the trade-offs?`,
+            `Under peak load or partial failure, where does "${kw}" bottleneck first and how do you degrade gracefully?`,
+          ]
+        : [
+            `如果不引入「${kw}」，基于现有技术栈有哪些替代方案？各自的取舍是什么？`,
+            `在故障或极端负载场景下，「${kw}」最容易出现什么瓶颈，如何做兜底降级？`,
+          ],
+      redFlagsToAvoid: isEn
+        ? [
+            'Never pass off textbook definitions or side-project demos as production-scale ownership',
+            'Avoid inventing unverified throughput or latency numbers on the spot',
+          ]
+        : [
+            '切忌把概念背诵或未做过的技术虚构为本人主导的线上核心改造',
+            '不要把个人本地 Demo 包装成雇主线上高并发生产实战',
+          ],
+      linkedSource: isEn ? `Keyword Check: ${kw}` : `关键词验真：${kw}`,
     });
 
     keywordDefenseNotes.push({
       keyword: kw,
       riskLevel: 'high',
-      talkingPoint: `提前明确「${kw}」在你履历中的真实深度（生产落地 / 预研验证 / 原理可迁移），优先绑定一段真实项目细节作答，遇到未涉足的深水区坦诚说明边界并给出排查思路。`,
+      talkingPoint: isEn
+        ? `Clarify your exact exposure tier for "${kw}" (production / prototype / transferable fundamentals), anchor on a real project, and state boundaries candidly when probed deeper.`
+        : `提前明确「${kw}」在你履历中的真实深度（生产落地 / 预研验证 / 原理可迁移），优先绑定一段真实项目细节作答，遇到未涉足的深水区坦诚说明边界并给出排查思路。`,
     });
   }
 
-  // 2. Pressure questions targeting weak spots from deterministic audit
+  // 2. Prioritized deep-dive probes bound to adopted methodology rewrites & verified quantified bullets
+  const coveredBulletIds = new Set<string>();
+  for (const adopted of adoptedVerifiedBullets.slice(0, 2)) {
+    coveredBulletIds.add(adopted.bulletId);
+    const snippet = truncateLabel(adopted.text, 36);
+    const factAnchor = adopted.verifiedFactTexts[0]
+      ? truncateLabel(adopted.verifiedFactTexts[0], 48)
+      : snippet;
+    const tagBadge = adopted.methodologyTag ? `[${adopted.methodologyTag}] ` : '';
+    pressureQuestions.push({
+      id: `local-q-verified-${adopted.bulletId}`,
+      category: 'resume-change',
+      question: isEn
+        ? `In "${adopted.entryTitle}", you highlighted ${tagBadge}"${snippet}". How was this baseline measured, and which technical mechanism drove the primary gain?`
+        : `在「${adopted.entryTitle}」中你写道${tagBadge}“${snippet}”，该量化结果的前后基线是如何采样的？哪一步核心动作贡献了最大收益？`,
+      whyAsked: isEn
+        ? 'Every standout metric on a tailored résumé attracts deep baseline, attribution, and edge-case verification.'
+        : '简历上每条亮眼量化改写句都会被面试官追问采样口径、因果归因与个人贡献边界，需备好防拆台实证。',
+      starAnswerFramework: isEn
+        ? {
+            situationTask: `Anchor on "${adopted.entryTitle}": state the initial bottleneck, measurement window, and constraints before optimization.`,
+            action: `Walk through the exact mechanism you personally built or tuned (grounded in: ${factAnchor}).`,
+            result: `Explain how the before/after metric was verified in logs/monitoring and what edge cases were guarded.`,
+          }
+        : {
+            situationTask: `围绕「${adopted.entryTitle}」交代改造前的真实瓶颈、统计窗口与系统约束条件。`,
+            action: `拆解你亲自落地的核心机制与关键工程动作（实证锚点：${factAnchor}）。`,
+            result: `说明监控/日志中的前后采样验证方式，并补充上线后的稳定性兜底效果。`,
+          },
+      followUpProbes: isEn
+        ? [
+            'How did you isolate your technical change from traffic seasonality or concurrent team changes?',
+            'What trade-off or overhead did this mechanism introduce, and how did you bound it?',
+          ]
+        : [
+            '如何排除流量波动或其他并行改动干扰，证明该指标变化主要由你的方案带来？',
+            '这套机制引入了什么额外复杂度或资源开销？极端异常下如何降级？',
+          ],
+      redFlagsToAvoid: isEn
+        ? [
+            'Inconsistent denominator or percentile definition when explaining the metric',
+            'Claiming sole credit for cross-team infrastructure without stating your exact boundary',
+          ]
+        : [
+            '被追问分母口径或采样分位数（平均值 vs P99）时前后说法矛盾',
+            '把跨团队联合成效全部揽为个人独力完成而说不出底层细节',
+          ],
+      linkedSource: adopted.linkedSource,
+    });
+  }
+
+  // 3. Pressure questions targeting weak spots from deterministic audit
   const weakestBullets = [...audit.bulletDiagnostics]
+    .filter((b) => !coveredBulletIds.has(b.bulletId))
     .sort((a, b) => a.score - b.score)
     .slice(0, 2);
 
@@ -1126,46 +1391,81 @@ export function buildLocalInterviewPrepPack(
     pressureQuestions.push({
       id: `local-q-weak-${weak.bulletId}`,
       category: 'weakness',
-      question: `在「${weak.parentTitle}」里你写到“${truncateLabel(weak.text, 34)}”，这件事中你的独立贡献边界和最终量化验收标准是什么？`,
+      question: isEn
+        ? `In "${weak.parentTitle}", you wrote "${truncateLabel(weak.text, 40)}". What was your personal ownership boundary and concrete acceptance metric?`
+        : `在「${weak.parentTitle}」里你写到“${truncateLabel(weak.text, 34)}”，这件事中你的独立贡献边界和最终量化验收标准是什么？`,
       whyAsked:
         weak.issues[0] ||
-        '该条目存在表达偏泛或缺少基线对比的风险，面试官会借此核实个人实际含金量。',
-      starAnswerFramework: {
-        situationTask: `还原当时业务或系统的真实基线痛点，交代为什么必须由你来解决。`,
-        action: `拆分 2-3 个你亲自设计/落地的核心动作，主动区分个人贡献与团队协作边界。`,
-        result: `用前后对比数据或可验证业务收益收尾（参考：${roleProfile.kpiPlaceholderHint}）。`,
-      },
-      followUpProbes: [
-        '这个指标提升里，有多少归因于你的方案，有多少是业务自然增长？',
-        '如果现在重新做一次，你会怎么优化当时的架构或流程设计？',
-      ],
-      redFlagsToAvoid: [
-        '避免全程用“我们团队”模糊个人职责',
-        '不要临时口头编造前后矛盾的百分比数字',
-      ],
+        (isEn
+          ? 'Broad phrasing without a baseline invites interviewers to probe your actual technical depth.'
+          : '该条目存在表达偏泛或缺少基线对比的风险，面试官会借此核实个人实际含金量。'),
+      starAnswerFramework: isEn
+        ? {
+            situationTask: 'Describe the baseline pain point and why this work mattered to users or engineering.',
+            action: 'Detail 2–3 concrete actions you personally owned vs. team collaboration.',
+            result: `Close with before/after figures or verifiable operational impact (${kpiHint}).`,
+          }
+        : {
+            situationTask: `还原当时业务或系统的真实基线痛点，交代为什么必须由你来解决。`,
+            action: `拆分 2-3 个你亲自设计/落地的核心动作，主动区分个人贡献与团队协作边界。`,
+            result: `用前后对比数据或可验证业务收益收尾（参考：${roleProfile.kpiPlaceholderHint}）。`,
+          },
+      followUpProbes: isEn
+        ? [
+            'How much of the improvement came from your change versus organic growth?',
+            'If you rebuilt this today, what architectural trade-off would you revisit?',
+          ]
+        : [
+            '这个指标提升里，有多少归因于你的方案，有多少是业务自然增长？',
+            '如果现在重新做一次，你会怎么优化当时的架构或流程设计？',
+          ],
+      redFlagsToAvoid: isEn
+        ? [
+            'Hiding behind "we" throughout without clarifying personal decisions',
+            'Inventing unverified percentages on the fly',
+          ]
+        : [
+            '避免全程用“我们团队”模糊个人职责',
+            '不要临时口头编造前后矛盾的百分比数字',
+          ],
       linkedSource: weak.parentTitle,
     });
   }
 
-  // 3. Highlight / architecture depth deep-dive
+  // 4. Highlight / architecture depth deep-dive
   if (latestExp) {
     pressureQuestions.push({
       id: `local-q-arch-${latestExp.id}`,
       category: 'architecture-depth',
-      question: `回顾你在${latestExp.company}担任${latestExp.role}期间最具挑战的一次复杂改造，核心权衡（Trade-off）是什么？`,
-      whyAsked: `评估候选人是否达到「${levelLabel}」应有的系统视角、风险预判与取舍能力。`,
-      starAnswerFramework: {
-        situationTask: `交代${latestExp.company}对应业务的核心约束（成本、工期、兼容性或稳定性要求）。`,
-        action: `说明你提出的两套备选方案及最终权衡依据，重点突出关键风险控制手段。`,
-        result: `复盘上线后的长期收益、团队复用效果以及建立起来的工程规范。`,
-      },
-      followUpProbes: [
-        '当时团队内部或上下游对这个方案有反对意见吗？你是如何推动达成共识的？',
-        '该方案上线后有没有引入新的维护成本或技术债？',
-      ],
-      redFlagsToAvoid: [
-        '只讲“我用了什么新技术”，不讲“为什么在这个约束下必须这么选”',
-      ],
+      question: isEn
+        ? `Looking back at your ${latestExp.role} role at ${latestExp.company}, what was the toughest architectural or execution trade-off you made?`
+        : `回顾你在${latestExp.company}担任${latestExp.role}期间最具挑战的一次复杂改造，核心权衡（Trade-off）是什么？`,
+      whyAsked: isEn
+        ? `Evaluates system-level judgment, risk control, and trade-off rigor expected at ${levelLabel}.`
+        : `评估候选人是否达到「${levelLabel}」应有的系统视角、风险预判与取舍能力。`,
+      starAnswerFramework: isEn
+        ? {
+            situationTask: `Outline the core constraints at ${latestExp.company} (latency, cost, compatibility, or schedule).`,
+            action: 'Explain the decision criteria and how you mitigated rollout risks.',
+            result: 'Summarize durable production gains, team reuse, and engineering guardrails established.',
+          }
+        : {
+            situationTask: `交代${latestExp.company}对应业务的核心约束（成本、工期、兼容性或稳定性要求）。`,
+            action: `说明你提出的两套备选方案及最终权衡依据，重点突出关键风险控制手段。`,
+            result: `复盘上线后的长期收益、团队复用效果以及建立起来的工程规范。`,
+          },
+      followUpProbes: isEn
+        ? [
+            'How did you align stakeholders who initially preferred a different approach?',
+            'What maintenance cost or technical debt remained after launch?',
+          ]
+        : [
+            '当时团队内部或上下游对这个方案有反对意见吗？你是如何推动达成共识的？',
+            '该方案上线后有没有引入新的维护成本或技术债？',
+          ],
+      redFlagsToAvoid: isEn
+        ? ['Listing buzzword tools without explaining why the constraints required them']
+        : ['只讲“我用了什么新技术”，不讲“为什么在这个约束下必须这么选”'],
       linkedSource: `${latestExp.company} · ${latestExp.role}`,
     });
   }
@@ -1175,15 +1475,29 @@ export function buildLocalInterviewPrepPack(
     pressureQuestions.push({
       id: 'local-q-general-star',
       category: 'behavioral',
-      question: `结合你应聘的${targetRole}岗位，请用 STAR 结构讲一个最能证明你核心竞争力的代表项目。`,
-      whyAsked: '验证候选人的结构化表达能力与目标岗位核心能力模型的匹配度。',
-      starAnswerFramework: {
-        situationTask: '30 秒交代项目背景、核心痛点与你的明确目标。',
-        action: '用 60% 篇幅聚焦个人主导的关键决策与落地细节。',
-        result: `给出可验证的结果数据与复盘收获（参考：${roleProfile.kpiPlaceholderHint}）。`,
-      },
-      followUpProbes: ['项目推进过程中遇到的最大意外是什么？你如何止损？'],
-      redFlagsToAvoid: ['背景铺垫过长导致核心行动与结果一笔带过'],
+      question: isEn
+        ? `For this ${targetRole} position, walk through one representative project in STAR format that best proves your core strength.`
+        : `结合你应聘的${targetRole}岗位，请用 STAR 结构讲一个最能证明你核心竞争力的代表项目。`,
+      whyAsked: isEn
+        ? 'Assesses structured communication and alignment with core role competencies.'
+        : '验证候选人的结构化表达能力与目标岗位核心能力模型的匹配度。',
+      starAnswerFramework: isEn
+        ? {
+            situationTask: 'Spend 30 seconds on context, pain point, and concrete goal.',
+            action: 'Focus 60% of your answer on key decisions and actions you personally owned.',
+            result: `Close with verifiable metrics and lessons learned (${kpiHint}).`,
+          }
+        : {
+            situationTask: '30 秒交代项目背景、核心痛点与你的明确目标。',
+            action: '用 60% 篇幅聚焦个人主导的关键决策与落地细节。',
+            result: `给出可验证的结果数据与复盘收获（参考：${roleProfile.kpiPlaceholderHint}）。`,
+          },
+      followUpProbes: isEn
+        ? ['What was the biggest unexpected blocker during delivery, and how did you contain it?']
+        : ['项目推进过程中遇到的最大意外是什么？你如何止损？'],
+      redFlagsToAvoid: isEn
+        ? ['Spending too long on background context and rushing through personal actions and results']
+        : ['背景铺垫过长导致核心行动与结果一笔带过'],
       linkedSource: targetRole,
     });
   }

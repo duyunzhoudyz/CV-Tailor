@@ -69,22 +69,57 @@ export interface MultiStyleLocalCandidate {
 export interface QuantDimensionMeta {
   id: QuantDimension;
   label: string;
+  labelEn: string;
   shortLabel: string;
+  shortLabelEn: string;
   promptQuestion: string;
+  promptQuestionEn: string;
   defaultMetricLabel: string;
   defaultMetricLabelEn: string;
   defaultMode: MetricCalcMode;
   defaultUnit: QuantMetricUnit;
   exampleHint: string;
+  exampleHintEn: string;
 }
 
 export interface CampusProxyPreset {
   id: string;
   label: string;
+  labelEn: string;
   dimension: QuantDimension;
   mode: MetricCalcMode;
   metricLabel: string;
+  metricLabelEn: string;
   unit: QuantMetricUnit;
+}
+
+export type EvidenceSlotType = 'scale' | 'mechanism' | 'impact';
+
+export interface EvidenceMicroCapsule {
+  id: string;
+  slot: EvidenceSlotType;
+  label: string;
+  promptPrefix: string;
+  placeholder: string;
+  suggestedDimension?: QuantDimension;
+  suggestedMode?: MetricCalcMode;
+}
+
+export interface EvidenceSlotStatus {
+  slot: EvidenceSlotType;
+  label: string;
+  present: boolean;
+  reason: string;
+  capsules: EvidenceMicroCapsule[];
+}
+
+export interface BulletEvidenceSlotDiagnosis {
+  bulletText: string;
+  locale: 'zh-CN' | 'en-US';
+  allComplete: boolean;
+  missingSlots: EvidenceSlotType[];
+  slots: Record<EvidenceSlotType, EvidenceSlotStatus>;
+  slotList: EvidenceSlotStatus[];
 }
 
 export interface ParsedBulletClauseSlots {
@@ -103,46 +138,62 @@ export const QUANT_DIMENSION_META: Record<QuantDimension, QuantDimensionMeta> = 
   efficiency: {
     id: 'efficiency',
     label: '效率与耗时',
+    labelEn: 'Efficiency & Latency',
     shortLabel: '效率耗时',
+    shortLabelEn: 'Latency',
     promptQuestion: '改造前耗时 / 响应周期 vs 改造后耗时 / 响应周期是多少？',
+    promptQuestionEn: 'What was the latency or processing cycle before vs. after your change?',
     defaultMetricLabel: '核心处理耗时',
     defaultMetricLabelEn: 'processing latency',
     defaultMode: 'before-after',
     defaultUnit: '分钟',
     exampleHint: '如：人工对账耗时 120 分钟 → 15 分钟，或接口 P99 延迟 420ms → 38ms',
+    exampleHintEn: 'e.g. reconciliation time 120 min -> 15 min, or P99 latency 420ms -> 38ms',
   },
   scale: {
     id: 'scale',
     label: '规模与覆盖',
+    labelEn: 'Scale & Coverage',
     shortLabel: '规模覆盖',
+    shortLabelEn: 'Scale',
     promptQuestion: '覆盖了多少条业务线 / 核心模块，或承载了多少用户 / 并发 QPS？',
+    promptQuestionEn: 'How many product lines, core modules, users, or peak QPS did this cover?',
     defaultMetricLabel: '核心业务覆盖',
     defaultMetricLabelEn: 'service coverage',
     defaultMode: 'single-scale',
     defaultUnit: '个模块',
     exampleHint: '如：覆盖 6 条产线 / 46 个模块，或承载 12 万用户 / 1200 QPS',
+    exampleHintEn: 'e.g. 6 product lines / 46 modules, or 120K users / 1200 QPS',
   },
   quality: {
     id: 'quality',
     label: '质量与稳定',
+    labelEn: 'Quality & Reliability',
     shortLabel: '质量稳定',
+    shortLabelEn: 'Quality',
     promptQuestion: '报错率 / 故障率由多少降到多少，或单测覆盖率 / 准确率达到多少？',
+    promptQuestionEn: 'How did the error/incident rate drop, or what test coverage / accuracy was reached?',
     defaultMetricLabel: '一次通过率',
     defaultMetricLabelEn: 'pass rate',
     defaultMode: 'before-after',
     defaultUnit: '%',
     exampleHint: '如：结构化解析成功率 83% → 99%（自动区分 +pp 与相对 %）',
+    exampleHintEn: 'e.g. parse success rate 83% -> 99% (distinguishes +pp vs. relative %)',
   },
   cost: {
     id: 'cost',
     label: '成本与资源',
+    labelEn: 'Cost & Footprint',
     shortLabel: '成本资源',
+    shortLabelEn: 'Cost',
     promptQuestion: '包体积 / 内存占用 / 机器资源或人工工时由多少压降到多少？',
+    promptQuestionEn: 'How much did bundle size, memory footprint, infra spend, or manual hours drop?',
     defaultMetricLabel: '构建产物包体积',
     defaultMetricLabelEn: 'bundle footprint',
     defaultMode: 'before-after',
     defaultUnit: 'MB',
     exampleHint: '如：首屏包体积 4.8MB → 1.4MB，或周度人工工时 12 小时 → 2 小时',
+    exampleHintEn: 'e.g. initial bundle 4.8MB -> 1.4MB, or weekly manual effort 12h -> 2h',
   },
 };
 
@@ -156,7 +207,7 @@ export const QUANT_UNIT_OPTIONS: ReadonlyArray<{
   { value: '分钟', label: '分钟', enLabel: 'min' },
   { value: '小时', label: '小时', enLabel: 'h' },
   { value: '天', label: '天', enLabel: 'days' },
-  { value: '%', label: '%（百分点防呆）', enLabel: '%' },
+  { value: '%', label: '%（百分点防呆）', enLabel: '% (pp-safe)' },
   { value: 'MB', label: 'MB', enLabel: 'MB' },
   { value: 'KB', label: 'KB', enLabel: 'KB' },
   { value: '条产线', label: '条产线', enLabel: 'product lines' },
@@ -169,33 +220,41 @@ export const CAMPUS_PROXY_PRESETS: ReadonlyArray<CampusProxyPreset> = [
   {
     id: 'campus-latency',
     label: '本地压测延迟 (ms)',
+    labelEn: 'Benchmark latency (ms)',
     dimension: 'efficiency',
     mode: 'before-after',
     metricLabel: '接口压测 P99 延迟',
+    metricLabelEn: 'benchmark P99 latency',
     unit: 'ms',
   },
   {
     id: 'campus-qps',
     label: '压测并发吞吐 (QPS)',
+    labelEn: 'Peak throughput (QPS)',
     dimension: 'scale',
     mode: 'single-scale',
     metricLabel: '核心接口压测吞吐',
+    metricLabelEn: 'benchmark throughput',
     unit: 'QPS',
   },
   {
     id: 'campus-coverage',
     label: '单测覆盖率 (%)',
+    labelEn: 'Unit test coverage (%)',
     dimension: 'quality',
     mode: 'single-scale',
     metricLabel: '核心模块单测覆盖率',
+    metricLabelEn: 'unit test coverage',
     unit: '%',
   },
   {
     id: 'campus-bundle',
     label: '首屏包体积瘦身 (KB)',
+    labelEn: 'Bundle size reduction (KB)',
     dimension: 'cost',
     mode: 'before-after',
     metricLabel: '首屏构建包体积',
+    metricLabelEn: 'initial bundle size',
     unit: 'KB',
   },
 ];
@@ -966,9 +1025,17 @@ function resolveCoachScopedFactAnswers(params: {
   return resolveScopedVerifiedFacts(verifiedFacts, scope, doc);
 }
 
+const SLOT_CAPSULE_PREFIX_REGEX =
+  /^(?:业务与流量规模|用户与业务规模|覆盖系统范围|场景核心约束|核心技术方案|业务推进机制|关键工程机制|个人核心动作|性能耗时变化|质量稳定结果|效率或成本收益|核心业务结果|System & traffic scale|Business & user scale|Coverage scope|Core constraint|Technical approach|Workflow mechanism|Engineering mechanism|Personal contribution|Latency or cycle change|Quality & stability outcome|Efficiency or cost impact|Business outcome)\s*[:：]\s*/i;
+
+function stripSlotCapsulePrefix(segment: string): string {
+  return segment.replace(SLOT_CAPSULE_PREFIX_REGEX, '').trim();
+}
+
 function findMatchingVerifiedFactPhrase(
   scopedFactAnswers: string[],
-  currentText: string
+  currentText: string,
+  isEn = false
 ): string | null {
   if (scopedFactAnswers.length === 0) return null;
 
@@ -976,16 +1043,27 @@ function findMatchingVerifiedFactPhrase(
   for (const rawAnswer of scopedFactAnswers) {
     const answer = (rawAnswer || '').trim();
     if (!answer) continue;
-    // Prefer the derived phrase after '；' if stored in quantificationCoach format
+    const hasSlotPrefix = SLOT_CAPSULE_PREFIX_REGEX.test(answer);
     const segments = answer
       .split(/[；;]/)
       .map((s) => s.trim())
       .filter(Boolean);
-    const preferred = segments.length > 1 ? segments[segments.length - 1] : answer;
-    if (!currentText.includes(preferred)) {
+    const isCalcDerivedPair =
+      segments.length > 1 &&
+      /(?:原值|实测规模|\bbaseline\b|\bverified scale\b)/i.test(segments[0]);
+    const preferredRaw = isCalcDerivedPair
+      ? segments[segments.length - 1]
+      : segments.length > 1
+        ? segments
+            .map(stripSlotCapsulePrefix)
+            .filter(Boolean)
+            .join(isEn ? ', ' : '，')
+        : stripSlotCapsulePrefix(answer);
+    const preferred = preferredRaw.trim();
+    if (preferred && !currentText.includes(preferred)) {
       const factClaims = extractNumericClaims(preferred);
       const addsNewGroundedMetric = factClaims.some((c) => !existingClaims.has(c.toLowerCase()));
-      if (addsNewGroundedMetric || !METRIC_REGEX.test(currentText)) {
+      if (addsNewGroundedMetric || !METRIC_REGEX.test(currentText) || hasSlotPrefix) {
         return preferred.replace(/[。.!?！？]+$/, '');
       }
     }
@@ -1211,7 +1289,8 @@ export function buildMultiStyleLocalRewrites(params: {
   });
   const boundFactPhrase = findMatchingVerifiedFactPhrase(
     factAnswers,
-    slots.cleanedOriginal
+    slots.cleanedOriginal,
+    isEn
   );
   const unusedStack = findUnusedSafeTechStack(params.techStack, slots.cleanedOriginal);
 
@@ -1474,4 +1553,323 @@ export function buildMultiStyleLocalRewrites(params: {
       techStack: params.techStack,
     }),
   ];
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Wave 3 · Two-Stage STAR/XYZ Evidence Slot Micro-Diagnosis                 */
+/* -------------------------------------------------------------------------- */
+
+const ZH_SCALE_SIGNAL_REGEX =
+  /(?:高并发|并发|海量|大规模|峰值|日活|月活|DAU|MAU|QPS|TPS|RPS|千万级|百万级|十万级|万级|亿级|多端|多租户|跨部门|跨团队|跨产线|跨业务线|全链路|复杂约束|\d+(?:\.\d+)?\s*(?:万|亿|千)?\+?\s*(?:条产线|条业务线|个模块|个组件|个服务|个节点|个接口|个页面|台|家|名|人|用户|客户|门店|端|SKU|实例|集群))/i;
+
+const EN_SCALE_SIGNAL_REGEX =
+  /\b(?:high[- ]concurrency|large[- ]scale|multi[- ]tenant|cross[- ]functional|multi[- ]region|enterprise[- ]wide|peak\s+(?:load|traffic|qps|tps)|dau|mau|qps|tps|rps|\d+(?:[.,]\d+)?[kKmMbB]?\+?\s*(?:users?|clients?|customers?|teams?|engineers?|developers?|modules?|components?|services?|nodes?|instances?|product\s+lines?|endpoints?|pages?|regions?|requests?|queries|stores?))\b/i;
+
+const ZH_MECHANISM_SIGNAL_REGEX =
+  /(?:通过|基于|采用|引入|借助|依托|利用|自研|设计并落地|重构.+?(?:链路|管线|架构|机制)|实现.+?(?:解析器|状态机|调度器|引擎|管线)|缓存|索引|分片|异步|幂等|熔断|降级|限流|状态机|虚拟列表|虚拟滚动|虚拟化|代码分割|路由分包|分包|预取|预压缩|流水线|脚手架|Monorepo|AST|Schema|Web\s*Worker|Worker|SSE|WebSocket|RAG|微调|蒸馏|量化|特征工程|归因|漏斗|分层|SOP|自动化脚本|容灾|读写分离|池化|零拷贝)/i;
+
+const EN_MECHANISM_SIGNAL_REGEX =
+  /\b(?:by\s+\w+ing|via\s+\w+|leveraging|implementing|engineering|re-?architect\w*|decoupl\w*|caching|cache|indexing|sharding|async\w*|idempoten\w*|circuit[- ]breaker|fallback|rate[- ]limit\w*|state[- ]machine|virtualiz\w*|code[- ]splitting|prefetch\w*|pipeline|monorepo|schema|worker|streaming|sse|rag|fine[- ]tun\w*|distill\w*|funnel|cohort|automation|sop|read[- ]replica|pooling)\b/i;
+
+const ZH_OUTCOME_METRIC_SIGNAL_REGEX =
+  /(?:(?:由|从)\s*\d.+?(?:降至|降到|缩短至|压降至|提至|提升至|提高到)\s*\d|(?:提升|提高|降低|下降|缩短|压降|减少|节省|提速|增长)\s*[+-]?\d|(?:\bP9[059]|\bP50|\bLCP|\bINP|\bFCP|\bTTFT|\bSLA|\bROI|\bAUC|\bF1).{0,16}\d|(?:通过率|成功率|准确率|召回率|覆盖率|留存率?|转化率?|可用性|崩溃率|报错率|故障率|交付周期|耗时|延迟).{0,14}\d|零故障)/i;
+
+const EN_OUTCOME_METRIC_SIGNAL_REGEX =
+  /\b(?:from\s+\d.+?\bto\s+\d|(?:reduced|cut|lowered|improved|lifted|increased|boosted|shortened|saved|accelerated)\b[^.]{0,36}\d|(?:\bp9[059]|\bp50|\blcp|\binp|\bsla|\broi|\bauc|\bf1)\b[^.]{0,18}\d|\d+(?:\.\d+)?%\s*(?:reduction|drop|lift|increase|improvement|faster|uptime|sla|coverage|accuracy|conversion|retention)|\d+(?:\.\d+)?x\s*(?:faster|growth|speedup)|zero\s+(?:sev-?\w+\s+)?(?:incidents?|downtime|outages?))\b/i;
+
+function buildEvidenceSlotCapsules(
+  slot: EvidenceSlotType,
+  roleCategory: RoleCategory | undefined,
+  isEn: boolean
+): EvidenceMicroCapsule[] {
+  const isBusinessRole =
+    roleCategory === 'product' ||
+    roleCategory === 'operations' ||
+    roleCategory === 'management' ||
+    roleCategory === 'general-business' ||
+    roleCategory === 'general-function';
+
+  if (slot === 'scale') {
+    if (isEn) {
+      return [
+        {
+          id: 'slot-scale-volume',
+          slot: 'scale',
+          label: isBusinessRole ? 'User / business scale' : 'Traffic / concurrency tier',
+          promptPrefix: isBusinessRole ? 'Business & user scale: ' : 'System & traffic scale: ',
+          placeholder: isBusinessRole
+            ? 'Enter real user tier, client segments, or org scope'
+            : 'Enter real peak load, request volume, or data tier',
+          suggestedDimension: 'scale',
+          suggestedMode: 'single-scale',
+        },
+        {
+          id: 'slot-scale-scope',
+          slot: 'scale',
+          label: 'Modules / product lines',
+          promptPrefix: 'Coverage scope: ',
+          placeholder: 'Specify real modules, services, or product lines covered',
+          suggestedDimension: 'scale',
+          suggestedMode: 'single-scale',
+        },
+        {
+          id: 'slot-scale-constraint',
+          slot: 'scale',
+          label: 'Constraint / bottleneck',
+          promptPrefix: 'Core constraint: ',
+          placeholder: 'Describe real SLA pressure, legacy coupling, or tight deadline',
+        },
+      ];
+    }
+    return [
+      {
+        id: 'slot-scale-volume',
+        slot: 'scale',
+        label: isBusinessRole ? '用户/业务量级' : '并发/流量量级',
+        promptPrefix: isBusinessRole ? '用户与业务规模：' : '业务与流量规模：',
+        placeholder: isBusinessRole
+          ? '填写真实服务客群、业务盘子或协同团队范围'
+          : '填写真实峰值并发、请求体量或数据规模',
+        suggestedDimension: 'scale',
+        suggestedMode: 'single-scale',
+      },
+      {
+        id: 'slot-scale-scope',
+        slot: 'scale',
+        label: '覆盖模块/产线',
+        promptPrefix: '覆盖系统范围：',
+        placeholder: '填写实际覆盖的核心模块、服务或业务线范围',
+        suggestedDimension: 'scale',
+        suggestedMode: 'single-scale',
+      },
+      {
+        id: 'slot-scale-constraint',
+        slot: 'scale',
+        label: '极端约束背景',
+        promptPrefix: '场景核心约束：',
+        placeholder: '填写高负载、历史耦合或紧迫交付等真实约束背景',
+      },
+    ];
+  }
+
+  if (slot === 'mechanism') {
+    if (isEn) {
+      return [
+        {
+          id: 'slot-mech-arch',
+          slot: 'mechanism',
+          label: isBusinessRole ? 'Core strategy / workflow' : 'Architecture / core scheme',
+          promptPrefix: isBusinessRole ? 'Workflow mechanism: ' : 'Technical approach: ',
+          placeholder: isBusinessRole
+            ? 'Describe real funnel redesign, SOP, or experimentation workflow'
+            : 'Describe real caching, async pipeline, sharding, or decoupling scheme',
+        },
+        {
+          id: 'slot-mech-automation',
+          slot: 'mechanism',
+          label: 'Tooling / guardrails',
+          promptPrefix: 'Engineering mechanism: ',
+          placeholder: 'Describe real validation pipeline, automation script, or monitoring gate',
+        },
+        {
+          id: 'slot-mech-ownership',
+          slot: 'mechanism',
+          label: 'Personal ownership',
+          promptPrefix: 'Personal contribution: ',
+          placeholder: 'Clarify exact decisions, modules, or deliverables you personally executed',
+        },
+      ];
+    }
+    return [
+      {
+        id: 'slot-mech-arch',
+        slot: 'mechanism',
+        label: isBusinessRole ? '核心策略/SOP机制' : '核心架构/技术机制',
+        promptPrefix: isBusinessRole ? '业务推进机制：' : '核心技术方案：',
+        placeholder: isBusinessRole
+          ? '填写实际落地的分层运营、漏斗改版或标准化流程机制'
+          : '填写实际采用的缓存、异步、分片、状态机或解耦方案',
+      },
+      {
+        id: 'slot-mech-automation',
+        slot: 'mechanism',
+        label: '工程/自动化防线',
+        promptPrefix: '关键工程机制：',
+        placeholder: '填写实际搭建的校验管线、自动化脚本或监控兜底机制',
+      },
+      {
+        id: 'slot-mech-ownership',
+        slot: 'mechanism',
+        label: '个人主导边界',
+        promptPrefix: '个人核心动作：',
+        placeholder: '写明本人独立设计、排障或拍板交付的具体环节',
+      },
+    ];
+  }
+
+  // impact
+  if (isEn) {
+    return [
+      {
+        id: 'slot-impact-latency',
+        slot: 'impact',
+        label: isBusinessRole ? 'Conversion / growth delta' : 'Latency / cycle change',
+        promptPrefix: isBusinessRole ? 'Business outcome: ' : 'Latency or cycle change: ',
+        placeholder: isBusinessRole
+          ? 'Enter real before/after conversion, retention, or cycle shift'
+          : 'Enter real before/after latency, build time, or response cycle',
+        suggestedDimension: 'efficiency',
+        suggestedMode: 'before-after',
+      },
+      {
+        id: 'slot-impact-quality',
+        slot: 'impact',
+        label: 'Stability / error drop',
+        promptPrefix: 'Quality & stability outcome: ',
+        placeholder: 'Enter real incident reduction, pass rate, or SLA improvement',
+        suggestedDimension: 'quality',
+        suggestedMode: 'before-after',
+      },
+      {
+        id: 'slot-impact-cost',
+        slot: 'impact',
+        label: 'Hours / cost saved',
+        promptPrefix: 'Efficiency or cost impact: ',
+        placeholder: 'Enter real manual hours saved, bundle shrink, or infra reduction',
+        suggestedDimension: 'cost',
+        suggestedMode: 'before-after',
+      },
+    ];
+  }
+
+  return [
+    {
+      id: 'slot-impact-latency',
+      slot: 'impact',
+      label: isBusinessRole ? '转化/留存真实变化' : '耗时或延迟变化',
+      promptPrefix: isBusinessRole ? '核心业务结果：' : '性能耗时变化：',
+      placeholder: isBusinessRole
+        ? '填写改造前后真实的转化率、留存或交付周期对比'
+        : '填写改造前后真实的接口延迟、构建耗时或处理周期对比',
+      suggestedDimension: 'efficiency',
+      suggestedMode: 'before-after',
+    },
+    {
+      id: 'slot-impact-quality',
+      slot: 'impact',
+      label: '稳定性或准确率变化',
+      promptPrefix: '质量稳定结果：',
+      placeholder: '填写故障率下降、解析通过率或测试覆盖率真实结果',
+      suggestedDimension: 'quality',
+      suggestedMode: 'before-after',
+    },
+    {
+      id: 'slot-impact-cost',
+      slot: 'impact',
+      label: '工时或成本节省',
+      promptPrefix: '效率或成本收益：',
+      placeholder: '填写人工工时缩短、包体积瘦身或资源开销真实降幅',
+      suggestedDimension: 'cost',
+      suggestedMode: 'before-after',
+    },
+  ];
+}
+
+/**
+ * Pure deterministic 2-stage evidence slot diagnosis:
+ * Evaluates whether a bullet covers (1) complexity/scale, (2) concrete mechanism/action,
+ * and (3) verifiable outcome impact, returning missingSlots and zero-hallucination micro-capsules
+ * (strictly 0 preset fake numbers).
+ */
+export function diagnoseBulletEvidenceSlots(
+  bulletText: string,
+  roleCategory?: RoleCategory,
+  locale?: 'zh-CN' | 'en-US'
+): BulletEvidenceSlotDiagnosis {
+  const raw = (bulletText || '').trim();
+  const inferredLocale: 'zh-CN' | 'en-US' =
+    locale ?? (/^[A-Za-z0-9]/.test(raw) && !/[\u4e00-\u9fff]/.test(raw) ? 'en-US' : 'zh-CN');
+  const isEn = inferredLocale === 'en-US';
+  const cleaned = stripUnfilledPlaceholders(normalizeBulletPreservingDecimal(raw));
+  const parsed = parseBulletClauseSlots(raw, inferredLocale);
+
+  const hasScale =
+    Boolean(cleaned) &&
+    (ZH_SCALE_SIGNAL_REGEX.test(cleaned) ||
+      EN_SCALE_SIGNAL_REGEX.test(cleaned) ||
+      (parsed.contextClauses.length > 0 &&
+        /(?:瓶颈|痛点|挑战|复杂|高负载|峰值|耦合|碎片化|bottleneck|constraint|legacy|fragmented|spike)/i.test(
+          parsed.contextClauses.join(' ')
+        )));
+
+  const hasMechanism =
+    Boolean(cleaned) &&
+    (parsed.methodClauses.length > 0 ||
+      ZH_MECHANISM_SIGNAL_REGEX.test(cleaned) ||
+      EN_MECHANISM_SIGNAL_REGEX.test(cleaned));
+
+  const hasImpact =
+    Boolean(cleaned) &&
+    (ZH_OUTCOME_METRIC_SIGNAL_REGEX.test(cleaned) ||
+      EN_OUTCOME_METRIC_SIGNAL_REGEX.test(cleaned) ||
+      (parsed.outcomeClauses.length > 0 &&
+        METRIC_REGEX.test(parsed.outcomeClauses.join(' '))));
+
+  const scaleStatus: EvidenceSlotStatus = {
+    slot: 'scale',
+    label: isEn ? 'Complexity & Scale' : '复杂度与规模',
+    present: hasScale,
+    reason: hasScale
+      ? isEn
+        ? 'Covers system scale, coverage scope, or constraint context.'
+        : '已交代业务量级、覆盖范围或约束背景。'
+      : isEn
+        ? 'Missing system scale, concurrency, user volume, or constraint context.'
+        : '缺少系统量级、业务规模、并发或约束背景。',
+    capsules: buildEvidenceSlotCapsules('scale', roleCategory, isEn),
+  };
+
+  const mechanismStatus: EvidenceSlotStatus = {
+    slot: 'mechanism',
+    label: isEn ? 'Core Mechanism' : '机制与动作',
+    present: hasMechanism,
+    reason: hasMechanism
+      ? isEn
+        ? 'Includes concrete technical approach or execution mechanism.'
+        : '已体现具体技术方案、工程机制或推进动作。'
+      : isEn
+        ? 'Stays at high-level duty wording without concrete technical/workflow mechanism.'
+        : '仅停留在常规职责描述，缺少具体技术方案或流程机制。',
+    capsules: buildEvidenceSlotCapsules('mechanism', roleCategory, isEn),
+  };
+
+  const impactStatus: EvidenceSlotStatus = {
+    slot: 'impact',
+    label: isEn ? 'Verifiable Impact' : '结果口径',
+    present: hasImpact,
+    reason: hasImpact
+      ? isEn
+        ? 'Backed by verifiable outcome metrics.'
+        : '已包含可验证的量化结果口径。'
+      : isEn
+        ? 'Missing verifiable outcome metrics (latency, throughput, error rate, cost, or cycle).'
+        : '缺少可验证结果口径（耗时、吞吐、成本、转化、故障率或交付周期）。',
+    capsules: buildEvidenceSlotCapsules('impact', roleCategory, isEn),
+  };
+
+  const slotList: EvidenceSlotStatus[] = [scaleStatus, mechanismStatus, impactStatus];
+  const missingSlots = slotList.filter((s) => !s.present).map((s) => s.slot);
+
+  return {
+    bulletText: raw,
+    locale: inferredLocale,
+    allComplete: missingSlots.length === 0,
+    missingSlots,
+    slots: {
+      scale: scaleStatus,
+      mechanism: mechanismStatus,
+      impact: impactStatus,
+    },
+    slotList,
+  };
 }

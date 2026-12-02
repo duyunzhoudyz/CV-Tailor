@@ -1,4 +1,3 @@
-import JSZip from 'jszip';
 import { METRIC_PLACEHOLDER_REGEX } from '../methodology/aiRiskGuard';
 import { buildLocalInterviewPrepPack } from '../methodology/interviewPrepEngine';
 import { analyzeJdGapWithMaster, isExperienceEvidence, type JdGapAnalysisReport, type MasterEvidenceMatch } from '../methodology/jdGapAnalyzer';
@@ -151,6 +150,33 @@ export function buildJobDeliveryPackPreview(params: JobDeliveryPackParams): JobD
     matchedKeywordCount: aligned.matchedKeywords.length,
     recoveredEvidenceCount: recovered.length,
   });
+  const verifiedFactCount = (currentDoc.verifiedFacts ?? []).filter(
+    (fact) => (fact.answer || '').trim().length > 0,
+  ).length;
+  const rawAdoptedBullets = [
+    ...currentView.experience.flatMap((exp, expIdx) =>
+      exp.bullets.flatMap((bullet, bIdx) => {
+        const tag = bullet.methodologyTag ?? currentDoc.experience[expIdx]?.bullets[bIdx]?.methodologyTag;
+        const text = (bullet.text || '').trim();
+        if (!tag || tag === 'RAW' || !text || METRIC_PLACEHOLDER_REGEX.test(text)) return [];
+        return [{ tag, entryTitle: exp.company || exp.role || (isEn ? 'Experience' : '工作经历'), text }];
+      }),
+    ),
+    ...currentView.projects.flatMap((proj, projIdx) =>
+      proj.bullets.flatMap((bullet, bIdx) => {
+        const tag = bullet.methodologyTag ?? currentDoc.projects[projIdx]?.bullets[bIdx]?.methodologyTag;
+        const text = (bullet.text || '').trim();
+        if (!tag || tag === 'RAW' || !text || METRIC_PLACEHOLDER_REGEX.test(text)) return [];
+        return [{ tag, entryTitle: proj.name || proj.role || (isEn ? 'Project' : '项目经历'), text }];
+      }),
+    ),
+  ];
+  const adoptedBulletsForReceipt = isEn
+    ? rawAdoptedBullets.filter(
+        (item) => !/\p{Script=Han}/u.test(item.text) && !/\p{Script=Han}/u.test(item.entryTitle),
+      )
+    : rawAdoptedBullets;
+
   const pdfExportNote = isEn ? PDF_EXPORT_NOTE_EN : PDF_EXPORT_NOTE;
   const changeReceiptMarkdown = (isEn ? [
     '# Tailored Résumé Change Receipt', '',
@@ -171,6 +197,17 @@ export function buildJobDeliveryPackPreview(params: JobDeliveryPackParams): JobD
             ...(diff.summary.certificationsChanged ? [`- Certification changes: ${diff.summary.certificationsChanged}`] : []),
             ...bulletChanges.map((bullet) => `- ${md(bullet.title)}: ${[bullet.before, bullet.after].filter(Boolean).map(md).join(' → ')}`),
           ]),
+    '', '## Evidence-Lock Receipt', '',
+    `- Verified facts locked: ${verifiedFactCount}`,
+    `- Adopted methodology bullets: ${rawAdoptedBullets.length}`,
+    ...(adoptedBulletsForReceipt.length > 0
+      ? adoptedBulletsForReceipt.slice(0, 8).map(
+          (item) => `  - [${item.tag}] ${md(item.entryTitle)}: ${md(item.text)}`,
+        )
+      : rawAdoptedBullets.length === 0
+        ? ['  - None recorded yet.']
+        : []),
+    '- Integrity & privacy pledge: 0 unverified fabricated numbers · Local-first privacy architecture.',
     '', pdfExportNote, '',
   ] : [
     '# 岗位定向变更回执', '',
@@ -191,6 +228,15 @@ export function buildJobDeliveryPackPreview(params: JobDeliveryPackParams): JobD
             ...(diff.summary.certificationsChanged ? [`- 证书变更：${diff.summary.certificationsChanged} 条`] : []),
             ...bulletChanges.map((bullet) => `- ${md(bullet.title)}：${[bullet.before, bullet.after].filter(Boolean).map(md).join(' → ')}`),
           ]),
+    '', '## 零幻觉证据锁收据（Evidence-Lock Receipt）', '',
+    `- 已核实事实数量：${verifiedFactCount} 条`,
+    `- 已采纳方法论要点：${adoptedBulletsForReceipt.length} 条`,
+    ...(adoptedBulletsForReceipt.length > 0
+      ? adoptedBulletsForReceipt.slice(0, 8).map(
+          (item) => `  - [${item.tag}] ${md(item.entryTitle)}：${md(item.text)}`,
+        )
+      : ['  - 暂无已标记采纳的方法论改写要点。']),
+    '- 可信与隐私声明：0 条未经用户核实的新造数字 · 本地隐私优先（零静默上传）。',
     '', pdfExportNote, '',
   ]).join('\n');
 
@@ -333,6 +379,7 @@ export async function exportJobDeliveryPackZip(
   const receipt = template.id === effectivePack.activeTemplateId ? effectivePack.changeReceiptMarkdown
     : effectivePack.changeReceiptMarkdown.replace(/^- (?:当前版式：|Template: ).*$/m, (line) =>
       `${line.startsWith('- Template: ') ? '- Template: ' : '- 当前版式：'}${escapeInlineMarkdown(template.name)}`);
+  const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
   const fileOptions = { date: new Date('2000-01-01T00:00:00Z') };
   zip.file(resumeFile.filename, docxBytes, fileOptions);
