@@ -73,7 +73,7 @@ export const PricingTrustSection: React.FC<PricingTrustSectionProps> = ({
               </div>
 
               <div className="mt-5 flex items-baseline gap-1.5">
-                <span className="text-display-2-semibold tracking-[-0.03em] text-text-primary tabular-nums">
+                <span className="text-display-2-semibold text-text-primary tabular-nums">
                   {copy.pricingFreePrice}
                 </span>
                 <span className="text-body-2-medium text-text-secondary">
@@ -81,7 +81,7 @@ export const PricingTrustSection: React.FC<PricingTrustSectionProps> = ({
                 </span>
               </div>
 
-              <p className="mt-3 text-body-2-regular leading-relaxed text-text-secondary">
+              <p className="mt-3 text-body-2-regular text-text-secondary">
                 {copy.pricingFreeDesc}
               </p>
 
@@ -129,7 +129,7 @@ export const PricingTrustSection: React.FC<PricingTrustSectionProps> = ({
               </div>
 
               <div className="mt-5 flex items-baseline gap-1.5">
-                <span className="text-display-2-semibold tracking-[-0.03em] text-text-primary tabular-nums">
+                <span className="text-display-2-semibold text-text-primary tabular-nums">
                   {copy.pricingMonthlyPrice}
                 </span>
                 <span className="text-body-2-medium text-text-secondary">
@@ -140,7 +140,7 @@ export const PricingTrustSection: React.FC<PricingTrustSectionProps> = ({
                 {copy.pricingMonthlySub}
               </p>
 
-              <p className="mt-2.5 text-body-2-regular leading-relaxed text-text-secondary">
+              <p className="mt-2.5 text-body-2-regular text-text-secondary">
                 {copy.pricingMonthlyDesc}
               </p>
 
@@ -203,7 +203,7 @@ export const PricingTrustSection: React.FC<PricingTrustSectionProps> = ({
               </div>
 
               <div className="mt-5 flex items-baseline gap-1.5">
-                <span className="text-display-2-semibold tracking-[-0.03em] text-status-blue-text tabular-nums">
+                <span className="text-display-2-semibold text-status-blue-text tabular-nums">
                   {copy.pricingLifetimePrice}
                 </span>
                 <span className="text-body-2-medium text-text-secondary">
@@ -214,7 +214,7 @@ export const PricingTrustSection: React.FC<PricingTrustSectionProps> = ({
                 {copy.pricingLifetimeSub}
               </p>
 
-              <p className="mt-2.5 text-body-2-regular leading-relaxed text-text-secondary">
+              <p className="mt-2.5 text-body-2-regular text-text-secondary">
                 {copy.pricingLifetimeDesc}
               </p>
 
@@ -370,7 +370,7 @@ export const PricingTrustSection: React.FC<PricingTrustSectionProps> = ({
               </span>
               <div className="min-w-0">
                 <h3 className="text-body-semibold text-text-primary">{copy.mitPromiseTitle}</h3>
-                <p className="mt-1 text-body-2-regular leading-relaxed text-text-secondary">
+                <p className="mt-1 text-body-2-regular text-text-secondary">
                   {copy.mitPromiseBody}
                 </p>
               </div>
@@ -430,7 +430,7 @@ export const PricingTrustSection: React.FC<PricingTrustSectionProps> = ({
                       </span>
                     </div>
                     <h3 className="mt-5 text-title-3-semibold text-text-primary">{pillar.title}</h3>
-                    <p className="mt-2.5 text-body-2-regular leading-relaxed text-text-secondary">
+                    <p className="mt-2.5 text-body-2-regular text-text-secondary">
                       {pillar.body}
                     </p>
                   </div>
@@ -515,7 +515,7 @@ export const PricingTrustSection: React.FC<PricingTrustSectionProps> = ({
                   title={copy.devAccordionProxyTitle}
                   description={copy.devAccordionProxyDesc}
                 >
-                  <p className="text-body-2-regular leading-relaxed text-text-secondary">
+                  <p className="text-body-2-regular text-text-secondary">
                     {copy.protocolsProxyBody}
                   </p>
                 </AccordionItem>
@@ -545,7 +545,7 @@ export const PricingTrustSection: React.FC<PricingTrustSectionProps> = ({
                     icon={RiQuestionLine}
                     title={faq.question}
                   >
-                    <p className="text-body-2-regular leading-relaxed text-text-secondary">
+                    <p className="text-body-2-regular text-text-secondary">
                       {faq.answer}
                     </p>
                   </AccordionItem>

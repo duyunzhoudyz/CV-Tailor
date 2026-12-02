@@ -744,7 +744,7 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
 
   const scaledWidthPx = Math.round(A4_BASE_WIDTH_PX * paperScale);
   const scaledHeightPx = Math.round(
-    Math.min(640, Math.max(380, A4_BASE_HEIGHT_PX * 0.72 * paperScale)),
+    Math.min(580, Math.max(380, A4_BASE_HEIGHT_PX * 0.72 * paperScale)),
   );
 
   const updateSplitFromClientX = useCallback(
@@ -868,7 +868,7 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
       className="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-separator-border bg-background-primary-default shadow-sm"
     >
       {/* Editorial Atelier Top Ruler & Controls Bar */}
-      <div className="flex flex-col gap-3 border-b border-separator-border bg-background-primary-default px-4 py-3.5 sm:px-5">
+      <div className="flex flex-col gap-2 border-b border-separator-border bg-background-primary-default px-4 py-2.5 sm:px-5">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1.5 rounded-full border border-separator-border bg-background-secondary-default px-2.5 py-1 font-mono text-caption-2-semibold text-text-secondary tabular-nums">
@@ -915,9 +915,9 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
           <div
             role="group"
             aria-label={isEn ? 'Preview accent color' : '预览出版色板'}
-            className="flex items-center gap-1.5 rounded-full border border-separator-border bg-background-secondary-default/80 px-2 py-1"
+            className="flex items-center gap-2 rounded-full border border-separator-border bg-background-secondary-default/80 px-2.5 py-1"
           >
-            <span className="hidden ps-1 font-mono text-caption-2-medium text-text-tertiary sm:inline">
+            <span className="hidden ps-0.5 font-mono text-caption-2-medium text-text-tertiary sm:inline">
               {isEn ? 'Ink' : '印色'}
             </span>
             {showcasePalettes.map((palette) => {
@@ -930,7 +930,7 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
                   aria-label={formatPaletteName(palette, locale)}
                   aria-pressed={selected}
                   className={cx(
-                    'flex size-5 cursor-pointer items-center justify-center rounded-full border transition-transform duration-150 motion-reduce:transition-none outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring focus-visible:ring-offset-1',
+                    'flex size-6 cursor-pointer items-center justify-center rounded-full border transition-transform duration-150 motion-reduce:transition-none outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring focus-visible:ring-offset-1',
                     selected
                       ? 'scale-110 border-text-primary ring-2 ring-accent-500/35'
                       : 'border-border-button-default [@media(hover:hover)_and_(pointer:fine)]:hover:scale-105',
@@ -938,7 +938,7 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
                   style={{ backgroundColor: palette.accent }}
                 >
                   {selected ? (
-                    <RiCheckLine className="size-3 text-text-white" aria-hidden="true" />
+                    <RiCheckLine className="size-3.5 text-text-white" aria-hidden="true" />
                   ) : null}
                 </button>
               );
@@ -963,7 +963,7 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
                 onClick={() => onSelectTemplate(tpl.id, tpl.defaultAccent)}
                 aria-pressed={selected}
                 className={cx(
-                  'relative flex min-w-0 cursor-pointer flex-col items-start rounded-xl px-3 py-2 text-start transition-colors duration-150 motion-reduce:transition-none outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
+                  'relative flex min-w-0 cursor-pointer flex-col items-start rounded-xl px-3 py-1.5 text-start transition-colors duration-150 motion-reduce:transition-none outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
                   selected
                     ? 'text-text-primary'
                     : 'text-text-secondary hover:text-text-primary',
@@ -1004,11 +1004,11 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
       {/* Interactive Split-Curtain A4 Viewport (Zero On-Paper Obstruction) */}
       <div
         ref={stageWrapRef}
-        className="editorial-dot-surface relative flex flex-col items-center px-4 pt-4 pb-5 sm:px-8 sm:pt-5 sm:pb-6"
+        className="editorial-dot-surface relative flex flex-col items-center px-4 pt-3 pb-4 sm:px-8 sm:pt-3.5 sm:pb-5"
       >
         {/* Top Clean Rail: Before vs After Score Comparison + Real Audit Diagnostics (Never overlaid on white A4 paper) */}
         <div
-          className="mb-3 flex flex-col gap-2"
+          className="mb-2 flex flex-col gap-1.5"
           style={{ width: `${scaledWidthPx}px` }}
         >
           <div className="flex flex-wrap items-center justify-between gap-2 text-caption-2-semibold">
@@ -1124,6 +1124,17 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
                 />
               </div>
             </div>
+
+            {/* Soft bottom paper fade-out veil so clipped A4 prose finishes cleanly instead of a hard crop */}
+            <div
+              aria-hidden="true"
+              data-testid="hero-curtain-bottom-fade"
+              className="pointer-events-none absolute inset-x-0 bottom-0 z-[5] h-20"
+              style={{
+                background:
+                  'linear-gradient(to bottom, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, 0.72) 58%, rgba(255, 255, 255, 0.98) 100%)',
+              }}
+            />
           </div>
 
           {/* 2px precision vertical line tracking --split-pct directly on compositor */}
@@ -1202,7 +1213,7 @@ export const BeforeAfterCurtainStage: React.FC<BeforeAfterCurtainStageProps> = (
                   aria-pressed={selected}
                   onClick={() => handleJumpPreset(opt.pct)}
                   className={cx(
-                    'cursor-pointer rounded-lg px-2.5 py-1 text-caption-2-semibold transition-colors duration-150 motion-reduce:transition-none outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
+                    'inline-flex min-h-6 max-sm:min-h-8 cursor-pointer items-center justify-center rounded-lg px-2.5 py-1 text-caption-2-semibold transition-colors duration-150 motion-reduce:transition-none outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
                     selected
                       ? 'bg-segmented-control-selected-background text-text-primary shadow-2xs'
                       : 'text-text-secondary hover:text-text-primary',

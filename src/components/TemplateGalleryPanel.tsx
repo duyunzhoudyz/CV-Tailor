@@ -90,7 +90,7 @@ export interface TemplateGalleryPanelProps {
 const FLAGSHIP_CRAFT_BADGES: Record<string, { zh: string; en: string }> = {
   'executive-ivory-pro': {
     zh: '象牙双线权威眉栏 · 纯黑量化排版',
-    en: 'Ivory Double-Rule Header · Ink-Safe Print',
+    en: 'Ivory Double-Rule Header · Optional Ink-Safe Print',
   },
   'kinetic-tech-pro': {
     zh: '深空工程师横幅 · 自适应技能矩阵',
@@ -537,6 +537,7 @@ const FlagshipLiveMiniPreview = React.memo<{
   return (
     <div
       ref={boxRef}
+      aria-hidden="true"
       data-testid={`flagship-live-thumb-${template.id}`}
       className="relative aspect-[210/297] w-full overflow-hidden rounded-lg border border-separator-border bg-background-primary-default shadow-2xs"
       style={{ colorScheme: 'only light' }}
@@ -753,30 +754,18 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
               : 'border-separator-border bg-background-primary-default hover:border-border-button-hover hover:bg-background-primary-hover'
         )}
       >
-        <button
-          type="button"
-          aria-label={
-            isLocked ? `试穿预览 Pro 模板「${tpl.name}」` : `选用模板「${tpl.name}」`
-          }
-          aria-pressed={isSelected || isPreviewing}
-          onClick={() => {
-            if (isLocked && onPreviewProTemplate) {
-              onPreviewProTemplate(tpl);
-            } else if (!isLocked) {
-              onSelectTemplate(tpl);
-            }
-          }}
-          className="relative block w-full cursor-pointer overflow-hidden rounded-lg text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
-          title={isLocked ? `试穿预览「${tpl.name}」` : `应用「${tpl.name}」`}
-        >
-          <div className="template-card-preview-zoom">
+        <div className="relative w-full overflow-hidden rounded-lg">
+          <div aria-hidden="true" className="template-card-preview-zoom">
             {isFlagshipCard ? (
               <FlagshipLiveMiniPreview template={tpl} document={flagshipThumbnailDoc} />
             ) : (
               <TemplateMiniSvg variant={tpl.layoutVariant} accent={tpl.defaultAccent} />
             )}
           </div>
-          <div className="absolute top-1.5 end-1.5 flex items-center gap-1">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute top-1.5 end-1.5 flex items-center gap-1"
+          >
             {tpl.category === 'signature' && tpl.tier === 'pro' ? (
               <Chip color="purple" variant="caption">
                 {isEnUi ? 'Flagship Pro' : '旗舰 Pro'}
@@ -787,7 +776,27 @@ export const TemplateGalleryPanel: React.FC<TemplateGalleryPanelProps> = ({
               </Chip>
             )}
           </div>
-        </button>
+          <button
+            type="button"
+            aria-label={
+              isLocked ? `试穿预览 Pro 模板「${tpl.name}」` : `选用模板「${tpl.name}」`
+            }
+            aria-pressed={isSelected || isPreviewing}
+            onClick={() => {
+              if (isLocked && onPreviewProTemplate) {
+                onPreviewProTemplate(tpl);
+              } else if (!isLocked) {
+                onSelectTemplate(tpl);
+              }
+            }}
+            className="absolute inset-0 z-10 block size-full cursor-pointer rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-border-focus-ring"
+            title={isLocked ? `试穿预览「${tpl.name}」` : `应用「${tpl.name}」`}
+          >
+            <span className="sr-only">
+              {isLocked ? `试穿预览 Pro 模板「${tpl.name}」` : `选用模板「${tpl.name}」`}
+            </span>
+          </button>
+        </div>
 
         <div className="min-w-0 flex-1 space-y-1">
           <h4 className="truncate text-body-2-medium text-text-primary">
