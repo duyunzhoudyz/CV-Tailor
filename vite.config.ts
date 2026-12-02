@@ -12,6 +12,7 @@ import { getUpstashConfig } from './api/_http';
 const LOCAL_API_ENV_KEYS = [
   'LICENSE_SIGNING_SECRET', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN',
   'LICENSE_ED25519_PRIVATE_KEY', 'LICENSE_ED25519_PUBLIC_KEY', 'LICENSE_ALLOW_HS256',
+  'LICENSE_OWNER_HASH_SECRET', 'LICENSE_REQUIRE_ISSUED_HASH', 'LICENSE_ALLOW_LEGACY_SHOP_KEYS',
   'ALLOW_DEMO_LICENSE', 'BYOK_PROXY_ALLOWED_ORIGINS',
 ] as const;
 
@@ -126,6 +127,13 @@ function pdfjsAssetsPlugin(): Plugin {
 // Vercel / Cloudflare Pages root domains ('/') and GitHub Pages repository subpaths ('/<repo>/').
 export default defineConfig(({ command, mode, isPreview }) => {
   const fileEnv = loadEnv(mode, process.cwd(), '');
+  if (command === 'build') {
+    for (const [name, value] of Object.entries({ ...fileEnv, ...process.env })) {
+      if (name.startsWith('VITE_') && value?.includes('PRIVATE KEY')) {
+        throw new Error(`${name} contains a private key and cannot be bundled into the client`);
+      }
+    }
+  }
   const env = { ...process.env };
   for (const name of LOCAL_API_ENV_KEYS) env[name] ??= fileEnv[name];
   env.VITE_LICENSE_ED25519_PUBLIC_KEY ??= fileEnv.VITE_LICENSE_ED25519_PUBLIC_KEY;

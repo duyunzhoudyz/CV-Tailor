@@ -5,7 +5,7 @@
  * rejects query/hash path smuggling, and never logs API keys or request payloads.
  */
 
-import { lookup as dnsLookup } from 'node:dns/promises';
+import { Resolver } from 'node:dns/promises';
 import { once } from 'node:events';
 import https from 'node:https';
 import { isIP } from 'node:net';
@@ -21,6 +21,9 @@ export const ALLOWED_PROXY_PATHS: ReadonlySet<string> = new Set([
 ]);
 export const ALLOWED_PROXY_METHODS = new Set(['GET', 'POST']);
 export const MAX_PROXY_RESPONSE_BYTES = 4 * 1024 * 1024;
+const DNS_LOOKUP_TIMEOUT_MS = 5_000;
+const MAX_IN_FLIGHT_REQUESTS = 16;
+let inFlightRequests = 0;
 const GEMINI_ACTION = /^\/v1beta\/models\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}:(generateContent|streamGenerateContent)(\?alt=sse)?$/;
 const AUTH_HEADERS = ['authorization', 'x-api-key', 'anthropic-version', 'anthropic-beta', 'x-goog-api-key'] as const;
 const checkProxyRate = createRateLimiter('byok', { maxRequests: 60, windowMs: 60_000 });
@@ -266,9 +269,14 @@ function isIpLiteral(hostname: string): boolean {
   return v4.ip !== null;
 }
 
+function allowMissingDnsRecord(error: NodeJS.ErrnoException): string[] {
+  if (error.code === 'ENODATA' || error.code === 'ENOTFOUND') return [];
+  throw error;
+}
+
 export async function resolveAndVerifyProxyHost(
   hostname: string,
-  options?: { allowLocalhost?: boolean; lookupImpl?: ProxyDnsLookupFn }
+  options?: { allowLocalhost?: boolean; lookupImpl?: ProxyDnsLookupFn; signal?: AbortSignal }
 ): Promise<{ ok: true; addresses: string[] } | { ok: false; status: number; error: string }> {
   const allowLocalhost = Boolean(options?.allowLocalhost);
   const raw = hostname.trim().toLowerCase();
@@ -287,15 +295,40 @@ export async function resolveAndVerifyProxyHost(
     return { ok: false, status: 403, error: '不允许非标准形式的 IP 地址' };
   }
 
-  const lookupFn: ProxyDnsLookupFn =
-    options?.lookupImpl ??
-    ((host, opts) => dnsLookup(host, opts) as Promise<Array<{ address: string; family: number }>>);
+  const { signal } = options ?? {};
+  const dnsTimeout = { ok: false, status: 504, error: '目标域名 DNS 解析超时或已中止' } as const;
+  if (signal?.aborted) return dnsTimeout;
+  let resolver: Resolver | undefined;
+  let cancelled = false;
+  let cancel!: () => void;
+  const cancellation = new Promise<never>((_, reject) => {
+    cancel = () => {
+      cancelled = true;
+      reject(new Error(dnsTimeout.error));
+    };
+  });
+  const timer = setTimeout(cancel, DNS_LOOKUP_TIMEOUT_MS);
+  signal?.addEventListener('abort', cancel, { once: true });
 
   let records: Array<{ address: string; family: number }>;
   try {
-    records = await lookupFn(normalized, { all: true });
+    const lookup = Promise.resolve().then(async () => {
+      signal?.throwIfAborted();
+      if (options?.lookupImpl) return options.lookupImpl(normalized, { all: true });
+      resolver = new Resolver({ timeout: DNS_LOOKUP_TIMEOUT_MS, tries: 1 });
+      const [ipv4, ipv6] = await Promise.all([
+        resolver.resolve4(normalized).catch(allowMissingDnsRecord),
+        resolver.resolve6(normalized).catch(allowMissingDnsRecord),
+      ]);
+      return [...ipv4.map((address) => ({ address, family: 4 })), ...ipv6.map((address) => ({ address, family: 6 }))];
+    });
+    records = await Promise.race([lookup, cancellation]);
   } catch {
-    return { ok: false, status: 502, error: '目标域名 DNS 解析失败' };
+    return cancelled ? dnsTimeout : { ok: false, status: 502, error: '目标域名 DNS 解析失败' };
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', cancel);
+    resolver?.cancel();
   }
 
   if (!Array.isArray(records) || records.length === 0) {
@@ -458,7 +491,7 @@ function isNdjson(contentType: string): boolean {
 export function validateProxyTarget(
   rawBaseUrl: string,
   rawPath: string,
-  options?: { allowLocalhost?: boolean }
+  options?: { allowLocalhost?: boolean; development?: boolean }
 ): { ok: true; url: URL } | { ok: false; status: number; error: string; code?: 'HTTPS_REQUIRED' } {
   const targetBaseUrl = String(rawBaseUrl || '').trim().replace(/\/+$/, '');
   const targetPath = String(rawPath || '').trim();
@@ -500,6 +533,10 @@ export function validateProxyTarget(
   }
   if (baseParsed.protocol !== 'https:') {
     return { ok: false, status: 400, code: 'HTTPS_REQUIRED', error: '云中继仅允许 HTTPS 上游，请改用 HTTPS Base URL。' };
+  }
+  // The URL parser removes an explicit default :443 port.
+  if (baseParsed.port && options?.development !== true) {
+    return { ok: false, status: 403, error: '云中继仅允许公网 HTTPS 默认端口 443。' };
   }
 
   let parsedUrl: URL;
@@ -616,16 +653,23 @@ export default async function handler(req: ApiRequest, res: any, deps?: ProxyHan
     sendJson(res, 405, { error: 'Method Not Allowed' });
     return;
   }
+  if (inFlightRequests >= MAX_IN_FLIGHT_REQUESTS) {
+    res.setHeader('Retry-After', '1');
+    sendJson(res, 503, { error: '代理正在处理较多请求，请稍后重试' });
+    return;
+  }
+  inFlightRequests++;
 
   const controller = new AbortController();
   const { signal } = controller;
   const abort = () => controller.abort();
   const onClose = () => { if (!res.writableEnded) abort(); };
   const timer = setTimeout(abort, 90_000);
-  req.on?.('aborted', abort);
-  res.on?.('close', onClose);
-
   try {
+    req.on?.('aborted', abort);
+    res.on?.('close', onClose);
+    if (req.aborted || res.destroyed) abort();
+    signal.throwIfAborted();
     const retryAfter = await checkProxyRate(clientIp(req), false, deps?.rateLimit, deps?.env);
     if (retryAfter) {
       res.setHeader('Retry-After', String(retryAfter));
@@ -645,7 +689,7 @@ export default async function handler(req: ApiRequest, res: any, deps?: ProxyHan
       sendJson(res, 400, { error: '目标接口不支持该请求方法' });
       return;
     }
-    const validation = validateProxyTarget(body.baseUrl, body.path, { allowLocalhost: deps?.allowLocalhost });
+    const validation = validateProxyTarget(body.baseUrl, body.path, deps);
     if (!validation.ok) {
       sendJson(res, validation.status, { error: validation.error, ...(validation.code ? { code: validation.code } : {}) });
       return;
@@ -670,7 +714,7 @@ export default async function handler(req: ApiRequest, res: any, deps?: ProxyHan
       return;
     }
 
-    const dnsCheck = await resolveAndVerifyProxyHost(url.hostname, deps);
+    const dnsCheck = await resolveAndVerifyProxyHost(url.hostname, { ...deps, signal });
     signal.throwIfAborted();
     if (!dnsCheck.ok) {
       sendJson(res, dnsCheck.status, { error: dnsCheck.error });
@@ -724,6 +768,7 @@ export default async function handler(req: ApiRequest, res: any, deps?: ProxyHan
     }
     sendJson(res, signal.aborted ? 504 : 502, { error: '代理未能完成上游请求' });
   } finally {
+    inFlightRequests--;
     clearTimeout(timer);
     req.off?.('aborted', abort);
     res.off?.('close', onClose);

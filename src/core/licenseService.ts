@@ -1,14 +1,18 @@
 import { ed25519 } from '@noble/curves/ed25519';
+import { bytesToHex } from '@noble/curves/utils';
 import type { LicensePlanType, LicenseState } from './editionManager';
 
 const DEVICE_ID_STORAGE_KEY = 'jj_device_fingerprint_v1';
 const LICENSE_STATE_STORAGE_KEY = 'rmp_license_state_v1';
 const DEVICE_PROOF_STORAGE_KEY = 'rmp_license_device_proof_v1';
 const SERVER_CLOCK_STORAGE_KEY = 'rmp_license_max_observed_server_sec_v1';
+const LAST_TRUSTED_USE_STORAGE_KEY = 'rmp_license_last_trusted_use_sec_v1';
 const PENDING_BACKUP_STORAGE_KEY = 'rmp_unacked_recovery_v1';
+const PENDING_TRANSFER_KEY_PREFIX = 'rmp_pending_license_transfer_v1:';
 export const LICENSE_BACKUP_FORMAT = 'cv-tailor-license-backup-v1';
 const DEMO_KEY = 'RMP-PRO-2026-OPEN';
 const PRO_KEY_PATTERN = /^(?:CVT-[ML]-[2-9A-HJ-NP-Z]{8}-[0-9A-F]{12}|JJ-PRO-[ML]-(?:[A-Z0-9]{8}-[0-9A-F]{12}|[A-Z0-9]{4}-(?:[A-Z0-9]{4}|[0-9A-F]{12}))|RMP-PRO-[A-Z0-9]{4}-[A-Z0-9]{4})$/i;
+const RECOVERY_CODE_PATTERN = /^RCV-(?:[0-9A-F]{6}|[0-9A-F]{32}|DEMO)$/;
 
 function normalizePastedText(raw: string): string {
   return raw.replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
@@ -56,7 +60,7 @@ export function isLocalDemoAllowed(): boolean {
 }
 
 function secureRandomHex(bytes: number): string {
-  return Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (part) => part.toString(16).padStart(2, '0')).join('');
+  return bytesToHex(crypto.getRandomValues(new Uint8Array(bytes)));
 }
 
 let ephemeralDeviceId: string | undefined;
@@ -121,7 +125,7 @@ export function parseLicenseBackup(raw: string): LicenseBackup | null {
         (value.plan !== 'monthly' && value.plan !== 'lifetime')) return null;
     const licenseKey = normalizeLicenseOrRecoveryCode(value.licenseKey, 'license');
     const recoveryCode = normalizeLicenseOrRecoveryCode(value.recoveryCode, 'recovery');
-    if (!verifyLicenseKey(licenseKey) || !/^RCV-(?:[0-9A-F]{6}|[0-9A-F]{32}|DEMO)$/.test(recoveryCode)) return null;
+    if (!verifyLicenseKey(licenseKey) || !RECOVERY_CODE_PATTERN.test(recoveryCode)) return null;
     return { format: LICENSE_BACKUP_FORMAT, licenseKey, recoveryCode, plan: value.plan, savedAt: value.savedAt, ownerAccountHint: value.ownerAccountHint };
   } catch { return null; }
 }
@@ -166,8 +170,10 @@ export interface TransferLicenseResponse extends RedeemLicenseResponse {
   remainingTransfersIn30d?: number;
 }
 
-function verifyIssuedDeviceToken<T extends RedeemLicenseResponse>(result: T): T {
-  if (!result.ok || (typeof result.deviceToken === 'string' && verifyLocalDeviceToken(result.deviceToken).valid)) return result;
+function verifyIssuedDeviceToken<T extends RedeemLicenseResponse>(result: T, expectedLicenseKey?: string): T {
+  if (!result.ok || (typeof result.deviceToken === 'string' &&
+      (!expectedLicenseKey || parseTicketPayload(result.deviceToken)?.code === expectedLicenseKey) &&
+      verifyLocalDeviceToken(result.deviceToken).valid)) return result;
   return {
     ...result,
     ok: false,
@@ -245,6 +251,46 @@ export async function redeemSingleUseLicense(
   };
 }
 
+interface PendingTransfer {
+  binding: string;
+  id: string;
+}
+
+const pendingTransfers = new Map<string, PendingTransfer>();
+
+async function sha256Hex(value: string): Promise<string | undefined> {
+  const digest = await crypto.subtle?.digest('SHA-256', new TextEncoder().encode(value));
+  return digest && bytesToHex(new Uint8Array(digest));
+}
+
+async function prepareTransferRequest(licenseKey: string, owner: string, recoveryCode: string, deviceSecret: string) {
+  const input = JSON.stringify([licenseKey, owner, recoveryCode, deviceSecret]);
+  const [licenseDigest, requestDigest] = await Promise.all([sha256Hex(licenseKey), sha256Hex(input)]);
+  const storageKey = licenseDigest && `${PENDING_TRANSFER_KEY_PREFIX}${licenseDigest}`;
+  const memoryKey = storageKey ?? licenseKey;
+  const binding = requestDigest ?? input;
+  let previous = pendingTransfers.get(memoryKey);
+  if (previous?.binding !== binding && storageKey) {
+    try {
+      const saved = JSON.parse(localStorage.getItem(storageKey) ?? 'null') as PendingTransfer | null;
+      if (saved?.binding === binding && typeof saved.id === 'string' && /^[0-9a-f]{32}$/.test(saved.id)) previous = saved;
+    } catch { /* Keep the request in this tab if storage is unavailable. */ }
+  }
+  const pending = previous?.binding === binding ? previous : { binding, id: secureRandomHex(16) };
+  const serialized = JSON.stringify(pending);
+  pendingTransfers.set(memoryKey, pending);
+  try { if (storageKey) localStorage.setItem(storageKey, serialized); } catch { /* In-memory retry still works. */ }
+  return {
+    id: pending.id,
+    confirm() {
+      if (pendingTransfers.get(memoryKey) === pending) pendingTransfers.delete(memoryKey);
+      try {
+        if (storageKey && localStorage.getItem(storageKey) === serialized) localStorage.removeItem(storageKey);
+      } catch { /* An unremoved request can only replay its own short-lived result. */ }
+    },
+  };
+}
+
 export async function transferLicenseToCurrentDevice(
   params: {
     licenseKey: string;
@@ -254,24 +300,37 @@ export async function transferLicenseToCurrentDevice(
   fetchImpl: typeof fetch = fetch
 ): Promise<TransferLicenseResponse> {
   const { deviceId, deviceSecret } = getDeviceProof();
+  const licenseKey = normalizeLicenseOrRecoveryCode(params.licenseKey, 'license');
+  const owner = ownerRequestInput(params.ownerAccount);
+  const recoveryCode = normalizeLicenseOrRecoveryCode(params.recoveryCode, 'recovery');
   try {
+    const pending = await prepareTransferRequest(licenseKey, owner.ownerAccount, recoveryCode, deviceSecret);
     const res = await fetchImpl('/api/license', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         action: 'transfer',
-        licenseKey: normalizeLicenseOrRecoveryCode(params.licenseKey, 'license'),
-        ...ownerRequestInput(params.ownerAccount),
-        recoveryCode: normalizeLicenseOrRecoveryCode(params.recoveryCode, 'recovery'),
+        licenseKey,
+        ...owner,
+        recoveryCode,
         deviceId,
         deviceSecret,
+        transferRequestId: pending.id,
       }),
       signal: AbortSignal.timeout(12_000),
     });
     const contentType = res.headers.get('content-type') || '';
     if (contentType.includes('application/json')) {
-      const result = (await res.json()) as TransferLicenseResponse;
-      return verifyIssuedDeviceToken(result);
+      const result = verifyIssuedDeviceToken((await res.json()) as TransferLicenseResponse, licenseKey);
+      if (!result.ok) return result;
+      const recoveryHash = parseTicketPayload(result.deviceToken ?? '')?.recoveryHash;
+      if (typeof result.recoveryCode !== 'string' || !RECOVERY_CODE_PATTERN.test(result.recoveryCode) ||
+          (recoveryHash === null && result.recoveryCode !== recoveryCode) ||
+          (recoveryHash && recoveryHash !== await sha256Hex(result.recoveryCode))) {
+        return { ...result, ok: false, code: 'LOCAL_RECOVERY_CODE_INVALID', deviceToken: undefined, message: '换机回执中的恢复口令无效，请使用本浏览器重试。' };
+      }
+      pending.confirm();
+      return result;
     }
   } catch {
     // ignore
@@ -292,6 +351,7 @@ export interface ParsedTicketPayload {
   alg: 'Ed25519' | 'HS256';
   expiresAt: string | null;
   deviceBound?: true;
+  recoveryHash?: string | null;
 }
 
 export interface VerifyDeviceTokenOptions {
@@ -369,6 +429,7 @@ export function parseTicketPayload(deviceToken: string): ParsedTicketPayload | n
       alg?: unknown;
       expiresAt?: unknown;
       deviceBound?: unknown;
+      recoveryHash?: unknown;
     };
     if (
       typeof parsed.code !== 'string' ||
@@ -382,6 +443,8 @@ export function parseTicketPayload(deviceToken: string): ParsedTicketPayload | n
       !Number.isSafeInteger(parsed.exp) ||
       parsed.exp <= 0 ||
       (parsed.alg !== 'Ed25519' && parsed.alg !== 'HS256') ||
+      (parsed.recoveryHash !== undefined && parsed.recoveryHash !== null &&
+        (typeof parsed.recoveryHash !== 'string' || !/^[0-9a-f]{64}$/.test(parsed.recoveryHash))) ||
       (parsed.expiresAt !== undefined &&
         parsed.expiresAt !== null &&
         typeof parsed.expiresAt !== 'string')
@@ -396,6 +459,7 @@ export function parseTicketPayload(deviceToken: string): ParsedTicketPayload | n
       alg: parsed.alg,
       expiresAt: parsed.expiresAt ?? null,
       ...(parsed.deviceBound === true ? { deviceBound: true } : {}),
+      ...(parsed.recoveryHash !== undefined ? { recoveryHash: parsed.recoveryHash } : {}),
     };
   } catch {
     return null;
@@ -438,24 +502,32 @@ export interface DeviceVerification {
   transfersMax30d?: number;
 }
 
-let unavailableStorageServerFloor = 0;
-let trustedTimeAnchor: { serverSec: number; monotonicMs: number } | undefined;
+const unavailableStorageFloors = new Map<string, number>();
+let trustedTimeAnchor: { floor: number; monotonicMs: number } | undefined;
+
+function parseClockFloor(raw: string | null): number {
+  const value = Number(raw);
+  return Number.isSafeInteger(value) && value > 0 ? value : 0;
+}
+
+function mergeClockFloor(key: string, candidate = 0): number {
+  let floor = Math.max(unavailableStorageFloors.get(key) ?? 0, candidate);
+  try {
+    const stored = parseClockFloor(localStorage.getItem(key));
+    floor = Math.max(stored, floor);
+    if (floor > stored) localStorage.setItem(key, String(floor));
+    unavailableStorageFloors.delete(key);
+  } catch {
+    unavailableStorageFloors.set(key, floor);
+  }
+  return floor;
+}
 
 function effectiveLicenseNowSec(observedIat = 0, nowSec?: number): number {
-  let floor = 0;
-  try {
-    const value = Number(localStorage.getItem(SERVER_CLOCK_STORAGE_KEY));
-    if (Number.isSafeInteger(value) && value > 0) floor = value;
-    const next = Math.max(floor, observedIat);
-    if (next > floor) localStorage.setItem(SERVER_CLOCK_STORAGE_KEY, String(next));
-    floor = next;
-  } catch {
-    unavailableStorageServerFloor = Math.max(unavailableStorageServerFloor, floor, observedIat);
-    floor = unavailableStorageServerFloor;
-  }
+  const floor = Math.max(mergeClockFloor(SERVER_CLOCK_STORAGE_KEY, observedIat), mergeClockFloor(LAST_TRUSTED_USE_STORAGE_KEY));
   if (nowSec !== undefined) return Math.max(nowSec, floor);
   const monotonicMs = performance.now();
-  if (trustedTimeAnchor?.serverSec !== floor) trustedTimeAnchor = { serverSec: floor, monotonicMs };
+  if (trustedTimeAnchor?.floor !== floor) trustedTimeAnchor = { floor, monotonicMs };
   const elapsedSec = floor > 0 ? Math.floor((monotonicMs - trustedTimeAnchor.monotonicMs) / 1000) : 0;
   return Math.max(Math.floor(Date.now() / 1000), floor + elapsedSec);
 }
@@ -491,7 +563,12 @@ function verifyLocalDeviceToken(deviceToken: string, options?: VerifyDeviceToken
   if (!key || payload.alg !== 'Ed25519' || !verifyEd25519Ticket(deviceToken, key)) {
     return { valid: false, reason: 'INVALID_OFFLINE_SIGNATURE', message: '授权票据未通过 Ed25519 验签，请联网重新激活。' };
   }
-  const nowSec = effectiveLicenseNowSec(payload.iat, options?.nowSec);
+  let nowSec = effectiveLicenseNowSec(payload.iat, options?.nowSec);
+  if (options?.nowSec === undefined) {
+    // An incorrect future wall clock must not persist a floor beyond this ticket's signed lifetime.
+    const lastUse = mergeClockFloor(LAST_TRUSTED_USE_STORAGE_KEY, Math.min(nowSec, payload.exp));
+    nowSec = Math.max(nowSec, lastUse);
+  }
   if (!isUnexpired(payload.expiresAt, nowSec * 1000)) {
     return { valid: false, reason: 'EXPIRED', message: '该授权已到期，请续费后重新激活。' };
   }
@@ -602,6 +679,13 @@ export function subscribeCrossTabLicenseSync(apply: (state: LicenseState) => voi
 
 // The SPA reads this key during its first render. Repair it before the UI mounts without changing the storage key.
 if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    const { key } = event;
+    if (key !== SERVER_CLOCK_STORAGE_KEY && key !== LAST_TRUSTED_USE_STORAGE_KEY) return;
+    if (event.storageArea && event.storageArea !== localStorage) return;
+    // A racing tab can overwrite a greater value. Reconcile both ends of its write.
+    mergeClockFloor(key, Math.max(parseClockFloor(event.oldValue), parseClockFloor(event.newValue)));
+  });
   try {
     const raw = localStorage.getItem(LICENSE_STATE_STORAGE_KEY);
     if (raw) {

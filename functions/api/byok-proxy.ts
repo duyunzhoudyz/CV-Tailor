@@ -1,3 +1,4 @@
+import dns from 'node:dns/promises';
 import { PassThrough, Readable } from 'node:stream';
 import proxyHandler from '../../api/byok-proxy';
 import { toPagesApiRequest } from './license';
@@ -62,7 +63,9 @@ export function onRequest({ request, env }: ProxyContext): Promise<Response> {
   void proxyHandler(req, res, {
     env,
     development: false,
-    // Workers rejects the Node HTTPS lookup option. Use public-only egress, DNS checks and manual redirects.
+    // Workers does not implement Resolver.cancel(). The shared handler bounds the DNS wait.
+    lookupImpl: (hostname, options) => dns.lookup(hostname, options),
+    // Workers fetch uses its own resolver. Deploy with global_fetch_strictly_public and keep manual redirects.
     fetchImpl: (url, options) => fetch(url, { ...options, cache: 'no-store' }),
   }).catch(() => {
     if (started) res.destroy();

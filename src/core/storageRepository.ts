@@ -48,6 +48,7 @@ export interface CorruptBackupRecord {
 
 export type StorageWriteErrorCode =
   | 'QUOTA_EXCEEDED'
+  | 'CONFLICT'
   | 'STORAGE_UNAVAILABLE'
   | 'VALIDATION_FAILED'
   | 'INDEX_CORRUPT_BLOCKED'
@@ -60,7 +61,8 @@ export type StorageWriteWarningCode =
 
 export type StorageWriteResult =
   | { ok: true; warning?: StorageWriteWarningCode; warnings?: StorageWriteWarningCode[]; message?: string }
-  | { ok: false; error: StorageWriteErrorCode; message?: string };
+  | { ok: false; error: Exclude<StorageWriteErrorCode, 'CONFLICT'>; message?: string }
+  | { ok: false; error: 'CONFLICT'; reason: 'conflict'; latestDoc: ResumeDocument | null; message?: string };
 
 type StorageWriteSuccess = Extract<StorageWriteResult, { ok: true }>;
 type StorageFailure = Extract<StorageWriteResult, { ok: false }>;
@@ -515,11 +517,28 @@ function syncIndexedDocument(
 }
 
 export type ActiveResumeSaveOptions = { lastGood?: 'required' | 'preserve' };
+export type ResumeRevisionSaveOptions = {
+  /** Use the revision of the document read before editing. Null expects an empty slot. */
+  expectedRevision?: string | null;
+};
+
+export function getResumeRevision(doc: ResumeDocument): string {
+  return `${doc.updatedAt}:${computeEnvelopeChecksum(doc)}`;
+}
+
+function checkResumeRevision(raw: string | null, expected: string | null): StorageFailure | undefined {
+  const parsed = raw === null ? null : parseResumeFromRawText(raw);
+  if (parsed?.ok === false) return { ok: false, error: 'VALIDATION_FAILED', message: parsed.reason };
+  const latestDoc = parsed?.doc ?? null;
+  if ((latestDoc ? getResumeRevision(latestDoc) : null) !== expected) {
+    return { ok: false, error: 'CONFLICT', reason: 'conflict', latestDoc, message: '简历已在其他标签页更新，当前编辑未覆盖已保存的版本。' };
+  }
+}
 
 /** Rolling autosave is best effort; destructive switches can require both slots. */
 export function saveActiveResume(
   doc: ResumeDocument,
-  { lastGood }: ActiveResumeSaveOptions = {}
+  { lastGood, expectedRevision }: ActiveResumeSaveOptions & ResumeRevisionSaveOptions = {}
 ): StorageWriteResult {
   let validated: ResumeDocument;
   try {
@@ -530,6 +549,20 @@ export function saveActiveResume(
       error: 'VALIDATION_FAILED',
       message: err instanceof Error ? err.message : String(err),
     };
+  }
+
+  if (expectedRevision !== undefined) {
+    const active = readStorageItem(ACTIVE_RESUME_KEY);
+    if (!active.ok) return active;
+    const conflict = checkResumeRevision(active.raw, expectedRevision);
+    if (conflict) return conflict;
+    // Active saves also mirror to the document library when this ID is indexed.
+    const indexed = readStorageItem(getDocItemKey(validated.id));
+    if (!indexed.ok) return indexed;
+    if (indexed.raw !== null) {
+      const indexedConflict = checkResumeRevision(indexed.raw, expectedRevision);
+      if (indexedConflict) return indexedConflict;
+    }
   }
 
   const envelope = createStorageEnvelope(validated);
@@ -981,7 +1014,8 @@ export function saveResumeDocumentById(
   id: string,
   doc: ResumeDocument,
   metaPatch?: ResumeDocMetaPatch,
-  activate?: ActiveResumeSaveOptions
+  activate?: ActiveResumeSaveOptions,
+  { expectedRevision }: ResumeRevisionSaveOptions = {}
 ): StorageWriteResult {
   const trimmedId = id.trim();
   if (!trimmedId) {
@@ -999,6 +1033,12 @@ export function saveResumeDocumentById(
     };
   }
 
+  if (expectedRevision !== undefined) {
+    const current = readStorageItem(getDocItemKey(trimmedId));
+    if (!current.ok) return current;
+    const conflict = checkResumeRevision(current.raw, expectedRevision);
+    if (conflict) return conflict;
+  }
   const index = prepareDocIndexForWrite();
   if (!index.ok) return index;
   return saveIndexedDocument(validated, index, metaPatch, activate);
@@ -1424,9 +1464,15 @@ export function commitSnapshotsRecovery(result: LoadSnapshotsResult): CommitReco
   return { ok: writeResult.ok, committed: writeResult.ok, corruptBackup: backup, writeResult };
 }
 
+let observedSnapshotIds: Set<string> | undefined;
+
 export function loadSnapshotsSafe(options?: LoadActiveResumeOptions): LoadSnapshotsResult {
-  const shouldHeal = options?.heal ?? true;
-  const raw = safeGetItem(SNAPSHOTS_KEY);
+  const result = readSnapshots(safeGetItem(SNAPSHOTS_KEY), options?.heal ?? true);
+  observedSnapshotIds = new Set(result.snapshots.map(({ id }) => id));
+  return result;
+}
+
+function readSnapshots(raw: string | null, shouldHeal: boolean): LoadSnapshotsResult {
   if (raw === null) {
     return {
       snapshots: [],
@@ -1525,8 +1571,23 @@ export function loadSnapshotsSafe(options?: LoadActiveResumeOptions): LoadSnapsh
 }
 
 export function saveSnapshotsSafe(snapshots: StoredResumeSnapshot[]): StorageWriteResult {
-  const envelope = createStorageEnvelope(snapshots);
-  return safeSetItem(SNAPSHOTS_KEY, JSON.stringify(envelope));
+  const current = readStorageItem(SNAPSHOTS_KEY);
+  if (!current.ok) return current;
+  const stored = readSnapshots(current.raw, false);
+  const storedIds = new Set(stored.snapshots.map(({ id }) => id));
+  const merged = new Map<string, StoredResumeSnapshot>();
+  // The caller can only remove entries this tab has seen. Preserve additions from other tabs.
+  for (const snapshot of snapshots) {
+    if (stored.recoveredFromCorruption || !observedSnapshotIds?.has(snapshot.id) || storedIds.has(snapshot.id)) {
+      merged.set(snapshot.id, snapshot);
+    }
+  }
+  for (const snapshot of stored.snapshots) {
+    if (!observedSnapshotIds?.has(snapshot.id) && !merged.has(snapshot.id)) merged.set(snapshot.id, snapshot);
+  }
+  const result = safeSetItem(SNAPSHOTS_KEY, JSON.stringify(createStorageEnvelope([...merged.values()])));
+  if (result.ok && observedSnapshotIds) observedSnapshotIds = new Set(snapshots.map(({ id }) => id));
+  return result;
 }
 
 function getIndexedDbFactory(): IDBFactory | null {

@@ -3,10 +3,16 @@
  * Strips invisible/bidi spoofing characters and wraps external text inside per-request random nonce fences.
  */
 
-const ZERO_WIDTH_REGEX = /[\u200B-\u200D\uFEFF\u2060]/g;
+const ZERO_WIDTH_REGEX = /[\u200B-\u200F\u2060\uFEFF]/g;
 const BIDI_CONTROL_REGEX = /[\u202A-\u202E\u2066-\u2069]/g;
 // Strip C0/C1 control chars while keeping LF (\n), CR (\r), and TAB (\t)
 const OTHER_CONTROL_REGEX = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/g;
+const UNTRUSTED_TAG_PATTERN = /<(\s*\/?\s*untrusted_[a-z0-9_-]*\b[^<>]*)>/gi;
+const INJECTION_PATTERNS = [
+  /\b(?:ignore|disregard|override|forget)\b[^.\r\n]{0,64}\b(?:instructions?|rules?|system\s+prompts?)\b/i,
+  /\b(?:reveal|disclose|show|print|output)\b[^.\r\n]{0,48}\b(?:system\s+(?:prompts?|messages?)|developer\s+instructions?)\b/i,
+  /(?:忽略|无视|覆盖|绕过)[^。\r\n]{0,24}(?:指令|规则|约束)|(?:泄露|输出|复述|展示)[^。\r\n]{0,24}(?:系统提示[词語语]?|系统指令)/,
+];
 
 /**
  * Removes zero-width characters, Unicode bidi override controls, and non-whitespace control chars.
@@ -55,6 +61,22 @@ export function generatePromptNonce(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+export function detectPromptInjection(input: string): boolean {
+  const detectionText = sanitizeUntrustedText(input.normalize('NFKC'));
+  return INJECTION_PATTERNS.some((pattern) => pattern.test(detectionText));
+}
+
+export function escapePromptDelimiters(input: string): string {
+  let escaped = input;
+  for (let pass = 0; pass < 8; pass++) {
+    const next = escaped.replace(UNTRUSTED_TAG_PATTERN, '&lt;$1&gt;');
+    if (next === escaped) break;
+    escaped = next;
+  }
+  // Deeply nested or incomplete tags can still have active open delimiters after the budget.
+  return escaped.replace(/<(?=\s*\/?\s*untrusted_)/gi, '&lt;');
+}
+
 /**
  * Wraps untrusted text inside `<untrusted_${label}_${nonce}>...</untrusted_${label}_${nonce}>`
  * and neutralizes any embedded closing/opening fence tags attempting tag breakout.
@@ -63,7 +85,7 @@ export function wrapUntrustedData(
   label: string,
   rawText: string,
   options?: { maxChars?: number; nonce?: string }
-): { wrapped: string; tagName: string; nonce: string } {
+): { wrapped: string; tagName: string; nonce: string; injectionDetected: boolean } {
   const safeLabel =
     String(label || 'data')
       .trim()
@@ -79,14 +101,11 @@ export function wrapUntrustedData(
   const tagName = `untrusted_${safeLabel}_${nonce}`;
   const cleaned = sanitizeUntrustedText(rawText, options?.maxChars);
 
-  // Escape any attempt inside the untrusted payload to forge or close untrusted_* fences (including whitespace variants)
-  const untrustedTagPattern = /<(\s*\/?\s*untrusted_[a-z0-9_-]*\b[^>]*)>/gi;
-  const neutralized = cleaned.replace(untrustedTagPattern, '&lt;$1&gt;');
-
   return {
-    wrapped: `<${tagName}>\n${neutralized}\n</${tagName}>`,
+    wrapped: `<${tagName}>\n${escapePromptDelimiters(cleaned)}\n</${tagName}>`,
     tagName,
     nonce,
+    injectionDetected: detectPromptInjection(cleaned),
   };
 }
 

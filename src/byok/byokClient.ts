@@ -212,6 +212,7 @@ export const DEFAULT_BYOK_CONFIG: ByokConfig = {
 
 const STORAGE_KEY_META = 'rmp_byok_meta_v1';
 const STORAGE_KEY_SECRET = 'rmp_byok_secret_v1';
+export const BYOK_SECRET_REVISION_KEY = 'rmp_byok_secret_revision_v1';
 const STORAGE_KEY_VISION_CACHE = 'rmp_byok_vision_probe_v3';
 const VISION_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 // Each 64×64 PNG contains two solid halves and carries no descriptive metadata.
@@ -320,6 +321,25 @@ export function loadByokConfig(): ByokConfig {
   }
 }
 
+function writeByokStorageValue(storage: Storage, key: string, value: string | null): void {
+  if (value === null) storage.removeItem(key);
+  else storage.setItem(key, value);
+}
+
+function restoreByokStorageValue(storage: Storage, key: string, previous: string | null, written: string | null): void {
+  try {
+    if (storage.getItem(key) === written) writeByokStorageValue(storage, key, previous);
+  } catch { /* Report the original error if the browser refuses rollback too. */ }
+}
+
+function notifyPersistentByokKeyChange(): void {
+  try {
+    const previous = Number(localStorage.getItem(BYOK_SECRET_REVISION_KEY));
+    const revision = Number.isSafeInteger(previous) ? Math.max(Date.now(), previous + 1) : Date.now();
+    localStorage.setItem(BYOK_SECRET_REVISION_KEY, String(revision));
+  } catch { /* A full store can still deliver storage events for the committed change. */ }
+}
+
 export function saveByokConfig(config: ByokConfig): void {
   const { apiKey, deepSeekModelMigrated: _migrationNotice, ...restMeta } = config;
   const meta = {
@@ -329,24 +349,46 @@ export function saveByokConfig(config: ByokConfig): void {
     allowCloudProxyFallback: restMeta.allowCloudProxyFallback === true,
   };
   const target = buildByokTargetIdentity(meta.protocol, meta.baseUrl);
-  localStorage.setItem(STORAGE_KEY_META, JSON.stringify({
+  const nextMeta = JSON.stringify({
     ...meta,
     cloudProxyFallbackTarget: meta.allowCloudProxyFallback && target ? target : undefined,
-  }));
-  const persistent = config.persistenceMode === 'local-persistent';
-  const storage = persistent ? localStorage : sessionStorage;
-  const otherStorage = persistent ? sessionStorage : localStorage;
-  otherStorage.removeItem(STORAGE_KEY_SECRET);
-  if (apiKey && target) {
-    storage.setItem(STORAGE_KEY_SECRET, JSON.stringify({ v: 1, target, apiKey }));
-  } else {
-    storage.removeItem(STORAGE_KEY_SECRET);
+  });
+  const nextSecret = apiKey && target ? JSON.stringify({ v: 1, target, apiKey }) : null;
+
+  try {
+    const persistent = config.persistenceMode === 'local-persistent';
+    const storage = persistent ? localStorage : sessionStorage;
+    const otherStorage = persistent ? sessionStorage : localStorage;
+    const previousMeta = localStorage.getItem(STORAGE_KEY_META);
+    const previousSecret = storage.getItem(STORAGE_KEY_SECRET);
+    const previousPersistent = persistent ? previousSecret : localStorage.getItem(STORAGE_KEY_SECRET);
+
+    writeByokStorageValue(storage, STORAGE_KEY_SECRET, nextSecret);
+    let wroteMeta = false;
+    try {
+      localStorage.setItem(STORAGE_KEY_META, nextMeta);
+      wroteMeta = true;
+      otherStorage.removeItem(STORAGE_KEY_SECRET);
+    } catch (error) {
+      if (wroteMeta) restoreByokStorageValue(localStorage, STORAGE_KEY_META, previousMeta, nextMeta);
+      restoreByokStorageValue(storage, STORAGE_KEY_SECRET, previousSecret, nextSecret);
+      throw error;
+    }
+
+    if (previousPersistent !== (persistent ? nextSecret : null)) notifyPersistentByokKeyChange();
+  } catch (error) {
+    throw new Error('无法保存 BYOK 配置，请检查浏览器存储后重试。', { cause: error });
   }
 }
 
 export function clearStoredApiKey(): void {
+  const wasPersistent = localStorage.getItem(STORAGE_KEY_SECRET) !== null;
   localStorage.removeItem(STORAGE_KEY_SECRET);
-  sessionStorage.removeItem(STORAGE_KEY_SECRET);
+  try {
+    sessionStorage.removeItem(STORAGE_KEY_SECRET);
+  } finally {
+    if (wasPersistent) notifyPersistentByokKeyChange();
+  }
 }
 
 export function maskApiKey(key: string): string {
