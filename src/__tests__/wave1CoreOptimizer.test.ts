@@ -29,10 +29,12 @@ import {
   buildLocalDeterministicRewriteSuggestion,
   computeReadableDiff,
   optimizeFullResumeBatchWithByok,
+  type BatchBulletDiffItem,
   type BatchPolishResult,
 } from '@/methodology/resumeOptimizer';
 import { BatchReviewModal } from '@/components/BatchReviewModal';
 import { MethodologyClinicPanel } from '@/components/MethodologyClinicPanel';
+import { BulletEditorRow } from '@/components/editor/BulletEditorRow';
 import { ExperienceAndProjectsSection } from '@/components/editor/ExperienceAndProjectsSection';
 
 const TEST_BYOK_CONFIG: ByokConfig = {
@@ -237,6 +239,23 @@ describe('Wave 1 · W1-B Core Resume Optimizer & Localization Fixes', () => {
     expect(enBatchRes.detailedUpdates[0]?.originalText).toBe(enOriginalBullet);
     expect(enBatchRes.detailedUpdates[0]?.unverifiedNumbers).toEqual([]);
     expect(enBatchRes.detailedUpdates[0]?.defaultChecked).toBe(true);
+  });
+
+  it('adopts the first English skill into a locked overlay without writing it to the Chinese skills', () => {
+    const doc: ResumeDocument = {
+      ...structuredClone(DEFAULT_RESUME_DOCUMENT),
+      locale: 'en-US',
+      enTranslation: { basics: { fullName: 'Example Name' } },
+      skills: [],
+    };
+    const result = applyLocalizedSkillKeywordAdopt(doc, 'Infrastructure as Code');
+    expect(result.skills).toHaveLength(1);
+    const [group] = result.skills;
+    expect(group).toEqual({ id: expect.any(String), category: '核心技能', items: [] });
+    expect(result.enTranslation?.skills?.[group.id]).toEqual({ category: 'Skills', items: ['Infrastructure as Code'] });
+    expect(result.enTranslation?.blockMeta?.[`skill:${group.id}`]?.editedByUser).toBe(true);
+    expect(result.enTranslation?.basics).toEqual(doc.enTranslation?.basics);
+    expect(resolveLocalizedResumeView(result).skills[0].items).toEqual(['Infrastructure as Code']);
   });
 
   it('allows concise <20-char polishedSummary in BatchPolishPayloadSchema without ZodError and includes protocol/skills/missingKeywords in batch cache hash', async () => {
@@ -461,6 +480,107 @@ describe('Wave 1 · W1-B Core Resume Optimizer & Localization Fixes', () => {
     const bulletCheckbox = within(dialog).getAllByRole('checkbox')[1];
     expect(bulletCheckbox).toBeDisabled();
     expect(bulletCheckbox).not.toBeChecked();
+  });
+
+  it('requires a unique parent for bare bullet IDs and uses the current parent for an offline row rewrite', async () => {
+    const user = userEvent.setup();
+    const doc = structuredClone(DEFAULT_RESUME_DOCUMENT);
+    const [first, second] = doc.experience;
+    const [project] = doc.projects;
+    const bullet = {
+      ...second.bullets[0],
+      id: 'shared-bullet',
+      text: '在项目开发过程中主要负责订单查询接口性能优化工作，通过引入 Redis 缓存处理热点请求。',
+    };
+    first.bullets = [{ ...bullet }];
+    second.bullets = [bullet];
+    project.bullets = [{ ...bullet }];
+    doc.verifiedFacts = [
+      { targetRef: `experience:${first.id}:${bullet.id}`, answer: '将接口 P99 延迟降至 38ms' },
+      { targetRef: `experience:${second.id}:${bullet.id}`, answer: '将接口 P99 延迟降至 73ms' },
+      { targetRef: `projects:${project.id}:${bullet.id}`, answer: '将接口 P99 延迟降至 15ms' },
+    ].map((fact, index) => ({
+      ...fact, id: `shared-fact-${index}`, question: '核实接口延迟', createdAt: doc.updatedAt,
+    }));
+    const params = {
+      bulletText: bullet.text, bulletId: bullet.id, verifiedFacts: doc.verifiedFacts, locale: doc.locale,
+    };
+    const candidateText = (fromDoc?: ResumeDocument) =>
+      buildMultiStyleLocalRewrites({ ...params, doc: fromDoc }).map(({ rewrittenText }) => rewrittenText).join(' ');
+    expect(candidateText()).not.toMatch(/38ms|73ms|15ms/);
+    expect(candidateText(doc)).not.toMatch(/38ms|73ms|15ms/);
+    expect(candidateText({ ...doc, experience: [second], projects: [] })).toContain('73ms');
+
+    const onAdoptRewrite = vi.fn();
+    render(React.createElement(BulletEditorRow, {
+      doc,
+      bullet,
+      contextTitle: second.company,
+      techStack: second.techStack,
+      targetRole: doc.targetRole,
+      targetJd: doc.targetJd,
+      targetProfile: doc.targetProfile,
+      missingJdKeywords: [],
+      recommendedFramework: 'XYZ',
+      locale: doc.locale,
+      byokConfig: DEFAULT_BYOK_CONFIG,
+      hasUsableByok: false,
+      verifiedFacts: doc.verifiedFacts,
+      factTargetRef: `experience:${second.id}:${bullet.id}`,
+      onAdoptRewrite,
+      onUpdateText: vi.fn(),
+      onDelete: vi.fn(),
+      onOpenByokModal: vi.fn(),
+    }));
+    await user.click(screen.getByRole('button', { name: '离线 XYZ 速改' }));
+    await user.click(screen.getByRole('button', { name: '采纳' }));
+    expect(onAdoptRewrite).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('73ms'), 'XYZ');
+    expect(onAdoptRewrite.mock.calls[0][0]).not.toMatch(/38ms|15ms/);
+  });
+
+  it.each([true, false])('locks ambiguous batch targets with both scoped updates present: %s', async (includeProjectUpdate) => {
+    const user = userEvent.setup();
+    const doc = structuredClone(DEFAULT_RESUME_DOCUMENT);
+    const [experience, otherExperience] = doc.experience;
+    const [project] = doc.projects;
+    const [shared, unique] = experience.bullets;
+    project.bullets[0] = { ...shared };
+    const update = (
+      contextTitle: string,
+      section: NonNullable<BatchBulletDiffItem['section']>,
+      itemId: string,
+      bullet: typeof shared,
+    ): BatchBulletDiffItem => ({
+      contextTitle, section, itemId, bulletId: bullet.id,
+      originalText: bullet.text, rewrittenText: `${bullet.text}完成交付。`,
+      frameworkApplied: 'XYZ', rationale: '测试定位', diffTokens: [], defaultChecked: true,
+    });
+    const detailedUpdates = [
+      update('经历中的重复要点', 'experience', experience.id, shared),
+      ...(includeProjectUpdate ? [update('项目中的重复要点', 'projects', project.id, shared)] : []),
+      update('父级错配的要点', 'experience', experience.id, otherExperience.bullets[0]),
+      update('可安全采纳的要点', 'experience', experience.id, unique),
+    ];
+    const proposal: BatchPolishResult = {
+      polishedSummary: doc.basics.summary, originalSummary: doc.basics.summary,
+      summaryUnchanged: true, summaryRationale: '', summaryDiffTokens: [],
+      reproducibilityHash: 'duplicate-bullet-review', seedUsed: 1, latencyMs: 0,
+      fromDeterministicCache: false, detailedUpdates, bulletUpdates: detailedUpdates,
+    };
+    const onApplySelected = vi.fn();
+    render(React.createElement(BatchReviewModal, { proposal, doc, onApplySelected, onClose: vi.fn() }));
+    const dialog = within(screen.getByRole('dialog'));
+    for (const label of [
+      '经历中的重复要点', ...(includeProjectUpdate ? ['项目中的重复要点'] : []), '父级错配的要点',
+    ]) {
+      const checkbox = dialog.getByRole('checkbox', { name: label });
+      expect(checkbox).toBeDisabled();
+      expect(checkbox).not.toBeChecked();
+    }
+    expect(dialog.getAllByText('要点定位冲突 · 已跳过')).toHaveLength(includeProjectUpdate ? 3 : 2);
+    expect(dialog.getByRole('checkbox', { name: '可安全采纳的要点' })).toBeChecked();
+    await user.click(dialog.getByRole('button', { name: '采纳已选 (1)' }));
+    expect(onApplySelected).toHaveBeenCalledExactlyOnceWith({ applySummary: false, selectedBulletIds: [unique.id] });
   });
 
   it('forwards docId and doc to BulletEditorRow in ExperienceAndProjectsSection and writes en-US rewrites to overlay', async () => {

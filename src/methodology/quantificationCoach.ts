@@ -944,48 +944,26 @@ function resolveCoachScopedFactAnswers(params: {
   bulletId?: string;
   doc?: ResumeDocument;
 }): string[] {
-  if (!params.verifiedFacts || params.verifiedFacts.length === 0) return [];
-  if (params.targetScope) {
-    const scope: FactTargetScope = {
-      ...params.targetScope,
-      bulletId: params.targetScope.bulletId ?? params.bulletId,
-    };
-    return resolveScopedVerifiedFacts(params.verifiedFacts, scope, params.doc);
+  const { verifiedFacts, targetScope, doc } = params;
+  if (!verifiedFacts?.length) return [];
+  const bulletId = targetScope?.bulletId ?? params.bulletId;
+  if (targetScope && (targetScope.itemId || !bulletId)) {
+    return resolveScopedVerifiedFacts(verifiedFacts, { ...targetScope, bulletId }, doc);
   }
-  if (params.bulletId) {
-    if (params.doc) {
-      const expOwner = params.doc.experience.find((exp) =>
-        exp.bullets.some((b) => b.id === params.bulletId)
-      );
-      if (expOwner) {
-        return resolveScopedVerifiedFacts(
-          params.verifiedFacts,
-          { section: 'experience', itemId: expOwner.id, bulletId: params.bulletId },
-          params.doc
-        );
-      }
-      const projOwner = params.doc.projects.find((proj) =>
-        proj.bullets.some((b) => b.id === params.bulletId)
-      );
-      if (projOwner) {
-        return resolveScopedVerifiedFacts(
-          params.verifiedFacts,
-          { section: 'projects', itemId: projOwner.id, bulletId: params.bulletId },
-          params.doc
-        );
+  if (!bulletId || !doc) return [];
+
+  let scope: FactTargetScope | undefined;
+  for (const section of ['experience', 'projects'] as const) {
+    for (const item of doc[section]) {
+      for (const bullet of item.bullets) {
+        if (bullet.id !== bulletId) continue;
+        if (scope) return [];
+        scope = { section, itemId: item.id, bulletId };
       }
     }
-    const expScoped = resolveScopedVerifiedFacts(params.verifiedFacts, {
-      section: 'experience',
-      bulletId: params.bulletId,
-    });
-    const projScoped = resolveScopedVerifiedFacts(params.verifiedFacts, {
-      section: 'projects',
-      bulletId: params.bulletId,
-    });
-    return Array.from(new Set([...expScoped, ...projScoped]));
   }
-  return [];
+  if (!scope || (targetScope && scope.section !== targetScope.section)) return [];
+  return resolveScopedVerifiedFacts(verifiedFacts, scope, doc);
 }
 
 function findMatchingVerifiedFactPhrase(

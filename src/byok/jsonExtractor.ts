@@ -6,24 +6,38 @@ export interface JsonExtractionOptions {
 const CONTROL_TOKENS = ['<|endoftext|>', '<|im_end|>', '<｜end▁of▁sentence｜>'];
 
 function stripThoughtBlocks(text: string): string {
-  if (!/<(?:think|thought)>/i.test(text)) return text;
-  // Quoted JSON values can contain literal tags. Within a thought, ignore its braces and quotes.
-  const tokens = /"(?:[^"\\\r\n]|\\[^\r\n])*(?:"|\\?(?=[\r\n]|$))|<(think|thought)>/gi;
-  const missingClose = new Set<string>();
+  const tags = /<(\/?)(think|thought)>/gi;
+  if (!/<\/?(?:think|thought)>/i.test(text)) return text;
+
+  // Mask complete strings without shifting tag offsets. Broken quotes in reasoning can still precede a real close.
+  const strings = /"(?:[^"\\\r\n]|\\[^\r\n])*(?:(")|\\?(?=[\r\n]|$))/g;
+  const unquoted = text.replace(strings, (quoted, closed) => closed ? ' '.repeat(quoted.length) : quoted);
+  type Removal = { start: number; end: number; orphanClose?: true };
+  const removals: Removal[] = [];
+  const openTags = new Map<string, Removal[]>();
+  for (const match of unquoted.matchAll(tags)) {
+    const start = match.index;
+    const end = start + match[0].length;
+    const tag = match[2].toLowerCase();
+    const open = openTags.get(tag);
+    if (match[1]) {
+      const opening = open?.pop();
+      if (opening) opening.end = end;
+      else removals.push({ start, end, orphanClose: true });
+    } else {
+      const opening = { start, end };
+      removals.push(opening);
+      if (open) open.push(opening);
+      else openTags.set(tag, [opening]);
+    }
+  }
+
   let start = 0;
   let cleaned = '';
-  for (let match = tokens.exec(text); match; match = tokens.exec(text)) {
-    if (!match[1]) continue;
-    const tag = match[1].toLowerCase();
-    cleaned += `${text.slice(start, match.index)}\n`;
-    if (!missingClose.has(tag)) {
-      const closingTag = new RegExp(`</${tag}>`, 'gi');
-      closingTag.lastIndex = tokens.lastIndex;
-      if (closingTag.test(text)) tokens.lastIndex = closingTag.lastIndex;
-      else missingClose.add(tag);
-    }
-    // An unclosed tag can precede a complete answer. Leave its tail for normal extraction.
-    start = tokens.lastIndex;
+  for (const removal of removals) {
+    if (removal.start < start) continue;
+    cleaned = removal.orphanClose ? '' : `${cleaned}${text.slice(start, removal.start)}\n`;
+    start = removal.end;
   }
   return cleaned + text.slice(start);
 }
@@ -68,14 +82,23 @@ export function extractBalancedJsonObject(
   rawText: string,
   options: JsonExtractionOptions = {},
 ): Record<string, unknown> | null {
-  const text = stripControlTokens(stripThoughtBlocks(rawText).trim(), options.allowDeepSeekControlTokenStrip === true);
-  if (text === null) return null;
+  const raw = rawText.trim();
+  const allowControlTokenStrip = options.allowDeepSeekControlTokenStrip === true;
+  const directText = stripControlTokens(raw, allowControlTokenStrip);
   const accepts = (value: unknown): value is Record<string, unknown> =>
     value !== null && typeof value === 'object' && !Array.isArray(value) &&
     (options.validate?.(value as Record<string, unknown>) ?? true);
 
-  const direct = parseJson(text);
+  const direct = directText === null ? undefined : parseJson(directText);
   if (direct !== undefined) return accepts(direct) ? direct : null;
+
+  const withoutThoughts = stripThoughtBlocks(raw).trim();
+  const text = withoutThoughts === raw ? directText : stripControlTokens(withoutThoughts, allowControlTokenStrip);
+  if (text === null) return null;
+  if (text !== directText) {
+    const stripped = parseJson(text);
+    if (stripped !== undefined) return accepts(stripped) ? stripped : null;
+  }
 
   const fences = /"(?:[^"\\\r\n]|\\[^\r\n])*(?:"|\\?(?=[\r\n]|$))|```(?:json\b)?[ \t]*(?:\r?\n)?([\s\S]*?)```/gi;
   let fencedResult: Record<string, unknown> | null = null;

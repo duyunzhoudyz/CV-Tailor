@@ -1,6 +1,7 @@
 // @vitest-environment node
 
 import { generateKeyPairSync, sign } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clientLicensePublicKey } from '../../vite.config';
 import {
@@ -68,6 +69,28 @@ describe('BYOK compatibility and response limits', () => {
     expect(third).toEqual({ ...required, response_format });
     expect(fourth).toEqual(required);
     expect(fetcher).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([
+    ['Unsupported parameters: ["responseMimeType", "topP"]', { maxOutputTokens: 4096, temperature: 0 }],
+    ['Unknown name "generation_config.response_mime_type"', { maxOutputTokens: 4096, temperature: 0, topP: 1 }],
+    ['This endpoint does not support JSON mode.', { maxOutputTokens: 4096, temperature: 0, topP: 1 }],
+  ])('retries Gemini once without the rejected JSON setting for %s', async (message, generationConfig) => {
+    const config = {
+      ...gateway, protocol: 'gemini-generate-content' as const, model: 'gemini-flash',
+    };
+    const reply = { candidates: [{ content: { parts: [{ text: '{"ok":true}' }] }, finishReason: 'STOP' }] };
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(denied(message))
+      .mockResolvedValueOnce(Response.json(reply));
+
+    await expect(invokeByokModel(config, request, fetcher)).resolves.toMatchObject({ rawText: '{"ok":true}' });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    const [initial, retry] = fetcher.mock.calls.map(([, init]) => requestBody(init));
+    expect(initial.generationConfig).toEqual({
+      maxOutputTokens: 4096, temperature: 0, topP: 1, responseMimeType: 'application/json',
+    });
+    expect(retry).toEqual({ ...initial, generationConfig });
   });
 
   it('stops after three retries and preserves the final 400 diagnostic', async () => {
@@ -164,6 +187,16 @@ describe('JSON extraction and caller policy', () => {
     expect(extractBalancedJsonObject('```json\n{"ok":true}\n```\n```\n{"ok":false}\n```')).toBeNull();
   });
 
+  it.each(['think', 'thought'])('strips %s prefixes while preserving quoted closing tags', (tag) => {
+    const closing = `</${tag}>`;
+    const value = { answer: closing, quoted: `Escaped "${closing}" and a control token <|im_end|>` };
+    const json = JSON.stringify(value);
+    expect(extractBalancedJsonObject(json, { allowDeepSeekControlTokenStrip: true })).toEqual(value);
+    expect(extractBalancedJsonObject(`<${tag}>Unfinished thought\n${json}`)).toEqual(value);
+    expect(extractBalancedJsonObject(`Draft {"ok":false} mentions "${closing}".\n${closing}\n${json}`)).toEqual(value);
+    expect(extractBalancedJsonObject(`<${tag}>Draft "${closing}" and {"ok":false}\n${closing}\n${json}`)).toEqual(value);
+  });
+
   it('applies the official DeepSeek marker policy in translation and document mapping', async () => {
     const source = { rawText: 'Alice\n后端工程师', fileName: 'resume.txt', sourceFormat: 'text' as const };
     const ruleBaseline = mapRawTextToResumeByRules(source);
@@ -207,6 +240,14 @@ describe('Résumé privacy redaction', () => {
 });
 
 describe('Ed25519 licensing boundaries', () => {
+  it('only reads statically named environment variables in edition pricing', () => {
+    const source = readFileSync(new URL('../components/EditionPricingModal.tsx', import.meta.url), 'utf8');
+    expect(source).not.toMatch(/\bimport\.meta\.env\b(?!\.[\w$])/);
+    expect(source).toContain('import.meta.env.VITE_STATIC_MIRROR');
+    expect(source).toContain('import.meta.env.VITE_DISABLE_LICENSE_API');
+    expect(source).toContain('import.meta.env.VITE_OFFICIAL_SITE_URL');
+  });
+
   beforeEach(() => {
     const storage = new Map<string, string>();
     vi.stubGlobal('localStorage', {

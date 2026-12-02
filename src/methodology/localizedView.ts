@@ -238,7 +238,7 @@ export function applyLocalizedSkillKeywordAdopt(
       const groupId = createStableId('sk');
       const seededDoc: ResumeDocument = {
         ...doc,
-        skills: [{ id: groupId, category: '核心技能', items: [cleanKw] }],
+        skills: [{ id: groupId, category: '核心技能', items: [] }],
       };
       return applyManualEnglishOverlayEdit(seededDoc, `skill:${groupId}`, (overlay) => ({
         ...overlay,

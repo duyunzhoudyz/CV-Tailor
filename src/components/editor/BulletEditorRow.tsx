@@ -677,6 +677,8 @@ export const BulletEditorRow: React.FC<BulletEditorRowProps> = memo(
         techStack,
         verifiedFacts,
         bulletId: bullet.id,
+        targetScope: resolvedTargetScope,
+        doc,
         locale,
       });
       if (candidates.length === 0) {

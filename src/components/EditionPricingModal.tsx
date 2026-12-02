@@ -251,15 +251,11 @@ function getResumeButtonLabel(
   }
 }
 
-function readOptionalEnvFlag(key: string): string {
-  const envMap = import.meta.env as Record<string, string | undefined>;
-  return String(envMap[key] ?? '').trim();
-}
-
 function isStaticMirrorDeployment(): boolean {
   const staticFlag = (
-    readOptionalEnvFlag('VITE_STATIC_MIRROR') ||
-    readOptionalEnvFlag('VITE_DISABLE_LICENSE_API')
+    import.meta.env.VITE_STATIC_MIRROR?.trim() ||
+    import.meta.env.VITE_DISABLE_LICENSE_API?.trim() ||
+    ''
   ).toLowerCase();
   if (staticFlag === 'true' || staticFlag === '1') return true;
   if (
@@ -324,7 +320,7 @@ export const EditionPricingModal: React.FC<EditionPricingModalProps> = ({
   const isStaticMirror = isStaticMirrorDeployment() || staticEndpointDetected;
   const resolvedOfficialUrl =
     officialSiteUrl?.trim() ||
-    readOptionalEnvFlag('VITE_OFFICIAL_SITE_URL') ||
+    import.meta.env.VITE_OFFICIAL_SITE_URL?.trim() ||
     DEFAULT_OFFICIAL_ACTIVATION_URL;
   const activeStoreUrl = import.meta.env.VITE_STORE_16688_URL?.trim() || DEFAULT_PRO_SHOP_URL;
 

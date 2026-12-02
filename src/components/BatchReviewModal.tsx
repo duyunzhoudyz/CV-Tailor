@@ -31,6 +31,7 @@ import {
 import { resolveLocalizedResumeView } from '@/methodology/localizedView';
 import {
   computeReadableDiff,
+  type BatchBulletDiffItem,
   type BatchPolishResult,
   type DiffToken,
 } from '@/methodology/resumeOptimizer';
@@ -54,6 +55,10 @@ export interface BatchReviewModalProps {
   staleKeys?: string[];
   onApplySelected: (selection: BatchReviewSelection) => void;
   onClose: () => void;
+}
+
+function getBulletReviewKey({ section, itemId, bulletId }: BatchBulletDiffItem): string {
+  return JSON.stringify([section, itemId, bulletId]);
 }
 
 const EXTRA_PLACEHOLDER_REGEX =
@@ -220,6 +225,8 @@ interface ReviewCopy {
   staleChip: string;
   staleBanner: (count: number) => string;
   staleCardHint: string;
+  scopeConflictChip: string;
+  scopeConflictHint: string;
   verifiedEditedChip: string;
   diffMode: string;
   previewMode: string;
@@ -268,6 +275,8 @@ const REVIEW_COPY: Record<UiLocale, ReviewCopy> = {
     staleChip: '原文已变更 · 已跳过',
     staleBanner: (count) => `检测到 ${count} 项原文或关联经历已变更，已自动锁定跳过以避免覆盖最新编辑`,
     staleCardHint: '该项原文或关联经历已在生成后被修改，应用时将自动跳过，不会覆盖您的最新编辑。',
+    scopeConflictChip: '要点定位冲突 · 已跳过',
+    scopeConflictHint: '要点 ID 重复或关联经历无法匹配，已锁定采纳。',
     verifiedEditedChip: '就地复验通过',
     diffMode: '对比 Diff',
     previewMode: '成句预览',
@@ -317,6 +326,8 @@ const REVIEW_COPY: Record<UiLocale, ReviewCopy> = {
     staleChip: 'Source changed · Skipped',
     staleBanner: (count) => `${count} item(s) changed in the editor after generation and are locked to skip.`,
     staleCardHint: 'Original content changed after this draft was generated; this item will be skipped to preserve your newer edits.',
+    scopeConflictChip: 'Bullet location conflict · Skipped',
+    scopeConflictHint: 'Selection is locked because the bullet ID is duplicated or its parent entry could not be matched.',
     verifiedEditedChip: 'Re-verified',
     diffMode: 'Diff view',
     previewMode: 'Clean preview',
@@ -389,7 +400,7 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
   const copy = REVIEW_COPY[uiLocale];
 
   const [applySummary, setApplySummary] = useState(true);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
   const [viewModes, setViewModes] = useState<Record<string, CardViewMode>>({});
 
   // In-place editing & live Risk Guard verification state
@@ -426,7 +437,7 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
           !initialSummaryRisk &&
           proposal.summaryDefaultChecked !== false,
       );
-      setSelectedIds(
+      setSelectedKeys(
         new Set(
           proposal.detailedUpdates
             .filter((u) => {
@@ -440,7 +451,7 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
                 Boolean(u.riskWarningCodes && u.riskWarningCodes.length > 0);
               return !hasInitialRisk && u.defaultChecked !== false;
             })
-            .map((u) => u.bulletId),
+            .map(getBulletReviewKey),
         ),
       );
       setViewModes({});
@@ -497,10 +508,41 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
       : proposal.summaryDiffTokens;
   const summaryViewMode: CardViewMode = viewModes['__summary__'] ?? 'diff';
 
-  const bulletStates = proposal.detailedUpdates.map((item) => {
-    const isStale = staleKeySet.has(item.bulletId);
-    const auditOverride = verifiedAudits[item.bulletId];
-    const effectiveText = editedBullets[item.bulletId] ?? item.rewrittenText;
+  const viewDoc = doc ? resolveLocalizedResumeView(doc) : undefined;
+  const effectiveStructuredFacts = structuredVerifiedFacts ?? doc?.verifiedFacts;
+  const liveBulletTargets = new Map<string, { scope: FactTargetScope; techStack: string[] } | null>();
+  for (const section of ['experience', 'projects'] as const) {
+    for (const entry of viewDoc?.[section] ?? []) {
+      for (const { id } of entry.bullets) {
+        liveBulletTargets.set(id, liveBulletTargets.has(id) ? null : {
+          scope: { section, itemId: entry.id, bulletId: id },
+          techStack: entry.techStack,
+        });
+      }
+    }
+  }
+  const seenUpdateIds = new Set<string>();
+  const duplicateUpdateIds = new Set<string>();
+  for (const { bulletId } of proposal.detailedUpdates) {
+    if (seenUpdateIds.has(bulletId)) duplicateUpdateIds.add(bulletId);
+    seenUpdateIds.add(bulletId);
+  }
+
+  const bulletStates = proposal.detailedUpdates.map((item, index) => {
+    const key = getBulletReviewKey(item);
+    const target = liveBulletTargets.get(item.bulletId);
+    // The application callback still writes by bare ID, so duplicate IDs cannot be selected.
+    const scopeConflict = duplicateUpdateIds.has(item.bulletId) || Boolean(viewDoc && (
+      !target ||
+      (item.section !== undefined && item.section !== target.scope.section) ||
+      (item.itemId !== undefined && item.itemId !== target.scope.itemId)
+    ));
+    const scope = target?.scope ?? (item.section && item.itemId
+      ? { section: item.section, itemId: item.itemId, bulletId: item.bulletId }
+      : undefined);
+    const isStale = scopeConflict || staleKeySet.has(item.bulletId);
+    const auditOverride = verifiedAudits[key];
+    const effectiveText = editedBullets[key] ?? item.rewrittenText;
     const riskState = evaluateCardRiskState({
       isStale,
       effectiveText,
@@ -513,17 +555,22 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
       auditOverride,
     });
     const isDerivedConfirmed =
-      riskState.isConfirmableDerived && confirmedDerivedKeys.has(item.bulletId);
+      riskState.isConfirmableDerived && confirmedDerivedKeys.has(key);
     const isSelectionLocked =
       isStale ||
       riskState.hasHardRisk ||
       (riskState.isConfirmableDerived && !isDerivedConfirmed);
     const diffTokens =
-      editedBullets[item.bulletId] !== undefined
+      editedBullets[key] !== undefined
         ? computeReadableDiff(item.originalText, effectiveText)
         : item.diffTokens;
     return {
       item,
+      key,
+      reactKey: `${key}:${index}`,
+      scope,
+      scopeConflict,
+      techStack: target?.techStack,
       isStale,
       auditOverride,
       initialHasRisk: riskState.initialHasAnyRisk,
@@ -540,7 +587,9 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
 
   const activeStaleKeys: string[] = [
     ...(summaryIsStale ? ['__summary__'] : []),
-    ...bulletStates.filter((entry) => entry.isStale).map((entry) => entry.item.bulletId),
+    ...bulletStates
+      .filter(({ item }) => staleKeySet.has(item.bulletId))
+      .map(({ item }) => item.bulletId),
   ];
   const hardRiskBulletCount = bulletStates.filter((entry) => entry.hasHardRisk).length;
   const totalHardRiskCount = hardRiskBulletCount + (summaryHasHardRisk ? 1 : 0);
@@ -548,11 +597,11 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
     (summaryIsConfirmableDerived && !summaryDerivedConfirmed ? 1 : 0) +
     bulletStates.filter((entry) => entry.isConfirmableDerived && !entry.isDerivedConfirmed).length;
 
-  const toggleBullet = (id: string, checked: boolean) => {
-    setSelectedIds((prev) => {
+  const toggleBullet = (key: string, checked: boolean) => {
+    setSelectedKeys((prev) => {
       const next = new Set(prev);
-      if (checked) next.add(id);
-      else next.delete(id);
+      if (checked) next.add(key);
+      else next.delete(key);
       return next;
     });
   };
@@ -584,9 +633,6 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
     setDraftText('');
   };
 
-  const viewDoc = doc ? resolveLocalizedResumeView(doc) : undefined;
-  const effectiveStructuredFacts = structuredVerifiedFacts ?? doc?.verifiedFacts;
-
   const resolveAuditContextForKey = (
     key: string,
   ): {
@@ -606,57 +652,13 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
       };
     }
 
-    let scope: FactTargetScope | undefined;
-    let techStack: string[] | undefined;
-
-    if (viewDoc) {
-      const expOwner = viewDoc.experience.find((exp) => exp.bullets.some((b) => b.id === key));
-      if (expOwner) {
-        scope = { section: 'experience', itemId: expOwner.id, bulletId: key };
-        techStack = expOwner.techStack;
-      } else {
-        const projOwner = viewDoc.projects.find((proj) => proj.bullets.some((b) => b.id === key));
-        if (projOwner) {
-          scope = { section: 'projects', itemId: projOwner.id, bulletId: key };
-          techStack = projOwner.techStack;
-        }
-      }
-    }
-
-    if (!scope) {
-      const detail = proposal.detailedUpdates.find((u) => u.bulletId === key);
-      if (detail?.section) {
-        scope = {
-          section: detail.section,
-          itemId: detail.itemId,
-          bulletId: key,
-        };
-      }
-    }
-
-    if (effectiveStructuredFacts !== undefined) {
-      const scopedBulletFacts = scope
-        ? resolveScopedVerifiedFacts(effectiveStructuredFacts, scope, viewDoc)
-        : Array.from(
-            new Set([
-              ...resolveScopedVerifiedFacts(effectiveStructuredFacts, {
-                section: 'experience',
-                bulletId: key,
-              }),
-              ...resolveScopedVerifiedFacts(effectiveStructuredFacts, {
-                section: 'projects',
-                bulletId: key,
-              }),
-            ]),
-          );
-      return {
-        facts: scopedBulletFacts,
-        options: techStack ? { techStack } : undefined,
-      };
-    }
-
+    const entry = bulletStates.find((bullet) => bullet.key === key);
+    if (!entry || entry.isStale) return { facts: [] };
+    const { scope, techStack } = entry;
     return {
-      facts: verifiedFacts,
+      facts: effectiveStructuredFacts === undefined
+        ? verifiedFacts
+        : scope ? resolveScopedVerifiedFacts(effectiveStructuredFacts, scope, viewDoc) : [],
       options: techStack ? { techStack } : undefined,
     };
   };
@@ -725,7 +727,7 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
         delete next[key];
         return next;
       });
-      const match = bulletStates.find((entry) => entry.item.bulletId === key);
+      const match = bulletStates.find((entry) => entry.key === key);
       if (match?.initialHasRisk) {
         toggleBullet(key, false);
       }
@@ -869,42 +871,35 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
   };
 
   const effectiveApplySummary = !summarySelectionLocked && applySummary;
-  const effectiveSelectedBulletIds = bulletStates
-    .filter((entry) => !entry.isSelectionLocked && selectedIds.has(entry.item.bulletId))
-    .map((entry) => entry.item.bulletId);
-  const selectedCount = (effectiveApplySummary ? 1 : 0) + effectiveSelectedBulletIds.length;
+  const effectiveSelectedBullets = bulletStates
+    .filter((entry) => !entry.isSelectionLocked && selectedKeys.has(entry.key));
+  const selectedCount = (effectiveApplySummary ? 1 : 0) + effectiveSelectedBullets.length;
 
   const unresolvedRiskCount =
     totalHardRiskCount +
     (summaryIsConfirmableDerived && !effectiveApplySummary ? 1 : 0) +
     bulletStates.filter(
-      (entry) => entry.isConfirmableDerived && !selectedIds.has(entry.item.bulletId),
+      (entry) => entry.isConfirmableDerived && !selectedKeys.has(entry.key),
     ).length;
 
   const handleSubmitSelection = () => {
     const cleanEditedBullets: Record<string, string> = {};
-    for (const id of effectiveSelectedBulletIds) {
-      if (editedBullets[id] !== undefined) {
-        cleanEditedBullets[id] = editedBullets[id];
+    for (const { item, key } of effectiveSelectedBullets) {
+      if (editedBullets[key] !== undefined) {
+        cleanEditedBullets[item.bulletId] = editedBullets[key];
       }
     }
     const confirmedDerivedToSubmit: string[] = [
       ...(effectiveApplySummary && summaryIsConfirmableDerived && summaryDerivedConfirmed
         ? ['__summary__']
         : []),
-      ...bulletStates
-        .filter(
-          (entry) =>
-            !entry.isSelectionLocked &&
-            entry.isConfirmableDerived &&
-            entry.isDerivedConfirmed &&
-            selectedIds.has(entry.item.bulletId),
-        )
+      ...effectiveSelectedBullets
+        .filter((entry) => entry.isDerivedConfirmed)
         .map((entry) => entry.item.bulletId),
     ];
     const payload: BatchReviewSelection = {
       applySummary: effectiveApplySummary,
-      selectedBulletIds: effectiveSelectedBulletIds,
+      selectedBulletIds: effectiveSelectedBullets.map(({ item }) => item.bulletId),
       ...(effectiveApplySummary && editedSummary !== undefined ? { editedSummary } : {}),
       ...(Object.keys(cleanEditedBullets).length > 0 ? { editedBullets: cleanEditedBullets } : {}),
       ...(confirmedDerivedToSubmit.length > 0
@@ -1147,6 +1142,9 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
               {bulletStates.map(
                 ({
                   item,
+                  key,
+                  reactKey,
+                  scopeConflict,
                   isStale,
                   auditOverride,
                   hasHardRisk,
@@ -1158,16 +1156,16 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
                   effectiveText,
                   diffTokens,
                 }) => {
-                  const checked = selectedIds.has(item.bulletId);
-                  const mode: CardViewMode = viewModes[item.bulletId] ?? 'diff';
+                  const checked = selectedKeys.has(key);
+                  const mode: CardViewMode = viewModes[key] ?? 'diff';
                   const hasUnverifiedNums = unverifiedNumbers.length > 0;
                   const hasWarnings = riskWarnings.length > 0;
-                  const isEditingThis = !isStale && editingKey === item.bulletId;
-                  const hasCustomEdit = editedBullets[item.bulletId] !== undefined;
+                  const isEditingThis = !isStale && editingKey === key;
+                  const hasCustomEdit = editedBullets[key] !== undefined;
 
                   return (
                     <div
-                      key={item.bulletId}
+                      key={reactKey}
                       className={cx(
                         'space-y-2.5 rounded-2xl border bg-background-secondary-default p-3.5',
                         isStale || (isConfirmableDerived && !isDerivedConfirmed)
@@ -1183,7 +1181,7 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
                           isDisabled={isSelectionLocked}
                           onChange={(next) => {
                             if (isSelectionLocked) return;
-                            toggleBullet(item.bulletId, next);
+                            toggleBullet(key, next);
                           }}
                         >
                           <span className="text-body-2-medium text-text-primary">
@@ -1193,7 +1191,7 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
                         <div className="flex flex-wrap items-center gap-1.5">
                           {isStale ? (
                             <Chip color="orange" variant="caption">
-                              {copy.staleChip}
+                              {scopeConflict ? copy.scopeConflictChip : copy.staleChip}
                             </Chip>
                           ) : hasHardRisk ? (
                             <Chip color="rose" variant="caption">
@@ -1217,14 +1215,14 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
                           <Chip color="blue" variant="caption">
                             {item.frameworkApplied}
                           </Chip>
-                          {renderModeToggle(item.bulletId, mode)}
+                          {renderModeToggle(key, mode)}
                         </div>
                       </div>
 
                       {isStale ? (
                         <div className="flex items-start gap-1.5 rounded-xl border border-status-orange-text/25 bg-status-orange-background/40 px-2.5 py-2 text-caption-1-regular text-status-orange-text">
                           <RiAlertLine className="mt-0.5 size-4 shrink-0" aria-hidden />
-                          <span>{copy.staleCardHint}</span>
+                          <span>{scopeConflict ? copy.scopeConflictHint : copy.staleCardHint}</span>
                         </div>
                       ) : hasHardRisk ? (
                         <div className="flex flex-wrap items-start justify-between gap-2 rounded-xl border border-status-rose-text/25 bg-status-rose-background/40 px-2.5 py-2 text-caption-1-regular text-status-rose-text">
@@ -1246,7 +1244,7 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
                               variant="secondary"
                               size="xs"
                               leadingIcon={RiEdit2Line}
-                              onClick={() => startEditing(item.bulletId, effectiveText)}
+                              onClick={() => startEditing(key, effectiveText)}
                               className="shrink-0"
                             >
                               {copy.fixInlineCta}
@@ -1266,7 +1264,7 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
                                   variant="secondary"
                                   size="xs"
                                   leadingIcon={RiCheckLine}
-                                  onClick={() => confirmDerivedItem(item.bulletId)}
+                                  onClick={() => confirmDerivedItem(key)}
                                 >
                                   {copy.confirmDerivedCta}
                                 </Button>
@@ -1275,7 +1273,7 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
                                 variant="ghost"
                                 size="xs"
                                 leadingIcon={RiEdit2Line}
-                                onClick={() => startEditing(item.bulletId, effectiveText)}
+                                onClick={() => startEditing(key, effectiveText)}
                               >
                                 {copy.fixInlineCta}
                               </Button>
@@ -1288,7 +1286,7 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
                             variant="ghost"
                             size="xs"
                             leadingIcon={RiEdit2Line}
-                            onClick={() => startEditing(item.bulletId, effectiveText)}
+                            onClick={() => startEditing(key, effectiveText)}
                           >
                             {copy.fixInlineCta}
                           </Button>
@@ -1296,7 +1294,7 @@ export const BatchReviewModal: React.FC<BatchReviewModalProps> = ({
                       ) : null}
 
                       {isEditingThis ? (
-                        renderInlineEditor(item.bulletId, item.originalText, hasCustomEdit)
+                        renderInlineEditor(key, item.originalText, hasCustomEdit)
                       ) : (
                         <div className="rounded-xl bg-background-primary-default p-3 text-body-2-regular leading-relaxed">
                           {mode === 'preview' ? (

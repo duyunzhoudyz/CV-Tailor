@@ -440,6 +440,7 @@ describe('W2-A buildMultiStyleLocalRewrites: zero-key 3-style lab & ownership lo
     const candidates = buildMultiStyleLocalRewrites({
       bulletText: original,
       bulletId: 'b-target',
+      targetScope: { section: 'experience', itemId: 'exp-1', bulletId: 'b-target' },
       verifiedFacts,
       techStack: ['TypeScript', 'Redis'],
       locale: 'zh-CN',

@@ -879,7 +879,7 @@ function isModelRejection(diagnostic: UpstreamDiagnostic): boolean {
     /\b(?:invalid|unknown|unsupported) model\b|\bmodel\b(?:\s+(?:id|name))?(?:\s+(?:["'`][^"'`]+["'`]|[\w./:-]+))?\s+(?:is\s+)?(?:invalid|not (?:found|supported|available|exist)|does not exist)\b|模型.{0,36}(?:无效|不存在)|不支持该?模型/i.test(diagnostic.message);
 }
 
-const OPTIONAL_FIELDS = ['response_format', 'seed', 'thinking', 'temperature', 'top_p'] as const;
+const OPTIONAL_FIELDS = ['response_format', 'responseMimeType', 'seed', 'thinking', 'temperature', 'top_p'] as const;
 const MAX_OPTIONAL_FIELD_RETRIES = 3;
 
 function rejectedOptionalFields(diagnostic: UpstreamDiagnostic, protocol: CanonicalByokProtocol): (typeof OPTIONAL_FIELDS)[number][] {
@@ -896,6 +896,10 @@ function rejectedOptionalFields(diagnostic: UpstreamDiagnostic, protocol: Canoni
     names.push(diagnostic.param);
   }
   return OPTIONAL_FIELDS.filter((field) => {
+    if (field === 'responseMimeType') {
+      return protocol === 'gemini-generate-content' &&
+        /\b(?:responseMimeType|response_mime_type|json\s+mode)\b/i.test(`${diagnostic.param ?? ''} ${diagnostic.message}`);
+    }
     let aliases: string = field;
     if (field === 'response_format') aliases = protocol === 'openai-responses' ? 'response_format|json_object|text\\.format' : 'response_format|json_object';
     if (field === 'top_p' && protocol === 'gemini-generate-content') aliases = 'top_p|topP';
@@ -909,10 +913,11 @@ function removeRejectedOptionalFields(payload: Record<string, unknown>, diagnost
     : protocol === 'ollama-chat' ? payload.options : payload) as Record<string, unknown>;
   let removed = false;
   for (const field of rejectedOptionalFields(diagnostic, protocol)) {
-    const options = field === 'temperature' || field === 'top_p' || field === 'seed' ? sampler : payload;
+    const options = field === 'temperature' || field === 'top_p' || field === 'seed' || field === 'responseMimeType'
+      ? sampler : payload;
     const key = field === 'response_format' && protocol === 'openai-responses' ? 'text'
       : field === 'top_p' && protocol === 'gemini-generate-content' ? 'topP' : field;
-    if (Object.hasOwn(options, key)) {
+    if (options && typeof options === 'object' && Object.hasOwn(options, key)) {
       delete options[key];
       removed = true;
     }
