@@ -1,4 +1,5 @@
 import {
+  PRESENT_END_DATE_REGEX,
   parseDateToMonthIndex,
   type ResumeDocument,
   type RoleCategory,
@@ -409,8 +410,9 @@ function collectEvidenceSources(rawDoc: ResumeDocument): MasterEvidenceMatch[] {
     ...doc.skills.flatMap((group) => [group.category, ...group.items].map((snippet) => ({
       sourceType: 'skill' as const, sourceId: group.id, entryTitle: group.category, snippet,
     }))),
-    ...doc.certifications.filter((cert) => cert.trim().length > 0).map((snippet, idx) => ({
-      sourceType: 'skill' as const, sourceId: `cert-${idx}`, entryTitle: '证书与荣誉', snippet,
+    ...doc.certifications.map((cert, idx) => ({
+      sourceType: 'skill' as const, sourceId: `cert-${idx}`, entryTitle: '证书与荣誉',
+      snippet: stripNonHeldCredentialClauses(cert, true),
     })),
     ...doc.education.flatMap((ed) => {
       const eduText = [ed.school, ed.degree, ed.major, ed.honors || ''].filter(Boolean).join(' · ');
@@ -905,7 +907,7 @@ function parseExperienceBoundaryMonthCoord(
 ): number | null {
   const trimmed = (raw || '').trim();
   if (!trimmed) return null;
-  if (/^(至今|现在|目前|在职|present|current|now|ongoing|to\s*date)$/i.test(trimmed)) {
+  if (PRESENT_END_DATE_REGEX.test(trimmed)) {
     return nowCoord;
   }
 
@@ -1057,40 +1059,56 @@ function parseResumeYears(text: string): number | null {
   return /半年|半载/.test(text) ? 0.5 : null;
 }
 
-const NON_HELD_CREDENTIAL = String.raw`(?:尚?未(?:取得|获得|持有|通过|拿到|考取|注册)|(?:拟|准备|计划|正在)\s*(?:报考|备考|考取|考|申请|参加)|报考|备考(?:中)?|在读|在培|规培中|预计|待(?:取得|考取)|(?:认定|申请|考试)中|已(?:过期|失效)|(?:^|[\s:：(（]|本人|目前|尚|现|仍)(?:无(?!障碍|锡)|非(?!全日制))|\b(?:not\s+(?:yet\s+)?(?:certified|licensed|obtained)|preparing\s+for|studying\s+for|no\s+(?=\S)|candidate|pending|in progress|expired)\b)`;
-const NON_HELD_CREDENTIAL_REGEX = new RegExp(NON_HELD_CREDENTIAL, 'i');
-const STANDALONE_NON_HELD_STATUS = new RegExp(`^${NON_HELD_CREDENTIAL}\\s*中?$`, 'i');
+const CREDENTIAL_ENTITY = String.raw`(?:证书|资格(?:证(?:书)?)?|执业|规培证?|规范化培训|职称|执照|持证|认证|合格证|结业证|法考|司法考试|(?:注册)?会计师|审计师|税务师|精算师|(?:特许)?金融分析师|医师|护师|药师|技师|(?:[一二]级)?建造师|(?:注册)?(?:建筑师|结构工程师|电气工程师)|消防工程师|律师|教师|导游|安全员|焊工|电工|驾照|雅思|托福|英语[四六]级|日语能力(?:考试|测试)|项目管理专业人士|\b(?:CPA|CFA|PMP|FRM|ACCA|CKA|CKAD|CKS|CISSP|CISP|JLPT|IELTS|TOEFL|CET|TEM|CATTI|(?:AWS|GCP)\s+Certified|certifi(?:ed|cates?|cations?)|qualifications?|licen[cs]e[ds]?|licensure)\b)`;
+const NON_HELD_CREDENTIAL_ENTITY_REGEX = new RegExp(CREDENTIAL_ENTITY, 'i');
+const NON_HELD_STATUS = String.raw`(?:尚?未(?:取得|获得|持有|通过|拿到|考取|注册)|(?:尚在|正在)?(?:报考|备考)|在考|(?:在培|规培中)|(?:认定|申请|审核|考试)中|待(?:取得|考取)|已(?:过期|失效)|拟(?:于|在)[^()（）]{0,12}取得|(?:拟|准备|计划|正在|预计)\s*(?:\d{2,4}\s*年?(?:\d{1,2}月?)?\s*)?(?:考取|考|申请|参加|取得|获得|拿到|通过|获证|拿证)|\b(?:not\s+(?:yet\s+)?(?:certified|licensed|obtained)|preparing\s+for|studying\s+for|sitting|candidate|pending|in\s+progress|expired)\b)`;
+const NEGATED_CREDENTIAL = String.raw`(?:(?:没有|暂无|并非|无|非)\s*(?:相关\s*)?(?=${CREDENTIAL_ENTITY})|${CREDENTIAL_ENTITY}\s*[:：（(\[【［]?\s*(?:在读|(?:无|非)(?=\s*(?:[)）\]】］]|$)))|\b(?:no|not\s+an?)\s+(?:(?:valid|active)\s+)?(?=${CREDENTIAL_ENTITY}))`;
+const NON_HELD_CREDENTIAL_REGEX = new RegExp(`${NON_HELD_STATUS}|${NEGATED_CREDENTIAL}`, 'i');
+const STANDALONE_NON_HELD_STATUS = new RegExp(`^(?:目前|现|正|正在|尚|仍)?(?:${NON_HELD_STATUS}|在读|没有|暂无|并非|无|非)\\s*中?$`, 'i');
 
-function stripNonHeldCredentialClauses(field: string): string {
-  if (!NON_HELD_CREDENTIAL_REGEX.test(field)) return field;
+export function stripNonHeldCredentialClauses(text: string, isCertificationField = false): string {
+  const raw = (text || '').trim();
+  if (!NON_HELD_CREDENTIAL_REGEX.test(raw) && !/(?:[，,]\s*[(（]?\s*(?:没有|暂无|并非|无|非|在读))/.test(raw)) return raw;
 
-  const clauses: string[] = [];
+  const kept: string[] = [];
   let start = 0;
   let depth = 0;
   let followsComma = false;
+  let changed = false;
   const append = (end: number) => {
-    const clause = field.slice(start, end).trim();
-    if (!NON_HELD_CREDENTIAL_REGEX.test(clause)) {
-      clauses.push(clause);
+    const clause = raw.slice(start, end).trim();
+    if (followsComma && kept.length > 0 &&
+        (isCertificationField || NON_HELD_CREDENTIAL_ENTITY_REGEX.test(kept[kept.length - 1])) &&
+        STANDALONE_NON_HELD_STATUS.test(clause.replace(/^[（(\[【［]|[）)\]】］]$/g, '').trim())) {
+      kept[kept.length - 1] = '';
+      changed = true;
       return;
     }
-    // A comma-separated status such as “报考中” modifies the preceding credential.
-    if (followsComma && STANDALONE_NON_HELD_STATUS.test(clause.replace(/^[（(]|[）)]$/g, '').trim())) {
-      clauses[clauses.length - 1] = '';
+    if (!isCertificationField && !NON_HELD_CREDENTIAL_ENTITY_REGEX.test(clause)) {
+      kept.push(clause);
+      return;
     }
-    clauses.push('');
+    const status = NON_HELD_CREDENTIAL_REGEX.exec(clause);
+    if (!status) {
+      kept.push(clause);
+      return;
+    }
+    changed = true;
+    const prefix = clause.slice(0, status.index).replace(/[（(\[【［][^）)\]】］]*$/, '').trim();
+    // Preserve prose before a negative credential, but never leave the credential before its own modifier.
+    kept.push(isCertificationField || NON_HELD_CREDENTIAL_ENTITY_REGEX.test(prefix) ? '' : prefix);
   };
-  for (const { 0: token, index } of field.matchAll(/[()（），,；;。！？!?\n]|但/g)) {
-    if (token === '(' || token === '（') depth++;
-    else if (token === ')' || token === '）') depth = Math.max(0, depth - 1);
+  for (const { 0: token, index } of raw.matchAll(/[()（）\[\]【】［］，,；;。！？!?\n]|但/g)) {
+    if (/[（(\[【［]/.test(token)) depth++;
+    else if (/[）)\]】］]/.test(token)) depth = Math.max(0, depth - 1);
     else if (depth === 0) {
       append(index);
       start = index + token.length;
       followsComma = token === '，' || token === ',';
     }
   }
-  append(field.length);
-  return clauses.filter(Boolean).join('\n');
+  append(raw.length);
+  return changed ? kept.filter(Boolean).join('，') : raw;
 }
 
 function extractHardGates(mustHaveText: string, doc?: ResumeDocument): TieredJdHardGate[] {
@@ -1197,11 +1215,11 @@ function extractHardGates(mustHaveText: string, doc?: ResumeDocument): TieredJdH
     ? [
         doc.basics.headline,
         doc.basics.summary,
-        ...doc.certifications,
+        ...doc.certifications.map((cert) => stripNonHeldCredentialClauses(cert, true)),
         ...doc.skills.flatMap((s) => [s.category, ...s.items]),
         ...doc.education.flatMap((ed) => [ed.school, ed.degree, ed.honors || '']),
         ...(doc.customSections || []).flatMap((cs) => [cs.title, ...cs.items]),
-      ].map(stripNonHeldCredentialClauses).join('\n')
+      ].map((text) => stripNonHeldCredentialClauses(text)).join('\n')
     : '';
 
   const parseZhJlptLevel = (zhDigit?: string): number | null => {

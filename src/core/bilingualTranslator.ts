@@ -231,14 +231,18 @@ const HOSPITAL_TIER = String.raw`tertiary|secondary|top[ -]tier|(?:grade|tier|le
 const HOSPITAL_GRADE = String.raw`(?:class|grade)[ -]+[ABC]`;
 const HOSPITAL_LEVEL_FIRST = new RegExp(String.raw`\b(${HOSPITAL_TIER})[ -]*(?:class[ -]+|grade[ -]+)?([ABC])\b`, 'gi');
 const HOSPITAL_GRADE_FIRST = new RegExp(String.raw`\b(${HOSPITAL_GRADE})[ -]+(${HOSPITAL_TIER})\b`, 'gi');
-const CREDENTIAL_IDENTITIES: ReadonlyArray<readonly [RegExp, RegExp]> = [
-  [/注册会计师/, /\b(?:CPAs?|accountants?)\b/i],
-  [/教师资格证/, /\b(?:teachers?|teaching|educators?)\b/i],
-  [/护士执业证/, /\b(?:nurses?|nursing)\b/i],
-  [/执业医师/, /\b(?:physicians?(?!\s+assistants?\b)|medical practitioners?|doctors?)\b/i],
-  [/执业药师/, /\bpharmacists?\b/i],
-  [/法律职业资格|律师执业证/, /\b(?:bar|lawyers?|attorneys?|legal)\b/i],
+// Keep broad synonyms for identifying a source qualification, but require an explicit title to flag an unrelated addition.
+const CREDENTIAL_IDENTITIES: ReadonlyArray<readonly [RegExp, RegExp, RegExp]> = [
+  [/注册会计师/, /\b(?:CPAs?|(?:(?:certified\s+)?public\s+|certified\s+)?accountants?)\b/gi, /\b(?:CPA\s+(?:certification|licen[cs]e)|certified\s+(?:public\s+)?accountants?)\b/i],
+  [/教师资格证|[一二12]级教师/, /\b(?:certified\s+teachers?|teachers?|teaching|educators?)\b/gi, /\b(?:certified teachers?|teaching certificates?)\b/i],
+  [/护士执业证|注册护士/, /\b(?:(?:registered\s+)?nurses?|nursing)\b/gi, /\b(?:registered|licensed) nurses?\b/i],
+  [/执业医师(?!助理)/, /\b(?:(?:licensed\s+)?physicians?(?!\s+assistants?\b)|medical practitioners?|doctors?)\b/gi, /\blicensed\s+(?:physicians?(?!\s+assistants?\b)|medical practitioners?|doctors?)\b/i],
+  [/执业药师/, /\b(?:(?:licensed\s+)?pharmacists?)\b/gi, /\b(?:licensed|registered) pharmacists?\b/i],
+  [/法律职业资格|律师执业证/, /\b(?:bar|(?:licensed\s+)?lawyers?|(?:licensed\s+)?attorneys?|legal)\b/gi, /\b(?:licensed (?:lawyers?|attorneys?)|bar admission)\b/i],
+  [/建造师|(?<!第)[一二]建(?![设設筑築造])/, /\b(?:(?:certified|licensed|registered)\s+)?(?:constructors?|construction engineers?)\b/gi, /\b(?:certified|licensed|registered) (?:constructors?|construction engineers?)\b/i],
+  [/医师助理|医生助理/, /\bphysician assistants?\b/gi, /\bphysician assistants?\b/i],
 ];
+const NEGATED_CREDENTIAL_PREFIX = /\b(?:not|without|no|non)\s+(?:an?\s+)?$/i;
 const CURRENCY_CODE = /^(?:CNY|USD|EUR|GBP)$/;
 type NumericFact = { value: string; unit: string; label?: string };
 
@@ -286,7 +290,7 @@ const ENGLISH_YEARS = new RegExp(String.raw`\b(${ENGLISH_YEAR_NUMBERS.join('|')}
 
 function normalizeYearCounts(text: string): string {
   return text
-    .replace(/(?<![\d〇零一二两三四五六七八九十百千万亿])([〇零一二两三四五六七八九十百]+)\s*年(半)?/g,
+    .replace(/(?<![\d〇零一二两三四五六七八九十百千万亿])([〇零一二两三四五六七八九十百]+)\s*年(半)?(?!级|級|龄|度|纪|限|轻)/g,
       (_, count: string, half) => `${expandChineseScaleNumber(count.replaceAll('〇', '零'))}${half ? '.5' : ''}年`)
     .replace(/(?<![\d.])(\d+)\s*年半|半年/g, (_, count) => `${count ?? '0'}.5年`)
     .replace(ENGLISH_YEARS, (_, count: string, ones?: string, half?: string, unit?: string) => {
@@ -444,7 +448,15 @@ function preservesCompletionStatus(source: string, translation: string): boolean
 
 function translationFactMismatch(source: string, translation: string): FactMismatch | undefined {
   if (!preservesCompletionStatus(source, translation)) return 'publication or certification status';
-  if (CREDENTIAL_IDENTITIES.some(([zh, en]) => zh.test(source) && !en.test(translation))) return 'credential identity';
+  for (const [zh, en, explicitTitle] of CREDENTIAL_IDENTITIES) {
+    if (zh.test(source)) {
+      if (![...translation.matchAll(en)].some(({ index }) => !NEGATED_CREDENTIAL_PREFIX.test(translation.slice(0, index)))) {
+        return 'credential identity';
+      }
+    } else if (explicitTitle.test(translation)) {
+      return 'credential identity';
+    }
+  }
   return numericFactMismatch(source, translation);
 }
 

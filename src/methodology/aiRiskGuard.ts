@@ -141,23 +141,29 @@ const DATE_EXEMPTION_REGEX =
   /(?<![\d.,¥$€])(?:19\d{2}|20\d{2}|2100)(?:\s*年(?:\d{1,2}月)?(?:\d{1,2}日)?|[./-](?:0?[1-9]|1[0-2])(?:[./-]\d{1,2})?)(?![\d%万亿倍])/g;
 
 const DECIMAL = String.raw`(?<![\d.])(?:[+−-]\s*)?\d+(?:,\d{3})*(?:\.\d+)?`;
-const CURRENCY_CODE = 'CNY|RMB|USD|EUR|GBP|HKD|JPY';
-const CURRENCY_PREFIX = String.raw`(?:[¥￥$€£]|\b(?:${CURRENCY_CODE})\b)`;
+const CURRENCY_CODE = 'CNY|RMB|USD|EUR|GBP|HKD|CAD|AUD|SGD|TWD|JPY';
+const DOLLAR_SYMBOL = String.raw`(?:US|HK|CA|AU|SG|NT)\$`;
+const CURRENCY_PREFIX = String.raw`(?:\b${DOLLAR_SYMBOL}|[¥￥$€£]|\b(?:${CURRENCY_CODE})\b)`;
 const CURRENCY_SCALE = '万亿|万|亿|千|百|thousand|million|billion|[kmwb]';
 const ZH_CURRENCY = '美金|美元|人民币|港元|港币|欧元|英镑|日元|元';
-const EN_CURRENCY = 'dollars?|euros?|pounds?|yen|yuan';
+const EN_CURRENCY = String.raw`(?:(?:US|U\.S\.|HK|Hong\s+Kong|CA|Canadian|AU|Australian|SG|Singapore|NT)\s+)?dollars?|euros?|pounds?|yen|yuan`;
 const CURRENCY_SUFFIX = `(?:${ZH_CURRENCY}|(?:${CURRENCY_CODE}|${EN_CURRENCY})(?![A-Za-z0-9]))`;
 const SUFFIX_CURRENCY_VALUE = String.raw`(?:(?:${CURRENCY_SCALE})\s*)?${CURRENCY_SUFFIX}`;
-const PREFIX_CURRENCY_KEY = new RegExp(String.raw`^([¥$€£]|${CURRENCY_CODE})([+-]?\d+(?:\.\d+)?)(${CURRENCY_SCALE})?$`, 'i');
-const SUFFIX_CURRENCY_KEY = new RegExp(String.raw`^([+-]?\d+(?:\.\d+)?)\+?(${CURRENCY_SCALE})?(${ZH_CURRENCY}|${CURRENCY_CODE}|${EN_CURRENCY})$`, 'i');
+const PREFIX_CURRENCY_KEY = new RegExp(String.raw`^(${DOLLAR_SYMBOL}|[¥$€£]|${CURRENCY_CODE})([+-]?\d+(?:\.\d+)?)(${CURRENCY_SCALE})?$`, 'i');
+const SUFFIX_CURRENCY_KEY = new RegExp(String.raw`^([+-]?\d+(?:\.\d+)?)\+?(${CURRENCY_SCALE})?(${ZH_CURRENCY}|${CURRENCY_CODE}|${EN_CURRENCY.replaceAll(String.raw`\s+`, '')})$`, 'i');
+const DOLLAR_CODES: Readonly<Record<string, string>> = {
+  us: 'usd', 'u.s.': 'usd', hk: 'hkd', hongkong: 'hkd', ca: 'cad', canadian: 'cad',
+  au: 'aud', australian: 'aud', sg: 'sgd', singapore: 'sgd', nt: 'twd',
+};
 const CURRENCY_CODES: Readonly<Record<string, string>> = {
   '¥': 'cny', rmb: 'cny', 人民币: 'cny', 元: 'cny', yuan: 'cny',
   '$': 'usd', 美元: 'usd', 美金: 'usd', dollar: 'usd', dollars: 'usd',
+  'us$': 'usd', 'hk$': 'hkd', 'ca$': 'cad', 'au$': 'aud', 'sg$': 'sgd', 'nt$': 'twd',
   '€': 'eur', 欧元: 'eur', euro: 'eur', euros: 'eur',
   '£': 'gbp', 英镑: 'gbp', pound: 'gbp', pounds: 'gbp',
   港元: 'hkd', 港币: 'hkd', 日元: 'jpy', yen: 'jpy',
 };
-const ZH_UNITS = '个?百分点|基点|秒|分钟|小时|倍|万亿|万平|万|亿|千|天|周|个月|月|年|次|人团队|人员|人次|人数|人|个|条|家|套|款|项|份|篇|台|例|张\\s*(?:病床|床位)|床|课时|节|件|单|户|座|吨|公里|毫克|微克|千克|公斤|克|毫升|升|毫米|厘米|米|节点|实例|业务线|模块|组件|页面|客户|用户|日活|月活';
+const ZH_UNITS = '个?百分点|基点|秒|分钟|小时|倍|万亿|万平|万|亿|千|天|周|个月|月|年|次|人团队|人员|人次|人数|人|个|条|家|套|款|项|份|篇|台|例|张\\s*(?:病床|床位)|床|课时|节|件|单|户|座|吨|公里|毫克|微克|千克|公斤|克|毫升|微升|升|毫米|厘米|米|节点|实例|业务线|模块|组件|页面|客户|用户|日活|月活';
 const EN_UNITS = 'percentage points?|percent|pp|pt|bps|ms|s|qps|tps|rpm|rps|fps|x|gb|tb|mb|stars?|years?|months?|weeks?|days?|users?|customers?|clients?|people|employees?|members?|engineers?|teams?|projects?|services?|modules?|pages?|papers?|publications?|[kwmb]|kg|mg|[μµu]g|ng|pg|g|mL|[μµu]L|dL|L|mm|cm|[μµu]m|nm|km|ha|m[²³23]|kWh|Wh|kW|W|MPa|kPa|Pa|mmHg|mol|mmol|dB|IU|Hz|kHz|MHz|GHz|FTEs?|oz|lbs?|psi';
 const CLAIM_UNIT = String.raw`(?:[%％°℃]|${SUFFIX_CURRENCY_VALUE}|${ZH_UNITS}|(?:${EN_UNITS})(?![A-Za-z0-9]))`;
 const CLAIM_WITH_UNIT = String.raw`${DECIMAL}(?:\s*\+)?(?:\s*[A-Za-zμµ]{1,6}(?:[/^·][A-Za-zμµ0-9]{1,6})+|\s*${CLAIM_UNIT}|[A-Za-zμµ][A-Za-zμµ0-9²³/^·]*)`;
@@ -565,7 +571,7 @@ function countTokenOverlap(a: Set<string>, b: Set<string>): number {
 
 type StatQualifier = '' | 'p99' | 'p95' | 'p90' | 'p50' | 'avg' | 'daily-avg' | 'monthly-avg' | 'max' | 'min';
 type NumericComparator = 'exact' | 'gt' | 'gte' | 'lt' | 'lte' | 'approx';
-type NumericDirection = 'increase' | 'decrease' | '';
+type NumericDirection = 'increase' | 'decrease' | 'not-increase' | 'not-decrease' | '';
 
 interface ContextualNumericClaim {
   raw: string;
@@ -825,7 +831,7 @@ function classifyCanonicalClaim(norm: string): {
     const unit = prefixCurrency?.[1] ?? suffixCurrency![3];
     const value = prefixCurrency?.[2] ?? suffixCurrency![1];
     const scale = prefixCurrency ? prefixCurrency[3] : suffixCurrency![2];
-    const code = CURRENCY_CODES[unit.toLowerCase()] ?? unit;
+    const code = CURRENCY_CODES[unit] ?? DOLLAR_CODES[unit.replace(/dollars?$/, '')] ?? unit;
     const amount = shiftDecimal(value, Math.log10(getScaleFactor(scale ?? '') ?? 1));
     return { family: 'currency', normalizedValue: `${code}:${amount}`, numericValue: Number(amount), unitSubkind: code };
   }
@@ -984,7 +990,7 @@ function classifyCanonicalClaim(norm: string): {
   const unitMatch = core.match(/^([+-]?\d+(?:\.\d+)?)(?:\+)?([^\d.].*)?$/);
   if (unitMatch) {
     const [, value, rawUnit] = unitMatch;
-    const unit = rawUnit?.replace(/[μµ](?=[gl](?:$|[^a-z]))/g, 'u');
+    const unit = rawUnit === '微克' ? 'ug' : rawUnit === '微升' ? 'ul' : rawUnit?.replace(/[μµ](?=[gl](?:$|[^a-z]))/g, 'u');
     const num = Number(value);
     if (Number.isFinite(num)) {
       return unit
@@ -1318,10 +1324,14 @@ const GENERIC_METRIC_NOUN_STRIP_REGEX =
   /(?:响应耗时|响应时间|响应速度|响应延迟|接口响应|延迟|时延|耗时|时间|时长|速度|周期|吞吐量?|并发量?|流量|请求量|调用量|比例|比率|百分比|幅度|降幅|跌幅|增幅|涨幅|倍率|倍数|指标|数据|结果|表现|性能|效率|水平|接口|系统|服务|模块|链路|平台|页面|应用|\b(?:api|service|system|module|pipeline|platform|page|app|metric|rate|ratio|percentage|latency|duration|time|response|performance|efficiency)\b)/gi;
 
 const DECREASE_DIRECTION_REGEX =
-  /(?:降低|下降|降了|下跌|下滑|回落|走低|缩小|缩窄|缩短|压降|减少|缩减|削减|节省|节约|压缩|降幅|跌幅|收敛|\b(?:reduc(?:e|ed|ing|tion)|cut(?:ting)?|lower(?:ed|ing)?|decreas(?:e|ed|ing)|drop(?:ped)?|fell|fall(?:en|ing)?|declin(?:e|ed|ing)|sav(?:e|ed|ing)|shrink|narrow(?:ed|ing)?|less)\b)/i;
+  /(?:降低|下降|降了|下跌|暴跌|下挫|下滑|回落|走低|缩小|缩窄|缩短|压降|减少|缩减|削减|节省|节约|压缩|降幅|跌幅|收敛|\b(?:down|downsiz(?:e|ed|ing)|reduc(?:e|ed|ing|tion)|cut(?:ting)?|lower(?:ed|ing)?|decreas(?:e|ed|ing)|drop(?:ped)?|fell|fall(?:en|ing)?|declin(?:e|ed|ing)|sav(?:e|ed|ing)|shrink|narrow(?:ed|ing)?|less)\b)/i;
 
 const INCREASE_DIRECTION_REGEX =
-  /(?:提升|提高|增长(?!团队|部门|小组|策略|业务线)|增加|上涨|上升|攀升|走高|扩充|扩大|增幅|涨幅|翻倍|\b(?:increas(?:e|ed|ing)|rise|rose|risen|rising|grew|growth(?!\s+(?:team|department|strategy))|lift(?:ed|ing)?|boost(?:ed)?|rais(?:e|ed|ing)|higher|more)\b)/i;
+  /(?:提升|提高|增长(?!团队|部门|小组|策略|业务线)|增加|上涨|上升|飙升|上扬|攀升|走高|扩充|扩大|增幅|涨幅|翻倍|\b(?:up|expand(?:ed|ing)?|increas(?:e|ed|ing)|rise|rose|risen|rising|grew|growth(?!\s+(?:team|department|strategy))|lift(?:ed|ing)?|boost(?:ed)?|rais(?:e|ed|ing)|higher|more)\b)/i;
+
+const DIRECTION_NEGATION = /(?:不再|并未|没有|停止|\b(?:no\s+longer|did\s+not|not)\b)\s*/;
+const NEGATED_DECREASE = new RegExp(`${DIRECTION_NEGATION.source}${DECREASE_DIRECTION_REGEX.source}`, 'i');
+const NEGATED_INCREASE = new RegExp(`${DIRECTION_NEGATION.source}${INCREASE_DIRECTION_REGEX.source}`, 'i');
 
 const SPEEDUP_DIRECTION_REGEX =
   /(?:提速|加快|加速|效率提升|性能提升|\b(?:faster|speedup|accelerat(?:e|ed|ing))\b)/i;
@@ -1336,11 +1346,13 @@ function detectClaimDirection(
   family: ContextualNumericClaim['family'],
   comparator: NumericComparator,
 ): NumericDirection {
+  // List conjunctions also join metric objects (e.g. “节省税务与采购成本”).
+  const local = before.split(/并且|同时|(?<![合吞兼一相])并(?!发|行|购|列|存|未|没|不)|\b(?:while|whereas|but)\b/i).at(-1)!
+    .replace(/\b(?:more|less|lower|higher)\s+than\b/gi, '');
+  if (NEGATED_DECREASE.test(local)) return 'not-decrease';
+  if (NEGATED_INCREASE.test(local)) return 'not-increase';
   if (raw.startsWith('-')) return 'decrease';
   if (raw.startsWith('+')) return 'increase';
-  // List conjunctions also join metric objects (e.g. “节省税务与采购成本”).
-  const local = before.split(/并且|同时|(?<![合吞兼一相])并(?!发|行|购|列|存)|\b(?:while|whereas|but)\b/i).at(-1)!
-    .replace(/\b(?:more|less|lower|higher)\s+than\b/gi, '');
   // “QPS 提升至” reports an attained throughput level, as does “QPS 到”.
   if (family === 'throughput' && /(?:提(?:升)?|提高)[至到]\s*$/.test(local)) return '';
   // A duration capped at X (“耗时缩短至 X 以内”) is an upper bound on the result.
@@ -1348,8 +1360,8 @@ function detectClaimDirection(
   const decrease = DECREASE_DIRECTION_REGEX.test(local);
   const increase = INCREASE_DIRECTION_REGEX.test(local);
   if (decrease !== increase) return decrease ? 'decrease' : 'increase';
-  if (/^\s*(?:的\s*)?(?:降低|下降|下跌|下滑|回落|走低|缩小|缩窄|降幅|跌幅|reduction\b|decrease\b|drop\b)/i.test(after)) return 'decrease';
-  if (/^\s*(?:的\s*)?(?:提升|增长|增加|上涨|上升|攀升|走高|增幅|涨幅|increase\b|growth\b)/i.test(after)) return 'increase';
+  if (/^\s*(?:的\s*)?(?:降低|下降|下跌|暴跌|下挫|下滑|回落|走低|缩小|缩窄|降幅|跌幅|reduction\b|decrease\b|drop\b|down\b)/i.test(after)) return 'decrease';
+  if (/^\s*(?:的\s*)?(?:提升|增长|增加|上涨|上升|飙升|上扬|攀升|走高|增幅|涨幅|increase\b|growth\b|up\b)/i.test(after)) return 'increase';
   if (/\boptimi[sz](?:ed?|ing)\b.{0,48}\b(?:latency|bundle\s+size|response\s+time)\s+by\s*$/i.test(local)) return 'decrease';
   return '';
 }
@@ -2163,6 +2175,7 @@ function resolveInputFactsText(input: BulletRiskAuditInput): string {
 const CREDENTIAL_PATTERNS = [
   /执业医师(?:资格证?)?|医师(?:执业证|资格证)/gi,
   /注册会计师|\bCPA\b(?!\s*(?:成本|投放|低于|下降|降低|为|达|[=<>\d]))/gi,
+  /特许金融分析师|\bCFA\b|\b(?:PMP|FRM|ACCA|CKA|CKAD|CKS|CISSP)\b/gi,
   /法律职业资格|律师执业证/gi,
   /[一二]级建造师|注册(?:建筑师|结构工程师|电气工程师)|教师资格证|护士执业证|执业药师/gi,
   /\b(?:GMP|GCP)\b/gi,
@@ -2170,81 +2183,149 @@ const CREDENTIAL_PATTERNS = [
   /\b(?:SCI|SSCI|CSSCI)\s*(?:Q[1-4]\b|[一二三四1-4]区)/gi,
   SCOPED_STANDARD_REGEX,
 ];
-const PENDING_PUBLICATION = /投稿|在投|在审|送审|审稿中|待发表|返修|大修|小修|\b(?:submitted|under review|pending publication|accepted\s+for\s+review)\b/i;
-const PENDING_CREDENTIAL = /报考|备考|准备考取|拟取得|待取得|正在申请|尚未|未(?:取得|获得|通过|持有)|无(?:证书|资格|执业医师)|非执业医师|\b(?:studying for|preparing for|not yet|pending certification)\b/i;
+const PENDING_PUBLICATION = /投稿|在投|在审|送审|审稿中|待发表|尚?未(?:发表|录用|见刊)|返修|大修|小修|\b(?:submitted|under review|pending (?:publication|acceptance)|accepted\s+for\s+review|not\s+(?:yet\s+)?(?:published|accepted))\b/i;
+const PENDING_CREDENTIAL = /报考|备考|在考|在培|规培中|认定中|准备考取|拟.{0,12}取得|待取得|正在申请|尚?未(?:取得|获得|通过|持有)|没有|暂无|并非|无(?:证书|资格|执业医师|注册会计师)|非(?:执业医师|注册会计师)|\b(?:studying for|preparing for|not yet|candidate|sitting|pending|expired)\b/i;
 const PUBLICATION_ACHIEVED = /发表|录用|刊登|见刊|刊出|已(?:被)?接收|\b(?:published|in\s+press|accepted(?!\s+for\s+review))\b/i;
-const CREDENTIAL_ACHIEVED = /具备|拥有|持证|持有|取得|获得|考取|获证|(?:已|成功)?通过|\b(?:certified|licensed|earned|obtained)\b/i;
-const STATUS_NOT_ACHIEVED = /(?:[未无拟待]|不曾|计划|准备|尚未|正在)(?:取得|获得|持有|通过|发表|录用|刊登|考取|见刊|刊出|接收)|不具备|(?:\bnot\s+(?:yet\s+)?)(?:certified|licensed|published|accepted)\b/i;
+const CREDENTIAL_ACHIEVED = /具备|拥有|持证|持有|取得|获得|考取|获证|通过|\b(?:certified|licensed|earned|obtained)\b/i;
+const NEGATED_PUBLICATION_ACHIEVEMENT = /(?:[未待拟]|不曾|计划|准备|尚未|正在)(?:发表|录用|刊登|见刊|刊出|接收)|\b(?:not\s+(?:yet\s+)?(?:been\s+)?(?:published|accepted)|accepted\s+for\s+review)\b/gi;
+const NEGATED_CREDENTIAL_ACHIEVEMENT = /(?:尚未|未|不曾|计划|准备|不|拟.{0,12}|待)(?:具备|拥有|持证|持有|取得|获得|考取|获证|通过)|\bnot\s+(?:yet\s+)?(?:been\s+)?(?:certified|licensed|earned|obtained)\b/gi;
+const CREDENTIAL_TRAILING_STATUS = /(?:报考中|备考中|在考|在培|规培中|认定中|\b(?:candidate|sitting(?:\s+\d{4})?|pending(?: certification)?|expired)\b)\s*$/i;
+const CREDENTIAL_ENTITY = /证书|资格|执照|职称|规培|持证|认证|\b(?:certifications?|certificates?|licen[cs]es?|licensure|qualifications?)\b/i;
+const ATTACHED_STATUS = /^(?:在培|规培中|备考(?:中)?|报考(?:中)?|在考|认定中|尚?未(?:取得|获得|通过|持有)|待取得|待发表|在审|投稿中|在投|\b(?:candidate|sitting(?:\s+\d{4})?|pending(?: certification| publication| acceptance)?|expired|under review|accepted for review)\b)\s*(?:[,，]|$)/i;
+const PAPER_COUNT = /(\d+)\s*(?:篇|(?:papers?|publications?|articles?)\b)/gi;
+
+function splitStatusClauses(text: string): string[] {
+  // Acronyms and standalone status qualifiers belong to the preceding claim, not independent evidence.
+  return splitOwnershipClauses(text.normalize('NFKC').replace(/\(([^()]*)\)|\[([^\[\]]*)\]|【([^【】]*)】/g,
+    (_, parens, brackets, lenticular) => {
+      const content = (parens ?? brackets ?? lenticular).trim();
+      return /^(?:CPA|CFA|PMP|FRM|ACCA|CKA|CKAD|CKS|CISSP)$/i.test(content) || ATTACHED_STATUS.test(content)
+        ? ` ${content}` : `；${content}；`;
+    }).replace(/[()[\]【】]/g, '；'));
+}
+
+interface PublicationClaim {
+  clause: string;
+  key: string;
+  count: number;
+}
+
+function publicationClaim(clause: string): PublicationClaim {
+  let count = 0;
+  const key = clause.replace(PAPER_COUNT, (_, amount: string) => { count += Number(amount); return ' '; })
+    .replace(/已(?:被)?|另有|发表|录用|刊登|见刊|刊出|接收|期刊|论文|\b(?:published|accepted|in press|papers?|publications?|articles?|the|an?|was|were|been|in|at|to|for|of)\b/gi, ' ')
+    .replace(/[^\p{L}\p{N}]+/gu, '').toLowerCase();
+  return { clause, key, count: count || 1 };
+}
+
+function publicationAchieved(clause: string): boolean {
+  return PUBLICATION_ACHIEVED.test(clause.replace(NEGATED_PUBLICATION_ACHIEVEMENT, ' '));
+}
+
+function credentialKeys(clause: string): Map<string, string> {
+  const keys = new Map<string, string>();
+  for (const pattern of CREDENTIAL_PATTERNS) {
+    for (const [claim] of clause.matchAll(pattern)) {
+      const key = claim.toLowerCase().replace(/\s+/g, '')
+        .replace(/^(?:执业医师(?:资格证?)?|医师(?:执业证|资格证))$/, '执业医师资格')
+        .replace(/^注册会计师$/, 'cpa').replace(/^特许金融分析师$/, 'cfa')
+        .replace(/([一二三四1-4])区$/, (_, rank: string) => `q${'一二三四'.includes(rank) ? '一二三四'.indexOf(rank) + 1 : rank}`);
+      if (!keys.has(key)) keys.set(key, claim);
+    }
+  }
+  return keys;
+}
+
+function credentialAchieved(clause: string): boolean {
+  return !CREDENTIAL_TRAILING_STATUS.test(clause) && CREDENTIAL_ACHIEVED.test(clause.replace(NEGATED_CREDENTIAL_ACHIEVEMENT, ' '));
+}
 const CLINICAL_OWNERSHIP = /(?:独立|独自|单独)(?:主刀|开展|实施|操作|完成)|主刀/gi;
 
 function detectCredentialAndStatusRisks(input: BulletRiskAuditInput, factsText: string): AiRiskWarning[] {
   const { originalText, rewrittenText, doc } = input;
   if (originalText === rewrittenText) return [];
   const warnings: AiRiskWarning[] = [];
-  const originalClauses = splitOwnershipClauses(originalText);
-  const rewrittenClauses = splitOwnershipClauses(rewrittenText);
-  const label = (claim: string) => claim.toLowerCase().replace(/\s+/g, '')
-    .replace(/(?:执业医师(?:资格证?)?|医师(?:执业证|资格证))/, '执业医师资格')
-    .replace(/^注册会计师$/, 'cpa')
-    .replace(/([一二三四1-4])区$/, (_, rank: string) => `q${'一二三四'.includes(rank) ? '一二三四'.indexOf(rank) + 1 : rank}`);
+  const rewrittenClauses = splitStatusClauses(rewrittenText);
   const warn = (claim: string, message: string) => {
     warnings.push({ code: 'UNVERIFIED_SKILL_ADDED', severity: 'high', claim, message });
   };
 
   const grounded = [originalText, factsText, input.extraGroundedSkillText, ...(input.techStack ?? []),
     ...(input.extraNumericSources ?? []).map(({ text }) => text)];
-  const proposal = rewrittenText.normalize('NFKC');
-  let evidenceClauses: string[] | undefined;
-  const getEvidenceClauses = () => {
-    if (evidenceClauses === undefined) {
-      const sources = doc ? [...grounded, buildFullResumeSkillEvidenceText(doc)] : grounded;
-      evidenceClauses = sources.flatMap((source) => source ? splitOwnershipClauses(source) : []);
-    }
-    return evidenceClauses;
-  };
-  for (const pattern of CREDENTIAL_PATTERNS) {
-    const candidateMatches = [...proposal.matchAll(pattern)];
-    if (candidateMatches.length === 0) continue;
-    const held = new Set<string>();
-    const pending = new Set<string>();
-    for (const clause of getEvidenceClauses()) {
-      const destination = PENDING_CREDENTIAL.test(clause) || PENDING_PUBLICATION.test(clause) || STATUS_NOT_ACHIEVED.test(clause)
-        ? pending : held;
-      for (const [claim] of clause.matchAll(pattern)) destination.add(label(claim));
+  const held = new Set<string>();
+  const pending = new Set<string>();
+  const candidateKeys = rewrittenClauses.map(credentialKeys);
+  const publicationCandidates = rewrittenClauses.filter(publicationAchieved).map(publicationClaim);
+  const unnamedCredentialCandidates = rewrittenClauses.filter((clause, index) =>
+    candidateKeys[index].size === 0 && CREDENTIAL_ENTITY.test(clause) && credentialAchieved(clause));
+
+  if (candidateKeys.some((keys) => keys.size) || publicationCandidates.length || unnamedCredentialCandidates.length) {
+    const sources = new Set((doc ? [...grounded, buildFullResumeSkillEvidenceText(doc)] : grounded)
+      .flatMap((source) => source ? splitStatusClauses(source) : []));
+    const publications = new Map<string, number>();
+    let hasPendingPublication = false;
+    let hasPendingCredential = false;
+    let unnamedCredentials = 0;
+    for (const clause of sources) {
+      const keys = credentialKeys(clause);
+      const published = publicationAchieved(clause);
+      const pendingPublication = !published && PENDING_PUBLICATION.test(clause);
+      const pendingCredential = !credentialAchieved(clause) && PENDING_CREDENTIAL.test(clause);
+      hasPendingPublication ||= pendingPublication;
+      hasPendingCredential ||= pendingCredential && (keys.size > 0 || CREDENTIAL_ENTITY.test(clause));
+      for (const key of keys.keys()) (pendingCredential || pendingPublication ? pending : held).add(key);
+      if (published) {
+        const { key, count } = publicationClaim(clause);
+        publications.set(key, Math.max(publications.get(key) ?? 0, count));
+      }
+      if (keys.size === 0 && CREDENTIAL_ENTITY.test(clause) && credentialAchieved(clause)) unnamedCredentials++;
     }
     const warned = new Set<string>();
-    for (const [claim] of candidateMatches) {
-      const key = label(claim);
-      if (held.has(key) || warned.has(key)) continue;
-      if (!pending.has(key)) {
-        warn(claim, `改写新增了简历和已核实事实中未出现的资格、认证或标准「${claim}」，请核实后再采纳。`);
-      } else if (rewrittenClauses.some((clause) => !PENDING_CREDENTIAL.test(clause) && !PENDING_PUBLICATION.test(clause)
-        && !STATUS_NOT_ACHIEVED.test(clause) && [...clause.matchAll(pattern)].some(([word]) => label(word) === key))) {
-        warn(claim, `简历中「${claim}」的依据仍为未取得或正在报考，请核实后再采纳。`);
+    for (const [index, clause] of rewrittenClauses.entries()) {
+      const unfinished = (!credentialAchieved(clause) && PENDING_CREDENTIAL.test(clause)) ||
+        (!publicationAchieved(clause) && PENDING_PUBLICATION.test(clause));
+      for (const [key, claim] of candidateKeys[index]) {
+        if (held.has(key) || warned.has(key)) continue;
+        if (!pending.has(key)) {
+          warn(claim, `改写新增了简历和已核实事实中未出现的资格、认证或标准「${claim}」，请核实后再采纳。`);
+        } else if (!unfinished) {
+          warn(claim, `简历中「${claim}」的依据仍为未取得或正在报考，请核实后再采纳。`);
+        } else continue;
+        warned.add(key);
       }
-      warned.add(key);
     }
-  }
 
-  for (const [pending, achieved, message] of [
-    [PENDING_PUBLICATION, PUBLICATION_ACHIEVED, '改写将投稿或审稿状态升级为发表或录用，请核实后再采纳。'],
-    [PENDING_CREDENTIAL, CREDENTIAL_ACHIEVED, '改写将未取得或正在报考的资质写成已取得，请核实后再采纳。'],
-  ] as const) {
-    const candidates = rewrittenClauses.filter((clause) => achieved.test(clause) && !pending.test(clause)
-      && !STATUS_NOT_ACHIEVED.test(clause));
-    if (!candidates.length) continue;
-    const sources = getEvidenceClauses();
-    if (!sources.some((clause) => pending.test(clause))) continue;
-    const upgraded = candidates.find((clause) => !sources.includes(clause));
-    if (upgraded) warn(upgraded, message);
+    if (hasPendingPublication) {
+      const originalClauses = splitStatusClauses(originalText);
+      const originalOnlyPending = originalClauses.some((clause) => PENDING_PUBLICATION.test(clause)) &&
+        !originalClauses.some(publicationAchieved);
+      // Spend evidence once; named venues/facets must be present in published evidence, not just submitted evidence.
+      for (const candidate of publicationCandidates.sort((a, b) => b.key.length - a.key.length)) {
+        let remaining = candidate.count;
+        for (const [key, count] of publications) {
+          if (candidate.key && key !== candidate.key) continue;
+          const used = Math.min(remaining, count);
+          publications.set(key, count - used);
+          remaining -= used;
+          if (remaining === 0) break;
+        }
+        if (remaining > 0 || (!candidate.key && originalOnlyPending)) {
+          warn(candidate.clause, '改写将投稿或审稿状态升级为发表或录用，请核实后再采纳。');
+          break;
+        }
+      }
+    }
+    if (hasPendingCredential && unnamedCredentialCandidates.length > unnamedCredentials) {
+      warn(unnamedCredentialCandidates[unnamedCredentials], '改写将未取得或正在报考的资质写成已取得，请核实后再采纳。');
+    }
   }
 
   const clinical = /手术|临床操作|诊疗操作|内镜|主刀/;
   if (clinical.test(`${originalText} ${rewrittenText}`) && /协助|跟台|参与|配合|带教|指导下/.test(originalText)) {
     const hasAuthority = (clause: string) => ownershipClaims(clause, CLINICAL_OWNERSHIP).filter((claim) =>
       claim.includes('主刀') || clinical.test(clause) || clause === claim);
-    const originalCount = originalClauses.reduce((count, clause) => count + hasAuthority(clause).length, 0);
-    const proposalClaims = rewrittenClauses.flatMap(hasAuthority);
+    const originalCount = splitOwnershipClauses(originalText).reduce((count, clause) => count + hasAuthority(clause).length, 0);
+    const proposalClaims = splitOwnershipClauses(rewrittenText).flatMap(hasAuthority);
     if (proposalClaims.length > originalCount) {
       const claim = proposalClaims[originalCount];
       warnings.push({ code: 'OWNERSHIP_ESCALATION', severity: 'high', claim, message: `改写将手术或临床操作的协作职责升级为「${claim}」，请保留真实授权范围。` });

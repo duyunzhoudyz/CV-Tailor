@@ -3,6 +3,7 @@ import { DEFAULT_RESUME_DOCUMENT } from '../core/sampleResumes';
 import { auditAiBulletProposal, auditAiFullProposal, buildSummaryExtraNumericSources, extractNumericClaims } from '../methodology/aiRiskGuard';
 import { analyzeJdGapWithMaster, extractJobMetadataFromJd, parseTieredJdRequirements } from '../methodology/jdGapAnalyzer';
 import { CONTRACT_METRIC_REGEX, evaluateContractBullet, isMostlyEnglishBullet } from '../methodology/methodologyContract';
+import { auditResumeDocument } from '../methodology/resumeAuditEngine';
 import { extractTechTermsFromText, matchesTechTerm } from '../methodology/techLexicon';
 
 const audit = (originalText: string, rewrittenText: string) => auditAiBulletProposal({ originalText, rewrittenText });
@@ -17,6 +18,13 @@ describe('跨行业改写风控', () => {
   it.each([
     ['营收同比 -5%', '营收同比 +5%', '+5%'],
     ['营收同比下降 5%', '营收同比增长 5%', '5%'],
+    ['营收同比暴跌 5%', '营收同比飙升 5%', '5%'],
+    ['营收同比下挫 5%', '营收同比上扬 5%', '5%'],
+    ['Revenue was down 5%', 'Revenue was up 5%', '5%'],
+    ['营收同比下降 5%', '营收不再下降 5%', '5%'],
+    ['营收同比增长 5%', '营收并未增长 5%', '5%'],
+    ['营收同比增长 5%', '营收没有增长 5%', '5%'],
+    ['营收同比下降 5%', '营收停止下降 5%', '5%'],
     ['营收同比下降 5%', '营收同比上升 5%', '5%'],
     ['错误率下降5%', '错误率上升5%', '5%'],
     ['营收同比下跌 5%', '营收同比上涨 5%', '5%'],
@@ -26,6 +34,9 @@ describe('跨行业改写风控', () => {
     ['峰值 QPS 下降至 15000', '峰值 QPS 提升至 15000', '15000'],
     ['营收 500 万', 'Annual revenue of 5M USD', '5M USD'],
     ['营收 500 万', '营收 500万美金', '500万美金'],
+    ['营收 500 万', 'Annual revenue of 5M US dollars', '5M US dollars'],
+    ['Delivered $5M annual revenue', 'Delivered HK$5M annual revenue', 'HK$5M'],
+    ['Budget of 5M Canadian dollars', 'Budget of 5M Australian dollars', '5M Australian dollars'],
     ['营收 500 万', 'Annual revenue of 5 million dollars', '5 million dollars'],
     ['预算 50K HKD', '预算 50K CNY', '50K CNY'],
     ['净息差缩窄 0.5 个百分点', '净息差提升 0.5 个百分点', '0.5 个百分点'],
@@ -73,6 +84,18 @@ describe('跨行业改写风控', () => {
     ['净息差缩小 0.50pp', '净息差缩小 50 基点'],
     ['净息差缩小 50 bps', '净息差绝对降幅 0.5%'],
     ['按 CAS 14、IFRS 15 和 GB/T 19001 执行，使用 Python 3.11', '使用 Python 3.12，遵循 CAS14、IFRS 15 及 GB / T 19001'],
+    ['营收 500 万港币', 'Delivered HK$5M annual revenue'],
+    ['Budget of 5M Hong Kong dollars', 'Budget of HK$5M'],
+    ['Budget of 5M U.S. dollars', 'Budget of US$5M'],
+    ['Budget of 5M Canadian dollars', 'Budget of CA$5M'],
+    ['Budget of 5M AU dollars', 'Budget of AU$5M'],
+    ['Budget of 5M Singapore dollars', 'Budget of SG$5M'],
+    ['Budget of 5M NT dollars', 'Budget of NT$5M'],
+    ['记录样品 5 微克', '记录样品 5 ug'],
+    ['记录样品 5 微升', '记录样品 5 uL'],
+    ['正在备考注册会计师（CPA），负责集团合并报表编制', '负责集团合并报表编制，具备跨部门沟通经验'],
+    ['已取得注册会计师（CPA），正在备考 CFA', '持有注册会计师（CPA）资格'],
+    ['the paper is pending acceptance', 'the paper is still pending acceptance'],
   ])('放行 %s → %s', (before, after) => {
     expect(audit(before, after)).toMatchObject({ defaultChecked: true, warnings: [] });
   });
@@ -103,6 +126,10 @@ describe('跨行业改写风控', () => {
     ['论文投稿至学报', '论文已被接收'],
     ['论文大修中', '论文已刊出'],
     ['paper pending publication', 'paper in press'],
+    ['备考执业医师资格', '具备执业医师资格（备考经历可迁移）'],
+    ['论文在审', '论文已见刊在审流程结束后'],
+    ['submitted the paper', 'the paper was accepted after being submitted'],
+    ['已取得注册会计师（CPA），正在备考 CFA', '持有注册会计师（CPA）及 CFA 资格'],
   ])('无 JD 仍拦截 %s → %s', (before, after) => {
     const result = audit(before, after);
     expect(result).toMatchObject({ defaultChecked: false, hasHardRisk: true });
@@ -165,6 +192,30 @@ describe('跨行业改写风控', () => {
       code: 'UNVERIFIED_SKILL_ADDED', targetPath: 'basics.summary', severity: 'high',
     }));
   });
+
+  it('允许引用已发表成果，但不挪用同一证据池中的在投稿件或篇数', () => {
+    const beforeDoc = resume();
+    beforeDoc.basics.summary = '临床医学博士，从事转化研究。';
+    beforeDoc.customSections = [{ id: 'research', title: '科研论文', items: [
+      '以第一作者发表 SCI Q1 期刊论文 2 篇', '另有 1 篇论文在投 Nature Medicine', '还有 3 篇论文在审',
+    ] }];
+    const afterDoc = structuredClone(beforeDoc);
+    afterDoc.basics.summary = '临床医学博士，已以第一作者发表 SCI Q1 期刊论文 2 篇。';
+    expect(auditAiFullProposal({ beforeDoc, afterDoc }).warnings).toEqual([]);
+
+    for (const summary of [
+      '已发表 Nature Medicine 论文 1 篇',
+      '已以第一作者发表 SCI Q1 期刊论文 3 篇',
+      '已以第一作者发表 SCI Q1 期刊论文 2 篇；以第一作者发表 SCI Q1 论文 1 篇',
+    ]) {
+      afterDoc.basics.summary = summary;
+      const result = auditAiFullProposal({ beforeDoc, afterDoc });
+      expect(result.hasHardRisk).toBe(true);
+      expect(result.warnings).toContainEqual(expect.objectContaining({
+        code: 'UNVERIFIED_SKILL_ADDED', message: expect.stringContaining('升级为发表或录用'), targetPath: 'basics.summary',
+      }));
+    }
+  });
 });
 
 describe('JD 硬门槛与词法覆盖', () => {
@@ -188,6 +239,17 @@ describe('JD 硬门槛与词法覆盖', () => {
   });
 
   it.each([
+    ['注册会计师资格', '没有注册会计师资格'],
+    ['注册会计师资格', '暂无注册会计师资格'],
+    ['注册会计师资格', '并非注册会计师'],
+    ['注册会计师资格', '无注册会计师资格'],
+    ['注册会计师资格', '非注册会计师'],
+    ['注册会计师资格', '注册会计师资格：无'],
+    ['教师资格证', '暂无教师资格证'],
+    ['注册会计师资格', '拟于明年取得注册会计师'],
+    ['注册会计师资格', '注册会计师在考'],
+    ['CPA 证书', 'CPA (sitting 2027)'],
+    ['PMP 证书', 'PMP (expired)'],
     ['注册会计师资格', '报考注册会计师中'],
     ['注册会计师资格', '注册会计师，报考中'],
     ['执业医师资格证', '执业医师资格未取得'],
@@ -197,11 +259,29 @@ describe('JD 硬门槛与词法覆盖', () => {
     ['CPA 证书', 'CPA (pending, exam next year)'],
     ['CPA 证书', 'CPA candidate'],
     ['教师资格证', '教师资格证认定中'],
-  ])('「%s」门槛拒绝证书条目「%s」', (required, source) => {
+  ])('「%s」门槛和关键词拒绝未持证记录「%s」', (required, source) => {
     const doc = resume();
+    doc.targetJd = `任职要求：必须持有${required}`;
     doc.certifications = [source];
-    expect(parseTieredJdRequirements(`任职要求：必须持有${required}`, undefined, doc).hardGates)
+    const certReport = analyzeJdGapWithMaster({ currentDoc: doc });
+    expect(certReport.tieredJd?.hardGates)
       .toContainEqual(expect.objectContaining({ subKind: 'certification', resumeStatus: 'unverified' }));
+    expect(certReport.extractedKeywords.length).toBeGreaterThan(0);
+    expect(certReport.matchedKeywords).toEqual([]);
+    expect(auditResumeDocument(doc).jdMatch.matchedKeywords).toEqual([]);
+
+    doc.certifications = [];
+    doc.experience[0].bullets = [{ id: 'negative-credential', text: source }];
+    expect(analyzeJdGapWithMaster({ currentDoc: doc }).matchedKeywords).toEqual([]);
+    expect(auditResumeDocument(doc).jdMatch.matchedKeywords).toEqual([]);
+  });
+
+  it('真实持有注册会计师资格仍满足硬门槛及关键词', () => {
+    const currentDoc = resume();
+    currentDoc.certifications = ['持有注册会计师资格'];
+    const result = analyzeJdGapWithMaster({ currentDoc, targetJd: '任职要求：必须持有注册会计师资格' });
+    expect(result.tieredJd?.hardGates).toContainEqual(expect.objectContaining({ subKind: 'certification', resumeStatus: 'matched' }));
+    expect(result.matchedKeywords).toContain('注册会计师资格');
   });
 
   it.each(['尚未取得 CPA', '报考注册会计师中'])('剔除「%s」且保留同字段内的真实持证', (pending) => {

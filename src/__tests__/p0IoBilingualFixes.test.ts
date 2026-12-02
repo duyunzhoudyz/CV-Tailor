@@ -185,6 +185,8 @@ describe('P0 translation fidelity', () => {
     ['工作十年', 'Ten years'],
     ['从业十五年', '15 years'],
     ['两年半', '2.5 years'],
+    ['担任小学三年级班主任', 'Served as a third-grade homeroom teacher'],
+    ['注册会计师、教师资格证', 'Certified Public Accountant (CPA) and Certified Teacher'],
     ['半年', 'Half a year'],
     ['提供一对一支持，对接第三方平台', 'Provided 1-on-1 support and integrated a 3rd-party platform'],
     ['第一方平台提供 7x24 一对一服务', 'First-party platform offered 24/7 one-on-one assistance'],
@@ -233,6 +235,14 @@ describe('P0 translation fidelity', () => {
 
   it.each([
     ['注册会计师', 'Certified Constructor'],
+    ['注册会计师', 'Certified Constructor, not a CPA'],
+    ['注册会计师', 'Certified Constructor (CPA)'],
+    ['注册会计师', 'Not a CPA'],
+    ['注册会计师', 'Without a Certified Public Accountant qualification'],
+    ['注册会计师', 'CPA and Licensed Physician'],
+    ['注册会计师', 'CPA and Physician Assistant'],
+    ['注册会计师', 'CPA and Registered Nurse'],
+    ['注册会计师', 'CPA and Certified Teacher'],
     ['教师资格证', 'Licensed Physician'],
     ['护士执业证', 'Physician Assistant'],
     ['执业医师', 'Physician Assistant'],
@@ -316,6 +326,16 @@ describe('P0 delivery & BYOK', () => {
   ])('ignores malformed reasoning quotes and preserves tags inside the actual JSON', (prefix) => {
     expect(extractBalancedJsonObject(`${prefix}{"summary":\n"REAL_2", "literal":"see <think>...</think>"}`))
       .toEqual({ summary: 'REAL_2', literal: 'see <think>...</think>' });
+  });
+
+  it.each(['</think>', '</ThOuGhT>'])('excludes prefilled reasoning before %s despite unclosed quotes', (close) => {
+    const raw = `User wrote "50% improvement\nDraft: {"summary": "LEAKED_ORPHAN"} "${close}{"summary":\n"REAL_ORPHAN", "literal":"</think>"}`;
+    expect(extractBalancedJsonObject(raw)).toEqual({ summary: 'REAL_ORPHAN', literal: '</think>' });
+  });
+
+  it('retains a JSON string containing a literal closing tag even with prefatory prose', () => {
+    expect(extractBalancedJsonObject('Result: {"literal": "see </think> in text"}'))
+      .toEqual({ literal: 'see </think> in text' });
   });
 });
 

@@ -1,18 +1,18 @@
 import {
   CareerStage,
   DEFAULT_TARGET_PROFILE,
+  PRESENT_END_DATE_REGEX,
   ResumeDocument,
   RoleCategory,
   normalizeResumeDocument,
   parseDateToMonthIndex,
 } from '../core/resumeSchema';
 import {
-  PRESENT_END_DATE_REGEX,
   ROLE_CATEGORY_PROFILES,
   getCareerStageProfile,
   getRoleCategoryProfile,
 } from './careerProfiles';
-import { parseTieredJdRequirements } from './jdGapAnalyzer';
+import { parseTieredJdRequirements, stripNonHeldCredentialClauses } from './jdGapAnalyzer';
 import { isPredominantlyChinese, resolveLocalizedResumeView } from './localizedView';
 import {
   BANNED_AI_BUZZWORDS,
@@ -486,90 +486,6 @@ function matchKeywordWithDetail(
   return detail;
 }
 
-const NON_HELD_CREDENTIAL_ENTITY_REGEX =
-  /(?:证书|资格|执业|规培|规范化培训|培训|职称|执照|考取|持证|认证|合格证|结业证|\b(?:CPA|CFA|PMP|FRM|ACCA|CKA|AWS|CISSP|JLPT|IELTS|TOEFL|CET|TEM|CATTI|GCP)\b|会计师|审计师|税务师|精算师|医师|护师|药师|技师|建造师|建筑师|结构师|消防工程师|律师|教师|导游|安全员|焊工|电工|驾照)/i;
-
-const NON_HELD_CREDENTIAL_BRACKET_INNER_REGEX =
-  /(?:在培|规培中|备考(?:中)?|报考中|尚在报考|申请中|考试中|认定中|审核中|待取得|待考取|预计\s*\d{0,4}\s*年?(?:\d{1,2}月?)?[^）)\]】］]{0,12}(?:取得|获得|拿到|考取|通过|获证|拿证|颁证|发证|完成)|尚?未(?:取得|获得|持有|通过|拿到|考取|注册)|已过期|已失效|\b(?:pending|in\s+progress|candidate|expired|not\s+(?:yet\s+)?(?:certified|licensed|obtained))\b)/i;
-
-const NON_HELD_CREDENTIAL_SUFFIX_REGEX =
-  /(?:在培|规培中|备考(?:中)?|报考中|尚在报考|申请中|考试中|认定中|审核中|待取得|待考取|尚?未(?:取得|获得|持有|通过|拿到|考取|注册)|已过期|已失效|预计\s*\d{2,4}\s*年?(?:\d{1,2}月?)?\s*(?:取得|获得|拿到|考取|通过|获证|拿证|颁证|发证)|\b(?:pending|in\s+progress|expired|candidate)\b)\s*[）)\]】］]?$/i;
-
-const NON_HELD_CREDENTIAL_STANDALONE_STATUS_REGEX =
-  /^(?:目前|现|正|正在|尚|仍)?(?:在培|规培中|备考(?:中)?|报考中|尚在报考|申请中|考试中|认定中|审核中|待取得|待考取|尚?未(?:取得|获得|持有|通过|拿到|考取|注册)|已过期|已失效|预计\s*\d{2,4}\s*年?(?:\d{1,2}月?)?\s*(?:取得|获得|拿到|考取|通过|获证|拿证|颁证|发证)|\b(?:pending|in\s+progress|expired|candidate|not\s+(?:yet\s+)?(?:certified|licensed|obtained))\b)\s*$/i;
-
-const AFFIRMATIVE_HELD_CREDENTIAL_REGEX =
-  /(?:已通过|已取得|已获得|已持有|持有|持证|通过了|拿到|取得.*证|\b(?:certified|licensed|obtained|passed|holder)\b)/i;
-
-const NON_HELD_CREDENTIAL_TAIL_REGEX =
-  /(?:尚?未(?:取得|获得|持有|通过|拿到|考取|注册)|(?:拟|准备|计划|正在|预计)\s*(?:\d{2,4}\s*年?(?:\d{1,2}月?)?\s*)?(?:报考|考取|考|申请|参加|取得|获得|拿到|通过|获证|拿证)|备考(?:中)?|报考中|尚在报考|在培|规培中|认定中|待取得|待考取|(?:^|[\s:：(（]|本人|目前|尚|现|仍)(?:无(?=\s*(?:相关)?(?:证书|资格|执业|执照|职称|认证|规培|CPA|CFA|PMP|FRM|ACCA|CKA|注册|一级|二级|四级|六级|雅思|托福|日语|驾照))|非(?!全日制|线性|结构化|关系型|对称|接触|侵入|标))|\b(?:not\s+(?:yet\s+)?(?:certified|licensed|obtained)|preparing\s+for|studying\s+for|no\s+(?:valid\s+|active\s+)?(?:license|licensure|certif\w*|qualification|cpa|cfa|pmp|frm|acca))\b).*$/i;
-
-function splitClausesRespectingBrackets(text: string): string[] {
-  const clauses: string[] = [];
-  let depth = 0;
-  let start = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i];
-    if (ch === '(' || ch === '（' || ch === '[' || ch === '【' || ch === '［') {
-      depth += 1;
-      continue;
-    }
-    if (ch === ')' || ch === '）' || ch === ']' || ch === '】' || ch === '］') {
-      depth = Math.max(0, depth - 1);
-      continue;
-    }
-    if (depth === 0 && /[，,；;。！？!\n但]/.test(ch)) {
-      const piece = text.slice(start, i).trim();
-      if (piece) clauses.push(piece);
-      start = i + 1;
-    }
-  }
-  const tail = text.slice(start).trim();
-  if (tail) clauses.push(tail);
-  return clauses;
-}
-
-function stripNonHeldCredentialClauses(text: string, isCertificationField = false): string {
-  const raw = (text || '').trim();
-  if (!raw) return '';
-  const rawClauses = splitClausesRespectingBrackets(raw);
-  const mergedClauses: string[] = [];
-
-  for (const clause of rawClauses) {
-    if (
-      mergedClauses.length > 0 &&
-      NON_HELD_CREDENTIAL_STANDALONE_STATUS_REGEX.test(clause) &&
-      !AFFIRMATIVE_HELD_CREDENTIAL_REGEX.test(mergedClauses[mergedClauses.length - 1])
-    ) {
-      mergedClauses[mergedClauses.length - 1] = `${mergedClauses[mergedClauses.length - 1]}，${clause}`;
-    } else {
-      mergedClauses.push(clause);
-    }
-  }
-
-  const kept: string[] = [];
-  for (const clause of mergedClauses) {
-    const hasBracketNonHeld =
-      (isCertificationField || NON_HELD_CREDENTIAL_ENTITY_REGEX.test(clause)) &&
-      /[（(\[【［]([^）)\]】］]+)[）)\]】］]/g.test(clause) &&
-      Array.from(clause.matchAll(/[（(\[【［]([^）)\]】］]+)[）)\]】］]/g)).some((m) =>
-        NON_HELD_CREDENTIAL_BRACKET_INNER_REGEX.test(m[1])
-      );
-    if (hasBracketNonHeld) {
-      continue;
-    }
-    if (NON_HELD_CREDENTIAL_SUFFIX_REGEX.test(clause)) {
-      continue;
-    }
-    const stripped = clause.replace(NON_HELD_CREDENTIAL_TAIL_REGEX, '').trim();
-    if (stripped) {
-      kept.push(stripped);
-    }
-  }
-
-  return kept.join('，');
-}
-
 export function extractJdKeywords(jdText: string, roleCategory?: RoleCategory): string[] {
   return extractTechTermsFromText(jdText, {
     roleCategory,
@@ -588,14 +504,14 @@ export function buildEvidenceCorporaFromResume(doc: ResumeDocument): {
 } {
   const experienceProseParts = [
     ...doc.experience.flatMap((e) => [
-      e.company,
-      e.role,
-      e.department,
+      stripNonHeldCredentialClauses(e.company),
+      stripNonHeldCredentialClauses(e.role),
+      stripNonHeldCredentialClauses(e.department),
       ...e.bullets.map((b) => stripNonHeldCredentialClauses(b.text)),
     ]),
     ...doc.projects.flatMap((p) => [
-      p.name,
-      p.role,
+      stripNonHeldCredentialClauses(p.name),
+      stripNonHeldCredentialClauses(p.role),
       stripNonHeldCredentialClauses(p.summary),
       ...p.bullets.map((b) => stripNonHeldCredentialClauses(b.text)),
     ]),
@@ -609,7 +525,7 @@ export function buildEvidenceCorporaFromResume(doc: ResumeDocument): {
     .filter(Boolean);
 
   const skillListParts = [
-    ...doc.skills.flatMap((s) => [s.category, ...s.items.map((item) => stripNonHeldCredentialClauses(item, true))]),
+    ...doc.skills.flatMap((s) => [s.category, ...s.items].map((item) => stripNonHeldCredentialClauses(item))),
     ...doc.certifications.map((cert) => stripNonHeldCredentialClauses(cert, true)),
   ].filter(Boolean);
 
@@ -618,13 +534,13 @@ export function buildEvidenceCorporaFromResume(doc: ResumeDocument): {
     stripNonHeldCredentialClauses(doc.basics.headline),
     stripNonHeldCredentialClauses(doc.basics.summary),
     ...doc.education.flatMap((ed) => [
-      ed.school,
-      ed.degree,
-      ed.major,
+      stripNonHeldCredentialClauses(ed.school),
+      stripNonHeldCredentialClauses(ed.degree),
+      stripNonHeldCredentialClauses(ed.major),
       stripNonHeldCredentialClauses(ed.honors),
     ]),
     ...(doc.customSections || []).flatMap((cs) => [
-      cs.title,
+      stripNonHeldCredentialClauses(cs.title),
       ...cs.items.map((item) => stripNonHeldCredentialClauses(item)),
     ]),
   ].filter(Boolean);
@@ -1505,8 +1421,7 @@ export function auditResumeDocument(
     const latest = parsedTimeline[0];
     const hasAnyOngoingExperience = parsedTimeline.some(
       (item) =>
-        item.exp.endDate === '至今' ||
-        /^(?:present|current|now|至今|现在|目前|在职)$/i.test((item.exp.endDate || '').trim()) ||
+        PRESENT_END_DATE_REGEX.test((item.exp.endDate || '').trim()) ||
         (item.endIdx !== null && item.endIdx > nowIdx)
     );
     const validEndIndices = parsedTimeline
@@ -1516,11 +1431,10 @@ export function auditResumeDocument(
       !hasAnyOngoingExperience && validEndIndices.length > 0
         ? Math.max(...validEndIndices)
         : latest.endIdx;
-    const isLatestCurrent = hasAnyOngoingExperience || latest.exp.endDate === '至今';
 
     if (
       (profile.careerStage === 'employed-active' || profile.careerStage === 'employed-passive') &&
-      !isLatestCurrent &&
+      !hasAnyOngoingExperience &&
       latestEndedIdx !== null &&
       nowIdx - latestEndedIdx >= 3
     ) {
@@ -1543,7 +1457,7 @@ export function auditResumeDocument(
         profile.careerStage === 'unemployed-immediate' ||
         profile.strategyFocus.includes('gap-mitigation')) &&
       latestEndedIdx !== null &&
-      !isLatestCurrent &&
+      !hasAnyOngoingExperience &&
       nowIdx - latestEndedIdx >= 3
     ) {
       const hasRecentProject = doc.projects.some((p) => {

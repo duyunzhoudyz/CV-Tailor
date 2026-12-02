@@ -154,6 +154,8 @@ function collectPublicSectorSensitiveTerms(doc: ResumeDocument): {
     const clean = (raw || '').trim();
     if (clean.length >= 2) {
       nameSet.add(clean);
+      const compact = clean.replace(/\s+/g, '');
+      if (compact.length >= 2 && /^\p{Script=Han}+$/u.test(compact)) nameSet.add(compact);
     }
   }
 
