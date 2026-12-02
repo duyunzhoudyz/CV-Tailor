@@ -67,6 +67,7 @@ import { Meter } from '@/components/base/meter/meter';
 import { Tabs, Tab, TabList, TabPanel } from '@/components/base/tabs/tabs';
 import { Textarea } from '@/components/base/textarea/textarea';
 import { Select, SelectItem } from '@/components/base/select/select';
+import { HardGateReadinessCard } from '@/components/HardGateReadinessCard';
 import { cx } from '@/utils/cx';
 
 // Persist consult reports & skipped questions per resumeDoc.id across left-tab unmount/remount cycles
@@ -847,6 +848,18 @@ function ProseTighteningCard({
                         ? `Last line ≈ ${candidate.excessCharsOnLastLine} character widths · Estimated savings ${candidate.linesSaved} ${candidate.linesSaved === 1 ? 'line' : 'lines'}`
                         : `末行仅余 ${candidate.excessCharsOnLastLine} 字 · 一键精简预计省 ${candidate.linesSaved} 整行`}
                     </p>
+                    <p
+                      title={
+                        isEn
+                          ? 'Diff = word-level before/after comparison; Risk Guard = anti-fabrication truthfulness guardrail'
+                          : 'Diff = 修改前后逐词对照；Risk Guard = 真实性防编造护栏'
+                      }
+                      className="text-caption-2-medium text-text-tertiary"
+                    >
+                      {isEn
+                        ? 'Before / after comparison (Diff · red removed, green added · Risk Guard verified)'
+                        : '修改前后对照（Diff · 红删绿增，经真实性护栏 Risk Guard 核验）'}
+                    </p>
                     <p dir="auto" lang={doc.locale} className="whitespace-pre-wrap break-words text-body-2-regular text-text-primary">
                       {candidate.diffTokens.map(({ type, value }, index) => type === 'removed' ? (
                         <del key={index} className="rounded-md bg-status-rose-background text-status-rose-text">{value}</del>
@@ -957,7 +970,17 @@ function ProseTighteningCard({
 
           {skillPrefixPollutions.length > 0 && (
             <section className="flex flex-col items-start gap-2 border-t border-separator-border pt-3">
-              <h5 className="text-body-2-semibold text-text-primary">{isEn ? 'Skill prefixes' : '技能栏前缀清洗'}</h5>
+              <div className="space-y-0.5">
+                <h5 className="text-body-2-semibold text-text-primary">{isEn ? 'Skill prefixes' : '技能栏前缀清洗'}</h5>
+                <p
+                  title={isEn ? 'ATS = Applicant Tracking System automated screener' : 'ATS = 招聘系统自动筛查与关键词解析'}
+                  className="text-caption-1-regular text-text-tertiary"
+                >
+                  {isEn
+                    ? 'Remove proficiency prefixes so recruiting screeners (ATS) match core skill names cleanly.'
+                    : '移除「精通/熟悉」等前缀，方便招聘系统机筛兼容（ATS）直接命中核心技能词。'}
+                </p>
+              </div>
               <ul className="flex flex-col gap-1 text-body-2-regular text-text-secondary">
                 {skillPrefixPollutions.map(({ groupId, category, rawItem, cleanedItem }, index) => (
                   <li key={`${groupId}:${index}`}>
@@ -1480,7 +1503,36 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
 
       {clinicView === 'audit' ? (
         <div className="space-y-3">
-          <section className="rounded-2xl border border-border-button-default bg-background-primary-default p-4 shadow-2xs">
+          <HardGateReadinessCard
+            doc={doc}
+            uiLocale={uiLocale}
+            onLocateSection={
+              onLocateIssue
+                ? (section) => {
+                    const validSections: ReadonlyArray<AuditTargetRef['section']> = [
+                      'target',
+                      'basics',
+                      'experience',
+                      'projects',
+                      'skills',
+                      'education',
+                      'layout',
+                    ];
+                    const targetSection = validSections.includes(
+                      section as AuditTargetRef['section'],
+                    )
+                      ? (section as AuditTargetRef['section'])
+                      : 'basics';
+                    onLocateIssue({ section: targetSection });
+                  }
+                : undefined
+            }
+          />
+
+          <section
+            data-testid="clinic-overall-score-card"
+            className="rounded-2xl border border-border-button-default bg-background-primary-default p-4 shadow-2xs"
+          >
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-separator-border pb-3">
               <div className="flex items-center gap-3">
                 <div
@@ -1513,6 +1565,18 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                   </div>
                   <p className="mt-0.5 text-caption-1-regular text-text-tertiary">
                     {displayedStrategySummary}
+                  </p>
+                  <p
+                    title={
+                      isEn
+                        ? 'ATS = automated screener compatibility · Diff = before/after comparison · Risk Guard = anti-fabrication guardrail'
+                        : 'ATS = 机筛兼容 · Diff = 修改前后对照 · Risk Guard = 真实性护栏'
+                    }
+                    className="mt-1 text-caption-2-medium text-text-secondary"
+                  >
+                    {isEn
+                      ? 'Screener fit (ATS) & phrasing score · Polishing shows before/after comparison (Diff) under truthfulness guardrail (Risk Guard).'
+                      : '表达与机筛兼容（ATS）评分 · 精修时提供修改前后对照（Diff）与真实性护栏（Risk Guard），绝不编造数字。'}
                   </p>
                 </div>
               </div>
@@ -1612,7 +1676,13 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                 return (
                   <div
                     key={dim.key}
-                    title={displaySummary}
+                    title={
+                      dim.key === 'ats'
+                        ? isEn
+                          ? `Screener compatibility (ATS): ${displaySummary}`
+                          : `机筛兼容（ATS）：${displaySummary}`
+                        : displaySummary
+                    }
                     className="rounded-xl border border-separator-border bg-background-secondary-default/70 px-3 py-2.5"
                   >
                     <Meter
@@ -2017,8 +2087,8 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
 
             <p className="mt-2 text-caption-1-regular text-text-secondary">
               {isEn
-                ? 'Jot down real numbers and personal ownership in plain words. Saved facts feed into AI rewrites so models never invent metrics.'
-                : '用口语补充真实量化变化与个人主导边界，保存后将自动注入 AI 单条改写与全篇精修的已核实事实池，避免模型凭空造数。'}
+                ? 'Jot down real numbers and personal ownership in plain words. Saved facts enter our truthfulness guardrail (Risk Guard) so AI rewrites and before/after comparisons (Diff) never invent metrics.'
+                : '用口语补充真实量化变化与个人主导边界，保存后将自动进入真实性护栏（Risk Guard）已核实事实池，供 AI 改写与修改前后对照（Diff）引用，避免模型凭空造数。'}
             </p>
 
             {visibleFollowUpQuestions.length > 0 ? (
@@ -2185,6 +2255,20 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                   <div className="rounded-xl bg-background-secondary-default px-3 py-2 text-caption-1-medium text-accent-600">
                     {currentSpec.formula}
                   </div>
+                  {key === 'ATS' ? (
+                    <p
+                      title={
+                        isEn
+                          ? 'ATS = automated recruiting parser & keyword screener'
+                          : 'ATS = 招聘系统自动筛查与机筛兼容'
+                      }
+                      className="text-caption-1-regular text-text-secondary"
+                    >
+                      {isEn
+                        ? 'Screener compatibility (ATS): anchor target role terms with concrete evidence so recruiting systems match accurately.'
+                        : '机筛兼容（ATS）：用岗位标准术语配真实经历实证，帮助招聘系统准确召回。'}
+                    </p>
+                  ) : null}
 
                   {showExamples ? (
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -2293,10 +2377,13 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
             </Chip>
           </div>
 
-          <p className="text-caption-1-regular text-text-secondary">
+          <p
+            title={isEn ? 'BYOK = Bring Your Own AI Key' : 'BYOK = 自有 AI 密钥直连'}
+            className="text-caption-1-regular text-text-secondary"
+          >
             {isEn
-              ? 'Advice and editing stay cleanly separated: ask about JD gaps or seniority positioning and keep the report saved even while switching back to the editor.'
-              : '咨询与编辑严格分离：你可以围绕当前简历、目标 JD 与目标职级自由发问，模型仅输出诊断与改写策略；切回编辑区修改时报告会自动保留不丢失。'}
+              ? 'Advice and editing stay cleanly separated: ask about job-fit gaps or seniority using your own AI key (BYOK). Reports stay saved even when you switch back to the editor.'
+              : '咨询与编辑严格分离：你可以围绕当前简历、目标岗位要求（JD）与目标职级自由发问；使用自有 AI 密钥（BYOK）仅输出诊断与策略，切回编辑区时报告自动保留不丢失。'}
           </p>
 
           <Textarea
@@ -2357,7 +2444,12 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
               </Button>
             ) : null}
             {!hasUsableByok(byokConfig) && onOpenByokModal ? (
-              <Button variant="ghost" size="xs" onClick={onOpenByokModal}>
+              <Button
+                variant="ghost"
+                size="xs"
+                title={isEn ? 'Configure your own AI key (BYOK)' : '配置自有 AI 密钥（BYOK）'}
+                onClick={onOpenByokModal}
+              >
                 {isEn ? 'Configure BYOK' : '配置 BYOK 模型'}
               </Button>
             ) : null}
@@ -2589,7 +2681,7 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                   onClick={() =>
                     downloadMarkdownFile(
                       `${doc.basics.fullName || 'resume'}-interview-prep.md`,
-                      buildInterviewPrepMarkdown(activeInterviewPack, doc.basics.fullName),
+                      buildInterviewPrepMarkdown(activeInterviewPack, doc.basics.fullName, isEn),
                     )
                   }
                 >
@@ -2615,10 +2707,17 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
                       {isEn ? 'Pro + BYOK Enhanced' : 'Pro + 自备密钥增强'}
                     </Chip>
                   </div>
-                  <p className="text-caption-1-regular text-text-secondary">
+                  <p
+                    title={
+                      isEn
+                        ? 'BYOK = Bring Your Own AI Key · Risk Guard = truthfulness guardrail'
+                        : 'BYOK = 自有 AI 密钥 · Risk Guard = 真实性护栏'
+                    }
+                    className="text-caption-1-regular text-text-secondary"
+                  >
                     {isEn
-                      ? 'Adds BYOK AI deep follow-up questioning, customized reference talking points, and keyword-defense rehearsals tailored to your target JD.'
-                      : '结合自备模型密钥（BYOK）生成深度追问、定制化参考话术与强插关键词防露馅演练。'}
+                      ? 'Uses your own AI key (BYOK) for deep follow-up probes, reference talking points, and keyword-defense rehearsals under truthfulness guardrails (Risk Guard).'
+                      : '结合自有 AI 密钥（BYOK）生成深度追问、定制化参考话术与强插关键词防露馅演练，并由真实性护栏（Risk Guard）把关不编造经历。'}
                   </p>
                 </div>
               </div>
@@ -2637,7 +2736,10 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
             <div className="space-y-2 rounded-2xl border border-separator-border bg-background-secondary-default/70 p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-body-2-medium text-text-primary">
+                  <span
+                    title={isEn ? 'Uses your own AI key (BYOK)' : '使用自有 AI 密钥（BYOK）'}
+                    className="text-body-2-medium text-text-primary"
+                  >
                     {isEn
                       ? 'BYOK AI Deep Follow-Up & Reference Scripts'
                       : 'BYOK AI 深度追问与参考话术'}
@@ -2650,8 +2752,8 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
               {!hasUsableByok(byokConfig) ? (
                 <p className="text-caption-1-regular text-text-secondary">
                   {isEn
-                    ? 'No BYOK model key configured yet. Configure your BYOK key to run AI deep probing, or explicitly use the offline fallback bank.'
-                    : '尚未配置可用的 BYOK 模型 Key：请先前往配置 BYOK Key 后生成 AI 深度题库，或点击右侧「使用离线保底题库」。'}
+                    ? 'No usable own AI key (BYOK) configured yet. Configure your BYOK key to run AI deep probing, or explicitly use the offline fallback bank.'
+                    : '尚未配置可用的 BYOK 模型 Key（自有 AI 密钥）：请先前往配置后再生成 AI 深度题库，或点击右侧「使用离线保底题库」。'}
                 </p>
               ) : null}
               <div className="flex flex-wrap items-center gap-2">

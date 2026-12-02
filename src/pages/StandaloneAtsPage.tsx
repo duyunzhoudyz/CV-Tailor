@@ -34,6 +34,11 @@ import {
 } from '@/components/aha/BeforeAfterCurtainStage';
 import { BrandLogoMark, BrandWordmark } from '@/components/BrandMark';
 import {
+  HardGateReadinessCard,
+  getDomainDisplayLabel,
+  getTrackDisplayLabel,
+} from '@/components/HardGateReadinessCard';
+import {
   parseResumeFile,
   parseResumeRawText,
   type ParsedResumeImportPreview,
@@ -42,6 +47,7 @@ import { useI18n, type UiLocale } from '@/core/i18n';
 import { createStableId, type ResumeDocument } from '@/core/resumeSchema';
 import { DEFAULT_RESUME_DOCUMENT, SAMPLE_PRESETS } from '@/core/sampleResumes';
 import { analyzeJdGapWithMaster, extractJobMetadataFromJd } from '@/methodology/jdGapAnalyzer';
+import { inferAudienceCoordinates } from '@/methodology/policy';
 import {
   auditResumeDocument,
   type DimensionScore,
@@ -724,6 +730,11 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
     return auditResumeDocument(deferredDocument);
   }, [deferredDocument]);
 
+  const detectedAudience = useMemo(() => {
+    if (!deferredDocument) return null;
+    return inferAudienceCoordinates(deferredDocument);
+  }, [deferredDocument]);
+
   const effectiveJdGap = useMemo(() => {
     if (!deferredDocument) return null;
     return analyzeJdGapWithMaster({
@@ -1018,9 +1029,20 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
                 <span className="text-caption-1-regular text-text-secondary">
                   · {effectiveDocument.basics.fullName}
                   {effectiveDocument.basics.headline
-                    ? `（${effectiveDocument.basics.headline}）`
+                    ? isEn
+                      ? ` (${effectiveDocument.basics.headline})`
+                      : `（${effectiveDocument.basics.headline}）`
                     : ''}
                 </span>
+              ) : null}
+              {detectedAudience ? (
+                <Chip
+                  data-testid="ats-detected-audience-chip"
+                  color="purple"
+                  variant="caption"
+                >
+                  {`${getDomainDisplayLabel(detectedAudience.domainFamily, locale)} · ${getTrackDisplayLabel(detectedAudience.submissionTrack, locale)}`}
+                </Chip>
               ) : null}
               <Chip color={jdText.trim() ? 'blue' : 'neutral'} variant="caption">
                 {jdText.trim()
@@ -1292,8 +1314,21 @@ export const StandaloneAtsPage: React.FC<StandaloneAtsPageProps> = ({
               </div>
             ) : null}
 
+            {/* First-screen Hard-Gate Eligibility Readiness + Auto-detected Industry & Channel */}
+            <div data-testid="ats-hard-gate-section">
+              <HardGateReadinessCard
+                doc={deferredDocument ?? effectiveDocument}
+                uiLocale={locale}
+                showAudienceBadge
+                className="rounded-3xl p-5 shadow-card"
+              />
+            </div>
+
             {/* Overall Score Banner + Upgraded Flagship Handoff Primary CTA */}
-            <div className="flex flex-col justify-between gap-5 rounded-3xl border border-border-button-default bg-background-primary-default p-6 shadow-card lg:flex-row lg:items-center">
+            <div
+              data-testid="ats-overall-score-banner"
+              className="flex flex-col justify-between gap-5 rounded-3xl border border-border-button-default bg-background-primary-default p-6 shadow-card lg:flex-row lg:items-center"
+            >
               <div className="flex flex-wrap items-center gap-4">
                 <div className="flex size-20 shrink-0 flex-col items-center justify-center rounded-2xl border border-separator-border bg-background-secondary-default">
                   <span className="font-mono text-title-1-bold text-text-primary tabular-nums">
