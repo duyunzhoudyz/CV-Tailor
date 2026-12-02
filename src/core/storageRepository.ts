@@ -15,6 +15,8 @@ export const MAX_CORRUPT_BACKUPS = 3;
 export const DOC_INDEX_KEY = 'rmp_doc_index_v1';
 export const DOC_ITEM_PREFIX = 'rmp_doc_item_';
 export const SNAPSHOTS_KEY = 'rmp_snapshots_v1';
+export const RESUME_MIGRATION_BACKUP_PREFIX = 'rmp_schema_v2_original_';
+const DOC_INDEX_GENERATION = 'resume-schema-v2';
 
 export const AVATAR_DB_NAME = 'jianjiang_assets_v1';
 export const AVATAR_STORE_NAME = 'avatars';
@@ -194,6 +196,20 @@ export interface StoredResumeSnapshot {
   overallScore: number;
   isBaseline?: boolean;
   document: ResumeDocument;
+}
+
+export function createSnapshot(
+  doc: ResumeDocument,
+  details: Pick<StoredResumeSnapshot, 'label' | 'overallScore' | 'isBaseline'>,
+): StoredResumeSnapshot {
+  const document = migrateResumeDocument(doc);
+  return {
+    ...details,
+    id: createStableId('snap'),
+    savedAt: new Date().toISOString(),
+    fingerprint: getResumeContentFingerprint(document),
+    document,
+  };
 }
 
 export interface LoadSnapshotsResult {
@@ -383,6 +399,86 @@ function restoreStorageItem(key: string, previous: string | null, written: strin
   }
 }
 
+function isResumeRootKey(key: string): boolean {
+  return key === ACTIVE_RESUME_KEY || key === ACTIVE_RESUME_LAST_GOOD_KEY || key === DOC_INDEX_KEY ||
+    key === SNAPSHOTS_KEY || (key.startsWith(DOC_ITEM_PREFIX) && key.length > DOC_ITEM_PREFIX.length);
+}
+
+function hasLegacyResumeData(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const doc = value as Record<string, unknown>;
+  return doc.schemaVersion === '1.0' || (doc.schemaVersion !== '2.0' &&
+    (!Array.isArray(doc.extensionBlocks) || !Array.isArray(doc.evidenceRecords)));
+}
+
+function isLegacyResumeSlot(key: string, raw: string): boolean {
+  const decoded = unwrapEnvelopeOrLegacy<unknown>(raw);
+  if (!decoded.ok) return false; // The existing corrupt-payload recovery owns these bytes.
+  if (key === DOC_INDEX_KEY) {
+    const envelope = decoded.envelope as { generation?: string } | undefined;
+    return Array.isArray(decoded.data) && envelope?.generation !== DOC_INDEX_GENERATION;
+  }
+  if (!decoded.envelope) return true;
+  if (key === SNAPSHOTS_KEY) {
+    return Array.isArray(decoded.data) && decoded.data.some((item: { document?: unknown } | null) =>
+      hasLegacyResumeData(item?.document));
+  }
+  return hasLegacyResumeData(decoded.data);
+}
+
+/** First legacy bytes per slot are kept outside the quota-evictable corruption ring. */
+function prepareResumeSlotReplacement(key: string, raw: string | null): { ok: true; legacy: boolean } | StorageFailure {
+  if (raw === null || !isLegacyResumeSlot(key, raw)) return { ok: true, legacy: false };
+  const storage = getLocalStorage();
+  if (!storage) return { ok: false, error: 'STORAGE_UNAVAILABLE' };
+  const backupKey = `${RESUME_MIGRATION_BACKUP_PREFIX}${key}`;
+  try {
+    if (storage.getItem(backupKey) === null) {
+      const backup = writeStorageItem(storage, backupKey, raw);
+      if (!backup.ok) return backup;
+    }
+    if (storage.getItem(key) !== raw) return { ok: false, error: 'WRITE_FAILED', message: '升级备份期间原始数据已变化' };
+  } catch (err) {
+    return { ok: false, error: 'STORAGE_UNAVAILABLE', message: err instanceof Error ? err.message : String(err) };
+  }
+  return { ok: true, legacy: true };
+}
+
+export function readResumeMigrationBackupRaw(sourceKey: string): string | null {
+  if (!isResumeRootKey(sourceKey)) return null;
+  const backup = safeGetItem(`${RESUME_MIGRATION_BACKUP_PREFIX}${sourceKey}`);
+  if (backup !== null) return backup;
+  const live = safeGetItem(sourceKey);
+  return live !== null && isLegacyResumeSlot(sourceKey, live) ? live : null;
+}
+
+/** Private backup: raw strings preserve the exact original key values, not a public résumé. */
+export function exportResumeMigrationBackup(): string {
+  const storage = getLocalStorage();
+  if (!storage) throw new Error('localStorage is unavailable');
+  const roots = new Map<string, string>();
+  for (let i = 0; i < storage.length; i++) {
+    const key = storage.key(i);
+    if (key === null) continue;
+    const source = key.startsWith(RESUME_MIGRATION_BACKUP_PREFIX) ? key.slice(RESUME_MIGRATION_BACKUP_PREFIX.length) : key;
+    if (roots.has(source)) continue;
+    const raw = readResumeMigrationBackupRaw(source);
+    if (raw !== null) roots.set(source, raw);
+  }
+  return JSON.stringify(Object.fromEntries(roots), null, 2);
+}
+
+/** Restore a selected original only after the caller checks the live value it will replace. */
+export function restoreResumeMigrationBackup(sourceKey: string, expectedRaw: string | null): StorageWriteResult {
+  const original = readResumeMigrationBackupRaw(sourceKey);
+  if (original === null) return { ok: false, error: 'VALIDATION_FAILED', message: '找不到指定的升级原始备份' };
+  const storage = getLocalStorage();
+  const current = readStorageItem(sourceKey);
+  if (!current.ok) return current;
+  if (!storage || current.raw !== expectedRaw) return { ok: false, error: 'WRITE_FAILED', message: '当前存储已变化，未恢复原始备份' };
+  return writeStorageItem(storage, sourceKey, original);
+}
+
 function buildPreview(rawText: string): string {
   const compact = rawText.replace(/\s+/g, ' ').trim();
   if (compact.length <= CORRUPT_PREVIEW_MAX_LEN) return compact;
@@ -507,12 +603,19 @@ function syncIndexedDocument(
   if (doc.targetRole) nextMeta.targetJobTitle = doc.targetRole;
   else delete nextMeta.targetJobTitle;
 
-  const itemRes = safeSetItem(getDocItemKey(doc.id), serializeDocItem(envelope, nextMeta), index.backupKey);
+  const key = getDocItemKey(doc.id);
+  const previous = readStorageItem(key);
+  if (!previous.ok) return previous;
+  const original = prepareResumeSlotReplacement(key, previous.raw);
+  if (!original.ok) return original;
+  const itemRaw = serializeDocItem(envelope, nextMeta);
+  const itemRes = safeSetItem(key, itemRaw, index.backupKey);
   if (!itemRes.ok) return { ...itemRes, message: `正文写入失败：${itemRes.message ?? itemRes.error}` };
 
   // The old index still points to this ID on failure; keep the new body reachable.
   index.entries[entryIndex] = nextMeta;
   const indexRes = writeDocIndex(index, index.entries);
+  if (!indexRes.ok && original.legacy) restoreStorageItem(key, previous.raw, itemRaw);
   return indexRes.ok ? index.result : { ...indexRes, message: `索引写入失败：${indexRes.message ?? indexRes.error}` };
 }
 
@@ -583,8 +686,8 @@ function writeActiveResumeSlots(
   { lastGood }: ActiveResumeSaveOptions,
   protectedBackupKey?: string
 ): StorageWriteResult {
-  const previousPrimary = lastGood === 'required' ? readStorageItem(ACTIVE_RESUME_KEY) : undefined;
-  if (previousPrimary?.ok === false) return previousPrimary;
+  const previousPrimary = readStorageItem(ACTIVE_RESUME_KEY);
+  if (!previousPrimary.ok) return previousPrimary;
   const backup = lastGood !== 'preserve' ? readStorageItem(ACTIVE_RESUME_LAST_GOOD_KEY) : undefined;
   if (lastGood === 'required' && backup?.ok === false) return backup;
   const backupDoc = backup?.ok && backup.raw !== null ? parseResumeFromRawText(backup.raw) : undefined;
@@ -602,13 +705,27 @@ function writeActiveResumeSlots(
     preserveBackup = !hasManagedCopy(backupDoc.doc);
   }
 
+  const original = prepareResumeSlotReplacement(ACTIVE_RESUME_KEY, previousPrimary.raw);
+  if (!original.ok) return original;
+  const originalBackup = preserveBackup || !backup?.ok ? undefined
+    : prepareResumeSlotReplacement(ACTIVE_RESUME_LAST_GOOD_KEY, backup.raw);
+  if (originalBackup?.ok === false) return originalBackup;
+  if (original.legacy || originalBackup?.legacy) {
+    const current = readStorageItem(ACTIVE_RESUME_KEY);
+    if (!current.ok) return current;
+    if (current.raw !== previousPrimary.raw) return { ok: false, error: 'WRITE_FAILED', message: '活动槽已变化，未覆盖原始数据' };
+    if (!preserveBackup && backup?.ok && safeGetItem(ACTIVE_RESUME_LAST_GOOD_KEY) !== backup.raw) {
+      return { ok: false, error: 'WRITE_FAILED', message: '最后良好副本已变化，未覆盖原始数据' };
+    }
+  }
+
   const primaryRes = safeSetItem(ACTIVE_RESUME_KEY, serialized, protectedBackupKey);
   if (!primaryRes.ok) return primaryRes;
 
   const backupRes = preserveBackup ? undefined : backup?.ok === false
     ? backup
     : safeSetItem(ACTIVE_RESUME_LAST_GOOD_KEY, serialized, protectedBackupKey);
-  if (backupRes?.ok === false && previousPrimary) {
+  if (backupRes?.ok === false && (lastGood === 'required' || original.legacy || originalBackup?.legacy)) {
     restoreStorageItem(ACTIVE_RESUME_KEY, previousPrimary.raw, serialized);
     return backupRes;
   }
@@ -698,6 +815,10 @@ export function commitActiveResumeRecovery(
   }
 
   const serialized = JSON.stringify(createStorageEnvelope(result.doc));
+  const original = plan.shouldHealPrimary && !plan.corrupt
+    ? prepareResumeSlotReplacement(ACTIVE_RESUME_KEY, plan.expectedPrimaryRaw)
+    : undefined;
+  if (original?.ok === false) return { ok: false, committed: false, writeResult: original };
   const beforeWrite = checkSnapshot();
   if (beforeWrite) return beforeWrite;
 
@@ -711,6 +832,10 @@ export function commitActiveResumeRecovery(
     const check = checkSnapshot(plan.shouldHealPrimary ? serialized : plan.expectedPrimaryRaw);
     if (check && !plan.shouldHealPrimary) return check;
     if (!check) writeResult = writeStorageItem(storage, ACTIVE_RESUME_LAST_GOOD_KEY, serialized);
+    if (original?.ok && original.legacy && !writeResult.ok) {
+      restoreStorageItem(ACTIVE_RESUME_KEY, plan.expectedPrimaryRaw, serialized);
+      return { ok: false, committed: false, writeResult };
+    }
     if (check || (!writeResult.ok && plan.shouldHealPrimary)) {
       writeResult = { ok: true, warning: 'LAST_GOOD_SKIPPED' };
     }
@@ -843,7 +968,9 @@ function writeDocIndex({ raw: expected, backupKey }: WritableDocIndex, entries: 
   const current = readStorageItem(DOC_INDEX_KEY);
   if (!current.ok) return current;
   if (current.raw !== expected) return indexCorruptBlocked('文档索引已变化，未覆盖原始数据');
-  const raw = JSON.stringify(createStorageEnvelope(entries));
+  const original = prepareResumeSlotReplacement(DOC_INDEX_KEY, expected);
+  if (!original.ok) return original;
+  const raw = JSON.stringify({ ...createStorageEnvelope(entries), generation: DOC_INDEX_GENERATION });
   const write = safeSetItem(DOC_INDEX_KEY, raw, backupKey);
   return write.ok ? { ok: true, raw } : write;
 }
@@ -894,7 +1021,13 @@ function scanResumeDocuments(storage: Storage): ResumeDocMeta[] {
     const raw = storage.getItem(backup.key);
     if (raw === null) continue;
     const { entries, checksummed } = parseDocIndex(raw);
+    // Corruption recovery hints remain independently checksummed.
     if (checksummed) for (const meta of entries) backupHints.set(meta.id, meta);
+  }
+  const originalIndex = storage.getItem(`${RESUME_MIGRATION_BACKUP_PREFIX}${DOC_INDEX_KEY}`);
+  if (originalIndex !== null) {
+    const { entries, reason } = parseDocIndex(originalIndex);
+    if (!reason) for (const meta of entries) if (!backupHints.has(meta.id)) backupHints.set(meta.id, meta);
   }
 
   const entries: ResumeDocMeta[] = [];
@@ -968,7 +1101,9 @@ function prepareDocIndexForWrite(): WritableDocIndex | StorageFailure {
     }
     if (storage.getItem(DOC_INDEX_KEY) !== index.raw) return indexCorruptBlocked('文档索引已变化，未覆盖原始数据');
 
-    const raw = JSON.stringify(createStorageEnvelope(entries));
+    const original = index.status === 'valid' ? prepareResumeSlotReplacement(DOC_INDEX_KEY, index.raw) : undefined;
+    if (original?.ok === false) return original;
+    const raw = JSON.stringify({ ...createStorageEnvelope(entries), generation: DOC_INDEX_GENERATION });
     const write = safeSetItem(DOC_INDEX_KEY, raw, backup?.key);
     if (!write.ok) return indexCorruptBlocked(`文档索引重建失败：${write.message ?? write.error}`);
     return {
@@ -1100,6 +1235,8 @@ function saveIndexedDocument(
   }
 
   const itemRaw = serializeDocItem(itemEnvelope, nextMeta);
+  const original = prepareResumeSlotReplacement(itemKey, previousItem.raw);
+  if (!original.ok) return original;
   const itemRes = safeSetItem(itemKey, itemRaw, index.backupKey);
   if (!itemRes.ok) return itemRes;
 
@@ -1326,6 +1463,11 @@ function deleteIndexedDocument(id: string): StorageWriteResult {
       if (previous.raw === null) continue;
       const parsed = parseResumeFromRawText(previous.raw);
       if (!parsed.ok || parsed.doc.id !== meta.id) continue;
+      const original = prepareResumeSlotReplacement(key, previous.raw);
+      if (!original.ok) {
+        rollbackDelete();
+        return original;
+      }
       const next = serializeDocItem(parsed.envelope ?? createStorageEnvelope(parsed.doc), meta);
       const write = safeSetItem(key, next, index.backupKey);
       if (!write.ok) {
@@ -1519,6 +1661,7 @@ function readSnapshots(raw: string | null, shouldHeal: boolean): LoadSnapshotsRe
       const record = item as Record<string, unknown>;
       const migratedDoc = migrateResumeDocument(record.document);
       valid.push({
+        ...record,
         id: typeof record.id === 'string' && record.id.trim() ? record.id : createStableId('snap'),
         label: typeof record.label === 'string' && record.label.trim() ? record.label : '历史快照',
         savedAt:
@@ -1574,13 +1717,19 @@ function readSnapshots(raw: string | null, shouldHeal: boolean): LoadSnapshotsRe
 export function saveSnapshotsSafe(snapshots: StoredResumeSnapshot[]): StorageWriteResult {
   const current = readStorageItem(SNAPSHOTS_KEY);
   if (!current.ok) return current;
+  let validated: StoredResumeSnapshot[];
+  try {
+    validated = snapshots.map((snapshot) => ({ ...snapshot, document: migrateResumeDocument(snapshot.document) }));
+  } catch (err) {
+    return { ok: false, error: 'VALIDATION_FAILED', message: err instanceof Error ? err.message : String(err) };
+  }
   const stored = readSnapshots(current.raw, false);
   const recovery = pendingSnapshotsRecoveryPlans.get(stored);
   const backup = recovery ? ensureCorruptPayloadArchived(SNAPSHOTS_KEY, recovery.expectedRaw, recovery.reason) : undefined;
   if (recovery && !backup) return { ok: false, error: 'WRITE_FAILED', message: '无法备份损坏的快照槽，未覆盖原始数据' };
   const storedIds = new Set(stored.snapshots.map(({ id }) => id));
   const merged = new Map<string, StoredResumeSnapshot>();
-  for (const snapshot of snapshots) {
+  for (const snapshot of validated) {
     const known = observedSnapshotIds?.has(snapshot.id) || callerSnapshotIds?.has(snapshot.id);
     if (stored.recoveredFromCorruption || !known || storedIds.has(snapshot.id)) merged.set(snapshot.id, snapshot);
   }
@@ -1594,7 +1743,9 @@ export function saveSnapshotsSafe(snapshots: StoredResumeSnapshot[]): StorageWri
   };
   const ordered = [...merged.values()].sort((a, b) => savedAtMs(b) - savedAtMs(a));
   const serialized = JSON.stringify(createStorageEnvelope(ordered));
-  if (recovery && safeGetItem(SNAPSHOTS_KEY) !== current.raw) {
+  const original = recovery ? undefined : prepareResumeSlotReplacement(SNAPSHOTS_KEY, current.raw);
+  if (original?.ok === false) return original;
+  if ((recovery || original?.legacy) && safeGetItem(SNAPSHOTS_KEY) !== current.raw) {
     return { ok: false, error: 'WRITE_FAILED', message: '快照槽在备份期间发生变化，请重试' };
   }
   const result = safeSetItem(SNAPSHOTS_KEY, serialized, backup?.key);
