@@ -1059,9 +1059,12 @@ function parseResumeYears(text: string): number | null {
   return /半年|半载/.test(text) ? 0.5 : null;
 }
 
-const CREDENTIAL_ENTITY = String.raw`(?:证书|资格(?:证(?:书)?)?|执业|规培证?|规范化培训|职称|执照|持证|认证|合格证|结业证|法考|司法考试|(?:注册)?会计师|审计师|税务师|精算师|(?:特许)?金融分析师|医师|护师|药师|技师|(?:[一二]级)?建造师|(?:注册)?(?:建筑师|结构工程师|电气工程师)|消防工程师|律师|教师|导游|安全员|焊工|电工|驾照|雅思|托福|英语[四六]级|日语能力(?:考试|测试)|项目管理专业人士|\b(?:CPA|CFA|PMP|FRM|ACCA|CKA|CKAD|CKS|CISSP|CISP|JLPT|IELTS|TOEFL|CET|TEM|CATTI|(?:AWS|GCP)\s+Certified|certifi(?:ed|cates?|cations?)|qualifications?|licen[cs]e[ds]?|licensure)\b)`;
+const TECHNICAL_CREDENTIAL_PREFIX = String.raw`(?:\b(?:OAuth2?(?:\.0)?|JWT|SSO|m?TLS|SSL|X\.509|HTTPS|CA)\b|身份|实名|统一|双向|数字)\s*`;
+const GENERIC_CREDENTIAL_ENTITY = String.raw`(?:证书|认证|\bcertificat(?:es?|ions?)\b)`;
+const TECHNICAL_CREDENTIAL_ENTITY = new RegExp(`${TECHNICAL_CREDENTIAL_PREFIX}${GENERIC_CREDENTIAL_ENTITY}`, 'i');
+const CREDENTIAL_ENTITY = String.raw`(?:(?<!${TECHNICAL_CREDENTIAL_PREFIX})${GENERIC_CREDENTIAL_ENTITY}|资格(?:证(?:书)?)?|执业|规培证?|规范化培训|职称|执照|持证|合格证|结业证|法考|司法考试|(?:注册)?会计师|审计师|税务师|精算师|(?:特许)?金融分析师|医师|护师|药师|技师|(?:[一二]级)?建造师|(?:注册)?(?:建筑师|结构工程师|电气工程师)|消防工程师|律师|教师|导游|安全员|焊工|电工|驾照|雅思|托福|英语[四六]级|日语能力(?:考试|测试)|项目管理专业人士|\b(?:CPA|CFA|PMP|FRM|ACCA|CKA|CKAD|CKS|CISSP|CISP|JLPT|IELTS|TOEFL|CET|TEM|CATTI|(?:AWS|GCP)\s+Certified|certified|qualifications?|licen[cs]e[ds]?|licensure)\b)`;
 const NON_HELD_CREDENTIAL_ENTITY_REGEX = new RegExp(CREDENTIAL_ENTITY, 'i');
-const NON_HELD_STATUS = String.raw`(?:尚?未(?:取得|获得|持有|通过|拿到|考取|注册)|(?:尚在|正在)?(?:报考|备考)|在考|(?:在培|规培中)|(?:认定|申请|审核|考试)中|待(?:取得|考取)|已(?:过期|失效)|拟(?:于|在)[^()（）]{0,12}取得|(?:拟|准备|计划|正在|预计)\s*(?:\d{2,4}\s*年?(?:\d{1,2}月?)?\s*)?(?:考取|考|申请|参加|取得|获得|拿到|通过|获证|拿证)|\b(?:not\s+(?:yet\s+)?(?:certified|licensed|obtained)|preparing\s+for|studying\s+for|sitting|candidate|pending|in\s+progress|expired)\b)`;
+const NON_HELD_STATUS = String.raw`(?:尚?未(?:取得|获得|持有|通过|拿到|考取|注册)|(?:尚在|正在)?(?:报考|备考)|在考(?!虑|察|勤|量|查)|(?:在培|规培中)|(?:认定|申请|审核|考试)中|待(?:取得|考取)|已(?:过期|失效)|拟(?:于|在)[^()（）]{0,12}取得|(?:拟|准备|计划|正在|预计)\s*(?:\d{2,4}\s*年?(?:\d{1,2}月?)?\s*)?(?:考取|考(?!虑|察|勤|量|查)|申请|参加|取得|获得|拿到|通过|获证|拿证)|\b(?:not\s+(?:yet\s+)?(?:certified|licensed|obtained)|preparing\s+for|studying\s+for|sitting|candidate|pending|in\s+progress|expired)\b)`;
 const NEGATED_CREDENTIAL = String.raw`(?:(?:没有|暂无|并非|无|非)\s*(?:相关\s*)?(?=${CREDENTIAL_ENTITY})|${CREDENTIAL_ENTITY}\s*[:：（(\[【［]?\s*(?:在读|(?:无|非)(?=\s*(?:[)）\]】］]|$)))|\b(?:no|not\s+an?)\s+(?:(?:valid|active)\s+)?(?=${CREDENTIAL_ENTITY}))`;
 const NON_HELD_CREDENTIAL_REGEX = new RegExp(`${NON_HELD_STATUS}|${NEGATED_CREDENTIAL}`, 'i');
 const STANDALONE_NON_HELD_STATUS = new RegExp(`^(?:目前|现|正|正在|尚|仍)?(?:${NON_HELD_STATUS}|在读|没有|暂无|并非|无|非)\\s*中?$`, 'i');
@@ -1075,16 +1078,18 @@ export function stripNonHeldCredentialClauses(text: string, isCertificationField
   let depth = 0;
   let followsComma = false;
   let changed = false;
+  const hasCredential = (clause: string) => NON_HELD_CREDENTIAL_ENTITY_REGEX.test(clause) ||
+    (isCertificationField && !TECHNICAL_CREDENTIAL_ENTITY.test(clause));
   const append = (end: number) => {
     const clause = raw.slice(start, end).trim();
     if (followsComma && kept.length > 0 &&
-        (isCertificationField || NON_HELD_CREDENTIAL_ENTITY_REGEX.test(kept[kept.length - 1])) &&
+        hasCredential(kept[kept.length - 1]) &&
         STANDALONE_NON_HELD_STATUS.test(clause.replace(/^[（(\[【［]|[）)\]】］]$/g, '').trim())) {
       kept[kept.length - 1] = '';
       changed = true;
       return;
     }
-    if (!isCertificationField && !NON_HELD_CREDENTIAL_ENTITY_REGEX.test(clause)) {
+    if (!hasCredential(clause)) {
       kept.push(clause);
       return;
     }

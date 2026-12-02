@@ -233,12 +233,12 @@ const HOSPITAL_LEVEL_FIRST = new RegExp(String.raw`\b(${HOSPITAL_TIER})[ -]*(?:c
 const HOSPITAL_GRADE_FIRST = new RegExp(String.raw`\b(${HOSPITAL_GRADE})[ -]+(${HOSPITAL_TIER})\b`, 'gi');
 // Keep broad synonyms for identifying a source qualification, but require an explicit title to flag an unrelated addition.
 const CREDENTIAL_IDENTITIES: ReadonlyArray<readonly [RegExp, RegExp, RegExp]> = [
-  [/注册会计师/, /\b(?:CPAs?|(?:(?:certified\s+)?public\s+|certified\s+)?accountants?)\b/gi, /\b(?:CPA\s+(?:certification|licen[cs]e)|certified\s+(?:public\s+)?accountants?)\b/i],
-  [/教师资格证|[一二12]级教师/, /\b(?:certified\s+teachers?|teachers?|teaching|educators?)\b/gi, /\b(?:certified teachers?|teaching certificates?)\b/i],
-  [/护士执业证|注册护士/, /\b(?:(?:registered\s+)?nurses?|nursing)\b/gi, /\b(?:registered|licensed) nurses?\b/i],
-  [/执业医师(?!助理)/, /\b(?:(?:licensed\s+)?physicians?(?!\s+assistants?\b)|medical practitioners?|doctors?)\b/gi, /\blicensed\s+(?:physicians?(?!\s+assistants?\b)|medical practitioners?|doctors?)\b/i],
-  [/执业药师/, /\b(?:(?:licensed\s+)?pharmacists?)\b/gi, /\b(?:licensed|registered) pharmacists?\b/i],
-  [/法律职业资格|律师执业证/, /\b(?:bar|(?:licensed\s+)?lawyers?|(?:licensed\s+)?attorneys?|legal)\b/gi, /\b(?:licensed (?:lawyers?|attorneys?)|bar admission)\b/i],
+  [/注册会计师|\bCPA\b(?!\s*(?:成本|投放|出价|低于|下降|[=<>\d]))/i, /\b(?:CPAs?|(?:(?:certified\s+)?public\s+|certified\s+)?accountants?)\b/gi, /\b(?:CPA\s+(?:certification|licen[cs]e)|certified\s+(?:public\s+)?accountants?)\b/i],
+  [/教师资格|(?:特|[高一二三123])级教师/, /\b(?:certified\s+teachers?|teachers?|teaching|educators?)\b/gi, /\b(?:certified teachers?|teaching certificates?)\b/i],
+  [/护士(?:执业|资格)|(?:注册|执业)护士|护师/, /\b(?:(?:registered\s+)?nurses?|nursing)\b/gi, /\b(?:registered|licensed) nurses?\b/i],
+  [/执业医师(?!助理)|医师(?:执业|资格)|(?:主任|副主任|主治|住院)医师/, /\b(?:(?:licensed\s+)?physicians?(?!\s+assistants?\b)|medical practitioners?|doctors?)\b/gi, /\blicensed\s+(?:physicians?(?!\s+assistants?\b)|medical practitioners?|doctors?)\b/i],
+  [/药师/, /\b(?:(?:licensed\s+)?pharmacists?)\b/gi, /\b(?:licensed|registered) pharmacists?\b/i],
+  [/法律职业资格|法考|司法考试|律师/, /\b(?:bar|(?:licensed\s+)?lawyers?|(?:licensed\s+)?attorneys?|legal)\b/gi, /\b(?:licensed (?:lawyers?|attorneys?)|bar admission)\b/i],
   [/建造师|(?<!第)[一二]建(?![设設筑築造])/, /\b(?:(?:certified|licensed|registered)\s+)?(?:constructors?|construction engineers?)\b/gi, /\b(?:certified|licensed|registered) (?:constructors?|construction engineers?)\b/i],
   [/医师助理|医生助理/, /\bphysician assistants?\b/gi, /\bphysician assistants?\b/i],
 ];

@@ -196,6 +196,13 @@ describe('P0 translation fidelity', () => {
     ['营收 240 万', 'Revenue of 2.4 million'],
     ['已投稿', 'Submitted, not yet published'],
     ['备考注册会计师', 'Preparing for the Certified Public Accountant exam'],
+    ['持有 CPA 证书', 'Holds CPA certification'],
+    ['持有 CPA 证书', 'Certified Public Accountant (CPA)'],
+    ['主治医师，持有医师资格证', 'Attending Physician, Licensed Physician'],
+    ['主管护师', 'Nurse-in-Charge, Registered Nurse'],
+    ['执业律师，通过司法考试', 'Licensed Lawyer, passed the National Judicial Examination'],
+    ['高中数学教师资格', 'High School Mathematics Teaching Certificate'],
+    ['负责降低广告 CPA 成本', 'Reduced advertising cost per acquisition'],
   ])('accepts equivalent facts: %s → %s', async (source, translation) => {
     const result = await translateSummary(source, translation);
     expect(result.overlay.basics?.summary).toBe(translation);
@@ -248,6 +255,8 @@ describe('P0 translation fidelity', () => {
     ['执业医师', 'Physician Assistant'],
     ['执业药师', 'Registered Nurse'],
     ['律师执业证', 'Certified Accountant'],
+    ['持有 CPA 证书', 'Certified Constructor (CPA)'],
+    ['负责降低广告 CPA 成本', 'Certified Public Accountant (CPA)'],
   ])('warns when a qualification changes identity: %s → %s', async (source, translation) => {
     const result = await translateSummary(source, translation);
     expect(result.translatedBlockIds).toEqual([]);
