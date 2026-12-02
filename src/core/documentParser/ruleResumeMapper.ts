@@ -46,8 +46,8 @@ const SECTION_HEADER_RULES: Array<{ kind: SectionKind; pattern: RegExp }> = [
   { kind: 'projects', pattern: /^(项目经历|项目经验|核心项目|代表项目|开源项目|科研项目|projects|selected\s*projects|project\s*experience)(?:\s*[/|·\-—]\s*(?:projects|project\s*experience|项目经历))?$/i },
   { kind: 'skills', pattern: /^(专业技能|个人技能|技术栈|核心技能|技能清单|技能特长|专业能力|skills|technical\s*skills|core\s*skills)(?:\s*[/|·\-—]\s*(?:skills|technical\s*skills|专业技能))?$/i },
   { kind: 'education', pattern: /^(教育背景|教育经历|学历背景|学术背景|education)(?:\s*[/|·\-—]\s*(?:education|教育背景|教育经历))?$/i },
-  { kind: 'certifications', pattern: /^(证书与荣誉|执业资格|执业注册|资格证书|职称评定|荣誉奖项|荣誉奖励|获奖情况|获奖经历|表彰情况|语言与证书|certifications|awards|honors|certifications\s*&\s*honors)(?:\s*[/|·\-—]\s*(?:certifications|awards|honors|证书与荣誉))?$/i },
-  { kind: 'custom', pattern: /^(发表论文|科研论文|代表性论著|代表性学术论文|主持课题|论文与专利|专利成果|专利|临床轮转|规培经历|医疗专长|校园经历|社团经历|党团经历|社会实践|志愿服务|志愿经历|作品集|代表作品|展览经历|主修课程|核心课程|班组实绩|安全记录|工程业绩|开源贡献|publications|volunteer|interests)(?:\s*[/|·\-—]\s*(?:publications|volunteer|interests|portfolio))?$/i },
+  { kind: 'certifications', pattern: /^(证书与荣誉|执业资格|执业注册|资格证书|技能证书|职称证书|所获证书|职称评定|荣誉奖项|荣誉奖励|获奖情况|获奖经历|表彰情况|语言与证书|certifications|awards|honors|certifications\s*&\s*honors)(?:\s*[/|·\-—]\s*(?:certifications|awards|honors|证书与荣誉))?$|^证书$/i },
+  { kind: 'custom', pattern: /^(发表论文|科研论文|代表性论著|代表性学术论文|主持课题|论文与专利|专利成果|专利|临床轮转|规培经历|医疗专长|校园经历|社团经历|党团经历|社会实践|志愿服务|志愿经历|作品集|代表作品|展览经历|主修课程|核心课程|班组实绩|安全记录|工程业绩|开源贡献|兴趣爱好|培训经历|publications|volunteer|interests)(?:\s*[/|·\-—]\s*(?:publications|volunteer|interests|portfolio))?$/i },
 ];
 
 const KNOWN_CITY_NAMES: string[] = Array.from(
@@ -178,21 +178,24 @@ function detectSectionHeading(line: string): { kind: SectionKind; title: string 
   return null;
 }
 
-function detectSupplementHeading(line: string, next: string, separated: boolean): string | undefined {
+const ACTION_LINE = /^(?:参与|负责|协助|完成|获得|取得|主导|主持|担任|维护|开展|推动|组织|支持)/;
+
+function isShortHeading(title: string): boolean {
+  return /^[\p{Script=Han}]{2,16}$/u.test(title) ||
+    (title.length <= 32 && /^[A-Z][a-zA-Z]*(?:[ &-]+[a-zA-Z]+)*$/.test(title));
+}
+
+function detectSupplementHeading(line: string, next: string): string | undefined {
   if (!next || detectSectionHeading(next) || /^[#【]/.test(next) || FREELANCE_EMPLOYMENT.test(line)) return;
   const nextDate = next.match(DATE_RANGE_REGEX);
   if (nextDate?.[0] === next) return;
   const title = line.replace(/^(?:#{1,6}\s*|【|\[)/, '').replace(/[】\]:：]+$/, '').trim();
-  const isHanTitle = /^[\p{Script=Han}]{2,16}$/u.test(title);
-  const isEnglishTitle = title.length <= 32 && /^[A-Z][a-zA-Z]*(?:[ &-]+[a-zA-Z]+)*$/.test(title);
-  if ((!isHanTitle && !isEnglishTitle) ||
-      /(?:公司|集团|科技|医院|卫生院|诊所|学校|大学|学院|研究[所院]|实验室|事务所|工厂|工程师|经理|主任|总监|顾问|教师|技术栈|技术选型|核心技术|关键词)$|\b(?:Inc|Ltd|LLC|Corp|Company|Hospital|University|School|Engineer|Manager|Director|Consultant|Technician|Tech Stack)$/i.test(title) ||
-      /^(?:参与|负责|协助|完成|获得|取得|主导|主持|担任|维护|开展|推动|组织|支持)/.test(title)) return;
-  // Require a marker, a common heading suffix, or a paragraph break before a list.
+  if (!isShortHeading(title) || ACTION_LINE.test(title) ||
+      /(?:公司|集团|科技|医院|卫生院|诊所|学校|大学|学院|研究[所院]|实验室|事务所|工厂|工程师|经理|主任|总监|顾问|教师|技术栈|技术选型|核心技术|关键词)$|\b(?:Inc|Ltd|LLC|Corp|Company|Hospital|University|School|Engineer|Manager|Director|Consultant|Technician|Tech Stack)$/i.test(title)) return;
   const marked = /^[#【\[]/.test(line) || /[:：]$/.test(line);
-  const named = /(?:成果|经历|业绩|实绩|记录|履历|论著|方向|贡献|荣誉|活动|实践|课题|概况|专长|案例|作品)$/u.test(title) ||
+  const named = /(?:成果|经历|业绩|实绩|记录|履历|论著|方向|贡献|荣誉|活动|实践|课题|概况|专长|案例|作品|论文|表彰|培训)$/u.test(title) ||
     /\b(?:Research|Activities|Achievements|Awards|Training|Portfolio|Publications|Interests|Projects|Experience|Memberships|Service|References)$/i.test(title);
-  if (marked || named || (separated && BULLET_PREFIX.test(next))) return title;
+  if (marked || named) return title;
 }
 
 export function extractContactAnchors(rawText: string, extraLinks: string[] = []): {
@@ -233,7 +236,7 @@ function inferExperienceEmploymentType(title: string, entryHeader: string): Expe
   return 'full-time';
 }
 
-function parseExperienceBlock(lines: string[]): ExperienceItem[] {
+function parseExperienceBlock(lines: string[], undatedHeadings: Set<number>): ExperienceItem[] {
   const items: ExperienceItem[] = [];
   let current: ExperienceItem | null = null;
 
@@ -309,7 +312,8 @@ function parseExperienceBlock(lines: string[]): ExperienceItem[] {
       continue;
     }
 
-    if (!current) {
+    if (!current || undatedHeadings.has(i)) {
+      if (current) items.push(current);
       const parts = line.split(/\s*(?:\||—|–|·|\t)\s*/).map((s) => s.trim()).filter(Boolean);
       const role = parts[1] || '职位待补充';
       current = {
@@ -350,7 +354,7 @@ function parseExperienceBlock(lines: string[]): ExperienceItem[] {
   return items;
 }
 
-function parseProjectBlock(lines: string[]): ProjectItem[] {
+function parseProjectBlock(lines: string[], undatedHeadings: Set<number>): ProjectItem[] {
   const items: ProjectItem[] = [];
   let current: ProjectItem | null = null;
 
@@ -419,7 +423,8 @@ function parseProjectBlock(lines: string[]): ProjectItem[] {
       continue;
     }
 
-    if (!current) {
+    if (!current || undatedHeadings.has(i)) {
+      if (current) items.push(current);
       current = {
         id: createStableId('proj'),
         name: line.slice(0, 40),
@@ -578,6 +583,7 @@ export function mapRawTextToResumeByRules(params: {
     certifications: [],
   };
   const customBuckets: Array<{ title: string; lines: string[] }> = [];
+  const undatedHeadings = { experience: new Set<number>(), projects: new Set<number>() };
 
   let activeKind: SectionKind = 'header';
   for (let index = 0; index < lines.length; index++) {
@@ -586,7 +592,7 @@ export function mapRawTextToResumeByRules(params: {
     const heading = detectSectionHeading(line);
     let next = index + 1;
     while (next < lines.length && !lines[next]) next++;
-    const customTitle = heading ? undefined : detectSupplementHeading(line, lines[next], !lines[index - 1]);
+    const customTitle = heading ? undefined : detectSupplementHeading(line, lines[next]);
     if (customTitle) {
       activeKind = 'custom';
       customBuckets.push({ title: customTitle, lines: [] });
@@ -603,6 +609,10 @@ export function mapRawTextToResumeByRules(params: {
     if (activeKind === 'custom' && customBuckets.length > 0) {
       customBuckets[customBuckets.length - 1].lines.push(line);
     } else if (activeKind !== 'custom') {
+      if ((activeKind === 'experience' || activeKind === 'projects') && lines[index - 1] === '' &&
+          BULLET_PREFIX.test(lines[next] ?? '') && isShortHeading(line) && !ACTION_LINE.test(line)) {
+        undatedHeadings[activeKind].add(buckets[activeKind].length);
+      }
       buckets[activeKind].push(line);
     }
   }
@@ -671,11 +681,14 @@ export function mapRawTextToResumeByRules(params: {
   }
   const profileCorpus = headerCorpus || rawText;
   const cohort = profileCorpus.match(/(?<!\d)20\d{2}\s*届(?:应届[本硕博]?)?/);
-  const years = profileCorpus.match(/(?<!\d)(?:\d{1,2}\s*年(?:以上)?(?:工作)?经验|\d{1,2}\+?\s*years?(?:\s+of)?\s+experience)/i);
-  const yearsOfExperience = years?.[0] ?? cohort?.[0] ?? '';
+  const yearsCorpus = [headerCorpus, ...buckets.summary].filter(Boolean).join('\n') || rawText;
+  const duration = String.raw`(?:(?:\d{1,2}(?:\.\d+)?|[零〇一二两三四五六七八九十]{1,3})\s*年(?:\s*半)?|半年)`;
+  const explicitYears = new RegExp(String.raw`(?<![\d.零〇一二两三四五六七八九十百千万亿])${duration}\s*(?:以上\s*)?(?:工作|临床|护理|教学|研发|财务|法务|工程)?\s*经验|(?<![\d.])\d{1,2}(?:\.\d+)?\+?\s*years?(?:\s+of)?\s+experience`, 'i');
+  const bareYears = new RegExp(String.raw`^[ \t]*(?:(?:工龄|工作年限|从业年限)\s*[:：]\s*|(?:工作|从业)\s*)?(${duration})[ \t]*[。.]?[ \t]*$`, 'm');
+  const yearsOfExperience = yearsCorpus.match(explicitYears)?.[0] ?? yearsCorpus.match(bareYears)?.[1] ?? cohort?.[0] ?? '';
 
-  const experience = parseExperienceBlock(buckets.experience);
-  const projects = parseProjectBlock(buckets.projects);
+  const experience = parseExperienceBlock(buckets.experience, undatedHeadings.experience);
+  const projects = parseProjectBlock(buckets.projects, undatedHeadings.projects);
   const skills = parseSkillsBlock(buckets.skills);
   const education = parseEducationBlock(buckets.education);
   const certifications = buckets.certifications.map(normalizeBulletText).filter(Boolean);

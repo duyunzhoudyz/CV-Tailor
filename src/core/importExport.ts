@@ -806,6 +806,7 @@ function maskPrivateEmail(email: string): string {
 
 const EMPLOYER_ALIASES: ReadonlyArray<readonly [RegExp, string, string]> = [
   [/三甲|三[级級]甲等|\b(?:Tier-1 Hospital|Class A Tertiary Hospital)\b/i, '某三甲医院', 'Tier-1 Hospital'],
+  [/二甲|二[级級]甲等|\b(?:class|grade)[ -]+A[ -]+secondary\b|\bsecondary[ -]+(?:class|grade)[ -]+A\b|\b2A\s+hospital\b/i, '某二甲医院', 'Class A Secondary Hospital'],
   [/医院|卫生院|诊所|医疗中心|\b(?:hospital|clinic|medical cent(?:er|re))\b/i, '某医疗机构', 'Healthcare Institution'],
   [/研究所|研究院|实验室|\bresearch (?:institute|cent(?:er|re)|lab(?:oratory)?)\b/i, '某科研院所', 'Research Institute'],
   [/大学|学院|\b(?:university|college)\b/i, '某高校', 'Higher Education Institution'],
