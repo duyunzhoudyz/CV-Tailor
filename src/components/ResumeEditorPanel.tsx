@@ -12,7 +12,12 @@ import {
   RiStackLine,
   RiUser3Line,
 } from '@remixicon/react';
-import type { CareerStage, ResumeDocument, RoleCategory } from '@/core/resumeSchema';
+import type {
+  CareerStage,
+  ExtensionBlockKind,
+  ResumeDocument,
+  RoleCategory,
+} from '@/core/resumeSchema';
 import { useOptionalI18n, type UiLocale } from '@/core/i18n';
 import type { AuditTargetRef, ResumeAuditReport } from '@/methodology/resumeAuditEngine';
 import type { ByokConfig } from '@/byok/byokClient';
@@ -117,6 +122,10 @@ const ResumeEditorContent = React.memo(function ResumeEditorContent({
     initialSection ?? 'basics'
   );
   const [extensionBlocksExpandedOverride, setExtensionBlocksExpandedOverride] = useState<boolean | null>(null);
+  const [focusBlockRequest, setFocusBlockRequest] = useState<{
+    kind: ExtensionBlockKind;
+    seq?: number;
+  } | null>(null);
   const [activeHighlight, setActiveHighlight] = useState<{
     bulletId?: string;
     itemId?: string;
@@ -159,19 +168,48 @@ const ResumeEditorContent = React.memo(function ResumeEditorContent({
     if (!focusTarget || lastHandledFocusRef.current === focusTarget) return;
     lastHandledFocusRef.current = focusTarget;
     if (focusTarget.section !== 'layout') {
-      const sec = focusTarget.section as EditorSectionKey;
+      const extensionPrefix = 'extension:';
+      const targetExtensionKind = focusTarget.itemId?.startsWith(extensionPrefix)
+        ? (focusTarget.itemId.slice(extensionPrefix.length) as ExtensionBlockKind)
+        : null;
+      const sec: EditorSectionKey = targetExtensionKind
+        ? 'education'
+        : (focusTarget.section as EditorSectionKey);
       if (controlledSectionRef.current === undefined) {
         setUncontrolledSection(sec);
       }
       onSectionChangeRef.current?.(sec);
-      setActiveHighlight(
-        focusTarget.bulletId || focusTarget.itemId
-          ? { bulletId: focusTarget.bulletId, itemId: focusTarget.itemId }
-          : null
-      );
+      if (targetExtensionKind) {
+        setExtensionBlocksExpandedOverride(true);
+        setFocusBlockRequest({ kind: targetExtensionKind, seq: focusTarget.seq });
+        setActiveHighlight(null);
+      } else {
+        setActiveHighlight(
+          focusTarget.bulletId || focusTarget.itemId
+            ? { bulletId: focusTarget.bulletId, itemId: focusTarget.itemId }
+            : null
+        );
+      }
       cancelPendingFocusScroll();
       scrollTimerRef.current = setTimeout(() => {
         scrollTimerRef.current = null;
+        if (targetExtensionKind) {
+          const targetEl =
+            document.querySelector<HTMLElement>(
+              `[data-testid="extension-block-${targetExtensionKind}"]`
+            ) ??
+            document.querySelector<HTMLElement>(
+              `[data-add-block-kind="${targetExtensionKind}"]`
+            ) ??
+            document.querySelector<HTMLElement>(
+              '[data-testid="editor-extension-blocks-disclosure"]'
+            );
+          targetEl?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+          if (targetEl?.matches('[data-add-block-kind]')) {
+            targetEl.focus?.({ preventScroll: true });
+          }
+          return;
+        }
         const elId = focusTarget.bulletId
           ? `bullet-row-${focusTarget.bulletId}`
           : focusTarget.itemId
@@ -473,7 +511,16 @@ const ResumeEditorContent = React.memo(function ResumeEditorContent({
               </Chip>
             ) : null}
             {hasCustomSectionSlots ? (
-              <Chip color="soft" variant="caption" className="py-0">
+              <Chip
+                color="soft"
+                variant="caption"
+                className="py-0"
+                title={
+                  isEnUi
+                    ? 'When custom section order is enabled, templates prioritize single-column reading order'
+                    : '启用自定义模块顺序时将优先按单栏阅读顺序排版'
+                }
+              >
                 {isEnUi ? 'Custom order' : '自定义顺序'}
               </Chip>
             ) : null}
@@ -493,6 +540,7 @@ const ResumeEditorContent = React.memo(function ResumeEditorContent({
               doc={doc}
               uiLanguage={effectiveUiLanguage}
               onChangeDocument={onChangeDocument}
+              focusBlockRequest={focusBlockRequest}
             />
           </div>
         ) : null}

@@ -11,10 +11,13 @@ import { DEFAULT_BYOK_CONFIG } from '../byok/byokClient';
 import { ResumeDocumentSchema, type ResumeDocument } from '../core/resumeSchema';
 import { DEFAULT_RESUME_DOCUMENT } from '../core/sampleResumes';
 import { auditResumeDocument } from '../methodology/resumeAuditEngine';
-import * as policyModule from '../methodology/policy';
+import * as policyResolver from '../methodology/policy/policyResolver';
 import * as importExport from '../core/importExport';
 import * as storageRepository from '../core/storageRepository';
 import * as onePageFitter from '../templates/renderer/onePageFitter';
+import * as a4PageCanvas from '../templates/renderer/A4PageCanvas';
+import * as printChannel from '../templates/renderer/printChannel';
+import * as editionManager from '../core/editionManager';
 
 function makeBlankDoc(overrides: Partial<ResumeDocument> = {}): ResumeDocument {
   const base = ResumeDocumentSchema.parse({
@@ -59,25 +62,29 @@ describe('P1-Wave 2B: AudienceTrackBar, ExtensionBlocksSection & Academic CV Stu
     window.history.replaceState(null, '', '/');
   });
 
-  it('renders inferred audience capsule, switches 5 tracks & domains, preloads domain pack, and syncs unlimited-cv', async () => {
+  it('renders inferred audience capsule, switches 5 tracks & domains, preloads domain pack, resets compactLevel, and syncs unlimited-cv with coalesce:false', async () => {
     const user = userEvent.setup();
-    const preloadSpy = vi.spyOn(policyModule, 'preloadDomainPack');
-    let latestDoc = makeBlankDoc();
+    const preloadSpy = vi.spyOn(policyResolver, 'preloadDomainPack');
+    let latestDoc = makeBlankDoc({
+      layout: { ...makeBlankDoc().layout, compactLevel: 45 },
+    });
+    const coalesceLog: Array<boolean | undefined> = [];
 
     function TrackBarHarness() {
       const [doc, setDoc] = useState<ResumeDocument>(latestDoc);
       return (
         <AudienceTrackBar
           doc={doc}
-          onChangeDocument={(next) => {
+          onChangeDocument={(next, opts) => {
             latestDoc = next;
+            coalesceLog.push(opts?.coalesce);
             setDoc(next);
           }}
         />
       );
     }
 
-    render(<TrackBarHarness />);
+    const { rerender } = render(<TrackBarHarness />);
 
     // Low-confidence blank document displays gentle auto-inferred hint
     expect(screen.getByTestId('audience-track-summary')).toHaveTextContent('通用 · 企业附件');
@@ -94,7 +101,7 @@ describe('P1-Wave 2B: AudienceTrackBar, ExtensionBlocksSection & Academic CV Stu
     expect(within(panel).getByRole('button', { name: /学术・临床长 CV（多页免费）/ })).toBeInTheDocument();
     expect(within(panel).getByRole('button', { name: /海外・外企英文/ })).toBeInTheDocument();
 
-    // Switch domain to 医疗卫生 -> preloads healthcare-pharma and marks userConfirmed
+    // Switch domain to 医疗卫生 -> preloads healthcare-pharma and marks userConfirmed with coalesce:false
     await user.click(within(panel).getByRole('button', { name: '医疗卫生' }));
     expect(preloadSpy).toHaveBeenCalledWith('healthcare-pharma');
     expect(latestDoc.audienceProfile).toMatchObject({
@@ -102,26 +109,50 @@ describe('P1-Wave 2B: AudienceTrackBar, ExtensionBlocksSection & Academic CV Stu
       submissionTrack: 'cn-ats-resume',
       userConfirmed: true,
     });
+    expect(coalesceLog.at(-1)).toBe(false);
     expect(screen.queryByText('智能推断 · 点击微调')).not.toBeInTheDocument();
 
-    // Switch track to 学术・临床长 CV（多页免费）
+    // Switch track to 学术・临床长 CV（多页免费）-> clears stale compactLevel to 0 and uses coalesce:false
     await user.click(within(panel).getByRole('button', { name: /学术・临床长 CV（多页免费）/ }));
     expect(latestDoc.audienceProfile).toMatchObject({
       domainFamily: 'healthcare-pharma',
       submissionTrack: 'academic-clinical-cv',
       userConfirmed: true,
     });
+    expect(latestDoc.layout.compactLevel).toBe(0);
+    expect(coalesceLog.at(-1)).toBe(false);
     expect(screen.getByTestId('audience-track-summary')).toHaveTextContent('医疗卫生 · 学术/临床长 CV');
 
-    // Prompt offers free one-click sync to unlimited-cv
+    // Prompt offers free one-click sync to unlimited-cv (also resets compactLevel and passes coalesce:false)
     const cvPrompt = screen.getByTestId('academic-cv-page-limit-prompt');
     await user.click(within(cvPrompt).getByRole('button', { name: '同步为不限页长 CV（免费）' }));
     expect(latestDoc.targetProfile.preferredPageLimit).toBe('unlimited-cv');
     expect(latestDoc.layout.preferredPageLimit).toBe('unlimited-cv');
+    expect(latestDoc.layout.compactLevel).toBe(0);
+    expect(coalesceLog.at(-1)).toBe(false);
 
-    // Also switch to BOSS card & English UI check
+    // Also switch to BOSS card
     await user.click(within(panel).getByRole('button', { name: /BOSS・猎聘平台卡片/ }));
     expect(latestDoc.audienceProfile?.submissionTrack).toBe('cn-platform-card');
+    expect(coalesceLog.at(-1)).toBe(false);
+
+    // Single-field unlimited-cv (only layout OR only targetProfile) is recognized as already configured
+    const singleFieldDoc = makeBlankDoc({
+      audienceProfile: {
+        domainFamily: 'healthcare-pharma',
+        submissionTrack: 'academic-clinical-cv',
+        states: [],
+        userConfirmed: true,
+      },
+      layout: { ...makeBlankDoc().layout, preferredPageLimit: 'unlimited-cv' },
+    });
+    rerender(<AudienceTrackBar doc={singleFieldDoc} onChangeDocument={() => {}} />);
+    await user.click(screen.getByRole('button', { name: /切换/ }));
+    expect(
+      within(screen.getByTestId('academic-cv-page-limit-prompt')).queryByRole('button', {
+        name: '同步为不限页长 CV（免费）',
+      })
+    ).not.toBeInTheDocument();
   });
 
   it('edits typed cross-industry extension blocks (publications, credentials, portfolio, channel-dossier) and reorders sectionSlots', async () => {
@@ -194,14 +225,17 @@ describe('P1-Wave 2B: AudienceTrackBar, ExtensionBlocksSection & Academic CV Stu
       licenseNo: 'LIC-2025-998877',
     });
 
-    // 3. Add Portfolio block & verify accessPassword marks review-before-share
+    // 3. Add Portfolio block & verify accessPassword lock notice and review-before-share marking
     await user.click(screen.getByRole('button', { name: /作品集\/代表作/ }));
     const portfolioBlock = screen.getByTestId('extension-block-portfolio');
+    expect(
+      within(portfolioBlock).getByText('访问密码仅本地留存，公开展示作品时自动隐去密码')
+    ).toBeInTheDocument();
     fireEvent.change(within(portfolioBlock).getByLabelText('作品名'), {
       target: { value: '隐私设计系统案例' },
     });
     fireEvent.change(
-      within(portfolioBlock).getByLabelText('访问密码（标为 review-before-share）'),
+      within(portfolioBlock).getByLabelText('访问密码（仅本地留存）'),
       { target: { value: 'secret-2026' } }
     );
     expect(within(portfolioBlock).getByText('review-before-share')).toBeInTheDocument();
@@ -279,6 +313,7 @@ describe('P1-Wave 2B: AudienceTrackBar, ExtensionBlocksSection & Academic CV Stu
     expect(eduIdx).toBeGreaterThanOrEqual(0);
     expect(pubIdx).toBeGreaterThan(eduIdx);
     expect(pubIdx).toBeLessThan(expIdx);
+    expect(within(organizer).getByTestId('custom-slot-order-hint')).toHaveTextContent('单栏阅读顺序');
 
     // Hide a slot and verify visibility toggles in sectionSlots
     await user.click(within(organizer).getByRole('button', { name: '隐藏 证书与荣誉' }));
@@ -289,6 +324,131 @@ describe('P1-Wave 2B: AudienceTrackBar, ExtensionBlocksSection & Academic CV Stu
     // Reset order restores undefined sectionSlots
     await user.click(within(organizer).getByRole('button', { name: '恢复默认' }));
     expect(latestDoc.layout.sectionSlots).toBeUndefined();
+  }, 15000);
+
+  it('auto-appends newly added non-dossier extension blocks to active sectionSlots and marks discrete actions with { coalesce: false }', async () => {
+    const user = userEvent.setup();
+    let latestDoc: ResumeDocument = {
+      ...structuredClone(DEFAULT_RESUME_DOCUMENT),
+      layout: {
+        ...DEFAULT_RESUME_DOCUMENT.layout,
+        sectionSlots: [
+          { ref: 'core:education', visible: true },
+          { ref: 'core:experience', visible: true },
+        ],
+      },
+    };
+    const changeCalls: Array<{ coalesce?: boolean }> = [];
+
+    function SlotsSyncHarness() {
+      const [doc, setDoc] = useState<ResumeDocument>(latestDoc);
+      return (
+        <ExtensionBlocksSection
+          doc={doc}
+          onChangeDocument={(next, options) => {
+            latestDoc = next;
+            changeCalls.push({ coalesce: options?.coalesce });
+            setDoc(next);
+          }}
+        />
+      );
+    }
+
+    render(<SlotsSyncHarness />);
+
+    // 1. Add a new clinical-practice block while sectionSlots is active -> appended automatically & coalesce:false
+    await user.click(screen.getByRole('button', { name: /临床实践\/规培/ }));
+    const clinicalBlock = latestDoc.extensionBlocks?.find((b) => b.kind === 'clinical-practice');
+    expect(clinicalBlock).toBeDefined();
+    expect(latestDoc.layout.sectionSlots).toContainEqual({
+      ref: `block:${clinicalBlock!.id}`,
+      visible: true,
+    });
+    expect(changeCalls.at(-1)?.coalesce).toBe(false);
+
+    // 2. Typing inside an entry keeps default coalescing (coalesce !== false)
+    const clinicalCard = screen.getByTestId('extension-block-clinical-practice');
+    fireEvent.change(within(clinicalCard).getByLabelText('医院 / 规培基地'), {
+      target: { value: '北京协和医院' },
+    });
+    expect(changeCalls.at(-1)?.coalesce).not.toBe(false);
+
+    // 3. Adding channel-dossier does NOT pollute sectionSlots, and passes coalesce:false
+    await user.click(screen.getByRole('button', { name: /渠道私密档案/ }));
+    const dossierBlock = latestDoc.extensionBlocks?.find((b) => b.kind === 'channel-dossier');
+    expect(dossierBlock).toBeDefined();
+    expect(
+      latestDoc.layout.sectionSlots?.some((slot) => slot.ref === `block:${dossierBlock!.id}`)
+    ).toBe(false);
+    expect(changeCalls.at(-1)?.coalesce).toBe(false);
+
+    // 4. Discrete structural actions (add entry, remove entry, move/toggle/reset slot, delete block) all pass coalesce:false
+    await user.click(within(clinicalCard).getByRole('button', { name: '新增条目' }));
+    expect(changeCalls.at(-1)?.coalesce).toBe(false);
+
+    await user.click(within(clinicalCard).getByRole('button', { name: '删除临床记录 #2' }));
+    expect(changeCalls.at(-1)?.coalesce).toBe(false);
+
+    const organizer = screen.getByTestId('section-slots-organizer');
+    await user.click(within(organizer).getByRole('button', { name: '上移 临床实践与规培' }));
+    expect(changeCalls.at(-1)?.coalesce).toBe(false);
+
+    await user.click(within(organizer).getByRole('button', { name: '隐藏 临床实践与规培' }));
+    expect(changeCalls.at(-1)?.coalesce).toBe(false);
+
+    await user.click(within(clinicalCard).getByRole('button', { name: /删除模块 临床实践与规培/ }));
+    expect(changeCalls.at(-1)?.coalesce).toBe(false);
+    expect(
+      latestDoc.layout.sectionSlots?.some((slot) => slot.ref === `block:${clinicalBlock!.id}`)
+    ).toBe(false);
+
+    await user.click(within(organizer).getByRole('button', { name: '恢复默认' }));
+    expect(changeCalls.at(-1)?.coalesce).toBe(false);
+    expect(latestDoc.layout.sectionSlots).toBeUndefined();
+  }, 15000);
+
+  it('auto-expands ExtensionBlocksSection on extension:* focusTarget even after user manually collapsed it', async () => {
+    const user = userEvent.setup();
+    const doc = structuredClone(DEFAULT_RESUME_DOCUMENT);
+    const audit = auditResumeDocument(doc);
+
+    const { rerender } = render(
+      <ResumeEditorPanel
+        document={doc}
+        audit={audit}
+        byokConfig={DEFAULT_BYOK_CONFIG}
+        onChangeDocument={() => {}}
+        onApplyStageStrategy={() => {}}
+        onRequestOpenByok={() => {}}
+      />
+    );
+
+    // Explicitly expand then collapse the extension blocks disclosure so override is false
+    const disclosureBtn = within(
+      screen.getByTestId('editor-extension-blocks-disclosure')
+    ).getByRole('button', { name: /跨行业扩展块与自由排序/ });
+    await user.click(disclosureBtn);
+    expect(screen.getByTestId('extension-blocks-section')).toBeInTheDocument();
+    await user.click(disclosureBtn);
+    expect(screen.queryByTestId('extension-blocks-section')).not.toBeInTheDocument();
+
+    // Locate political-status -> routes to extension:channel-dossier and auto-expands ExtensionBlocksSection
+    rerender(
+      <ResumeEditorPanel
+        document={doc}
+        audit={audit}
+        byokConfig={DEFAULT_BYOK_CONFIG}
+        focusTarget={{ section: 'education', itemId: 'extension:channel-dossier', seq: 1 }}
+        onChangeDocument={() => {}}
+        onApplyStageStrategy={() => {}}
+        onRequestOpenByok={() => {}}
+      />
+    );
+
+    expect(await screen.findByTestId('extension-blocks-section')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /渠道私密档案/ })
+    ).toHaveAttribute('data-add-block-kind', 'channel-dossier');
   });
 
   it('embeds AudienceTrackBar cleanly at top of ResumeEditorPanel and progressively discloses ExtensionBlocksSection', async () => {
@@ -321,9 +481,13 @@ describe('P1-Wave 2B: AudienceTrackBar, ExtensionBlocksSection & Academic CV Stu
     expect(screen.getByTestId('extension-blocks-section')).toBeInTheDocument();
   });
 
-  it('adds free unlimited-cv option to TargetProfileSection without paywall', async () => {
+  it('adds free unlimited-cv option to TargetProfileSection without paywall, clears compactLevel, and passes coalesce:false', async () => {
     const user = userEvent.setup();
-    let latestDoc: ResumeDocument = structuredClone(DEFAULT_RESUME_DOCUMENT);
+    let latestDoc: ResumeDocument = {
+      ...structuredClone(DEFAULT_RESUME_DOCUMENT),
+      layout: { ...DEFAULT_RESUME_DOCUMENT.layout, compactLevel: 55 },
+    };
+    let lastCoalesce: boolean | undefined;
 
     function TargetHarness() {
       const [doc, setDoc] = useState<ResumeDocument>(latestDoc);
@@ -332,8 +496,9 @@ describe('P1-Wave 2B: AudienceTrackBar, ExtensionBlocksSection & Academic CV Stu
         <TargetProfileSection
           doc={doc}
           audit={audit}
-          onChangeDocument={(next) => {
+          onChangeDocument={(next, opts) => {
             latestDoc = next;
+            lastCoalesce = opts?.coalesce;
             setDoc(next);
           }}
           onApplyStageStrategy={() => {}}
@@ -346,9 +511,13 @@ describe('P1-Wave 2B: AudienceTrackBar, ExtensionBlocksSection & Academic CV Stu
     expect(unlimitedBtn).toBeEnabled();
     await user.click(unlimitedBtn);
 
+    await waitFor(() => {
+      expect(screen.getByText(/多页免费开放/)).toBeInTheDocument();
+    });
     expect(latestDoc.targetProfile.preferredPageLimit).toBe('unlimited-cv');
     expect(latestDoc.layout.preferredPageLimit).toBe('unlimited-cv');
-    expect(screen.getByText(/多页免费开放/)).toBeInTheDocument();
+    expect(latestDoc.layout.compactLevel).toBe(0);
+    expect(lastCoalesce).toBe(false);
   });
 
   it('disables forced 1-page fitter in Studio preview for academic-clinical-cv / unlimited-cv on Free edition', async () => {
@@ -446,5 +615,95 @@ describe('P1-Wave 2B: AudienceTrackBar, ExtensionBlocksSection & Academic CV Stu
     const [exportedDoc, exportOpts] = docxSpy.mock.calls[0];
     expect(exportedDoc.layout.showAvatar).toBe(false);
     expect(exportOpts?.avatarDataUrl).toBeNull();
+    expect(exportOpts?.showAvatar).toBe(false);
+  }, 15000);
+
+  it('syncs PDF print rebalance with single-column manifest for visible sectionSlots and disables autoBalanceOnePage/compactLevel in unlimited-cv', async () => {
+    const user = userEvent.setup();
+    const cvDoc: ResumeDocument = {
+      ...structuredClone(DEFAULT_RESUME_DOCUMENT),
+      id: 'p1-w2-pdf-sync',
+      audienceProfile: {
+        domainFamily: 'healthcare-pharma',
+        submissionTrack: 'academic-clinical-cv',
+        states: [],
+        userConfirmed: true,
+      },
+      layout: {
+        ...DEFAULT_RESUME_DOCUMENT.layout,
+        templateId: 'geek-pm-classic',
+        autoBalanceOnePage: true,
+        compactLevel: 60,
+        preferredPageLimit: 'unlimited-cv',
+        sectionSlots: [
+          { ref: 'core:education', visible: true },
+          { ref: 'core:experience', visible: true },
+        ],
+      },
+    };
+    storageRepository.ensureDefaultMasterIndex(cvDoc);
+    storageRepository.saveActiveResume(cvDoc);
+
+    const origCaps = editionManager.getEffectiveCapabilities;
+    vi.spyOn(editionManager, 'getEffectiveCapabilities').mockImplementation((state) => ({
+      ...origCaps(state),
+      allowProTemplates: true,
+    }));
+    const convergeSpy = vi.spyOn(a4PageCanvas, 'convergeSheetElasticAndPagination');
+    const printSpy = vi
+      .spyOn(printChannel, 'printResumeInIsolatedIframe')
+      .mockImplementation(async (opts) => {
+        if (opts?.sheetElement) {
+          const clone = opts.sheetElement.cloneNode(true) as HTMLElement;
+          opts.rebalanceClonedSheet?.(clone);
+        }
+        return { usedIframe: true, fontTimedOut: false };
+      });
+
+    render(<App />);
+
+    await user.click(await screen.findByRole('button', { name: '导出 PDF' }));
+    await waitFor(() => expect(printSpy).toHaveBeenCalledTimes(1));
+
+    const printConvergeCall = convergeSpy.mock.calls.at(-1);
+    expect(printConvergeCall).toBeDefined();
+    expect(printConvergeCall![1].manifest.shell).toBe('single');
+    expect(printConvergeCall![1].layout.autoBalanceOnePage).toBe(false);
+    expect(printConvergeCall![1].layout.compactLevel).toBe(0);
+  }, 15000);
+
+  it('hides avatar inside ProExportDecisionSheet when international-en policy blocks avatars', async () => {
+    const user = userEvent.setup();
+    const fakeAvatar =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const overseasProDoc: ResumeDocument = {
+      ...structuredClone(DEFAULT_RESUME_DOCUMENT),
+      id: 'p1-w2-pro-avatar-gate',
+      audienceProfile: {
+        domainFamily: 'software-ai',
+        submissionTrack: 'international-en',
+        states: [],
+        userConfirmed: true,
+      },
+      basics: { ...DEFAULT_RESUME_DOCUMENT.basics, hasAvatar: true },
+      layout: {
+        ...DEFAULT_RESUME_DOCUMENT.layout,
+        templateId: 'deedy-modern-pro',
+        showAvatar: true,
+      },
+    };
+    storageRepository.ensureDefaultMasterIndex(overseasProDoc);
+    storageRepository.saveActiveResume(overseasProDoc);
+    vi.spyOn(storageRepository, 'loadAvatarBlob').mockResolvedValue(fakeAvatar);
+
+    render(<App />);
+
+    await user.click(await screen.findByRole('button', { name: '导出 PDF' }));
+    const decisionDialog = await screen.findByRole('dialog');
+    await waitFor(() => {
+      expect(within(decisionDialog).getByRole('button', { name: /解锁 Pro 并立即导出/ })).toBeInTheDocument();
+    });
+    // Neither the Pro try-on card nor the free fallback card inside ProExportDecisionSheet may leak the avatar
+    expect(decisionDialog.querySelectorAll('img')).toHaveLength(0);
   }, 15000);
 });

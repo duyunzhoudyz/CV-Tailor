@@ -18,7 +18,7 @@ import {
   inferAudienceCoordinates,
   preloadDomainPack,
   resolvePolicySync,
-} from '@/methodology/policy';
+} from '@/methodology/policy/policyResolver';
 import { Button } from '@/components/base/buttons/button';
 import { Chip } from '@/components/base/badges/chip';
 import { Select, SelectItem } from '@/components/base/select/select';
@@ -26,7 +26,7 @@ import { cx } from '@/utils/cx';
 
 export interface AudienceTrackBarProps {
   doc: ResumeDocument;
-  onChangeDocument: (next: ResumeDocument) => void;
+  onChangeDocument: (next: ResumeDocument, options?: { coalesce?: boolean }) => void;
   uiLanguage?: UiLocale;
 }
 
@@ -184,7 +184,7 @@ export const AudienceTrackBar: React.FC<AudienceTrackBarProps> = ({
   );
 
   const isUnlimitedCvConfigured =
-    doc.targetProfile?.preferredPageLimit === 'unlimited-cv' &&
+    doc.targetProfile?.preferredPageLimit === 'unlimited-cv' ||
     doc.layout.preferredPageLimit === 'unlimited-cv';
 
   const warmDomainPack = (domain: DomainFamilyId, secondary?: DomainFamilyId) => {
@@ -221,28 +221,45 @@ export const AudienceTrackBar: React.FC<AudienceTrackBarProps> = ({
       states: [...new Set(nextStates)].sort(),
       userConfirmed: true,
     };
+    const shouldClearCompactLevel =
+      nextTrack === 'academic-clinical-cv' && (doc.layout.compactLevel ?? 0) !== 0;
 
-    onChangeDocument({
-      ...doc,
-      updatedAt: new Date().toISOString(),
-      audienceProfile: nextProfile,
-    });
+    onChangeDocument(
+      {
+        ...doc,
+        updatedAt: new Date().toISOString(),
+        audienceProfile: nextProfile,
+        ...(shouldClearCompactLevel
+          ? {
+              layout: {
+                ...doc.layout,
+                compactLevel: 0,
+              },
+            }
+          : {}),
+      },
+      { coalesce: false }
+    );
   };
 
   const handleSyncUnlimitedCv = () => {
     const baseTargetProfile = doc.targetProfile || DEFAULT_TARGET_PROFILE;
-    onChangeDocument({
-      ...doc,
-      updatedAt: new Date().toISOString(),
-      targetProfile: {
-        ...baseTargetProfile,
-        preferredPageLimit: 'unlimited-cv',
+    onChangeDocument(
+      {
+        ...doc,
+        updatedAt: new Date().toISOString(),
+        targetProfile: {
+          ...baseTargetProfile,
+          preferredPageLimit: 'unlimited-cv',
+        },
+        layout: {
+          ...doc.layout,
+          preferredPageLimit: 'unlimited-cv',
+          compactLevel: 0,
+        },
       },
-      layout: {
-        ...doc.layout,
-        preferredPageLimit: 'unlimited-cv',
-      },
-    });
+      { coalesce: false }
+    );
   };
 
   const domainLabel = getDomainLabel(activeDomain, isEn);

@@ -6,15 +6,18 @@ import {
   RiFileList3Line,
   RiFileWord2Line,
   RiInformationLine,
+  RiLock2Line,
   RiMailSendLine,
   RiPrinterLine,
   RiQuestionAnswerLine,
   RiShieldCheckLine,
+  RiShieldKeyholeLine,
   RiVipCrownLine,
 } from '@remixicon/react';
 import { Modal, ModalBody, ModalFooter, ModalHeader } from '@/components/base/modal/modal';
 import { Button } from '@/components/base/buttons/button';
 import { Chip } from '@/components/base/badges/chip';
+import { Checkbox } from '@/components/base/checkbox/checkbox';
 import { Switch } from '@/components/base/switch/switch';
 import { Tab, TabList, TabPanel, Tabs } from '@/components/base/tabs/tabs';
 import { toast } from '@/components/base/toast/toast';
@@ -27,7 +30,15 @@ import type { ResumeDocument } from '@/core/resumeSchema';
 import { analyzeJdGapWithMaster } from '@/methodology/jdGapAnalyzer';
 import type { ResumeAuditReport } from '@/methodology/resumeAuditEngine';
 
-export type JobDeliveryPackTab = 'receipt' | 'cover-letter' | 'interview';
+export type JobDeliveryPackTab = 'receipt' | 'cover-letter' | 'interview' | 'channel-draft';
+
+const HAN_TEXT = /\p{Script=Han}/u;
+
+function collectDossierOptInIds(doc: ResumeDocument): string[] {
+  return (doc.extensionBlocks ?? [])
+    .filter((block) => block.kind === 'channel-dossier')
+    .flatMap((block) => [block.id, ...block.entries.map((entry) => entry.id)]);
+}
 
 export interface DeliveryPackAutoExportTask {
   requestId: string;
@@ -153,9 +164,9 @@ const StructuredMarkdownPreview: React.FC<{
 
 /**
  * Zero-Key Pro "One-Role Job Delivery Pack" preview & ZIP bundler.
- * Free users get 100% readable, non-blurred access to all 3 previews (Change Receipt,
- * Zero-Fabrication Cover Letter, Interview Prep) and can copy text freely; Pro unlocks
- * single-click ZIP bundling of the tailored DOCX + 3 Markdown deliverables.
+ * Free users get 100% readable, non-blurred access to all Markdown previews (Change Receipt,
+ * Zero-Fabrication Cover Letter, Interview Prep, and optional Channel Draft) and can copy text
+ * freely; Pro unlocks single-click ZIP bundling of the tailored DOCX + 3–4 Markdown deliverables.
  */
 export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
   isOpen,
@@ -185,6 +196,7 @@ export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
       ? autoExportTask.redacted
       : initialRedacted
   );
+  const [allowChannelDossier, setAllowChannelDossier] = useState(false);
   const [exportingZip, setExportingZip] = useState(false);
   const [copiedTab, setCopiedTab] = useState<JobDeliveryPackTab | null>(null);
 
@@ -194,11 +206,12 @@ export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
   const currentDocIdRef = useRef(currentDoc.id);
   const exportSeqRef = useRef(0);
 
-  // Invalidate any in-flight ZIP bundle if modal closes or active document switches
+  // Invalidate any in-flight ZIP bundle and reset one-time private dossier authorization on close or doc switch
   useEffect(() => {
     if (!isOpen || currentDocIdRef.current !== currentDoc.id) {
       exportSeqRef.current += 1;
       setExportingZip(false);
+      setAllowChannelDossier(false);
     }
     currentDocIdRef.current = currentDoc.id;
   }, [isOpen, currentDoc.id]);
@@ -228,6 +241,11 @@ export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
     currentDoc.id,
   ]);
 
+  const dossierOptInIds = useMemo(
+    () => collectDossierOptInIds(currentDoc),
+    [currentDoc]
+  );
+
   const jdGap = useMemo(
     () =>
       analyzeJdGapWithMaster({
@@ -249,6 +267,7 @@ export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
         audit,
         jdGap,
         redacted,
+        allowOptInIds: allowChannelDossier ? dossierOptInIds : undefined,
       }),
     [
       currentDoc,
@@ -259,8 +278,21 @@ export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
       audit,
       jdGap,
       redacted,
+      allowChannelDossier,
+      dossierOptInIds,
     ]
   );
+
+  const hasChannelDossier = dossierOptInIds.length > 0;
+  const hasChannelDraft = Boolean(pack.channelDraftMarkdown);
+  const effectiveActiveTab: JobDeliveryPackTab =
+    activeTab === 'channel-draft' && !hasChannelDraft ? 'receipt' : activeTab;
+  const markdownFileCount = pack.includedFiles.filter((file) => file.format === 'md').length;
+  const displayPdfExportNote = isEn
+    ? HAN_TEXT.test(pack.pdfExportNote)
+      ? `This ZIP contains 1 editable Word (.docx) résumé and ${markdownFileCount} Markdown notes. Export a vector PDF separately via Print.`
+      : pack.pdfExportNote
+    : pack.pdfExportNote;
 
   const handleCopyMarkdown = useCallback(
     async (tab: JobDeliveryPackTab, text: string) => {
@@ -290,6 +322,11 @@ export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
       const frozenDocId = frozenDoc.id;
       const frozenRedacted = overrides?.redacted ?? redacted;
       const frozenTemplateId = overrides?.templateId ?? activeTemplateId;
+      const frozenAllowOptInIds = allowChannelDossier
+        ? frozenDoc === currentDoc
+          ? dossierOptInIds
+          : collectDossierOptInIds(frozenDoc)
+        : undefined;
       const packToExport =
         frozenDoc === currentDoc &&
         frozenRedacted === redacted &&
@@ -304,6 +341,7 @@ export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
               audit,
               jdGap,
               redacted: frozenRedacted,
+              allowOptInIds: frozenAllowOptInIds,
             });
 
       setExportingZip(true);
@@ -344,10 +382,12 @@ export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
     [
       activeTemplateId,
       activeTemplateName,
+      allowChannelDossier,
       allowJobDeliveryPack,
       audit,
       baselineDoc,
       currentDoc,
+      dossierOptInIds,
       exportingZip,
       isEn,
       jdGap,
@@ -396,7 +436,7 @@ export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
         title={isEn ? 'One-Role Job Delivery Pack (No API Key)' : '一岗一投递包（无需 API Key）'}
         description={
           isEn
-            ? 'Built locally from your real résumé and target JD. Preview all 3 deliverables in full before bundling into a ZIP.'
+            ? `Built locally from your real résumé and target JD. Preview all ${markdownFileCount} Markdown notes in full before bundling into a ZIP.`
             : '基于你当前简历与目标 JD 在本地零编造生成，全部内容免费完整预览；Pro 一键打包下载完整投递包。'
         }
         closeLabel={isEn ? 'Close Job Delivery Pack dialog' : '关闭岗位投递包弹窗'}
@@ -428,6 +468,32 @@ export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
           </Switch>
         </div>
 
+        {/* One-time Explicit Opt-in for Private Channel Dossier Fields (off by default, auto-resets on close/doc switch) */}
+        {hasChannelDossier && hasChannelDraft ? (
+          <div
+            data-testid="delivery-pack-dossier-consent"
+            className="space-y-1.5 rounded-2xl border border-status-orange-text/25 bg-status-orange-background/30 px-3.5 py-2.5"
+          >
+            <Checkbox
+              size="sm"
+              isSelected={allowChannelDossier}
+              onChange={setAllowChannelDossier}
+            >
+              {isEn
+                ? 'Authorize private channel fields for this delivery-pack draft (written only to separate draft, never to DOCX)'
+                : '本次投递包草稿授权带入私密渠道字段（仅写入独立草稿，绝不写入 DOCX）'}
+            </Checkbox>
+            <p className="flex items-center gap-1.5 ps-6 text-caption-2-regular text-text-secondary">
+              <RiLock2Line className="size-3.5 shrink-0 text-status-orange-text" aria-hidden />
+              <span>
+                {isEn
+                  ? 'Off by default and resets automatically when closing or switching résumés. Private fields are never embedded in DOCX or default A4 PDF.'
+                  : '默认关闭，关闭弹窗或切换简历后自动重置；已授权字段仅写入 04-channel-draft.md，绝不进入 DOCX 或默认 A4 PDF。'}
+              </span>
+            </p>
+          </div>
+        ) : null}
+
         {/* Honest Readiness Warnings */}
         {pack.readinessWarnings.length > 0 ? (
           <div
@@ -448,10 +514,13 @@ export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
 
         <div className="rounded-3xl border border-border-button-default bg-background-primary-default p-4">
           <Tabs
-            selectedKey={activeTab}
+            selectedKey={effectiveActiveTab}
             onSelectionChange={(k) => setActiveTab(String(k) as JobDeliveryPackTab)}
           >
-            <TabList aria-label={isEn ? 'Delivery pack contents' : '投递包预览内容'}>
+            <TabList
+              aria-label={isEn ? 'Delivery pack contents' : '投递包预览内容'}
+              className="overflow-x-auto"
+            >
               <Tab id="receipt" icon={RiFileList3Line}>
                 {isEn ? 'Change receipt' : '定制变更回执'}
               </Tab>
@@ -461,6 +530,11 @@ export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
               <Tab id="interview" icon={RiQuestionAnswerLine}>
                 {isEn ? 'Interview prep' : '本岗面试追问提纲'}
               </Tab>
+              {pack.channelDraftMarkdown ? (
+                <Tab id="channel-draft" icon={RiShieldKeyholeLine}>
+                  {isEn ? '04 Channel Draft' : '04 渠道草稿'}
+                </Tab>
+              ) : null}
             </TabList>
 
             {/* Tab 1: Change Receipt */}
@@ -584,14 +658,60 @@ export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
                 <StructuredMarkdownPreview markdown={pack.interviewPrepMarkdown} />
               </div>
             </TabPanel>
+
+            {/* Tab 4: Optional Separate Channel Application Draft */}
+            {pack.channelDraftMarkdown ? (
+              <TabPanel id="channel-draft" className="space-y-3 pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Chip color="blue" variant="caption">
+                      {isEn ? '04-channel-draft.md · Separate draft' : '04-channel-draft.md · 独立渠道草稿'}
+                    </Chip>
+                    <span className="text-caption-1-regular text-text-secondary">
+                      {allowChannelDossier
+                        ? isEn
+                          ? 'Authorized private channel fields are included in this draft only (never written to DOCX).'
+                          : '已授权的私密渠道字段仅显示于此独立草稿，绝不写入 DOCX。'
+                        : isEn
+                          ? 'Private channel dossier fields are excluded until explicitly authorized above.'
+                          : '默认不包含私密渠道字段；如需带入请在上方勾选本次授权。'}
+                    </span>
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    leadingIcon={copiedTab === 'channel-draft' ? RiCheckLine : RiFileCopy2Line}
+                    onClick={() =>
+                      void handleCopyMarkdown('channel-draft', pack.channelDraftMarkdown ?? '')
+                    }
+                  >
+                    {copiedTab === 'channel-draft'
+                      ? isEn ? 'Copied' : '已复制'
+                      : isEn ? 'Copy draft' : '复制草稿'}
+                  </Button>
+                </div>
+
+                <div
+                  data-testid="delivery-pack-channel-draft-preview"
+                  className="rounded-2xl border border-separator-border bg-background-secondary-default/55 p-3.5"
+                >
+                  <StructuredMarkdownPreview markdown={pack.channelDraftMarkdown} />
+                </div>
+              </TabPanel>
+            ) : null}
           </Tabs>
         </div>
 
-        {/* Included 4-File Manifest + Honest PDF Channel Clarification */}
-        <div className="space-y-2.5 rounded-2xl border border-separator-border bg-background-secondary-default/75 p-3.5">
+        {/* Included Dynamic File Manifest + Honest PDF Channel Clarification */}
+        <div
+          data-testid="delivery-pack-manifest"
+          className="space-y-2.5 rounded-2xl border border-separator-border bg-background-secondary-default/75 p-3.5"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-caption-1-semibold text-text-primary">
-              {isEn ? 'ZIP bundle manifest (4 files)' : '将打包的文件清单（共 4 份）'}
+              {isEn
+                ? `ZIP bundle manifest (${pack.includedFiles.length} files)`
+                : `将打包的文件清单（共 ${pack.includedFiles.length} 份）`}
             </span>
             <span className="inline-flex items-center gap-1 text-caption-2-medium text-text-tertiary">
               <RiShieldCheckLine className="size-3.5 text-status-lime-text" aria-hidden />
@@ -630,10 +750,8 @@ export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
             ))}
           </div>
 
-          <p className="text-caption-1-regular text-text-secondary">
-            {isEn
-              ? 'Note: Vector PDF must be exported separately via your browser print channel; this ZIP bundles the editable Word (.docx) résumé and 3 Markdown notes only.'
-              : `诚实说明：${pack.pdfExportNote}`}
+          <p data-testid="delivery-pack-pdf-note" className="text-caption-1-regular text-text-secondary">
+            {isEn ? displayPdfExportNote : `诚实说明：${displayPdfExportNote}`}
           </p>
         </div>
       </ModalBody>
@@ -687,7 +805,7 @@ export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
                 variant="primary"
                 size="medium"
                 leadingIcon={RiVipCrownLine}
-                onClick={() => onOpenUpgrade({ redacted, activeTab })}
+                onClick={() => onOpenUpgrade({ redacted, activeTab: effectiveActiveTab })}
                 className="w-full sm:w-auto"
               >
                 {isEn ? 'Unlock Pro & bundle ZIP' : '解锁 Pro 打包下载'}

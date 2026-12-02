@@ -42,7 +42,7 @@ import { CascaderField } from '@/components/form/CascaderField';
 export interface TargetProfileSectionProps {
   doc: ResumeDocument;
   audit: ResumeAuditReport;
-  onChangeDocument: (next: ResumeDocument) => void;
+  onChangeDocument: (next: ResumeDocument, options?: { coalesce?: boolean }) => void;
   onApplyStageStrategy: (stage: CareerStage, roleCategory: RoleCategory) => void;
   onJumpToClinic?: () => void;
   uiLanguage?: UiLocale;
@@ -77,15 +77,21 @@ export const TargetProfileSection: React.FC<TargetProfileSectionProps> = ({
       ? profile.preferredPageLimit
       : doc.layout.preferredPageLimit ?? 'auto';
 
-  const patchProfile = (patch: Partial<ResumeDocument['targetProfile']>) => {
-    onChangeDocument({
-      ...doc,
-      updatedAt: new Date().toISOString(),
-      targetProfile: {
-        ...profile,
-        ...patch,
+  const patchProfile = (
+    patch: Partial<ResumeDocument['targetProfile']>,
+    options?: { coalesce?: boolean }
+  ) => {
+    onChangeDocument(
+      {
+        ...doc,
+        updatedAt: new Date().toISOString(),
+        targetProfile: {
+          ...profile,
+          ...patch,
+        },
       },
-    });
+      options
+    );
   };
 
   return (
@@ -107,11 +113,14 @@ export const TargetProfileSection: React.FC<TargetProfileSectionProps> = ({
               icon={RiDeleteBack2Line}
               aria-label="清空 JD"
               onClick={() =>
-                onChangeDocument({
-                  ...doc,
-                  updatedAt: new Date().toISOString(),
-                  targetJd: '',
-                })
+                onChangeDocument(
+                  {
+                    ...doc,
+                    updatedAt: new Date().toISOString(),
+                    targetJd: '',
+                  },
+                  { coalesce: false }
+                )
               }
             />
           ) : null}
@@ -233,10 +242,13 @@ export const TargetProfileSection: React.FC<TargetProfileSectionProps> = ({
             if (!first) return;
             const nextStage = String(first) as CareerStage;
             const nextProf = getCareerStageProfile(nextStage);
-            patchProfile({
-              careerStage: nextStage,
-              strategyFocus: nextProf.defaultFocuses,
-            });
+            patchProfile(
+              {
+                careerStage: nextStage,
+                strategyFocus: nextProf.defaultFocuses,
+              },
+              { coalesce: false }
+            );
           }}
         >
           {STAGE_LIST.map((stageKey) => (
@@ -265,16 +277,19 @@ export const TargetProfileSection: React.FC<TargetProfileSectionProps> = ({
               ROLE_CASCADER_TREE.some(
                 (n) => n.label === currentRole || n.children?.some((c) => c.label === currentRole)
               );
-            onChangeDocument({
-              ...doc,
-              updatedAt: new Date().toISOString(),
-              targetRole: isAutoOrEmpty ? subLabel || catProf.label : doc.targetRole,
-              targetProfile: {
-                ...profile,
-                roleCategory: nextCat,
-                roleSubcategory: sub || '',
+            onChangeDocument(
+              {
+                ...doc,
+                updatedAt: new Date().toISOString(),
+                targetRole: isAutoOrEmpty ? subLabel || catProf.label : doc.targetRole,
+                targetProfile: {
+                  ...profile,
+                  roleCategory: nextCat,
+                  roleSubcategory: sub || '',
+                },
               },
-            });
+              { coalesce: false }
+            );
           }}
         />
 
@@ -283,7 +298,9 @@ export const TargetProfileSection: React.FC<TargetProfileSectionProps> = ({
           size="sm"
           triggerClassName="h-8"
           selectedKey={profile.roleLevel}
-          onSelectionChange={(k) => patchProfile({ roleLevel: String(k) as RoleLevel })}
+          onSelectionChange={(k) =>
+            patchProfile({ roleLevel: String(k) as RoleLevel }, { coalesce: false })
+          }
         >
           {ROLE_LEVEL_OPTIONS.map((opt) => (
             <SelectItem key={opt.value} id={opt.value}>
@@ -342,9 +359,12 @@ export const TargetProfileSection: React.FC<TargetProfileSectionProps> = ({
             onSelectionChange={(keys) => {
               const first = Array.from(keys)[0];
               if (first) {
-                patchProfile({
-                  preferredMethodology: String(first) as ResumeDocument['targetProfile']['preferredMethodology'],
-                });
+                patchProfile(
+                  {
+                    preferredMethodology: String(first) as ResumeDocument['targetProfile']['preferredMethodology'],
+                  },
+                  { coalesce: false }
+                );
               }
             }}
             className="w-full"
@@ -380,18 +400,22 @@ export const TargetProfileSection: React.FC<TargetProfileSectionProps> = ({
               const first = Array.from(keys)[0];
               if (first) {
                 const nextLimit = String(first) as PreferredPageLimit;
-                onChangeDocument({
-                  ...doc,
-                  updatedAt: new Date().toISOString(),
-                  targetProfile: {
-                    ...profile,
-                    preferredPageLimit: nextLimit,
+                onChangeDocument(
+                  {
+                    ...doc,
+                    updatedAt: new Date().toISOString(),
+                    targetProfile: {
+                      ...profile,
+                      preferredPageLimit: nextLimit,
+                    },
+                    layout: {
+                      ...doc.layout,
+                      preferredPageLimit: nextLimit,
+                      ...(nextLimit === 'unlimited-cv' ? { compactLevel: 0 } : {}),
+                    },
                   },
-                  layout: {
-                    ...doc.layout,
-                    preferredPageLimit: nextLimit,
-                  },
-                });
+                  { coalesce: false }
+                );
               }
             }}
             className="grid w-full grid-cols-3 gap-1"
@@ -431,9 +455,12 @@ export const TargetProfileSection: React.FC<TargetProfileSectionProps> = ({
         selectedKeys={new Set(profile.strategyFocus)}
         onSelectionChange={(keys) => {
           if (keys === 'all') return;
-          patchProfile({
-            strategyFocus: Array.from(keys).map(String) as StrategyFocus[],
-          });
+          patchProfile(
+            {
+              strategyFocus: Array.from(keys).map(String) as StrategyFocus[],
+            },
+            { coalesce: false }
+          );
         }}
       >
         {STRATEGY_FOCUS_OPTIONS.map((opt) => (
