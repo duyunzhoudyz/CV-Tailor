@@ -9,6 +9,31 @@ function stripThoughtBlocks(text: string): string {
   const tags = /<(\/?)(think|thought)>/gi;
   if (!/<\/?(?:think|thought)>/i.test(text)) return text;
 
+  // Protocol tags at the start take precedence over broken prose quotes in reasoning.
+  const opening = /\s*<(think|thought)>/iy;
+  const closes = /"<\/(?:think|thought)>"|(?<=[{[:,]\s*)"(?:[^"\\\r\n]|\\[^\r\n])*"(?=\s*[:},\]])|<(\/?)(think|thought)>/gi;
+  let bodyStart = 0;
+  for (let match = opening.exec(text); match; match = opening.exec(text)) {
+    closes.lastIndex = opening.lastIndex;
+    let depth = 1;
+    for (const tag = match[1].toLowerCase(); depth > 0;) {
+      const close = closes.exec(text);
+      if (!close) break;
+      if (close[2]?.toLowerCase() === tag) depth += close[1] ? -1 : 1;
+    }
+    if (depth !== 0) break;
+    bodyStart = opening.lastIndex = closes.lastIndex;
+  }
+  if (bodyStart === 0 && !/^(?:\{|```)/.test(text.trimStart())) {
+    closes.lastIndex = 0;
+    for (let tag = closes.exec(text); tag; tag = closes.exec(text)) {
+      if (!tag[2]) continue;
+      if (tag[1]) bodyStart = closes.lastIndex;
+      break;
+    }
+  }
+  text = text.slice(bodyStart);
+
   // Mask complete strings without shifting tag offsets. Broken quotes in reasoning can still precede a real close.
   const strings = /"(?:[^"\\\r\n]|\\[^\r\n])*(?:(")|\\?(?=[\r\n]|$))/g;
   const unquoted = text.replace(strings, (quoted, closed) => closed ? ' '.repeat(quoted.length) : quoted);
@@ -100,45 +125,57 @@ export function extractBalancedJsonObject(
     if (stripped !== undefined) return accepts(stripped) ? stripped : null;
   }
 
-  const fences = /"(?:[^"\\\r\n]|\\[^\r\n])*(?:"|\\?(?=[\r\n]|$))|```(?:json\b)?[ \t]*(?:\r?\n)?([\s\S]*?)```/gi;
-  let fencedResult: Record<string, unknown> | null = null;
-  for (const match of text.matchAll(fences)) {
-    if (match[1] === undefined) continue;
-    const value = parseJson(match[1]);
-    if (!accepts(value)) continue;
-    if (fencedResult) return null;
-    fencedResult = value;
-  }
-  if (fencedResult) return fencedResult;
-
-  const closes: string[] = [];
-  let start = 0;
-  let inString = false;
-  let escaped = false;
+  const fences = /"(?:[^"\\\r\n]|\\[^\r\n])*(?:"|\\?(?=[\r\n]|$))|```(?:json\b)?[ \t]*(?:\r?\n)?((?:"(?:[^"\\\r\n]|\\[^\r\n])*"|[^"`]|`(?!``))*?)```/gi;
   let result: Record<string, unknown> | null = null;
-
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i];
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (char === '\\') escaped = true;
-      else if (char === '"' || (!closes.length && (char === '\n' || char === '\r'))) inString = false;
-      continue;
-    }
-    if (char === '"') {
-      inString = true;
-    } else if (char === '{' || char === '[') {
-      if (!closes.length) start = i;
-      closes.push(char === '{' ? '}' : ']');
-    } else if ((char === '}' || char === ']') && closes.length) {
-      if (closes.pop() !== char) return null;
-      if (!closes.length && text[start] === '{') {
-        const value = parseJson(text.slice(start, i + 1));
-        if (!accepts(value)) continue;
-        if (result) return null;
-        result = value;
+  let malformed = false;
+  const collect = (value: unknown): boolean => {
+    if (!accepts(value)) return true;
+    if (result) return false;
+    result = value;
+    return true;
+  };
+  const collectBare = (from: number, to: number): boolean => {
+    const closes: string[] = [];
+    let start = from;
+    let inString = false;
+    let escaped = false;
+    for (let i = from; i < to; i++) {
+      const char = text[i];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (char === '\\') escaped = true;
+        else if (char === '"' || (!closes.length && (char === '\n' || char === '\r'))) inString = false;
+      } else if (char === '"') {
+        inString = true;
+      } else if (char === '{' || char === '[') {
+        if (!closes.length) start = i;
+        closes.push(char === '{' ? '}' : ']');
+      } else if ((char === '}' || char === ']') && closes.length) {
+        if (closes.pop() !== char) {
+          malformed = true;
+          closes.length = 0;
+        } else if (!closes.length && text[start] === '{' && !collect(parseJson(text.slice(start, i + 1)))) {
+          return false;
+        }
       }
     }
+    malformed ||= closes.length > 0 || inString;
+    return true;
+  };
+
+  let offset = 0;
+  let acceptedFence = false;
+  for (const match of text.matchAll(fences)) {
+    if (match[1] === undefined) continue;
+    if (!collectBare(offset, match.index)) return null;
+    const fenced = parseJson(match[1]);
+    if (accepts(fenced)) {
+      if (result) return null;
+      result = fenced;
+      acceptedFence = true;
+    }
+    offset = match.index + match[0].length;
   }
-  return closes.length || inString ? null : result;
+  // A complete fence can disambiguate malformed prose, not another accepted object.
+  return collectBare(offset, text.length) && (!malformed || acceptedFence) ? result : null;
 }

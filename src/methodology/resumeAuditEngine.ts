@@ -1,6 +1,7 @@
 import {
   CareerStage,
   DEFAULT_TARGET_PROFILE,
+  PRESENT_END_DATE_REGEX,
   ResumeDocument,
   RoleCategory,
   normalizeResumeDocument,
@@ -11,6 +12,7 @@ import {
   getCareerStageProfile,
   getRoleCategoryProfile,
 } from './careerProfiles';
+import { parseTieredJdRequirements, stripNonHeldCredentialClauses } from './jdGapAnalyzer';
 import { isPredominantlyChinese, resolveLocalizedResumeView } from './localizedView';
 import {
   BANNED_AI_BUZZWORDS,
@@ -238,6 +240,8 @@ export interface JdKeywordDetail {
 
 export interface JdMatchReport {
   hasTargetJd: boolean;
+  hasRawTargetJd?: boolean;
+  isLowCoverage?: boolean;
   extractedKeywords: string[];
   matchedKeywords: string[];
   missingKeywords: string[];
@@ -359,15 +363,23 @@ const VAGUE_FILLER_WORDS: readonly string[] = CONTRACT_VAGUE_FILLER_WORDS;
 // Exclude non-achievement numbers like "2025年", "2个模块", "3人小组" unless paired with strong KPI or comparison.
 export const METRIC_REGEX = CONTRACT_METRIC_REGEX;
 
-const REDUNDANT_PERSONAL_PATTERNS = [
-  /政治面貌[:：\s]*(中共党员|团员|群众)/,
+const PUBLIC_SECTOR_EXEMPT_PERSONAL_PATTERNS = [
+  /政治面貌[:：\s]*(中共党员|预备党员|共青团员|团员|群众|民主党派)/,
+  /籍贯[:：\s]*[\u4e00-\u9fa5]{2,10}/,
+];
+
+const ALWAYS_REDUNDANT_PERSONAL_PATTERNS = [
   /婚育状况|已婚|未婚|已育|未育/,
   /民族[:：\s]*(汉族|回族|满族|维吾尔族|藏族)/,
   /身高[:：\s]*\d{3}|体重[:：\s]*\d{2,3}/,
-  /籍贯[:：\s]*[\u4e00-\u9fa5]{2,8}/,
   /身份证[号号码]/,
   /期望薪资[:：\s]*\d/,
 ];
+
+const PUBLIC_SECTOR_ORG_OR_ROLE_REGEX =
+  /(?:党建|党务|选调生?|公务员|考公|省考|国考|事业编|事业单位|国企|央企|国有企业|国资|党委|党支部|支部书记|街道办?|社区居委|乡镇|机关|政务|纪检|纪委|组织部|宣传部|公立医院|三甲医院|三级甲等|人民医院|中医院|附属医院|卫生院|公办教师|公办学校|公立学校|公立中学|公立小学|在编教师|高校辅导员|体制内)/i;
+
+const PUBLIC_SECTOR_JD_PARTY_REGEX = /(?:中共党员|党员|预备党员)/;
 
 const CLICHE_SELF_EVAL_PATTERNS = [
   '性格开朗',
@@ -436,34 +448,42 @@ const STOPWORDS = new Set([
   'team',
 ]);
 
+const EXPANDED_C_LANGUAGE_PROSE_REGEX =
+  /(?<![A-Za-z0-9.#+-])(?<!维生素\s*|法考\s*|安全员\s*)C(?![A-Za-z0-9+#.-]|\s*(?:端|轮|证|照|类份额|反应蛋白))(?=\s*(?:语言|编程|开发|程序|代码|固件|驱动|指针|内存|标准库|编写))/u;
+
 function matchesKeywordWithSynonyms(
   corpus: string,
   keyword: string,
   roleCategory?: RoleCategory,
   sourceType?: string
 ): boolean {
-  return matchesTechTerm(corpus, keyword, {
-    roleCategory,
-    sourceType,
-    allowSynonyms: true,
-  });
+  if (
+    matchesTechTerm(corpus, keyword, {
+      roleCategory,
+      sourceType,
+      allowSynonyms: true,
+    })
+  ) {
+    return true;
+  }
+  return keyword.trim() === 'C' && EXPANDED_C_LANGUAGE_PROSE_REGEX.test(corpus);
 }
 
-function splitJdPrioritySegments(jdText: string): { mustText: string; niceText: string } {
-  const lines = jdText.split(/\r?\n/);
-  const mustLines: string[] = [];
-  const niceLines: string[] = [];
-  for (const line of lines) {
-    if (/(优先|加分|nice\s*to\s*have|bonus|preferred)/i.test(line)) {
-      niceLines.push(line);
-    } else {
-      mustLines.push(line);
-    }
+function matchKeywordWithDetail(
+  corpus: string,
+  keyword: string,
+  options: { roleCategory?: RoleCategory; sourceType?: string; uiLocale?: 'zh-CN' | 'en-US' }
+) {
+  const detail = matchTechTermWithDetail(corpus, keyword, options);
+  if (detail.matched) return detail;
+  if (keyword.trim() === 'C' && EXPANDED_C_LANGUAGE_PROSE_REGEX.test(corpus)) {
+    return {
+      matched: true,
+      matchKind: 'exact' as const,
+      matchedVariant: 'C',
+    };
   }
-  return {
-    mustText: mustLines.join('\n'),
-    niceText: niceLines.join('\n'),
-  };
+  return detail;
 }
 
 export function extractJdKeywords(jdText: string, roleCategory?: RoleCategory): string[] {
@@ -477,39 +497,66 @@ export function extractJdKeywords(jdText: string, roleCategory?: RoleCategory): 
 export function buildEvidenceCorporaFromResume(doc: ResumeDocument): {
   fullCorpus: string;
   experienceCorpus: string;
+  experienceTechStackCorpus: string;
   skillsSummaryCorpus: string;
+  skillListCorpus: string;
+  summaryProseCorpus: string;
 } {
-  const experienceParts = [
+  const experienceProseParts = [
     ...doc.experience.flatMap((e) => [
-      e.company,
-      e.role,
-      e.department,
-      ...e.techStack,
-      ...e.bullets.map((b) => b.text),
+      stripNonHeldCredentialClauses(e.company),
+      stripNonHeldCredentialClauses(e.role),
+      stripNonHeldCredentialClauses(e.department),
+      ...e.bullets.map((b) => stripNonHeldCredentialClauses(b.text)),
     ]),
     ...doc.projects.flatMap((p) => [
-      p.name,
-      p.role,
-      p.summary,
-      ...p.techStack,
-      ...p.bullets.map((b) => b.text),
+      stripNonHeldCredentialClauses(p.name),
+      stripNonHeldCredentialClauses(p.role),
+      stripNonHeldCredentialClauses(p.summary),
+      ...p.bullets.map((b) => stripNonHeldCredentialClauses(b.text)),
     ]),
-  ];
-  const skillsSummaryParts = [
+  ].filter(Boolean);
+
+  const experienceTechStackParts = [
+    ...doc.experience.flatMap((e) => e.techStack),
+    ...doc.projects.flatMap((p) => p.techStack),
+  ]
+    .map((item) => stripNonHeldCredentialClauses(item))
+    .filter(Boolean);
+
+  const skillListParts = [
+    ...doc.skills.flatMap((s) => [s.category, ...s.items].map((item) => stripNonHeldCredentialClauses(item))),
+    ...doc.certifications.map((cert) => stripNonHeldCredentialClauses(cert, true)),
+  ].filter(Boolean);
+
+  const summaryProseParts = [
     doc.basics.fullName,
-    doc.basics.headline,
-    doc.basics.summary,
-    ...doc.skills.flatMap((s) => [s.category, ...s.items]),
-    ...doc.education.flatMap((ed) => [ed.school, ed.degree, ed.major, ed.honors]),
-    ...doc.certifications,
-    ...(doc.customSections || []).flatMap((cs) => [cs.title, ...cs.items]),
-  ];
-  const experienceCorpus = experienceParts.join(' \n ').toLowerCase();
-  const skillsSummaryCorpus = skillsSummaryParts.join(' \n ').toLowerCase();
+    stripNonHeldCredentialClauses(doc.basics.headline),
+    stripNonHeldCredentialClauses(doc.basics.summary),
+    ...doc.education.flatMap((ed) => [
+      stripNonHeldCredentialClauses(ed.school),
+      stripNonHeldCredentialClauses(ed.degree),
+      stripNonHeldCredentialClauses(ed.major),
+      stripNonHeldCredentialClauses(ed.honors),
+    ]),
+    ...(doc.customSections || []).flatMap((cs) => [
+      stripNonHeldCredentialClauses(cs.title),
+      ...cs.items.map((item) => stripNonHeldCredentialClauses(item)),
+    ]),
+  ].filter(Boolean);
+
+  const experienceCorpus = [...experienceProseParts, ...experienceTechStackParts].join(' \n ');
+  const experienceTechStackCorpus = experienceTechStackParts.join(' \n ');
+  const skillListCorpus = skillListParts.join(' \n ');
+  const summaryProseCorpus = summaryProseParts.join(' \n ');
+  const skillsSummaryCorpus = [...summaryProseParts, ...skillListParts].join(' \n ');
   return {
     fullCorpus: `${experienceCorpus} \n ${skillsSummaryCorpus}`,
     experienceCorpus,
+    experienceTechStackCorpus,
     skillsSummaryCorpus,
+    skillListCorpus,
+    summaryProseCorpus,
   };
 }
 
@@ -517,28 +564,116 @@ export function buildCorpusFromResume(doc: ResumeDocument): string {
   return buildEvidenceCorporaFromResume(doc).fullCorpus;
 }
 
+export type CoachingOwnershipLevel = 'lead' | 'execute' | 'collaborate' | 'auto';
+
+const ZH_COACHING_COLLAB_LEAD_RE = /^(?:协助|参与|配合|协同|支持)/;
+const ZH_COACHING_ACTION_LEAD_RE =
+  /^(?:主导|牵头|统筹|带领|负责|独立|承担|完成|推进|开展|执行|组织|起草|编写|排版|整理|调研|分析|设计|开发|优化|重构|构建|搭建|测试|排查|核算|审计|诊疗|护理|讲授|交付|落地|推动|维护|运营)/;
+const EN_COACHING_COLLAB_LEAD_RE =
+  /^(?:assisted|participated|collaborated|contributed|supported|helped)\b/i;
+const EN_COACHING_ACTION_LEAD_RE =
+  /^(?:spearheaded|led|drove|owned|directed|built|designed|developed|engineered|implemented|executed|delivered|completed|coordinated|organized|drafted|edited|analyzed|optimized|refactored|maintained|audited|taught)\b/i;
+
+function applyZhCoachingOwnership(
+  phrase: string,
+  ownershipLevel: CoachingOwnershipLevel | undefined,
+  defaultVerb: '主导' | '推进' = '主导'
+): string {
+  const clean = phrase.trim();
+  if (!clean) return clean;
+  if (ownershipLevel === 'collaborate') {
+    if (ZH_COACHING_COLLAB_LEAD_RE.test(clean)) return clean;
+    return `参与${clean.replace(/^(?:主导|牵头|统筹)/, '')}`;
+  }
+  if (ownershipLevel === 'execute') {
+    if (ZH_COACHING_COLLAB_LEAD_RE.test(clean) || ZH_COACHING_ACTION_LEAD_RE.test(clean)) {
+      return clean;
+    }
+    return `推进${clean}`;
+  }
+  if (ownershipLevel === 'auto') {
+    if (ZH_COACHING_COLLAB_LEAD_RE.test(clean) || ZH_COACHING_ACTION_LEAD_RE.test(clean)) {
+      return clean;
+    }
+    return `推进${clean}`;
+  }
+  if (ownershipLevel === 'lead') {
+    return `主导${clean.replace(/^主导/, '')}`;
+  }
+  // Backward-compatible default: preserve explicit collaborative/action verbs already written by the user
+  // so interns/club members writing "协助.../参与.../完成..." are never escalated to "主导...".
+  if (ZH_COACHING_COLLAB_LEAD_RE.test(clean) || ZH_COACHING_ACTION_LEAD_RE.test(clean)) {
+    return clean;
+  }
+  return `${defaultVerb}${clean.replace(new RegExp(`^${defaultVerb}`), '')}`;
+}
+
+function applyEnCoachingOwnership(
+  phrase: string,
+  ownershipLevel: CoachingOwnershipLevel | undefined,
+  mode: 'xyz' | 'star'
+): string {
+  const clean = phrase.trim();
+  if (!clean) return clean;
+  if (mode === 'star') {
+    if (ownershipLevel === 'collaborate') {
+      return EN_COACHING_COLLAB_LEAD_RE.test(clean)
+        ? `through ${clean}`
+        : `by contributing to ${clean}`;
+    }
+    if (ownershipLevel === 'execute' || ownershipLevel === 'auto') {
+      return EN_COACHING_COLLAB_LEAD_RE.test(clean) || EN_COACHING_ACTION_LEAD_RE.test(clean)
+        ? `through ${clean}`
+        : `by executing ${clean}`;
+    }
+    if (ownershipLevel === 'lead') {
+      return `by leading ${clean}`;
+    }
+    return EN_COACHING_COLLAB_LEAD_RE.test(clean) ? `through ${clean}` : `by leading ${clean}`;
+  }
+  if (ownershipLevel === 'collaborate') {
+    return EN_COACHING_COLLAB_LEAD_RE.test(clean) ? clean : `Contributed to ${clean}`;
+  }
+  if (ownershipLevel === 'execute' || ownershipLevel === 'auto') {
+    return EN_COACHING_COLLAB_LEAD_RE.test(clean) || EN_COACHING_ACTION_LEAD_RE.test(clean)
+      ? clean
+      : `Delivered ${clean}`;
+  }
+  if (ownershipLevel === 'lead') {
+    return `Spearheaded ${clean}`;
+  }
+  return EN_COACHING_COLLAB_LEAD_RE.test(clean) || EN_COACHING_ACTION_LEAD_RE.test(clean)
+    ? clean
+    : `Spearheaded ${clean}`;
+}
+
 export function composeCoachingDraft(
   framework: MethodologyFramework,
   inputs: Record<string, string>,
-  locale: 'zh-CN' | 'en-US' | 'bilingual' = 'zh-CN'
+  locale: 'zh-CN' | 'en-US' | 'bilingual' = 'zh-CN',
+  ownershipLevel?: CoachingOwnershipLevel
 ): string {
+  const effectiveOwnership =
+    ownershipLevel ??
+    ((inputs.ownership as CoachingOwnershipLevel | undefined) || undefined);
+
   if (locale === 'en-US') {
     if (framework === 'XYZ') {
       const x = (inputs.x || '').trim() || '[Core objective]';
-      const y = (inputs.y || '').trim() || '[Technical approach]';
+      const y = (inputs.y || '').trim() || '[Concrete approach]';
       const z = (inputs.z || '').trim() || '[Measurable metric, e.g. -40% latency]';
-      return `Spearheaded ${x} by implementing ${y}, achieving ${z}.`;
+      return `${applyEnCoachingOwnership(x, effectiveOwnership, 'xyz')} by implementing ${y}, achieving ${z}.`;
     }
     if (framework === 'STAR') {
       const st = (inputs.st || '').trim() || '[Business bottleneck]';
-      const a = (inputs.a || '').trim() || '[Key actions led]';
+      const a = (inputs.a || '').trim() || '[Key actions]';
       const r = (inputs.r || '').trim() || '[Quantified outcome]';
-      return `Addressed ${st} by leading ${a}, delivering ${r}.`;
+      return `Addressed ${st} ${applyEnCoachingOwnership(a, effectiveOwnership, 'star')}, delivering ${r}.`;
     }
     if (framework === 'CAR') {
-      const c = (inputs.c || '').trim() || '[System constraint]';
-      const a = (inputs.a || '').trim() || '[Architectural overhaul]';
-      const r = (inputs.r || '').trim() || '[Reliability/perf gain]';
+      const c = (inputs.c || '').trim() || '[Core constraint]';
+      const a = (inputs.a || '').trim() || '[Targeted action]';
+      const r = (inputs.r || '').trim() || '[Verifiable gain]';
       return `Overcame ${c} through ${a}, resulting in ${r}.`;
     }
     const role = (inputs.role || '').trim() || '[Target role]';
@@ -548,20 +683,22 @@ export function composeCoachingDraft(
   }
   if (framework === 'XYZ') {
     const x = (inputs.x || '').trim() || '[核心交付目标]';
-    const y = (inputs.y || '').trim() || '[关键技术方案与手段]';
+    const y = (inputs.y || '').trim() || '[关键方案与执行手段]';
     const z = (inputs.z || '').trim() || '[待补充量化指标: 如耗时降低 X% / 转化提升 Y%]';
-    return `主导${x.replace(/^主导/, '')}，通过${y.replace(/^通过/, '')}，实现${z.replace(/^实现/, '')}。`;
+    const ownedX = applyZhCoachingOwnership(x, effectiveOwnership, '主导');
+    return `${ownedX}，通过${y.replace(/^通过/, '')}，实现${z.replace(/^实现/, '')}。`;
   }
   if (framework === 'STAR') {
     const st = (inputs.st || '').trim() || '[业务痛点与目标]';
-    const a = (inputs.a || '').trim() || '[个人主导的核心动作]';
+    const a = (inputs.a || '').trim() || '[个人核心执行动作]';
     const r = (inputs.r || '').trim() || '[待补充量化结果: 如效率提升 X%]';
-    return `针对${st.replace(/^针对/, '')}，主导${a.replace(/^主导/, '')}，最终${r}。`;
+    const ownedA = applyZhCoachingOwnership(a, effectiveOwnership, '主导');
+    return `针对${st.replace(/^针对/, '')}，${ownedA}，最终${r}。`;
   }
   if (framework === 'CAR') {
-    const c = (inputs.c || '').trim() || '[核心瓶颈或线上挑战]';
-    const a = (inputs.a || '').trim() || '[根因分析与架构改造动作]';
-    const r = (inputs.r || '').trim() || '[待补充稳定性/性能收益指标]';
+    const c = (inputs.c || '').trim() || '[核心瓶颈或挑战]';
+    const a = (inputs.a || '').trim() || '[根因分析与改进动作]';
+    const r = (inputs.r || '').trim() || '[待补充稳定性/质量收益指标]';
     return `面对${c.replace(/^面对/, '')}，实施${a.replace(/^实施/, '')}，达成${r}。`;
   }
   const role = (inputs.role || '').trim() || '[目标岗位]';
@@ -783,7 +920,7 @@ export function auditResumeDocument(
   const endedExperienceIds = new Set(
     doc.experience
       .filter((exp) => {
-        if (!exp.endDate || exp.endDate === '至今') return false;
+        if (!exp.endDate || PRESENT_END_DATE_REGEX.test(exp.endDate.trim())) return false;
         const endIdx = parseDateToMonthIndex(exp.endDate);
         return endIdx !== null && endIdx < nowIdx;
       })
@@ -1067,8 +1204,25 @@ export function auditResumeDocument(
   const basicsText = `${doc.basics.summary} ${doc.basics.headline}`;
   const notesText = `${doc.unmappedNotes || ''} ${(doc.customSections || []).flatMap((c) => c.items).join(' ')}`;
   const rawAllText = `${basicsText} ${notesText}`;
-  if (REDUNDANT_PERSONAL_PATTERNS.some((rx) => rx.test(rawAllText))) {
-    const inBasics = REDUNDANT_PERSONAL_PATTERNS.some((rx) => rx.test(basicsText));
+  const institutionalContextText = [
+    doc.targetRole,
+    doc.targetJd,
+    profile.targetIndustry,
+    doc.basics.headline,
+    doc.basics.summary,
+    ...doc.experience.flatMap((e) => [e.company, e.role, e.department, ...e.bullets.map((b) => b.text)]),
+    ...doc.projects.flatMap((p) => [p.name, p.role, p.summary]),
+    ...(doc.customSections || []).flatMap((cs) => [cs.title, ...cs.items]),
+  ].join(' ');
+  const isPublicSectorContext =
+    PUBLIC_SECTOR_ORG_OR_ROLE_REGEX.test(institutionalContextText) ||
+    PUBLIC_SECTOR_JD_PARTY_REGEX.test(`${doc.targetRole} ${doc.targetJd}`);
+  const activeRedundantPatterns = isPublicSectorContext
+    ? ALWAYS_REDUNDANT_PERSONAL_PATTERNS
+    : [...PUBLIC_SECTOR_EXEMPT_PERSONAL_PATTERNS, ...ALWAYS_REDUNDANT_PERSONAL_PATTERNS];
+
+  if (activeRedundantPatterns.some((rx) => rx.test(rawAllText))) {
+    const inBasics = activeRedundantPatterns.some((rx) => rx.test(basicsText));
     atsScore -= 6;
     checklist.push({
       id: 'old-resume-redundant-personal',
@@ -1076,7 +1230,9 @@ export function auditResumeDocument(
       module: isEnUi ? 'Redundant Personal Info' : '老简历冗余项',
       message: isEnUi
         ? 'Detected low-value personal attributes (marital status, ethnicity, height/weight, ID number, or salary expectation).'
-        : '检测到政治面貌、婚育、民族、籍贯或期望薪资等低价值个人信息',
+        : isPublicSectorContext
+          ? '检测到婚育、身高体重、身份证号或期望薪资等冗余个人属性'
+          : '检测到政治面貌、婚育、民族、籍贯或期望薪资等低价值个人信息',
       fixHint: isEnUi
         ? inBasics
           ? 'Remove non-job-related personal attributes from your summary/headline to preserve top-fold space.'
@@ -1263,13 +1419,24 @@ export function auditResumeDocument(
   // Career-stage specific alerts
   if (parsedTimeline.length > 0) {
     const latest = parsedTimeline[0];
-    const isLatestCurrent = latest.exp.endDate === '至今';
+    const hasAnyOngoingExperience = parsedTimeline.some(
+      (item) =>
+        PRESENT_END_DATE_REGEX.test((item.exp.endDate || '').trim()) ||
+        (item.endIdx !== null && item.endIdx > nowIdx)
+    );
+    const validEndIndices = parsedTimeline
+      .map((item) => item.endIdx)
+      .filter((idx): idx is number => idx !== null);
+    const latestEndedIdx =
+      !hasAnyOngoingExperience && validEndIndices.length > 0
+        ? Math.max(...validEndIndices)
+        : latest.endIdx;
 
     if (
       (profile.careerStage === 'employed-active' || profile.careerStage === 'employed-passive') &&
-      !isLatestCurrent &&
-      latest.endIdx !== null &&
-      nowIdx - latest.endIdx >= 3
+      !hasAnyOngoingExperience &&
+      latestEndedIdx !== null &&
+      nowIdx - latestEndedIdx >= 3
     ) {
       checklist.push({
         id: 'stage-employed-date-mismatch',
@@ -1289,34 +1456,66 @@ export function auditResumeDocument(
       (profile.careerStage === 'career-gap' ||
         profile.careerStage === 'unemployed-immediate' ||
         profile.strategyFocus.includes('gap-mitigation')) &&
-      latest.endIdx !== null &&
-      !isLatestCurrent &&
-      nowIdx - latest.endIdx >= 3
+      latestEndedIdx !== null &&
+      !hasAnyOngoingExperience &&
+      nowIdx - latestEndedIdx >= 3
     ) {
       const hasRecentProject = doc.projects.some((p) => {
         const pEnd = parseDateToMonthIndex(p.endDate);
-        return pEnd !== null && pEnd >= latest.endIdx!;
+        return pEnd !== null && pEnd >= latestEndedIdx;
       });
-      if (!hasRecentProject) {
+      const hasGapCertification = doc.certifications.some((rawCert) => {
+        const cert = rawCert.trim();
+        if (!cert) return false;
+        const certDateIdx = parseDateToMonthIndex(cert);
+        if (certDateIdx !== null) return certDateIdx >= latestEndedIdx;
+        const yearMatch = cert.match(/\b((?:19|20)\d{2})\b/);
+        if (yearMatch) {
+          return Number(yearMatch[1]) * 12 + 12 >= latestEndedIdx;
+        }
+        return true;
+      });
+      const hasGapEducation = doc.education.some((edu) => {
+        const eStart = parseDateToMonthIndex(edu.startDate);
+        const eEnd = parseDateToMonthIndex(edu.endDate);
+        return (
+          (eEnd !== null && eEnd >= latestEndedIdx) ||
+          (eStart !== null && eStart >= latestEndedIdx)
+        );
+      });
+      const isTechRoleForGap =
+        profile.roleCategory === 'backend' ||
+        profile.roleCategory === 'frontend' ||
+        profile.roleCategory === 'ai-algorithm';
+      if (!hasRecentProject && !hasGapCertification && !hasGapEducation) {
         checklist.push({
           id: 'gap-no-recent-output',
           severity: 'high',
           module: isEnUi ? 'Career Gap Mitigation' : '空窗期对冲策略',
           message: isEnUi
-            ? `~${nowIdx - latest.endIdx} months since your last role ended, with no recent project, open-source work, or certification shown.`
-            : `距上一段经历结束已约 ${nowIdx - latest.endIdx} 个月，尚未展示空窗期间的独立项目/开源或认证`,
+            ? `~${nowIdx - latestEndedIdx} months since your last role ended, with no recent project, certification, or continuing education shown.`
+            : `距上一段经历结束已约 ${nowIdx - latestEndedIdx} 个月，尚未展示空窗期间的独立项目、专业认证或进修成果`,
           fixHint: isEnUi
-            ? 'Add a recent project, portfolio piece, or certification covering the gap window, and note immediate availability.'
-            : '新增 1 段开源项目、作品集或专业认证（时间覆盖空窗期），并在摘要注明「可随时到岗」。',
+            ? isTechRoleForGap
+              ? 'Add a recent project, open-source work, certification, or coursework covering the gap window, and note immediate availability.'
+              : 'Add a recent certification, continuing education, portfolio deliverable, or independent project covering the gap window, and note immediate availability.'
+            : isTechRoleForGap
+              ? '新增 1 段独立/开源项目、专业认证或进修记录（时间覆盖空窗期），并在摘要注明「可随时到岗」。'
+              : '新增 1 项专业资格认证、进修/学历提升或独立实践成果（覆盖空窗期），并在摘要注明「可随时到岗」。',
           targetRef: { section: 'projects' },
         });
       }
     }
 
-    // Consecutive short stints warning for experienced hires
+    // Consecutive short stints warning for experienced hires (strictly full-time only: exclude internship, freelance & part-time)
     const shortFullTimeStints = parsedTimeline.filter(
       (t) =>
         t.exp.employmentType !== 'internship' &&
+        t.exp.employmentType !== 'freelance' &&
+        t.exp.employmentType !== 'part-time' &&
+        !/(?:实习|兼职|自由职业|\bintern(?:ship)?\b|\bpart[- ]time\b|\bfreelance\b)/i.test(
+          t.exp.role || ''
+        ) &&
         t.startIdx !== null &&
         t.endIdx !== null &&
         t.endIdx - t.startIdx > 0 &&
@@ -1449,10 +1648,20 @@ export function auditResumeDocument(
     }
   }
 
-  // Architecture depth check when focused or targeting Staff/Lead
+  // Architecture depth check: strictly scoped to tech/engineering roles (never penalize finance/clinical/ops supervisors)
+  const isTechArchRole =
+    profile.roleCategory === 'backend' ||
+    profile.roleCategory === 'frontend' ||
+    profile.roleCategory === 'ai-algorithm' ||
+    (profile.roleCategory === 'management' &&
+      (profile.roleSubcategory === 'eng-director' ||
+        /(?:研发|技术|架构|前端|后端|算法|工程|\bcto\b|\bengineering\b|\barchitect\b|tech\s*lead)/i.test(
+          `${doc.targetRole} ${doc.basics.headline}`
+        )));
   if (
-    profile.strategyFocus.includes('architecture-depth') ||
-    profile.roleLevel === 'staff-lead'
+    isTechArchRole &&
+    (profile.strategyFocus.includes('architecture-depth') ||
+      profile.roleLevel === 'staff-lead')
   ) {
     const corp = buildCorpusFromResume(doc);
     if (!/(架构|重构|并发|延迟|p99|吞吐|瓶颈|容灾|治理|规范|组件库|解耦|高可用|qps|lcp|inp|architecture|scalability|throughput|latency|reliability|decoupl)/i.test(corp)) {
@@ -1493,7 +1702,7 @@ export function auditResumeDocument(
     });
   }
 
-  // Management scope check (also triggered by director-exec roleLevel or leadership-scope focus)
+  // Management scope check: require real span-of-control or budget/P&L evidence (never bypass via bare title words alone)
   if (
     profile.careerStage === 'management-upgrade' ||
     profile.roleCategory === 'management' ||
@@ -1501,17 +1710,34 @@ export function auditResumeDocument(
     profile.strategyFocus.includes('leadership-scope')
   ) {
     const corp = buildCorpusFromResume(doc);
-    if (!/(人团队|带队|\d+\s*人|产线|业务线|p&l|损益|预算|梯队|总监|负责人|\b\d+[- ]person\b|\bteam\s+of\s+\d+|\bengineers?\b|\bheadcount\b|\bbudget\b|\bdirector\b)/i.test(corp)) {
+    const hasManagementScopeEvidence =
+      /(?:人团队|带队|\d+\s*\+?\s*(?:人|名|位)(?:团队|小组|成员|工程师|研发|员工|护士|护师|医师|教师|技工|工人|销售|顾问)?|\d+\s*个?(?:班组|科室|病区|病床|张床|床位|班级|年级|教研组|产线|车间|门店|业务线|部门|小组)|(?:病床|床位|班组|班级|门店|产线)\s*\d+|管理\s*\d+|统筹\s*\d+|辖下\s*\d+|汇报线|p&l|损益|预算|营收盘子|梯队建设|人才梯队|\b\d+[- ]person\b|\bteam\s+of\s+\d+|\b\d+\+?\s*(?:engineers?|members?|reports?|staff|nurses?|teachers?|beds?|classes?|lines?|stores?)\b|\bheadcount\b|\bbudget\b|\bdirect\s+reports?\b)/i.test(
+        corp
+      );
+    if (!hasManagementScopeEvidence) {
+      const isNonCommercialManager =
+        profile.roleCategory === 'general-business' ||
+        /(?:护士长|护理部|科室主任|科主任|医务|教研组长|教导主任|年级组长|校长|院长|车间主任|班组长|工段长|厂长|处长|科长|主任科员|支部书记)/i.test(
+          `${doc.targetRole} ${doc.basics.headline} ${corp}`
+        );
       checklist.push({
         id: 'mgmt-scope-missing',
         severity: 'high',
         module: isEnUi ? 'Leadership Scope' : '管理半径缺失',
         message: isEnUi
-          ? 'Leadership/executive profile lacks explicit team headcount, cross-org scope, or P&L accountability.'
-          : '管理/高管定位下未检出团队规模、跨线统筹范围或商业损益（P&L）描述',
+          ? isNonCommercialManager
+            ? 'Leadership profile lacks explicit team headcount or operational scope (unit, shift, ward, or class coverage).'
+            : 'Leadership/executive profile lacks explicit team headcount, cross-org scope, or P&L/budget accountability.'
+          : isNonCommercialManager
+            ? '管理定位下未检出带队人数、管辖班组/科室/床位/班级或统筹规模描述'
+            : '管理/高管定位下未检出团队规模、跨线统筹范围或预算/商业损益（P&L）描述',
         fixHint: isEnUi
-          ? 'State team size, reporting scope, and P&L / business scale in your summary and latest role.'
-          : '在个人总结和最近一段经历明确写清管理人数、汇报线与所负责业务的商业盘子。',
+          ? isNonCommercialManager
+            ? 'State team size, reporting scope, and unit coverage (shifts, beds, classes, or lines) in your summary and latest role.'
+            : 'State team size, reporting scope, and budget / P&L business scale in your summary and latest role.'
+          : isNonCommercialManager
+            ? '在个人总结和最近一段经历明确写清带队人数、管辖范围（如班组、科室/床位、年级/班级或产线规模）与核心统筹成果。'
+            : '在个人总结和最近一段经历明确写清管理人数、汇报线与所负责业务的预算/商业盘子。',
         targetRef: { section: 'basics' },
       });
     }
@@ -1681,26 +1907,54 @@ export function auditResumeDocument(
     });
   }
 
-  // 6. 3-Layer Differentiated JD Alignment Score
-  const { mustText, niceText } = splitJdPrioritySegments(doc.targetJd);
-  const mustHaveKeywords = extractJdKeywords(mustText, profile.roleCategory).slice(0, 14);
-  const niceRaw = extractJdKeywords(niceText, profile.roleCategory);
+  // 6. 3-Layer Differentiated JD Alignment Score (block-level tiered parsing aligned with jdGapAnalyzer)
+  const tieredJd = parseTieredJdRequirements(doc.targetJd, profile.roleCategory, doc);
+  const mustHaveKeywords = tieredJd.mustHaveKeywords.slice(0, 14);
   const mustLowerSet = new Set(mustHaveKeywords.map((k) => k.toLowerCase()));
-  const niceToHaveKeywords = niceRaw
+  const niceToHaveKeywords = tieredJd.niceToHaveKeywords
     .filter((k) => !mustLowerSet.has(k.toLowerCase()))
     .slice(0, 6);
 
   const extractedKeywords = [...mustHaveKeywords, ...niceToHaveKeywords];
-  const { fullCorpus, experienceCorpus } = buildEvidenceCorporaFromResume(doc);
+  const {
+    experienceCorpus,
+    experienceTechStackCorpus,
+    skillListCorpus,
+    summaryProseCorpus,
+  } = buildEvidenceCorporaFromResume(doc);
 
   const evidenceDetails: JdKeywordDetail[] = extractedKeywords.map((kw) => {
     const tier = mustLowerSet.has(kw.toLowerCase()) ? 'must-have' : 'nice-to-have';
-    const inExp = matchesKeywordWithSynonyms(experienceCorpus, kw, profile.roleCategory, 'experience');
-    const inAny = inExp || matchesKeywordWithSynonyms(fullCorpus, kw, profile.roleCategory, 'skill');
+    const inExpProse = matchesKeywordWithSynonyms(experienceCorpus, kw, profile.roleCategory, 'experience');
+    const inExpStack =
+      !inExpProse &&
+      matchesKeywordWithSynonyms(experienceTechStackCorpus, kw, profile.roleCategory, 'skill');
+    const inExp = inExpProse || inExpStack;
+    const inSkillList =
+      !inExp && matchesKeywordWithSynonyms(skillListCorpus, kw, profile.roleCategory, 'skill');
+    const inSummaryProse =
+      !inExp &&
+      !inSkillList &&
+      matchesKeywordWithSynonyms(summaryProseCorpus, kw, profile.roleCategory, 'experience');
+    const inAny = inExp || inSkillList || inSummaryProse;
+
+    const matchedCorpus = inExpProse
+      ? experienceCorpus
+      : inExpStack
+        ? experienceTechStackCorpus
+        : inSkillList
+          ? skillListCorpus
+          : summaryProseCorpus;
+    const matchedSourceType = inExpProse
+      ? 'experience'
+      : inExpStack || inSkillList
+        ? 'skill'
+        : 'experience';
+
     const detailMatch = inAny
-      ? matchTechTermWithDetail(inExp ? experienceCorpus : fullCorpus, kw, {
+      ? matchKeywordWithDetail(matchedCorpus, kw, {
           roleCategory: profile.roleCategory,
-          sourceType: inExp ? 'experience' : 'skill',
+          sourceType: matchedSourceType,
           uiLocale: options?.uiLocale,
         })
       : undefined;
@@ -1724,12 +1978,15 @@ export function auditResumeDocument(
     .filter((d) => d.evidenceLevel === 'missing')
     .map((d) => d.keyword);
 
+  const trimmedTargetJd = doc.targetJd.trim();
+  const hasRawTargetJd = trimmedTargetJd.length > 0;
   const hasTargetJd = extractedKeywords.length > 0;
+  const isLowCoverageJd = !hasTargetJd && hasRawTargetJd;
   const coverageRate = hasTargetJd
     ? Math.round((matchedKeywords.length / extractedKeywords.length) * 100)
     : 0;
 
-  let jdScore = 78;
+  let jdScore = isLowCoverageJd ? 50 : 78;
   if (hasTargetJd) {
     const mustDetails = evidenceDetails.filter((d) => d.tier === 'must-have');
     const niceDetails = evidenceDetails.filter((d) => d.tier === 'nice-to-have');
@@ -1784,6 +2041,19 @@ export function auditResumeDocument(
         ? 'Add genuine project proof or skill tags where applicable to stand out.'
         : '可在对应项目或技能矩阵中补充相关真实经历以拉高区分度。',
       targetRef: { section: 'skills' },
+    });
+  } else if (isLowCoverageJd) {
+    checklist.push({
+      id: 'jd-low-coverage',
+      severity: 'medium',
+      module: isEnUi ? 'Target JD Partial Check' : '目标 JD 部分核对',
+      message: isEnUi
+        ? 'Target JD was read, but the offline lexicon could not extract enough hard keywords; treated as a partial check—please review core requirements manually.'
+        : '已读取目标 JD，但离线词库未能抽出足够硬关键词，当前按部分核对处理，请人工核对岗位核心要求',
+      fixHint: isEnUi
+        ? 'Manually verify domain qualifications, responsibilities, and credentials against the job posting.'
+        : '请人工对照招聘公告逐条核对必备资质、专业术语与核心职责要求。',
+      targetRef: { section: 'target' },
     });
   } else if (!hasTargetJd) {
     checklist.push({
@@ -1874,10 +2144,14 @@ export function auditResumeDocument(
       summary: isEnUi
         ? hasTargetJd
           ? `Matched ${matchedKeywords.length}/${extractedKeywords.length} keywords (${missingMustHave.length} must-have gap(s))`
-          : `No JD pasted (evaluated against ${roleDisplayLabel} baseline)`
+          : isLowCoverageJd
+            ? 'Target JD read, but offline lexicon extracted 0 hard keywords (partial check — manual review required)'
+            : `No JD pasted (evaluated against ${roleDisplayLabel} baseline)`
         : hasTargetJd
           ? `命中 ${matchedKeywords.length}/${extractedKeywords.length} 词（必备缺口 ${missingMustHave.length} 项）`
-          : `未粘贴 JD（按 ${roleProfile.label} 基准评估）`,
+          : isLowCoverageJd
+            ? '已读取目标 JD，但离线词库未抽出足够硬关键词（部分核对 / 待核对）'
+            : `未粘贴 JD（按 ${roleProfile.label} 基准评估）`,
     },
   ];
 
@@ -1905,6 +2179,8 @@ export function auditResumeDocument(
     bulletDiagnostics,
     jdMatch: {
       hasTargetJd,
+      hasRawTargetJd,
+      isLowCoverage: isLowCoverageJd,
       extractedKeywords,
       matchedKeywords,
       missingKeywords,

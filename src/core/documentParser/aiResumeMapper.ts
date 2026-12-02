@@ -136,6 +136,72 @@ function extractedResumeSchema(sourceLines: string[], useVision: boolean) {
   });
 }
 
+// The import contract is verbatim. Normalize typographic variation, not units or rounding.
+const IMPORT_ARABIC_NUMBER = String.raw`[+\-−]?\d+(?:,\d{3})*(?:\.\d+)?`;
+const IMPORT_HAN_NUMBER = '[零〇一二两三四五六七八九十百千万亿]+';
+const IMPORT_CURRENCY_CODE = String.raw`(?:USD|CNY|RMB|EUR|GBP|HKD|JPY)\b`;
+const IMPORT_ENGLISH_SCALE = String.raw`thousand|million|billion|[kmb]`;
+const IMPORT_SCALE = String.raw`万亿|万|亿|(?:${IMPORT_ENGLISH_SCALE})\b`;
+const IMPORT_UNIT = String.raw`(?:万亿|万|亿)?(?:人民币|美元|美金|欧元|英镑|港元|港币|日元|元)|(?:(?:${IMPORT_ENGLISH_SCALE})\s+)?${IMPORT_CURRENCY_CODE}|%|‰|×|个?百分点|万亿|万|亿|倍|人|名|位|户|台|张|例|次|个|条|笔|家|份|项|篇|课时|小时|套|件|岁|年|个月|客户|用户|订单|公里|(?:percent(?:age points?)?|bps?|times|x|people|staff|employees?|users?|customers?|orders?|projects?|items?|years?|months?|[kmgt]b|${IMPORT_ENGLISH_SCALE}|qps|rps|tps|ms)\b`;
+const IMPORT_QUANTITY = new RegExp([
+  String.raw`(?:[$¥€£]|\b${IMPORT_CURRENCY_CODE}|人民币|百分之)\s*(?:${IMPORT_ARABIC_NUMBER}(?:\s*(?:${IMPORT_SCALE}))?|(${IMPORT_HAN_NUMBER}))`,
+  String.raw`(?:${IMPORT_ARABIC_NUMBER}\s*\+?|(${IMPORT_HAN_NUMBER}))\s*(?:${IMPORT_UNIT})`,
+  String.raw`(?<![\d.])${IMPORT_ARABIC_NUMBER}`,
+].join('|'), 'gi');
+
+const IMPORT_HAN_DIGITS = '零一二三四五六七八九';
+const IMPORT_HAN_SMALL_UNITS: Record<string, number> = { 十: 10, 百: 100, 千: 1000 };
+
+function importHanNumber(text: string): string {
+  let total = 0;
+  let section = 0;
+  let digit: number | undefined;
+  for (const char of text) {
+    const smallUnit = IMPORT_HAN_SMALL_UNITS[char];
+    if (smallUnit) {
+      section += (digit ?? 1) * smallUnit;
+      digit = undefined;
+    } else if (char === '万' || char === '亿') {
+      section += digit ?? 0;
+      total = char === '亿' ? (total + section || 1) * 100_000_000 : total + (section || 1) * 10_000;
+      section = 0;
+      digit = undefined;
+    } else {
+      const next = char === '两' ? 2 : char === '〇' ? 0 : IMPORT_HAN_DIGITS.indexOf(char);
+      digit = (digit ?? 0) * 10 + next;
+    }
+  }
+  return String(total + section + (digit ?? 0));
+}
+
+function importQuantities(text: string): Map<string, string> {
+  const quantities = new Map<string, string>();
+  for (const [claim, hanWithPrefix, hanWithUnit] of text.normalize('NFKC').matchAll(IMPORT_QUANTITY)) {
+    const han = hanWithPrefix ?? hanWithUnit;
+    const offset = han ? claim.lastIndexOf(han) : -1;
+    const normalized = han ? claim.slice(0, offset) + importHanNumber(han) + claim.slice(offset + han.length) : claim;
+    const fact = normalized.toLowerCase().replace(/[,\s]/g, '').replaceAll('−', '-');
+    quantities.set(fact, claim.trim());
+  }
+  return quantities;
+}
+
+const IMPORT_STATUS_CLAIMS = [
+  { pending: /投稿中|已投稿|在投|待发表|投稿(?:至|于)|返修|审稿中|送审|待录用|\b(?:submitted|under review)\b/i,
+    achieved: /已(?:正式)?(?:发表|出版|录用|被?接收|刊登)|已?见刊|\b(?<!not\s|not yet\s)(?:published|in press|accepted (?:for publication|to|at|by|in))\b/i },
+  { pending: /备考|报考中|在培|未取得|未通过|\b(?:preparing for|not yet (?:certified|licensed))\b/i,
+    achieved: /(?<!未|无|不)(?:已(?:持证|获证)|(?:已(?:取得|通过|考取)|持有|具备|拥有)[^，,。.;；\n]{0,24}(?:证书?|资格|建造师|注册会计师|执业医师|执业药师|CPA\b))|\b(?<!not\s|not yet\s)(?:holds? (?:an? |the )?|licensed |certified )[^,.;\n]{0,60}(?:certificate|certification|license|accountant|physician|teacher|constructor)\b/i },
+];
+const IMPORT_AWARD = /(?:(国家|全国|省|市|县|区|校|院|系)(?:级|赛)?\s*)?([特一二三四1-4])等奖/g;
+
+function importAwards(text: string): Map<string, string> {
+  const awards = new Map<string, string>();
+  for (const [claim, authority, rank] of text.normalize('NFKC').matchAll(IMPORT_AWARD)) {
+    awards.set(`${authority === '全国' ? '国家' : authority ?? ''}:${/^[1-4]$/.test(rank) ? rank : '特一二三四'.indexOf(rank)}`, claim);
+  }
+  return awards;
+}
+
 /**
  * High-fidelity BYOK semantic resume parser (supports both text and vision multimodal PDF pages).
  * Strictly forbids polishing or altering original wording so subsequent diagnosis reflects true old-resume quality.
@@ -346,23 +412,52 @@ ${buildUntrustedDataGuard([wrappedRaw.tagName])}`;
   if (reviewNotes.length) {
     warnings.push('部分证书或自定义单项格式异常，已放入未归类原文备忘待复核。');
   }
-
-  // Programmatic anti-tamper fidelity guard: verify extracted numbers were not hallucinated by LLM
-  if (!useVision && params.rawText.trim().length > 40) {
-    const rawNumSet = new Set(rawText.match(/\d+(?:\.\d+)?%/g) || []);
-    const outText = [
-      mergedBasics.summary,
-      ...experience.flatMap((e) => e.bullets.map((b) => b.text)),
-      ...projects.flatMap((p) => p.bullets.map((b) => b.text)),
-    ].join(' ');
-    const outPercents = outText.match(/\d+(?:\.\d+)?%/g) || [];
-    const inventedPercents = outPercents.filter((p) => !rawNumSet.has(p));
-    if (inventedPercents.length > 0) {
-      warnings.push(
-        `保真校验提示：语义解析输出中出现原文未包含的百分比（${inventedPercents.slice(0, 3).join('、')}），请核对是否被模型改写。`
-      );
+  const originalQuantities = importQuantities(rawText);
+  const originalAwards = importAwards(rawText);
+  const sourceClaimText = resumeCoverageText(rawText);
+  const completedStatuses = IMPORT_STATUS_CLAIMS.flatMap(({ pending, achieved }) => pending.test(rawText) ? [achieved] : []);
+  const unverifiedQuantities = new Set<string>();
+  const unverifiedClaims = new Set<string>();
+  const checkFidelity = (field: string, text: string) => {
+    for (const [fact, claim] of importQuantities(text)) {
+      if (!originalQuantities.has(fact)) unverifiedQuantities.add(`${field}：${claim}`);
     }
-  }
+    if (completedStatuses.length) {
+      for (const clause of text.split(/[，,。！？；;\n]+/)) {
+        if (completedStatuses.some((achieved) => achieved.test(clause)) && !sourceClaimText.includes(resumeCoverageText(clause))) {
+          unverifiedClaims.add(`${field}：${clause.trim()}`);
+        }
+      }
+    }
+    for (const [fact, claim] of importAwards(text)) {
+      if (!originalAwards.has(fact)) unverifiedClaims.add(`${field}：${claim}`);
+    }
+  };
+  checkFidelity('求职意向', mergedBasics.headline);
+  checkFidelity('个人总结', mergedBasics.summary);
+  checkFidelity('工作年限', mergedBasics.yearsOfExperience);
+  experience.forEach((entry, index) => entry.bullets.forEach(({ text }) => checkFidelity(`工作经历 ${index + 1} 要点`, text)));
+  projects.forEach((entry, index) => {
+    checkFidelity(`项目 ${index + 1} 简介`, entry.summary);
+    entry.bullets.forEach(({ text }) => checkFidelity(`项目 ${index + 1} 要点`, text));
+  });
+  education.forEach((entry, index) => {
+    checkFidelity(`教育 ${index + 1} 荣誉`, entry.honors);
+    checkFidelity(`教育 ${index + 1} 绩点`, entry.gpa);
+  });
+  certifications.forEach((item) => checkFidelity('证书', item));
+  customSections.forEach((section, index) => {
+    checkFidelity(`自定义章节 ${index + 1} 标题`, section.title);
+    section.items.forEach((item) => checkFidelity(`自定义章节 ${index + 1} 条目`, item));
+  });
+  const warnUnverified = (claims: Set<string>, kind: string) => {
+    if (!claims.size) return;
+    const shown = [...claims].slice(0, 8);
+    const remaining = claims.size - shown.length;
+    warnings.push(`保真校验提示：以下${kind}未在${useVision ? '可读原文文本中找到，请对照扫描页人工复核' : '原文中找到，请对照原文复核'}：${shown.join('；')}${remaining ? `；另有 ${remaining} 处` : ''}。`);
+  };
+  warnUnverified(unverifiedQuantities, '数值');
+  warnUnverified(unverifiedClaims, '发表、持证状态或奖项等级');
 
   const localeSource = useVision ? coreText.join(' ') : rawText;
   const cjkCount = (localeSource.match(/[\u4e00-\u9fa5]/g) || []).length;

@@ -13,6 +13,7 @@ import {
 import {
   createResumePrivacyRedactor,
   createResumePrivacyRedactorWithOptions,
+  maskEmployerName,
 } from '../core/importExport';
 import { getTemplateById } from './templateCatalog';
 import {
@@ -286,17 +287,6 @@ function maskPrivateEmail(email: string): string {
   const [u, d] = clean.split('@');
   if (u.endsWith('***')) return clean;
   return `${u.slice(0, 2)}***@${d}`;
-}
-
-function maskCompanyName(company: string, idx: number, locale: ResumeLocale): string {
-  const trimmed = company.trim();
-  if (!trimmed) return company;
-  if (/^(?:某知名互联网企业|某科技企业|Tech Company|Company)\s+[A-Z0-9]+$/.test(trimmed)) {
-    return trimmed;
-  }
-  return locale === 'en-US'
-    ? `Tech Company ${String.fromCharCode(65 + idx)}`
-    : `某科技企业 ${String.fromCharCode(65 + idx)}`;
 }
 
 /**
@@ -1213,8 +1203,9 @@ const ExperienceSectionBody: React.FC<{ items: ExperienceItem[]; ctx: RenderCont
     <div className="flex flex-col" style={{ gap: 'var(--rs-gap-item)' }}>
       {items.map((exp, expIndex) => {
         const enExp = en?.experience?.[exp.id];
-        const rawComp = pickInlineText(exp.company, enExp?.company, ctx.locale);
-        const comp = ctx.privacyMask ? maskCompanyName(rawComp, expIndex, ctx.locale) : rawComp;
+        const comp = ctx.privacyMask
+          ? maskEmployerName(exp.company, expIndex, ctx.locale, enExp?.company)
+          : pickInlineText(exp.company, enExp?.company, ctx.locale);
         const role = ctx.redactText(pickInlineText(exp.role, enExp?.role, ctx.locale));
         const dept = ctx.redactText(pickInlineText(exp.department || '', enExp?.department, ctx.locale));
         const loc = ctx.privacyMask

@@ -2418,7 +2418,10 @@ const AppInner: React.FC = () => {
     prevRouteRef.current = appRoute;
   }, [appRoute, flushPendingActiveSave]);
 
-  const updateResumeDoc = useCallback((next: ResumeDocument, coalesce = true) => {
+  const updateResumeDoc = useCallback((change: ResumeDocument | ((current: ResumeDocument) => ResumeDocument), coalesce = true) => {
+    const current = pendingSaveDocRef.current ?? latestResumeDocRef.current;
+    const next = typeof change === 'function' ? change(current) : change;
+    if (typeof change === 'function' && next === current) return;
     deletedDocIdsRef.current.delete(next.id);
     pendingSaveDocRef.current = next === lastCommittedDocRef.current ? null : next;
     dispatchDoc({ type: 'SET', next, coalesce });
@@ -2494,6 +2497,15 @@ const AppInner: React.FC = () => {
     setTryOnCompareSplit(50);
     setFocusTarget(null);
     setPhysicalMetrics(null);
+    if (autoFitRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(autoFitRafRef.current);
+    }
+    autoFitRafRef.current = null;
+    if (onePageConvergeTimerRef.current !== null) {
+      clearTimeout(onePageConvergeTimerRef.current);
+      onePageConvergeTimerRef.current = null;
+    }
+    setIsOnePageFitting(false);
     setJustConvergedOnePage(false);
     setPendingBatchReview(null);
     setBatchStreamStatus(null);
@@ -2784,6 +2796,10 @@ const AppInner: React.FC = () => {
   metricsVersionKeyRef.current = metricsVersionKey;
   const effectiveDisplayTemplateIdRef = useRef(effectiveDisplayTemplateId);
   effectiveDisplayTemplateIdRef.current = effectiveDisplayTemplateId;
+  const previewLayoutPatchRef = useRef(previewLayoutPatch);
+  previewLayoutPatchRef.current = previewLayoutPatch;
+  const previewAccentColorRef = useRef(previewAccentColor);
+  previewAccentColorRef.current = previewAccentColor;
 
   // Pulse "+N" green badge for 2.5s whenever audit score improves on the active document
   useEffect(() => {
@@ -4792,35 +4808,14 @@ const AppInner: React.FC = () => {
       return;
     }
 
-    if (res.compactLevel !== (baseLayout.compactLevel ?? 0)) {
-      if (activePreviewTemplateId) {
-        // Keep Pro try-on compaction sandboxed so the underlying free saved document stays untouched.
-        setPreviewLayoutPatch((prev) => ({
-          ...(prev ?? {}),
-          compactLevel: res.compactLevel,
-        }));
-      } else {
-        updateResumeDoc(
-          {
-            ...liveDoc,
-            updatedAt: new Date().toISOString(),
-            layout: {
-              ...liveDoc.layout,
-              compactLevel: res.compactLevel,
-            },
-          },
-          false
-        );
-      }
-    }
-
     // 下一帧重跑全量收敛与物理分页并刷新度量，执行前严格核验画布、文档与模板身份防跨帧样式污染
     const expectedDocId = sheetEl.dataset.docId || liveDoc.id;
     const expectedTemplateId = sheetEl.dataset.templateId || activeTpl.id;
     const expectedSheetEl = sheetEl;
+    const changesCompactLevel = res.fitted && res.compactLevel !== (baseLayout.compactLevel ?? 0);
     const nextSyncedLayout: TemplateLayoutCssInput = {
       ...baseLayout,
-      compactLevel: res.compactLevel,
+      compactLevel: changesCompactLevel ? res.compactLevel : baseLayout.compactLevel,
     };
     const syncOptions = {
       layoutOverride: nextSyncedLayout,
@@ -4849,18 +4844,41 @@ const AppInner: React.FC = () => {
       showOverflowGuidance(res.remainingOverflowPx / (physicalMetrics?.pxPerMm || DEFAULT_PX_PER_MM));
     }
 
+    const isCurrentFit = () => {
+      const current = latestResumeDocRef.current;
+      return current.id === expectedDocId && current.id === liveDoc.id && current.layout === liveDoc.layout &&
+        sheetRef.current === expectedSheetEl && effectiveDisplayTemplateIdRef.current === expectedTemplateId &&
+        previewLayoutPatchRef.current === previewLayoutPatch && previewAccentColorRef.current === previewAccentColor;
+    };
     const syncAndReportFit = () => {
       let metrics: PhysicalPageMetrics | undefined;
       try {
+        if (!isCurrentFit()) return;
         metrics = syncPaginationBeforePrint(syncOptions);
       } finally {
         setIsOnePageFitting(false);
       }
-      if (!res.fitted || latestResumeDocRef.current.id !== expectedDocId ||
-          effectiveDisplayTemplateIdRef.current !== expectedTemplateId) return;
-      if (metrics && metrics.actualPageCount > 1) {
-        showOverflowGuidance(metrics.overflowMm);
+      if (!res.fitted || !isCurrentFit()) return;
+      if (!metrics || metrics.measured === false || metrics.actualPageCount !== 1 || metrics.overflowMm > 0.1) {
+        if (changesCompactLevel) syncPaginationBeforePrint({ ...syncOptions, layoutOverride: baseLayout, preferConvergeHandle: false });
+        if (metrics && metrics.measured !== false) showOverflowGuidance(metrics.overflowMm);
+        else {
+          setJustConvergedOnePage(false);
+          toast.info(t('studio.toast.onePageUnmeasured'));
+        }
         return;
+      }
+      if (changesCompactLevel) {
+        if (activePreviewTemplateId) {
+          // Keep Pro try-on compaction sandboxed so the saved document stays untouched.
+          setPreviewLayoutPatch((prev) => ({ ...(prev ?? {}), compactLevel: res.compactLevel }));
+        } else {
+          updateResumeDoc((current) => current.id !== liveDoc.id || current.layout !== liveDoc.layout ? current : {
+            ...current,
+            updatedAt: new Date().toISOString(),
+            layout: { ...current.layout, compactLevel: res.compactLevel },
+          }, false);
+        }
       }
       if (res.compactLevel === 0) {
         toast.info(t('studio.toast.onePageAlreadyFits'));
