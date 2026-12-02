@@ -19,7 +19,6 @@ import { Chip } from '@/components/base/badges/chip';
 import { Input } from '@/components/base/input/input';
 import { Textarea } from '@/components/base/textarea/textarea';
 import { Tab, TabList, TabPanel, Tabs } from '@/components/base/tabs/tabs';
-import { ScrollFade, useScrollFade } from '@/components/foundations/scroll-fade/scroll-fade';
 import {
   applyManualEnglishOverlayEdit,
   deriveStandaloneEnglishDocument,
@@ -117,6 +116,7 @@ interface BilingualFieldRowProps {
   multiline?: boolean;
   onChange: (nextValue: string) => void;
   onBlur?: () => void;
+  onFocus?: () => void;
 }
 
 const BilingualFieldRow: React.FC<BilingualFieldRowProps> = ({
@@ -128,6 +128,7 @@ const BilingualFieldRow: React.FC<BilingualFieldRowProps> = ({
   multiline = false,
   onChange,
   onBlur,
+  onFocus,
 }) => (
   <div className="grid grid-cols-1 gap-2 md:grid-cols-2 md:items-start">
     <div className="rounded-xl border border-separator-border bg-background-primary-default px-3 py-2">
@@ -148,6 +149,7 @@ const BilingualFieldRow: React.FC<BilingualFieldRowProps> = ({
           maxRows={6}
           value={translatedValue}
           onChange={onChange}
+          onFocus={onFocus}
           onBlur={onBlur}
           placeholder={placeholder}
         />
@@ -157,6 +159,7 @@ const BilingualFieldRow: React.FC<BilingualFieldRowProps> = ({
           size="small"
           value={translatedValue}
           onChange={onChange}
+          onFocus={onFocus}
           onBlur={onBlur}
           placeholder={placeholder}
         />
@@ -191,32 +194,34 @@ export const EnglishTranslationModal: React.FC<EnglishTranslationModalProps> = (
   const [isPartialDeriveDialogOpen, setIsPartialDeriveDialogOpen] = useState(false);
   const [isFullRetranslateDialogOpen, setIsFullRetranslateDialogOpen] = useState(false);
 
-  const compareScrollFade = useScrollFade();
-  const glossaryScrollFade = useScrollFade();
+  const focusedDraftKeyRef = useRef<string | null>(null);
 
   const prevTranslatedAtRef = useRef<string | undefined>(doc.enTranslation?.translatedAt);
   const prevDocIdRef = useRef<string>(doc.id);
 
-  // Reset raw list drafts only when switching documents or receiving refreshed AI translations.
+  // A sync can replace overlay values while a list input still has an uncommitted edit.
   useEffect(() => {
     const translatedAt = doc.enTranslation?.translatedAt;
-    if (prevDocIdRef.current !== doc.id || prevTranslatedAtRef.current !== translatedAt) {
+    if (prevDocIdRef.current !== doc.id) {
+      focusedDraftKeyRef.current = null;
       setListDrafts({});
-      prevDocIdRef.current = doc.id;
-      prevTranslatedAtRef.current = translatedAt;
+    } else if (prevTranslatedAtRef.current !== translatedAt) {
+      const key = focusedDraftKeyRef.current;
+      setListDrafts((prev) => key && Object.hasOwn(prev, key) ? { [key]: prev[key] } : {});
     }
+    prevDocIdRef.current = doc.id;
+    prevTranslatedAtRef.current = translatedAt;
   }, [doc.id, doc.enTranslation?.translatedAt]);
 
   useEffect(() => {
     if (!isOpen) {
+      focusedDraftKeyRef.current = null;
       setListDrafts({});
       setBlockFilter('all');
       setIsPartialDeriveDialogOpen(false);
       setIsFullRetranslateDialogOpen(false);
-      compareScrollFade.reset();
-      glossaryScrollFade.reset();
     }
-  }, [isOpen, compareScrollFade.reset, glossaryScrollFade.reset]);
+  }, [isOpen]);
 
   const status = useMemo(() => getEnglishTranslationStatus(doc), [doc]);
   const staleSet = useMemo(() => new Set(status.staleBlockIds), [status.staleBlockIds]);
@@ -275,6 +280,7 @@ export const EnglishTranslationModal: React.FC<EnglishTranslationModalProps> = (
   };
 
   const commitListDraft = (draftKey: string, commit: (parsedItems: string[]) => void) => {
+    if (focusedDraftKeyRef.current === draftKey) focusedDraftKeyRef.current = null;
     if (!Object.prototype.hasOwnProperty.call(listDrafts, draftKey)) return;
     const rawValue = listDrafts[draftKey];
     const parsedItems = parseCommaList(rawValue);
@@ -466,11 +472,7 @@ export const EnglishTranslationModal: React.FC<EnglishTranslationModalProps> = (
 
           <Tabs
             selectedKey={activeTab}
-            onSelectionChange={(key) => {
-              setActiveTab(key as 'compare' | 'glossary');
-              compareScrollFade.reset();
-              glossaryScrollFade.reset();
-            }}
+            onSelectionChange={(key) => setActiveTab(key as 'compare' | 'glossary')}
           >
             <TabList aria-label={isEn ? 'Translation workbench tabs' : '英文精译模式切换'}>
               <Tab id="compare" icon={RiEdit2Line} count={status.totalBlockCount}>
@@ -482,7 +484,7 @@ export const EnglishTranslationModal: React.FC<EnglishTranslationModalProps> = (
             </TabList>
 
             <TabPanel id="compare" className="space-y-3 pt-1">
-              {/* Top status filter bar kept outside the scroll region */}
+              {/* The modal body owns scrolling for both tabs. */}
               <div
                 role="group"
                 aria-label={isEn ? 'Filter sections by sync status' : '按同步状态筛选板块'}
@@ -519,10 +521,7 @@ export const EnglishTranslationModal: React.FC<EnglishTranslationModalProps> = (
                       key={opt.id}
                       type="button"
                       aria-pressed={blockFilter === opt.id}
-                      onClick={() => {
-                        setBlockFilter(opt.id);
-                        compareScrollFade.reset();
-                      }}
+                      onClick={() => setBlockFilter(opt.id)}
                       className={cx(
                         'cursor-pointer rounded-lg px-2.5 py-1 text-caption-1-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
                         blockFilter === opt.id
@@ -536,11 +535,7 @@ export const EnglishTranslationModal: React.FC<EnglishTranslationModalProps> = (
                 </div>
               </div>
 
-              <div className="relative">
-                <div
-                  onScroll={compareScrollFade.onScroll}
-                  className="max-h-[54vh] space-y-4 overflow-y-auto overscroll-contain pe-1"
-                >
+              <div className="space-y-4">
                   {visibleFilteredCount === 0 ? (
                     <div className="space-y-2 rounded-2xl border border-dashed border-border-button-default p-6 text-center">
                       <p className="text-body-2-regular text-text-tertiary">
@@ -769,6 +764,7 @@ export const EnglishTranslationModal: React.FC<EnglishTranslationModalProps> = (
                             )}
                             placeholder="TypeScript, React, Node.js"
                             isEn={isEn}
+                            onFocus={() => { focusedDraftKeyRef.current = `exp:${exp.id}:techStack`; }}
                             onChange={(val) => updateListDraft(`exp:${exp.id}:techStack`, val)}
                             onBlur={() =>
                               commitListDraft(`exp:${exp.id}:techStack`, (items) =>
@@ -911,6 +907,7 @@ export const EnglishTranslationModal: React.FC<EnglishTranslationModalProps> = (
                             )}
                             placeholder="React 19, Vite, WebAssembly"
                             isEn={isEn}
+                            onFocus={() => { focusedDraftKeyRef.current = `proj:${proj.id}:techStack`; }}
                             onChange={(val) => updateListDraft(`proj:${proj.id}:techStack`, val)}
                             onBlur={() =>
                               commitListDraft(`proj:${proj.id}:techStack`, (items) =>
@@ -1014,6 +1011,7 @@ export const EnglishTranslationModal: React.FC<EnglishTranslationModalProps> = (
                             )}
                             placeholder="TypeScript, React 19, Vite"
                             isEn={isEn}
+                            onFocus={() => { focusedDraftKeyRef.current = `skill:${group.id}:items`; }}
                             onChange={(val) => updateListDraft(`skill:${group.id}:items`, val)}
                             onBlur={() =>
                               commitListDraft(`skill:${group.id}:items`, (items) =>
@@ -1209,6 +1207,7 @@ export const EnglishTranslationModal: React.FC<EnglishTranslationModalProps> = (
                         placeholder="AWS Solutions Architect Associate, PMP"
                         isEn={isEn}
                         multiline
+                        onFocus={() => { focusedDraftKeyRef.current = 'certifications'; }}
                         onChange={(val) => updateListDraft('certifications', val)}
                         onBlur={() =>
                           commitListDraft('certifications', (items) =>
@@ -1287,6 +1286,7 @@ export const EnglishTranslationModal: React.FC<EnglishTranslationModalProps> = (
                             placeholder="One entry per line"
                             isEn={isEn}
                             multiline
+                            onFocus={() => { focusedDraftKeyRef.current = `custom:${section.id}:items`; }}
                             onChange={(val) => updateListDraft(`custom:${section.id}:items`, val)}
                             onBlur={() =>
                               commitListDraft(`custom:${section.id}:items`, (items) =>
@@ -1309,11 +1309,6 @@ export const EnglishTranslationModal: React.FC<EnglishTranslationModalProps> = (
                       </section>
                     );
                   })}
-                </div>
-                <ScrollFade
-                  progress={compareScrollFade.progress}
-                  surfaceClassName="from-background-full"
-                />
               </div>
             </TabPanel>
 
@@ -1363,11 +1358,7 @@ export const EnglishTranslationModal: React.FC<EnglishTranslationModalProps> = (
                     : '暂未配置固定译名。可添加公司名、产品名或岗位头衔（如「云矩智能 → Yunju AI」）。'}
                 </div>
               ) : (
-                <div className="relative">
-                  <div
-                    onScroll={glossaryScrollFade.onScroll}
-                    className="max-h-[42vh] divide-y divide-separator-border overflow-y-auto overscroll-contain rounded-2xl border border-border-button-default bg-background-secondary-default"
-                  >
+                <div className="divide-y divide-separator-border rounded-2xl border border-border-button-default bg-background-secondary-default">
                     {glossaryEntries.map(([srcTerm, enTerm]) => (
                       <div
                         key={srcTerm}
@@ -1394,18 +1385,13 @@ export const EnglishTranslationModal: React.FC<EnglishTranslationModalProps> = (
                         </Button>
                       </div>
                     ))}
-                  </div>
-                  <ScrollFade
-                    progress={glossaryScrollFade.progress}
-                    surfaceClassName="from-background-secondary-default"
-                  />
                 </div>
               )}
             </TabPanel>
           </Tabs>
         </ModalBody>
 
-        <ModalFooter>
+        <ModalFooter className="border-t border-separator-border pt-3">
           <Button variant="secondary" onClick={onClose}>
             {isEn ? 'Done' : '完成关闭'}
           </Button>

@@ -121,14 +121,16 @@ function buildFieldDiff(field: string, label: string, beforeRaw: string | undefi
   };
 }
 
+type EntityPair<T> = { base?: T; target?: T; baseIndex?: number; targetIndex?: number };
+
 function pairByIdThenFallback<T extends { id: string }>(
   baseList: T[],
   targetList: T[],
   getFallbackKey: (item: T) => string
-): Array<{ base?: T; target?: T }> {
+): EntityPair<T>[] {
   const matchedTargetIdx = new Set<number>();
   const matchedBaseIdx = new Set<number>();
-  const pairs: Array<{ base?: T; target?: T }> = [];
+  const pairs: EntityPair<T>[] = [];
 
   const targetById = new Map<string, number>();
   targetList.forEach((item, idx) => {
@@ -141,23 +143,29 @@ function pairByIdThenFallback<T extends { id: string }>(
     if (tIdx !== undefined && !matchedTargetIdx.has(tIdx)) {
       matchedBaseIdx.add(bIdx);
       matchedTargetIdx.add(tIdx);
-      pairs.push({ base: baseItem, target: targetList[tIdx] });
+      pairs.push({ base: baseItem, target: targetList[tIdx], baseIndex: bIdx, targetIndex: tIdx });
     }
   });
 
   // Pass 2: 克隆后重新生成 ID 时，按语义键（如公司+岗位 / 项目名 / 技能分类）回退配对
+  const remainingByKey = new Map<string, { indices: number[]; next: number }>();
+  targetList.forEach((item, index) => {
+    if (matchedTargetIdx.has(index)) return;
+    const key = getFallbackKey(item).toLowerCase();
+    if (!key) return;
+    const bucket = remainingByKey.get(key);
+    if (bucket) bucket.indices.push(index);
+    else remainingByKey.set(key, { indices: [index], next: 0 });
+  });
   baseList.forEach((baseItem, bIdx) => {
     if (matchedBaseIdx.has(bIdx)) return;
-    const key = getFallbackKey(baseItem).toLowerCase();
-    if (!key) return;
-    const tIdx = targetList.findIndex(
-      (targetItem, idx) =>
-        !matchedTargetIdx.has(idx) && getFallbackKey(targetItem).toLowerCase() === key
-    );
-    if (tIdx !== -1) {
+    const bucket = remainingByKey.get(getFallbackKey(baseItem).toLowerCase());
+    const tIdx = bucket?.indices[bucket.next];
+    if (bucket && tIdx !== undefined) {
+      bucket.next++;
       matchedBaseIdx.add(bIdx);
       matchedTargetIdx.add(tIdx);
-      pairs.push({ base: baseItem, target: targetList[tIdx] });
+      pairs.push({ base: baseItem, target: targetList[tIdx], baseIndex: bIdx, targetIndex: tIdx });
     }
   });
 
@@ -178,10 +186,19 @@ function pairByIdThenFallback<T extends { id: string }>(
   return pairs;
 }
 
+function diffOrder<T>(field: string, label: string, pairs: EntityPair<T>[], title: (item: T) => string): FieldDiffItem | null {
+  const beforeOrder = pairs.filter((pair) => pair.base && pair.target).sort((a, b) => a.baseIndex! - b.baseIndex!);
+  if (!beforeOrder.some((pair, index) => index > 0 && beforeOrder[index - 1].targetIndex! > pair.targetIndex!)) return null;
+  const afterOrder = [...beforeOrder].sort((a, b) => a.targetIndex! - b.targetIndex!);
+  const before = beforeOrder.map((pair, index) => `${index + 1}. ${title(pair.base!)}`).join('\n');
+  const after = afterOrder.map((pair, index) => `${index + 1}. ${title(pair.target!)}`).join('\n');
+  return { field: `${field}.reordered`, label, before, after, diffTokens: computeWordDiff(before, after) };
+}
+
 function diffBullets(
   baseBullets: Array<{ id: string; text: string }>,
   targetBullets: Array<{ id: string; text: string }>
-): BulletDiffItem[] {
+): { diffs: BulletDiffItem[]; reordered: FieldDiffItem | null } {
   const pairs = pairByIdThenFallback(baseBullets, targetBullets, (b) => normalizeStr(b.text));
   const diffs: BulletDiffItem[] = [];
 
@@ -219,7 +236,7 @@ function diffBullets(
     }
   }
 
-  return diffs;
+  return { diffs, reordered: diffOrder('bullets', '要点顺序重排', pairs, (bullet) => normalizeStr(bullet.text)) };
 }
 
 function formatExperienceTitle(item: ExperienceItem): string {
@@ -232,6 +249,14 @@ function formatProjectTitle(item: ProjectItem): string {
 
 function formatEducationTitle(item: EducationItem): string {
   return [item.school, item.degree, item.major].filter(Boolean).join(' · ') || '未命名教育经历';
+}
+
+function stableContentJson(value: unknown): string | undefined {
+  return JSON.stringify(value, (_, item: unknown) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+    const record = item as Record<string, unknown>;
+    return Object.fromEntries(Object.keys(record).sort().map((key) => [key, record[key]]));
+  });
 }
 
 /**
@@ -266,6 +291,8 @@ export function diffResumeDocuments(
     targetDoc.experience,
     (e) => `${normalizeStr(e.company)}::${normalizeStr(e.role)}`
   );
+  const expOrder = diffOrder('experience', '工作经历重排', expPairs, formatExperienceTitle);
+  if (expOrder) basicsChanges.push(expOrder);
   const experienceDiffs: ExperienceDiffItem[] = [];
   for (const pair of expPairs) {
     if (pair.base && !pair.target) {
@@ -304,6 +331,7 @@ export function diffResumeDocuments(
         buildFieldDiff('role', '职位', pair.base.role, pair.target.role),
         buildFieldDiff('department', '部门', pair.base.department, pair.target.department),
         buildFieldDiff('location', '地点', pair.base.location, pair.target.location),
+        buildFieldDiff('employmentType', '用工类型', pair.base.employmentType, pair.target.employmentType),
         buildFieldDiff(
           'period',
           '起止时间',
@@ -317,7 +345,8 @@ export function diffResumeDocuments(
           pair.target.techStack.join(' / ')
         ),
       ].filter((item): item is FieldDiffItem => item !== null);
-      const bulletDiffs = diffBullets(pair.base.bullets, pair.target.bullets);
+      const { diffs: bulletDiffs, reordered } = diffBullets(pair.base.bullets, pair.target.bullets);
+      if (reordered) fieldChanges.push(reordered);
 
       if (fieldChanges.length > 0 || bulletDiffs.length > 0) {
         experienceDiffs.push({
@@ -339,6 +368,8 @@ export function diffResumeDocuments(
     targetDoc.projects,
     (p) => normalizeStr(p.name)
   );
+  const projectOrder = diffOrder('projects', '项目经历重排', projectPairs, formatProjectTitle);
+  if (projectOrder) basicsChanges.push(projectOrder);
   const projectDiffs: ProjectDiffItem[] = [];
   for (const pair of projectPairs) {
     if (pair.base && !pair.target) {
@@ -375,6 +406,7 @@ export function diffResumeDocuments(
       const fieldChanges = [
         buildFieldDiff('name', '项目名称', pair.base.name, pair.target.name),
         buildFieldDiff('role', '项目角色', pair.base.role, pair.target.role),
+        buildFieldDiff('projectType', '项目类型', pair.base.projectType, pair.target.projectType),
         buildFieldDiff('summary', '项目简介', pair.base.summary, pair.target.summary),
         buildFieldDiff('link', '项目链接', pair.base.link, pair.target.link),
         buildFieldDiff(
@@ -390,7 +422,8 @@ export function diffResumeDocuments(
           pair.target.techStack.join(' / ')
         ),
       ].filter((item): item is FieldDiffItem => item !== null);
-      const bulletDiffs = diffBullets(pair.base.bullets, pair.target.bullets);
+      const { diffs: bulletDiffs, reordered } = diffBullets(pair.base.bullets, pair.target.bullets);
+      if (reordered) fieldChanges.push(reordered);
 
       if (fieldChanges.length > 0 || bulletDiffs.length > 0) {
         projectDiffs.push({
@@ -412,6 +445,8 @@ export function diffResumeDocuments(
     targetDoc.skills,
     (s) => normalizeStr(s.category)
   );
+  const skillOrder = diffOrder('skills', '技能分组重排', skillPairs, (group) => group.category);
+  if (skillOrder) basicsChanges.push(skillOrder);
   const skillDiffs: SkillGroupDiffItem[] = [];
   for (const pair of skillPairs) {
     if (pair.base && !pair.target) {
@@ -464,6 +499,8 @@ export function diffResumeDocuments(
     targetDoc.education,
     (ed) => `${normalizeStr(ed.school)}::${normalizeStr(ed.major)}`
   );
+  const eduOrder = diffOrder('education', '教育经历重排', eduPairs, formatEducationTitle);
+  if (eduOrder) basicsChanges.push(eduOrder);
   const educationDiffs: EducationDiffItem[] = [];
   for (const pair of eduPairs) {
     if (pair.base && !pair.target) {
@@ -487,6 +524,7 @@ export function diffResumeDocuments(
         buildFieldDiff('school', '学校', pair.base.school, pair.target.school),
         buildFieldDiff('degree', '学历', pair.base.degree, pair.target.degree),
         buildFieldDiff('major', '专业', pair.base.major, pair.target.major),
+        buildFieldDiff('location', '地点', pair.base.location, pair.target.location),
         buildFieldDiff(
           'period',
           '起止时间',
@@ -508,6 +546,32 @@ export function diffResumeDocuments(
         });
       }
     }
+  }
+
+  const customPairs = pairByIdThenFallback(baseDoc.customSections ?? [], targetDoc.customSections ?? [], (section) => normalizeStr(section.title));
+  const customOrder = diffOrder('customSections', '扩展模块重排', customPairs, (section) => section.title);
+  if (customOrder) basicsChanges.push(customOrder);
+  for (const { base, target } of customPairs) {
+    const section = (target ?? base)!;
+    const change = buildFieldDiff(`customSections.${section.id}`, `扩展模块：${section.title}`,
+      base && [base.title, ...base.items.map((item) => `- ${item}`)].join('\n'),
+      target && [target.title, ...target.items.map((item) => `- ${item}`)].join('\n'));
+    if (change) basicsChanges.push(change);
+  }
+
+  // Sync bookkeeping is not résumé content; compare actual translated values and user terms.
+  const translatedSections = {
+    basics: '基础信息', experience: '工作经历', projects: '项目经历', skills: '技能', education: '教育背景',
+    certifications: '证书', customSections: '扩展模块', glossary: '术语表',
+  } as const;
+  for (const key of Object.keys(translatedSections) as Array<keyof typeof translatedSections>) {
+    const before = baseDoc.enTranslation?.[key];
+    const after = targetDoc.enTranslation?.[key];
+    if (before === after) continue;
+    const change = buildFieldDiff(`enTranslation.${key}`, `英文译文：${translatedSections[key]}`,
+      before && Object.keys(before).length ? stableContentJson(before) : undefined,
+      after && Object.keys(after).length ? stableContentJson(after) : undefined);
+    if (change) basicsChanges.push(change);
   }
 
   // 6. 证书/荣誉列表 Diff

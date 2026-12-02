@@ -80,7 +80,10 @@ const DATE_RANGE_REGEX = new RegExp(
   String.raw`(?<![\d.])(${DATE_TOKEN})\s*(?:[-–—~～－−]+|至|到|\bto\b|(?=至\s*今|截至目前))\s*(${DATE_TOKEN}|${CURRENT_DATE})(?!\d)`,
   'i'
 );
-const BULLET_PREFIX = /^(?:[•·\-*●▪■◆▸➢➤]|\d{1,2}[.)、]\s+)/;
+const NUMBERED_BULLET = /^\d{1,2}(?:[、．)]\s*|\.(?!\d)\s*)/;
+const BULLET_PREFIX = /^(?:[•·\-*●▪■◆▸➢➤]|\d{1,2}(?:[、．)]|\.(?!\d)))/;
+const PHONE_PATTERN = /(?<![\d+])(?:\+(?:[1-9]\d{0,2})(?:[(). -]*\d){7,14}|(?:86[ -]?)?1[3-9]\d[ -]?\d{4}[ -]?\d{4})(?!\d)/;
+const PHONE_REPLACE = new RegExp(PHONE_PATTERN.source, 'g');
 
 function normalizeImportedDate(value: string): string {
   if (/^(?:至\s*今|迄今|截至目前)$/.test(value)) return '至今';
@@ -161,7 +164,7 @@ export function measureMappedTextCoverage(rawText: string, fields: string[], vis
 
 function detectSectionHeading(line: string): { kind: SectionKind; title: string } | null {
   const cleaned = line
-    .replace(/^[#\s■●◆▸▶【\[\d.、]+/, '')
+    .replace(/^[#\s■●◆▸▶【\[\d.．、]+/, '')
     .replace(/[\]】：:\s]+$/, '')
     .replace(/\s*[（(]\s*(?:续|continued)\s*[）)]$/i, '')
     .trim();
@@ -181,7 +184,7 @@ export function extractContactAnchors(rawText: string, extraLinks: string[] = []
   website: string;
 } {
   const emailMatch = rawText.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);
-  const phoneMatch = rawText.match(/(?:\+?86[-\s]?)?1[3-9]\d[-\s]?\d{4}[-\s]?\d{4}/);
+  const phoneMatch = rawText.match(PHONE_PATTERN);
   const githubMatch =
     rawText.match(/(?:https?:\/\/)?(?:www\.)?github\.com\/[A-Za-z0-9_.-]+/i) ||
     extraLinks.find((l) => /github\.com/i.test(l));
@@ -255,7 +258,7 @@ function parseExperienceBlock(lines: string[]): ExperienceItem[] {
       let remainder = line.replace(dateMatch[0], ' ').trim();
 
       // Handle multi-line layout where the date sits on its own line and company/role sits on the next line.
-      if (!remainder && i + 1 < lines.length && !/^[•·\-*●▪■◆▸➢➤]/.test(lines[i + 1].trim())) {
+      if (!remainder && i + 1 < lines.length && !BULLET_PREFIX.test(lines[i + 1].trim())) {
         remainder = lines[i + 1].trim();
         i += 1;
       }
@@ -314,7 +317,7 @@ function parseExperienceBlock(lines: string[]): ExperienceItem[] {
       continue;
     }
 
-    const cleanedBullet = normalizeBulletText(line);
+    const cleanedBullet = normalizeBulletText(line.replace(NUMBERED_BULLET, ''));
     if (cleanedBullet.length >= 2) {
       current.bullets.push({
         id: createStableId('b'),
@@ -591,7 +594,7 @@ export function mapRawTextToResumeByRules(params: {
     fullNameLine =
       headerLines.find((l) => {
         const stripped = l
-          .replace(/(?:\+?86[-\s]?)?1[3-9]\d[-\s]?\d{4}[-\s]?\d{4}/g, '')
+          .replace(PHONE_REPLACE, '')
           .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '')
           .replace(/https?:\/\/\S+/gi, '')
           .trim();
@@ -604,7 +607,7 @@ export function mapRawTextToResumeByRules(params: {
       }) || headerLines[0] || '导入候选人';
 
     const nameSegment = fullNameLine
-      .replace(/(?:\+?86[-\s]?)?1[3-9]\d[-\s]?\d{4}[-\s]?\d{4}/g, '')
+      .replace(PHONE_REPLACE, '')
       .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '')
       .split(/[\t|｜]|\s{2,}/)[0]
       .replace(/^(姓名|name)\s*[:：]\s*/i, '')
@@ -617,7 +620,7 @@ export function mapRawTextToResumeByRules(params: {
   const headlineCandidate = stripHeadlinePrefix(explicitTargetMatch?.[1] ?? headerLines.find(
     (l) =>
       l !== fullNameLine &&
-      !/@|1[3-9]\d|http|github/i.test(l) &&
+      !/@|http|github/i.test(l) && !PHONE_PATTERN.test(l) &&
       !/^(?:姓名|name|政治面貌|婚育|身高|体重|民族|籍贯|身份证)/i.test(l) &&
       l.length >= 4 &&
       l.length <= 60

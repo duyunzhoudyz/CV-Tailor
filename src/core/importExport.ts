@@ -4,6 +4,7 @@ import {
   ResumeDocument,
   ResumeDocumentSchema,
   ResumeLocale,
+  RoleLevelSchema,
   createStableId,
   migrateResumeDocument,
   normalizeResumeDocument,
@@ -21,7 +22,7 @@ function resolveLocalizedStr(zh: string, en: string | undefined, locale: ResumeL
   const cEn = (en || '').trim();
   if (locale === 'en-US') return cEn || cZh;
   if (locale === 'bilingual' && cEn && cEn.toLowerCase() !== cZh.toLowerCase()) {
-    return `${cZh} / ${cEn}`;
+    return cZh ? `${cZh} / ${cEn}` : cEn;
   }
   return cZh;
 }
@@ -204,11 +205,34 @@ export function exportToJsonResume(doc: ResumeDocument): JsonResumeStandard {
   };
 }
 
+function markdownInline(value: string): string {
+  return value.replace(/\s+/g, ' ').trim()
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/[\\`*_\[\]|~]/g, '\\$&')
+    .replace(/^([#=+!:-])|(?<=^\d{1,9})[.)](?=\s)/g, '\\$&');
+}
+
+function markdownLink(value: string): string {
+  const label = markdownInline(value);
+  try {
+    const url = new URL(value.trim());
+    if (/^(?:https?|mailto):$/.test(url.protocol)) {
+      const destination = url.href.replace(/[<>]/g, (char) => char === '<' ? '%3C' : '%3E');
+      return `[${label}](<${destination}>)`;
+    }
+  } catch {
+    // Retain non-URLs as plain text, never as Markdown destinations.
+  }
+  return label;
+}
+
 export function exportToMarkdown(doc: ResumeDocument): string {
   const normalized = normalizeResumeDocument(doc);
   const locale = normalized.locale || 'zh-CN';
   const en = normalized.enTranslation;
   const lines: string[] = [];
+  const localized = (zh: string, translated: string | undefined) => markdownInline(resolveLocalizedStr(zh, translated, locale));
+  const date = (value: string) => markdownInline(resolveLocalizedDate(value, locale));
 
   const headingMap =
     locale === 'en-US'
@@ -241,16 +265,16 @@ export function exportToMarkdown(doc: ResumeDocument): string {
             techLabel: '技术关键词：',
           };
 
-  lines.push(`# ${resolveLocalizedStr(normalized.basics.fullName, en?.basics?.fullName, locale)}`);
-  lines.push(`**${resolveLocalizedStr(normalized.basics.headline, en?.basics?.headline, locale)}**`);
+  lines.push(`# ${localized(normalized.basics.fullName, en?.basics?.fullName)}`);
+  lines.push(`**${localized(normalized.basics.headline, en?.basics?.headline)}**`);
 
   const contacts = [
-    normalized.basics.phone,
-    normalized.basics.email,
-    resolveLocalizedStr(normalized.basics.location, en?.basics?.location, locale),
-    resolveLocalizedStr(normalized.basics.yearsOfExperience || '', en?.basics?.yearsOfExperience, locale),
-    normalized.basics.github,
-    normalized.basics.website,
+    markdownInline(normalized.basics.phone),
+    markdownInline(normalized.basics.email),
+    localized(normalized.basics.location, en?.basics?.location),
+    localized(normalized.basics.yearsOfExperience || '', en?.basics?.yearsOfExperience),
+    markdownLink(normalized.basics.github),
+    markdownLink(normalized.basics.website),
   ].filter(Boolean);
   if (contacts.length > 0) {
     lines.push(contacts.join(' | '));
@@ -260,13 +284,13 @@ export function exportToMarkdown(doc: ResumeDocument): string {
   const renderSection = (section: ResumeDocument['layout']['sectionOrder'][number]) => {
     switch (section) {
       case 'summary':
-        if (!normalized.basics.summary) return;
+        if (!localized(normalized.basics.summary, en?.basics?.summary)) return;
         lines.push(`## ${headingMap.summary}`);
         if (locale === 'bilingual' && en?.basics?.summary) {
-          lines.push(normalized.basics.summary);
-          lines.push(en.basics.summary);
+          if (normalized.basics.summary) lines.push(markdownInline(normalized.basics.summary));
+          lines.push(markdownInline(en.basics.summary));
         } else {
-          lines.push(resolveLocalizedStr(normalized.basics.summary, en?.basics?.summary, locale));
+          lines.push(localized(normalized.basics.summary, en?.basics?.summary));
         }
         lines.push('');
         break;
@@ -275,27 +299,27 @@ export function exportToMarkdown(doc: ResumeDocument): string {
         lines.push(`## ${headingMap.experience}`);
         for (const exp of normalized.experience) {
           const enExp = en?.experience?.[exp.id];
-          const comp = resolveLocalizedStr(exp.company, enExp?.company, locale);
-          const role = resolveLocalizedStr(exp.role, enExp?.role, locale);
+          const comp = localized(exp.company, enExp?.company);
+          const role = localized(exp.role, enExp?.role);
           const meta = [
-            resolveLocalizedStr(exp.department || '', enExp?.department, locale),
-            resolveLocalizedStr(exp.location || '', enExp?.location, locale),
+            localized(exp.department || '', enExp?.department),
+            localized(exp.location || '', enExp?.location),
           ]
             .filter(Boolean)
             .join(' · ');
           lines.push(
-            `### ${comp} — ${role} (${resolveLocalizedDate(exp.startDate, locale)} - ${resolveLocalizedDate(exp.endDate, locale)})${meta ? ` · ${meta}` : ''}`
+            `### ${comp} — ${role} (${date(exp.startDate)} - ${date(exp.endDate)})${meta ? ` · ${meta}` : ''}`
           );
           const stack = resolveLocalizedStack(exp.techStack, enExp?.techStack, locale);
           if (stack.length > 0) {
-            lines.push(`*${headingMap.techLabel}${stack.join(' / ')}*`);
+            lines.push(`*${headingMap.techLabel}${stack.map(markdownInline).join(' / ')}*`);
           }
           for (const bullet of exp.bullets) {
             const bEn = enExp?.bullets?.[bullet.id];
             if (locale === 'bilingual' && bEn) {
-              lines.push(`- ${bullet.text}\n  ${bEn}`);
+              lines.push(`- ${markdownInline(bullet.text)}\n  ${markdownInline(bEn)}`);
             } else {
-              lines.push(`- ${resolveLocalizedStr(bullet.text, bEn, locale)}`);
+              lines.push(`- ${localized(bullet.text, bEn)}`);
             }
           }
           lines.push('');
@@ -307,21 +331,21 @@ export function exportToMarkdown(doc: ResumeDocument): string {
         for (const proj of normalized.projects) {
           const enProj = en?.projects?.[proj.id];
           lines.push(
-            `### ${resolveLocalizedStr(proj.name, enProj?.name, locale)} — ${resolveLocalizedStr(proj.role, enProj?.role, locale)} (${resolveLocalizedDate(proj.startDate, locale)} - ${resolveLocalizedDate(proj.endDate, locale)})`
+            `### ${localized(proj.name, enProj?.name)} — ${localized(proj.role, enProj?.role)} (${date(proj.startDate)} - ${date(proj.endDate)})`
           );
-          if (proj.summary) {
-            lines.push(resolveLocalizedStr(proj.summary, enProj?.summary, locale));
-          }
+          const summary = localized(proj.summary, enProj?.summary);
+          if (summary) lines.push(summary);
+          if (proj.link) lines.push(markdownLink(proj.link));
           const projStack = resolveLocalizedStack(proj.techStack, enProj?.techStack, locale);
           if (projStack.length > 0) {
-            lines.push(`*${headingMap.techLabel}${projStack.join(' / ')}*`);
+            lines.push(`*${headingMap.techLabel}${projStack.map(markdownInline).join(' / ')}*`);
           }
           for (const bullet of proj.bullets) {
             const bEn = enProj?.bullets?.[bullet.id];
             if (locale === 'bilingual' && bEn) {
-              lines.push(`- ${bullet.text}\n  ${bEn}`);
+              lines.push(`- ${markdownInline(bullet.text)}\n  ${markdownInline(bEn)}`);
             } else {
-              lines.push(`- ${resolveLocalizedStr(bullet.text, bEn, locale)}`);
+              lines.push(`- ${localized(bullet.text, bEn)}`);
             }
           }
           lines.push('');
@@ -332,14 +356,14 @@ export function exportToMarkdown(doc: ResumeDocument): string {
         lines.push(`## ${headingMap.skills}`);
         for (const group of normalized.skills) {
           const enSk = en?.skills?.[group.id];
-          const cat = resolveLocalizedStr(group.category, enSk?.category, locale);
+          const cat = localized(group.category, enSk?.category);
           const sep = locale === 'en-US' ? ', ' : '、';
           const itemsStr =
             locale === 'en-US' && enSk?.items?.length
-              ? enSk.items.join(sep)
+              ? enSk.items.map(markdownInline).join(sep)
               : locale === 'bilingual' && enSk?.items?.length
-                ? `${group.items.join('、')} / ${enSk.items.join(', ')}`
-                : group.items.join(sep);
+                ? `${group.items.map(markdownInline).join('、')} / ${enSk.items.map(markdownInline).join(', ')}`
+                : group.items.map(markdownInline).join(sep);
           lines.push(`- **${cat}**${locale === 'en-US' ? ': ' : '：'}${itemsStr}`);
         }
         lines.push('');
@@ -349,11 +373,12 @@ export function exportToMarkdown(doc: ResumeDocument): string {
         lines.push(`## ${headingMap.education}`);
         for (const edu of normalized.education) {
           const enEdu = en?.education?.[edu.id];
-          const gpa = resolveLocalizedStr(edu.gpa || '', enEdu?.gpa, locale);
-          const honors = resolveLocalizedStr(edu.honors || '', enEdu?.honors, locale);
-          const extras = [gpa ? `GPA: ${gpa}` : '', honors].filter(Boolean).join(' | ');
+          const gpa = localized(edu.gpa || '', enEdu?.gpa);
+          const honors = localized(edu.honors || '', enEdu?.honors);
+          const location = localized(edu.location, enEdu?.location);
+          const extras = [location, gpa ? `GPA: ${gpa}` : '', honors].filter(Boolean).join(' | ');
           lines.push(
-            `- **${resolveLocalizedStr(edu.school, enEdu?.school, locale)}** · ${resolveLocalizedStr(edu.degree, enEdu?.degree, locale)} · ${resolveLocalizedStr(edu.major, enEdu?.major, locale)} (${resolveLocalizedDate(edu.startDate, locale)} - ${resolveLocalizedDate(edu.endDate, locale)})${extras ? ` — ${extras}` : ''}`
+            `- **${localized(edu.school, enEdu?.school)}** · ${localized(edu.degree, enEdu?.degree)} · ${localized(edu.major, enEdu?.major)} (${date(edu.startDate)} - ${date(edu.endDate)})${extras ? ` — ${extras}` : ''}`
           );
         }
         lines.push('');
@@ -362,7 +387,7 @@ export function exportToMarkdown(doc: ResumeDocument): string {
         if (normalized.certifications.length === 0) return;
         lines.push(`## ${headingMap.certifications}`);
         for (let i = 0; i < normalized.certifications.length; i++) {
-          lines.push(`- ${resolveLocalizedStr(normalized.certifications[i], en?.certifications?.[i], locale)}`);
+          lines.push(`- ${localized(normalized.certifications[i], en?.certifications?.[i])}`);
         }
         lines.push('');
         break;
@@ -376,9 +401,9 @@ export function exportToMarkdown(doc: ResumeDocument): string {
   for (const cs of normalized.customSections || []) {
     if (cs.items.length === 0) continue;
     const enCs = en?.customSections?.[cs.id];
-    lines.push(`## ${resolveLocalizedStr(cs.title || '扩展模块', enCs?.title, locale)}`);
+    lines.push(`## ${localized(cs.title || '扩展模块', enCs?.title)}`);
     for (let i = 0; i < cs.items.length; i++) {
-      lines.push(`- ${resolveLocalizedStr(cs.items[i], enCs?.items?.[i], locale)}`);
+      lines.push(`- ${localized(cs.items[i], enCs?.items?.[i])}`);
     }
     lines.push('');
   }
@@ -1441,9 +1466,10 @@ export async function exportToDocxBlob(
 
     switch (section) {
       case 'summary': {
-        if (!normalized.basics.summary) break;
+        const summary = resolveLocalizedStr(normalized.basics.summary, en?.basics?.summary, locale);
+        if (!summary) break;
         out.push(makeSectionHeading(labels.summary, headingColor, borderColor));
-        if (locale === 'bilingual' && en?.basics?.summary && en.basics.summary.trim()) {
+        if (locale === 'bilingual' && normalized.basics.summary && en?.basics?.summary?.trim()) {
           out.push(
             makeParagraph([{ text: normalized.basics.summary, color: primaryColor }], {
               spaceBefore: 20,
@@ -1459,7 +1485,7 @@ export async function exportToDocxBlob(
         } else {
           out.push(
             makeParagraph(
-              [{ text: resolveLocalizedStr(normalized.basics.summary, en?.basics?.summary, locale), color: primaryColor }],
+              [{ text: summary, color: primaryColor }],
               { spaceBefore: 20, spaceAfter: 50 }
             )
           );
@@ -1576,13 +1602,19 @@ export async function exportToDocxBlob(
             })
           );
 
-          if (proj.summary) {
+          const summary = resolveLocalizedStr(proj.summary, enProj?.summary, locale);
+          if (summary) {
             out.push(
               makeParagraph(
-                [{ text: resolveLocalizedStr(proj.summary, enProj?.summary, locale), color: primaryColor }],
+                [{ text: summary, color: primaryColor }],
                 { spaceBefore: 0, spaceAfter: 30 }
               )
             );
+          }
+          if (proj.link) {
+            out.push(makeParagraph([{ text: proj.link, color: secondaryColor, sizeHalfPt: metaSizeHalfPt }], {
+              spaceBefore: 0, spaceAfter: 30,
+            }));
           }
 
           const stack = resolveLocalizedStack(proj.techStack, enProj?.techStack, locale);
@@ -1672,7 +1704,8 @@ export async function exportToDocxBlob(
             .join(' - ');
           const gpa = resolveLocalizedStr(edu.gpa || '', enEdu?.gpa, locale);
           const honors = resolveLocalizedStr(edu.honors || '', enEdu?.honors, locale);
-          const extras = [gpa ? `GPA: ${gpa}` : '', honors].filter(Boolean).join(' · ');
+          const location = resolveLocalizedStr(edu.location, enEdu?.location, locale);
+          const extras = [location, gpa ? `GPA: ${gpa}` : '', honors].filter(Boolean).join(' · ');
 
           if (ctx.compactSidebar) {
             out.push(
@@ -2230,8 +2263,17 @@ export function importFromJsonPayload(rawJsonText: string, fallbackBase: ResumeD
 
   const directTry = ResumeDocumentSchema.safeParse(parsedUnknown);
   if (directTry.success) {
+    const native = directTry.data;
+    const raw = parsedUnknown as Partial<ResumeDocument>;
+    const inferred = inferTargetProfileFromContent({
+      headline: native.basics.headline, summary: native.basics.summary, experienceDates: native.experience,
+    });
     return migrateResumeDocument({
-      ...directTry.data,
+      ...native,
+      targetProfile: {
+        ...native.targetProfile,
+        roleLevel: raw.targetProfile?.roleLevel ?? (raw.targetProfile?.careerStage === 'campus-intern' ? 'intern' : inferred.roleLevel),
+      },
       updatedAt: new Date().toISOString(),
     });
   }
@@ -2248,9 +2290,13 @@ export function importFromJsonPayload(rawJsonText: string, fallbackBase: ResumeD
     if (!basicsObj || typeof basicsObj.name !== 'string') {
       throw new Error('JSON 文件缺少 basics.name 或 basics.fullName 字段，无法识别为合法简历数据。');
     }
+    const stringField = (value: unknown, fallback = '') => typeof value === 'string' ? value : fallback;
+    const headline = stringField(basicsObj.label);
+    const summary = stringField(basicsObj.summary);
+    const rawRoleLevel = RoleLevelSchema.safeParse((parsedUnknown as Partial<ResumeDocument>).targetProfile?.roleLevel);
 
     const profiles = Array.isArray(basicsObj.profiles) ? basicsObj.profiles : [];
-    const githubProfile = profiles.find((p) => /github/i.test(p?.network || ''));
+    const githubProfile = profiles.find((p) => /github/i.test(stringField(p?.network)));
 
     const workList = Array.isArray(jr.work) ? jr.work : [];
     const projectList = Array.isArray(jr.projects) ? jr.projects : [];
@@ -2262,7 +2308,7 @@ export function importFromJsonPayload(rawJsonText: string, fallbackBase: ResumeD
     // Restore exported publications back into customSections for lossless round-trip
     const customSectionMap = new Map<string, string[]>();
     for (const pub of pubList) {
-      const rawName = (pub?.name || '').trim();
+      const rawName = stringField(pub?.name).trim();
       if (!rawName) continue;
       const tagged = rawName.match(/^\[([^\]]+)\]\s*(.+)$/);
       const title = tagged ? tagged[1].trim() : '发表论文与扩展成果';
@@ -2280,21 +2326,23 @@ export function importFromJsonPayload(rawJsonText: string, fallbackBase: ResumeD
     const experience = workList.map((w) => {
       const expId = createStableId('imp-exp');
       const rawHighlights = Array.isArray(w?.highlights) ? w.highlights.filter((x) => typeof x === 'string') : [];
+      const summary = stringField(w?.summary);
+      const position = stringField(w?.position, '职位');
       const bulletTexts =
-        w?.summary && !rawHighlights.includes(w.summary)
-          ? [w.summary, ...rawHighlights]
+        summary && !rawHighlights.includes(summary)
+          ? [summary, ...rawHighlights]
           : rawHighlights;
       return {
         id: expId,
-        company: w?.name || '未命名公司',
-        role: w?.position || '职位',
+        company: stringField(w?.name, '未命名公司'),
+        role: position,
         department: '',
-        location: w?.location || '',
-        employmentType: /(实习|intern)/i.test(w?.position || '')
+        location: stringField(w?.location),
+        employmentType: /(实习|intern)/i.test(position)
           ? ('internship' as const)
           : ('full-time' as const),
-        startDate: w?.startDate || '',
-        endDate: w?.endDate || '至今',
+        startDate: stringField(w?.startDate),
+        endDate: stringField(w?.endDate) || '至今',
         techStack: [],
         bullets: bulletTexts.map((text) => ({
           id: createStableId('imp-b'),
@@ -2306,19 +2354,19 @@ export function importFromJsonPayload(rawJsonText: string, fallbackBase: ResumeD
 
     const education = eduList.map((e) => ({
       id: createStableId('imp-edu'),
-      school: e?.institution || '',
-      degree: e?.studyType || '',
-      major: e?.area || '',
+      school: stringField(e?.institution),
+      degree: stringField(e?.studyType),
+      major: stringField(e?.area),
       location: '',
-      startDate: e?.startDate || '',
-      endDate: e?.endDate || '',
-      gpa: e?.score || '',
+      startDate: stringField(e?.startDate),
+      endDate: stringField(e?.endDate),
+      gpa: stringField(e?.score),
       honors: '',
     }));
 
     const inferred = inferTargetProfileFromContent({
-      headline: basicsObj.label || '',
-      summary: basicsObj.summary || '',
+      headline,
+      summary,
       experienceDates: experience.map((e) => ({
         startDate: e.startDate,
         endDate: e.endDate,
@@ -2331,13 +2379,14 @@ export function importFromJsonPayload(rawJsonText: string, fallbackBase: ResumeD
       id: createStableId('imported'),
       title: `${basicsObj.name} 的导入简历`,
       locale: fallbackBase.locale,
-      targetRole: basicsObj.label || '',
+      targetRole: headline,
       targetJd: '',
       targetProfile: {
         ...DEFAULT_TARGET_PROFILE,
         careerStage: inferred.careerStage,
         roleCategory: inferred.roleCategory,
         roleSubcategory: inferred.roleSubcategory,
+        roleLevel: rawRoleLevel.data ?? inferred.roleLevel,
       },
       importMeta: {
         sourceFileName: 'json-resume.json',
@@ -2353,26 +2402,26 @@ export function importFromJsonPayload(rawJsonText: string, fallbackBase: ResumeD
       unmappedNotes: '',
       updatedAt: new Date().toISOString(),
       basics: {
-        fullName: basicsObj.name || '',
-        headline: basicsObj.label || '',
-        email: basicsObj.email || '',
-        phone: basicsObj.phone || '',
-        location: basicsObj.location?.city || basicsObj.location?.region || '',
-        website: basicsObj.url || '',
-        github: githubProfile?.url || githubProfile?.username || '',
+        fullName: basicsObj.name,
+        headline,
+        email: stringField(basicsObj.email),
+        phone: stringField(basicsObj.phone),
+        location: stringField(basicsObj.location?.city) || stringField(basicsObj.location?.region),
+        website: stringField(basicsObj.url),
+        github: stringField(githubProfile?.url) || stringField(githubProfile?.username),
         yearsOfExperience: '',
-        summary: basicsObj.summary || '',
+        summary,
       },
       experience,
       projects: projectList.map((p) => ({
         id: createStableId('imp-proj'),
-        name: p?.name || '未命名项目',
-        role: Array.isArray(p?.roles) && p.roles[0] ? p.roles[0] : '核心成员',
+        name: stringField(p?.name, '未命名项目'),
+        role: Array.isArray(p?.roles) ? stringField(p.roles[0], '核心成员') : '核心成员',
         projectType: 'work' as const,
-        link: p?.url || '',
-        startDate: p?.startDate || '',
-        endDate: p?.endDate || '',
-        summary: p?.description || '',
+        link: stringField(p?.url),
+        startDate: stringField(p?.startDate),
+        endDate: stringField(p?.endDate),
+        summary: stringField(p?.description),
         techStack: Array.isArray(p?.keywords) ? p.keywords.filter((k) => typeof k === 'string') : [],
         bullets: (Array.isArray(p?.highlights) ? p.highlights : [])
           .filter((t) => typeof t === 'string')
@@ -2384,11 +2433,11 @@ export function importFromJsonPayload(rawJsonText: string, fallbackBase: ResumeD
       })),
       skills: skillList.map((s) => ({
         id: createStableId('imp-sk'),
-        category: s?.name || '技能分组',
+        category: stringField(s?.name, '技能分组'),
         items: Array.isArray(s?.keywords) ? s.keywords.filter((k) => typeof k === 'string') : [],
       })),
       education,
-      certifications: certList.map((c) => c?.name || '').filter(Boolean),
+      certifications: certList.map((c) => stringField(c?.name)).filter(Boolean),
       layout: {
         ...fallbackBase.layout,
       },
