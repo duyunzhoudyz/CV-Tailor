@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   RiArrowRightLine,
   RiBriefcase4Line,
@@ -55,11 +55,36 @@ export interface ResumeEditorPanelProps {
   scoreDeltaBadge?: number | null;
 }
 
+export const ResumeEditorPanel = React.memo(function ResumeEditorPanel(props: ResumeEditorPanelProps) {
+  // The studio creates inline handlers when unrelated overlays toggle. Forward the latest
+  // committed handlers without changing the identities seen by the editor tree.
+  const latest = useRef(props);
+  useLayoutEffect(() => {
+    latest.current = props;
+  }, [props]);
+  const handlers = useMemo(() => ({
+    onConsumeFocusTarget: () => latest.current.onConsumeFocusTarget?.(),
+    onChangeDocument: (...args: Parameters<ResumeEditorPanelProps['onChangeDocument']>) =>
+      latest.current.onChangeDocument(...args),
+    onApplyStageStrategy: (...args: Parameters<ResumeEditorPanelProps['onApplyStageStrategy']>) =>
+      latest.current.onApplyStageStrategy(...args),
+    onRequestOpenByok: () => latest.current.onRequestOpenByok(),
+    onJumpToClinic: () => latest.current.onJumpToClinic?.(),
+  }), []);
+  return (
+    <ResumeEditorContent
+      {...props}
+      {...handlers}
+      onJumpToClinic={props.onJumpToClinic ? handlers.onJumpToClinic : undefined}
+    />
+  );
+});
+
 /**
  * Single-focus section switcher: shows ONE focused editing card at a time instead of stacking
  * 6 expanded accordions, keeping visual density low and eliminating endless scroll walls.
  */
-export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
+const ResumeEditorContent = React.memo(function ResumeEditorContent({
   document: doc,
   audit,
   byokConfig,
@@ -80,7 +105,7 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
   hasUsableByok,
   onJumpToClinic,
   scoreDeltaBadge,
-}) => {
+}: ResumeEditorPanelProps) {
   const i18n = useOptionalI18n();
   const effectiveUiLanguage: UiLocale = uiLanguage ?? i18n?.locale ?? 'zh-CN';
   const isEnUi = effectiveUiLanguage === 'en-US';
@@ -198,7 +223,8 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
       {/* Compact 1-Row Diagnostic Pulse Bar */}
       {roundedScore !== null ? (
         <div
-          aria-label="简历诊断脉冲条"
+          role="group"
+          aria-label={isEnUi ? 'Résumé diagnostics' : '简历诊断脉冲条'}
           className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-separator-border bg-background-primary-default px-3 py-2 shadow-2xs"
         >
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -219,7 +245,7 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
                 <button
                   type="button"
                   onClick={onJumpToClinic}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-md outline-none transition-opacity hover:opacity-85 focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                  className="inline-flex min-h-6 min-w-6 cursor-pointer items-center gap-1 rounded-md outline-none transition-opacity hover:opacity-85 focus-visible:ring-2 focus-visible:ring-border-focus-ring max-sm:min-h-8"
                   title={isEnUi ? 'View clinic details' : '查看体检详情'}
                 >
                   <Chip
@@ -287,7 +313,7 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
       {/* Unified Elevated Sub-Navigation Bar (aligned in height, radius & active pill with Clinic) */}
       <div
         role="group"
-        aria-label="编辑分区导航"
+        aria-label={isEnUi ? 'Editor section navigation' : '编辑分区导航'}
         className="grid grid-cols-3 gap-1 rounded-2xl border border-separator-border bg-background-tertiary-default/65 p-1"
       >
         {sections.map((sec) => {
@@ -403,4 +429,4 @@ export const ResumeEditorPanel: React.FC<ResumeEditorPanelProps> = ({
       </section>
     </div>
   );
-};
+});

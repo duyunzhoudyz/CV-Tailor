@@ -15,6 +15,7 @@ import {
   ResumeDocument,
   VerifiedFact,
   createStableId,
+  normalizeDateToken,
 } from '@/core/resumeSchema';
 import { useOptionalI18n, type UiLocale } from '@/core/i18n';
 import type { ByokConfig } from '@/byok/byokClient';
@@ -92,6 +93,20 @@ function summarizeCardHealth(
   return { bulletCount: bullets.length, weakCount };
 }
 
+function cardHealthLabel({ bulletCount, weakCount }: ReturnType<typeof summarizeCardHealth>, isEn: boolean): string {
+  if (!bulletCount) return isEn ? 'No bullets yet' : '待补充要点';
+  if (isEn) {
+    return `${bulletCount} ${bulletCount === 1 ? 'bullet' : 'bullets'} · ${weakCount ? `${weakCount} to strengthen` : 'Solid'}`;
+  }
+  return `${bulletCount} 条要点 · ${weakCount ? `${weakCount} 处待强化` : '表现扎实'}`;
+}
+
+function editorDate(raw: string, isEn: boolean): string {
+  if (!isEn) return raw || '?';
+  const normalized = normalizeDateToken(raw);
+  return normalized === '至今' ? 'Present' : normalized || '?';
+}
+
 export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSectionProps> = ({
   mode,
   doc,
@@ -107,6 +122,9 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
   const i18n = useOptionalI18n();
   const effectiveUiLanguage: UiLocale = uiLanguage ?? i18n?.locale ?? 'zh-CN';
   const isEnUi = effectiveUiLanguage === 'en-US';
+  const reorderTitle = isEnUi
+    ? 'Drag to reorder, or use Alt+Up/Down when focused'
+    : '拖动调整顺序（聚焦后支持 Alt+↑/↓ 键盘排序）';
   const [confirmDelete, setConfirmDelete] = useState<{ id: string; title: string } | null>(null);
   const [expandedIds, setExpandedIds] = useState<Set<Key>>(() => {
     const firstId = mode === 'experience' ? doc.experience[0]?.id : doc.projects[0]?.id;
@@ -277,8 +295,8 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
     const addExperience = () => {
       const created: ExperienceItem = {
         id: createStableId('exp'),
-        company: '新公司名称',
-        role: '岗位名称',
+        company: isEnUi ? '' : '新公司名称',
+        role: isEnUi ? '' : '岗位名称',
         department: '',
         location: '',
         employmentType:
@@ -289,7 +307,7 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
         bullets: [
           {
             id: createStableId('b'),
-            text: '主导核心模块改造，通过具体技术方案与流程优化，实现 [待补充指标: 性能提升 X%]。',
+            text: isEnUi ? '' : '主导核心模块改造，通过具体技术方案与流程优化，实现 [待补充指标: 性能提升 X%]。',
             methodologyTag: 'RAW',
           },
         ],
@@ -375,6 +393,7 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
               expDrag.dragIndex !== null &&
               expDrag.dragIndex !== expIdx;
             const expHealth = summarizeCardHealth(exp.bullets, diagMap);
+            const company = exp.company || (isEnUi ? 'Unnamed employer' : '未命名公司');
 
             return (
               <div
@@ -398,8 +417,8 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                       size="xs"
                       leadingIcon={RiDraggable}
                       draggable={dragProps.draggable}
-                      aria-label={`拖动排序经历 ${exp.company || '未命名公司'}（支持 Alt+上下键）`}
-                      title="拖动调整顺序（聚焦后支持 Alt+↑/↓ 键盘排序）"
+                      aria-label={isEnUi ? `Reorder experience at ${company} (Alt+Up/Down)` : `拖动排序经历 ${company}（支持 Alt+上下键）`}
+                      title={reorderTitle}
                       onDragStart={dragProps.onDragStart}
                       onDragEnd={dragProps.onDragEnd}
                       onKeyDown={dragProps.onKeyDown}
@@ -410,14 +429,14 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                   }
                   title={
                     <span className="block truncate pe-22">
-                      {`${exp.company || '未命名公司'} · ${exp.role || '职位待填'}`}
+                      {`${company} · ${exp.role || (isEnUi ? 'Job title not set' : '职位待填')}`}
                     </span>
                   }
                   description={
                     <span className="mt-0.5 flex flex-wrap items-center gap-1.5 pe-22">
                       <span className="tabular-nums">
-                        {exp.startDate || '?'} – {exp.endDate || '?'}
-                        {exp.employmentType === 'internship' ? ' · 实习' : ''}
+                        {editorDate(exp.startDate, isEnUi)} – {editorDate(exp.endDate, isEnUi)}
+                        {exp.employmentType === 'internship' ? (isEnUi ? ' · Internship' : ' · 实习') : ''}
                       </span>
                       <Chip
                         color={
@@ -426,20 +445,16 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                         variant="caption"
                         className="py-0.5 tabular-nums"
                       >
-                        {expHealth.bulletCount === 0
-                          ? '待补充要点'
-                          : expHealth.weakCount > 0
-                            ? `${expHealth.bulletCount} 条要点 · ${expHealth.weakCount} 处待强化`
-                            : `${expHealth.bulletCount} 条要点 · 表现扎实`}
+                        {cardHealthLabel(expHealth, isEnUi)}
                       </Chip>
                     </span>
                   }
                 >
                   <div id={`item-card-${exp.id}`} className="space-y-3 pt-1">
                     <div className="space-y-1.5">
-                      <Label>雇佣性质</Label>
+                      <Label>{isEnUi ? 'Employment type' : '雇佣性质'}</Label>
                       <RadioGroup
-                        aria-label="雇佣性质"
+                        aria-label={isEnUi ? 'Employment type' : '雇佣性质'}
                         orientation="horizontal"
                         value={exp.employmentType || 'full-time'}
                         onChange={(val) =>
@@ -450,57 +465,65 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                         className="flex-row flex-wrap gap-3"
                       >
                         <Radio value="full-time" size="sm">
-                          全职
+                          {isEnUi ? 'Full-time' : '全职'}
                         </Radio>
                         <Radio value="internship" size="sm">
-                          实习
+                          {isEnUi ? 'Internship' : '实习'}
                         </Radio>
                         <Radio value="part-time" size="sm">
-                          兼职
+                          {isEnUi ? 'Part-time' : '兼职'}
                         </Radio>
                         <Radio value="freelance" size="sm">
-                          自由职业
+                          {isEnUi ? 'Freelance' : '自由职业'}
                         </Radio>
                       </RadioGroup>
                     </div>
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <Input
-                    label="公司 / 机构"
+                  label={isEnUi ? 'Company or organization' : '公司 / 机构'}
                     size="small"
                     value={exp.company}
                     onChange={(val) => patchExperience(expIdx, { company: val })}
                   />
                   <Input
-                    label="职位"
+                  label={isEnUi ? 'Job title' : '职位'}
                     size="small"
                     value={exp.role}
                     onChange={(val) => patchExperience(expIdx, { role: val })}
                   />
                   <Input
-                    label="部门"
+                  label={isEnUi ? 'Department' : '部门'}
                     size="small"
                     value={exp.department || ''}
                     onChange={(val) => patchExperience(expIdx, { department: val })}
-                    placeholder="选填，如：基础研发部"
+                    placeholder={isEnUi ? 'Optional, e.g. Infrastructure' : '选填，如：基础研发部'}
                   />
-                  <RegionCascaderField
-                    label="地点"
-                    value={exp.location || ''}
-                    onChange={(city) => patchExperience(expIdx, { location: city })}
-                  />
+                  {isEnUi ? (
+                    <Input
+                      label="Location"
+                      size="small"
+                      value={exp.location || ''}
+                      onChange={(location) => patchExperience(expIdx, { location })}
+                    />
+                  ) : (
+                    <RegionCascaderField
+                      label="地点"
+                      value={exp.location || ''}
+                      onChange={(city) => patchExperience(expIdx, { location: city })}
+                    />
+                  )}
                 </div>
 
                 <MonthRangeField
-                  label="起止年月"
+                  label={isEnUi ? 'Date range' : '起止年月'}
                   startDate={exp.startDate}
                   endDate={exp.endDate}
-                  presentLabel="至今"
                   onChange={(s, e) => patchExperience(expIdx, { startDate: s, endDate: e })}
                 />
 
                 <TreeSelectField
-                  label="技术栈 / 关键词"
+                  label={isEnUi ? 'Tech stack or keywords' : '技术栈 / 关键词'}
                   treeOptions={SKILL_CATEGORY_TREE}
                   values={exp.techStack}
                   quickSuggestions={audit.jdMatch.missingKeywords}
@@ -620,8 +643,8 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                 size="xs"
                 leadingIcon={RiArrowUpLine}
                 disabled={expIdx === 0}
-                aria-label={`上移经历 ${exp.company}`}
-                title="上移此段经历"
+                aria-label={isEnUi ? `Move experience up: ${company}` : `上移经历 ${exp.company}`}
+                title={isEnUi ? 'Move experience up' : '上移此段经历'}
                 onClick={(e) => {
                   e.stopPropagation();
                   moveExperience(expIdx, -1);
@@ -634,8 +657,8 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                 size="xs"
                 leadingIcon={RiArrowDownLine}
                 disabled={expIdx === doc.experience.length - 1}
-                aria-label={`下移经历 ${exp.company}`}
-                title="下移此段经历"
+                aria-label={isEnUi ? `Move experience down: ${company}` : `下移经历 ${exp.company}`}
+                title={isEnUi ? 'Move experience down' : '下移此段经历'}
                 onClick={(e) => {
                   e.stopPropagation();
                   moveExperience(expIdx, 1);
@@ -647,8 +670,8 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                 variant="ghost"
                 size="xs"
                 leadingIcon={RiDeleteBinLine}
-                aria-label={`删除经历 ${exp.company}`}
-                title="删除此段经历"
+                aria-label={isEnUi ? `Delete experience: ${company}` : `删除经历 ${exp.company}`}
+                title={isEnUi ? 'Delete experience' : '删除此段经历'}
                 onClick={(e) => {
                   e.stopPropagation();
                   setConfirmDelete({ id: exp.id, title: `${exp.company} · ${exp.role}` });
@@ -699,8 +722,8 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
   const addProject = () => {
     const created: ProjectItem = {
       id: createStableId('proj'),
-      name: '新核心项目',
-      role: '核心设计 / 负责人',
+      name: isEnUi ? '' : '新核心项目',
+      role: isEnUi ? '' : '核心设计 / 负责人',
       projectType: profile.careerStage === 'career-gap' ? 'open-source' : 'work',
       link: '',
       startDate: '2025.01',
@@ -710,7 +733,7 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
       bullets: [
         {
           id: createStableId('pb'),
-          text: '针对核心业务瓶颈完成架构设计与落地，达成 [待补充指标: 关键效率提升 X%]。',
+          text: isEnUi ? '' : '针对核心业务瓶颈完成架构设计与落地，达成 [待补充指标: 关键效率提升 X%]。',
           methodologyTag: 'RAW',
         },
       ],
@@ -796,6 +819,7 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
             projDrag.dragIndex !== null &&
             projDrag.dragIndex !== projIdx;
           const projHealth = summarizeCardHealth(proj.bullets, diagMap);
+          const projectName = proj.name || (isEnUi ? 'Unnamed project' : '未命名项目');
 
           return (
             <div
@@ -819,8 +843,8 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                     size="xs"
                     leadingIcon={RiDraggable}
                     draggable={dragProps.draggable}
-                    aria-label={`拖动排序项目 ${proj.name || '未命名项目'}（支持 Alt+上下键）`}
-                    title="拖动调整顺序（聚焦后支持 Alt+↑/↓ 键盘排序）"
+                    aria-label={isEnUi ? `Reorder project ${projectName} (Alt+Up/Down)` : `拖动排序项目 ${projectName}（支持 Alt+上下键）`}
+                    title={reorderTitle}
                     onDragStart={dragProps.onDragStart}
                     onDragEnd={dragProps.onDragEnd}
                     onKeyDown={dragProps.onKeyDown}
@@ -831,13 +855,13 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                 }
                 title={
                   <span className="block truncate pe-22">
-                    {`${proj.name || '未命名项目'} · ${proj.role || '角色待填'}`}
+                    {`${projectName} · ${proj.role || (isEnUi ? 'Role not set' : '角色待填')}`}
                   </span>
                 }
                 description={
                   <span className="mt-0.5 flex flex-wrap items-center gap-1.5 pe-22">
                     <span className="tabular-nums">
-                      {proj.startDate || '?'} – {proj.endDate || '?'}
+                      {editorDate(proj.startDate, isEnUi)} – {editorDate(proj.endDate, isEnUi)}
                     </span>
                     <Chip
                       color={
@@ -846,20 +870,16 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                       variant="caption"
                       className="py-0.5 tabular-nums"
                     >
-                      {projHealth.bulletCount === 0
-                        ? '待补充要点'
-                        : projHealth.weakCount > 0
-                          ? `${projHealth.bulletCount} 条要点 · ${projHealth.weakCount} 处待强化`
-                          : `${projHealth.bulletCount} 条要点 · 表现扎实`}
+                      {cardHealthLabel(projHealth, isEnUi)}
                     </Chip>
                   </span>
                 }
               >
                 <div id={`item-card-${proj.id}`} className="space-y-3 pt-1">
                   <div className="space-y-1.5">
-                    <Label>项目性质</Label>
+                    <Label>{isEnUi ? 'Project type' : '项目性质'}</Label>
                     <RadioGroup
-                      aria-label="项目性质"
+                      aria-label={isEnUi ? 'Project type' : '项目性质'}
                       orientation="horizontal"
                       value={proj.projectType || 'work'}
                       onChange={(val) =>
@@ -870,43 +890,43 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
                       className="flex-row flex-wrap gap-3"
                     >
                       <Radio value="work" size="sm">
-                        企业核心项目
+                        {isEnUi ? 'Work project' : '企业核心项目'}
                       </Radio>
                       <Radio value="open-source" size="sm">
-                        开源项目
+                        {isEnUi ? 'Open source' : '开源项目'}
                       </Radio>
                       <Radio value="academic" size="sm">
-                        科研 / 课程
+                        {isEnUi ? 'Research or coursework' : '科研 / 课程'}
                       </Radio>
                       <Radio value="personal" size="sm">
-                        独立作品
+                        {isEnUi ? 'Personal project' : '独立作品'}
                       </Radio>
                     </RadioGroup>
                   </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <Input
-                  label="项目名称"
+                  label={isEnUi ? 'Project name' : '项目名称'}
                   size="small"
                   value={proj.name}
                   onChange={(val) => patchProject(projIdx, { name: val })}
                 />
                 <Input
-                  label="角色"
+                  label={isEnUi ? 'Role' : '角色'}
                   size="small"
                   value={proj.role}
                   onChange={(val) => patchProject(projIdx, { role: val })}
                 />
                 <Input
-                  label="项目链接"
+                  label={isEnUi ? 'Project link' : '项目链接'}
                   size="small"
                   type="url"
                   value={proj.link || ''}
                   onChange={(val) => patchProject(projIdx, { link: val })}
-                  placeholder="https://github.com/..."
+                  placeholder="https://github.com/…"
                 />
                 <Input
-                  label="一句话简介"
+                  label={isEnUi ? 'One-line summary' : '一句话简介'}
                   size="small"
                   value={proj.summary || ''}
                   onChange={(val) => patchProject(projIdx, { summary: val })}
@@ -914,15 +934,14 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
               </div>
 
               <MonthRangeField
-                label="起止年月"
+                label={isEnUi ? 'Date range' : '起止年月'}
                 startDate={proj.startDate}
                 endDate={proj.endDate}
-                presentLabel="至今"
                 onChange={(s, e) => patchProject(projIdx, { startDate: s, endDate: e })}
               />
 
               <TreeSelectField
-                label="技术栈 / 能力词"
+                label={isEnUi ? 'Tech stack or skills' : '技术栈 / 能力词'}
                 treeOptions={SKILL_CATEGORY_TREE}
                 values={proj.techStack}
                 quickSuggestions={audit.jdMatch.missingKeywords}
@@ -1042,8 +1061,8 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
               size="xs"
               leadingIcon={RiArrowUpLine}
               disabled={projIdx === 0}
-              aria-label={`上移项目 ${proj.name}`}
-              title="上移此项目"
+              aria-label={isEnUi ? `Move project up: ${projectName}` : `上移项目 ${proj.name}`}
+              title={isEnUi ? 'Move project up' : '上移此项目'}
               onClick={(e) => {
                 e.stopPropagation();
                 moveProject(projIdx, -1);
@@ -1056,8 +1075,8 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
               size="xs"
               leadingIcon={RiArrowDownLine}
               disabled={projIdx === doc.projects.length - 1}
-              aria-label={`下移项目 ${proj.name}`}
-              title="下移此项目"
+              aria-label={isEnUi ? `Move project down: ${projectName}` : `下移项目 ${proj.name}`}
+              title={isEnUi ? 'Move project down' : '下移此项目'}
               onClick={(e) => {
                 e.stopPropagation();
                 moveProject(projIdx, 1);
@@ -1069,8 +1088,8 @@ export const ExperienceAndProjectsSection: React.FC<ExperienceAndProjectsSection
               variant="ghost"
               size="xs"
               leadingIcon={RiDeleteBinLine}
-              aria-label={`删除项目 ${proj.name}`}
-              title="删除此项目"
+              aria-label={isEnUi ? `Delete project: ${projectName}` : `删除项目 ${proj.name}`}
+              title={isEnUi ? 'Delete project' : '删除此项目'}
               onClick={(e) => {
                 e.stopPropagation();
                 setConfirmDelete({ id: proj.id, title: proj.name });

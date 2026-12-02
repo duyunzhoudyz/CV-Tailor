@@ -6,6 +6,7 @@ import { Select, SelectItem } from '@/components/base/select/select';
 import { Switch } from '@/components/base/switch/switch';
 import { cx } from '@/utils/cx';
 import { normalizeDateToken, parseDateToMonthIndex } from '@/core/resumeSchema';
+import { useOptionalI18n } from '@/core/i18n';
 
 export interface MonthRangeFieldProps {
   label?: React.ReactNode;
@@ -34,13 +35,19 @@ function splitYm(raw: string): { year: string; month: string } {
  * Outputs canonical YYYY.MM tokens and flags inverted ranges immediately.
  */
 export const MonthRangeField: React.FC<MonthRangeFieldProps> = ({
-  label = '起止年月',
+  label,
   startDate,
   endDate,
   onChange,
-  presentLabel = '至今',
+  presentLabel: customPresentLabel,
   className,
 }) => {
+  const isEn = useOptionalI18n()?.locale === 'en-US';
+  const presentLabel = isEn
+    ? customPresentLabel === '在读' ? 'Currently enrolled' : customPresentLabel && customPresentLabel !== '至今' ? customPresentLabel : 'Present'
+    : customPresentLabel ?? '至今';
+  const year = isEn ? 'Year' : '年份';
+  const month = isEn ? 'Month' : '月份';
   const isPresent = normalizeDateToken(endDate) === '至今';
   const start = splitYm(startDate);
   const end = isPresent ? { year: '', month: '' } : splitYm(endDate);
@@ -68,7 +75,7 @@ export const MonthRangeField: React.FC<MonthRangeFieldProps> = ({
   return (
     <div className={cx('flex w-full flex-col gap-1.5', className)}>
       <div className="flex items-center justify-between gap-2">
-        <Label>{label}</Label>
+        <Label>{label ?? (isEn ? 'Date range' : '起止年月')}</Label>
         <Switch
           size="sm"
           isSelected={isPresent}
@@ -82,42 +89,42 @@ export const MonthRangeField: React.FC<MonthRangeFieldProps> = ({
 
       <div className="grid grid-cols-1 gap-2">
         <div className="grid grid-cols-[44px_minmax(0,1fr)_minmax(0,1fr)] items-center gap-1.5">
-          <span className="text-caption-1-medium text-text-tertiary">开始</span>
+          <span className="text-caption-1-medium text-text-tertiary">{isEn ? 'Start' : '开始'}</span>
           <Select
-            aria-label="开始年份"
+            aria-label={isEn ? 'Start year' : '开始年份'}
             size="sm"
             triggerClassName="h-8"
-            placeholder="年份"
+            placeholder={year}
             selectedKey={start.year || null}
             onSelectionChange={(k) => updateStart(String(k), start.month || '01')}
           >
             {YEARS.map((y) => (
               <SelectItem key={y} id={y}>
-                {y} 年
+                {isEn ? y : `${y} 年`}
               </SelectItem>
             ))}
           </Select>
           <Select
-            aria-label="开始月份"
+            aria-label={isEn ? 'Start month' : '开始月份'}
             size="sm"
             triggerClassName="h-8"
-            placeholder="月份"
+            placeholder={month}
             selectedKey={start.month || null}
             onSelectionChange={(k) => updateStart(start.year || String(CURRENT_YEAR), String(k))}
           >
             {MONTHS.map((m) => (
               <SelectItem key={m} id={m}>
-                {m} 月
+                {isEn ? m : `${m} 月`}
               </SelectItem>
             ))}
           </Select>
         </div>
 
         <div className="grid grid-cols-[44px_minmax(0,1fr)] items-center gap-1.5">
-          <span className="text-caption-1-medium text-text-tertiary">结束</span>
+          <span className="text-caption-1-medium text-text-tertiary">{isEn ? 'End' : '结束'}</span>
           {isPresent ? (
             <div
-              aria-label={`结束时间：${presentLabel}（由右上角开关控制）`}
+              aria-label={isEn ? `End date: ${presentLabel} (set by the switch)` : `结束时间：${presentLabel}（由右上角开关控制）`}
               className="flex h-8 cursor-default items-center justify-center gap-1.5 rounded-2lg border border-dashed border-separator-border bg-background-secondary-default px-2 text-body-2-regular text-text-secondary select-none"
             >
               <RiCalendarLine
@@ -129,30 +136,30 @@ export const MonthRangeField: React.FC<MonthRangeFieldProps> = ({
           ) : (
             <div className="grid grid-cols-2 gap-1.5">
               <Select
-                aria-label="结束年份"
+                aria-label={isEn ? 'End year' : '结束年份'}
                 size="sm"
                 triggerClassName="h-8"
-                placeholder="年份"
+                placeholder={year}
                 selectedKey={end.year || null}
                 onSelectionChange={(k) => updateEnd(String(k), end.month || '06')}
               >
                 {YEARS.map((y) => (
                   <SelectItem key={y} id={y}>
-                    {y} 年
+                    {isEn ? y : `${y} 年`}
                   </SelectItem>
                 ))}
               </Select>
               <Select
-                aria-label="结束月份"
+                aria-label={isEn ? 'End month' : '结束月份'}
                 size="sm"
                 triggerClassName="h-8"
-                placeholder="月份"
+                placeholder={month}
                 selectedKey={end.month || null}
                 onSelectionChange={(k) => updateEnd(end.year || String(CURRENT_YEAR), String(k))}
               >
                 {MONTHS.map((m) => (
                   <SelectItem key={m} id={m}>
-                    {m} 月
+                    {isEn ? m : `${m} 月`}
                   </SelectItem>
                 ))}
               </Select>
@@ -162,7 +169,11 @@ export const MonthRangeField: React.FC<MonthRangeFieldProps> = ({
       </div>
 
       {isInverted ? (
-        <HintText isInvalid>开始时间晚于结束时间（{startDate} &gt; {endDate}），请核对。</HintText>
+        <HintText isInvalid>
+          {isEn
+            ? `Start date is after the end date (${startDate} > ${endDate}).`
+            : `开始时间晚于结束时间（${startDate} > ${endDate}），请核对。`}
+        </HintText>
       ) : null}
     </div>
   );

@@ -18,7 +18,6 @@ import { Chip } from '@/components/base/badges/chip';
 import { Switch } from '@/components/base/switch/switch';
 import { Tab, TabList, TabPanel, Tabs } from '@/components/base/tabs/tabs';
 import { toast } from '@/components/base/toast/toast';
-import { ScrollFade, useScrollFade } from '@/components/foundations/scroll-fade/scroll-fade';
 import { useOptionalI18n, type UiLocale } from '@/core/i18n';
 import {
   buildJobDeliveryPackPreview,
@@ -189,9 +188,6 @@ export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
   const [exportingZip, setExportingZip] = useState(false);
   const [copiedTab, setCopiedTab] = useState<JobDeliveryPackTab | null>(null);
 
-  const receiptFade = useScrollFade();
-  const coverLetterFade = useScrollFade();
-  const interviewFade = useScrollFade();
   const handledAutoExportRequestIdRef = useRef<string | null>(null);
   const isOpenRef = useRef(isOpen);
   isOpenRef.current = isOpen;
@@ -223,9 +219,6 @@ export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
           : initialRedacted;
       setRedacted(effectiveInitialRedacted);
       setCopiedTab(null);
-      receiptFade.reset();
-      coverLetterFade.reset();
-      interviewFade.reset();
     }
   }, [
     isOpen,
@@ -233,9 +226,6 @@ export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
     initialRedacted,
     autoExportTask,
     currentDoc.id,
-    receiptFade.reset,
-    coverLetterFade.reset,
-    interviewFade.reset,
   ]);
 
   const jdGap = useMemo(
@@ -456,7 +446,6 @@ export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
           </div>
         ) : null}
 
-        {/* 3 Full-Readability Preview Tabs with ScrollFade */}
         <div className="rounded-3xl border border-border-button-default bg-background-primary-default p-4">
           <Tabs
             selectedKey={activeTab}
@@ -527,17 +516,8 @@ export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
                 </Button>
               </div>
 
-              <div className="relative overflow-hidden rounded-2xl border border-separator-border bg-background-secondary-default/55">
-                <div
-                  onScroll={receiptFade.onScroll}
-                  className="max-h-[240px] overflow-y-auto p-3.5"
-                >
-                  <StructuredMarkdownPreview markdown={pack.changeReceiptMarkdown} />
-                </div>
-                <ScrollFade
-                  progress={receiptFade.progress}
-                  surfaceClassName="from-background-secondary-default"
-                />
+              <div className="rounded-2xl border border-separator-border bg-background-secondary-default/55 p-3.5">
+                <StructuredMarkdownPreview markdown={pack.changeReceiptMarkdown} />
               </div>
             </TabPanel>
 
@@ -568,20 +548,8 @@ export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
                 </Button>
               </div>
 
-              <div className="relative overflow-hidden rounded-2xl border border-separator-border bg-background-secondary-default/55">
-                <div
-                  onScroll={coverLetterFade.onScroll}
-                  className="max-h-[260px] overflow-y-auto p-3.5"
-                >
-                  <StructuredMarkdownPreview
-                    markdown={pack.coverLetterMarkdown}
-                    highlightPlaceholders
-                  />
-                </div>
-                <ScrollFade
-                  progress={coverLetterFade.progress}
-                  surfaceClassName="from-background-secondary-default"
-                />
+              <div className="rounded-2xl border border-separator-border bg-background-secondary-default/55 p-3.5">
+                <StructuredMarkdownPreview markdown={pack.coverLetterMarkdown} highlightPlaceholders />
               </div>
             </TabPanel>
 
@@ -612,17 +580,8 @@ export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
                 </Button>
               </div>
 
-              <div className="relative overflow-hidden rounded-2xl border border-separator-border bg-background-secondary-default/55">
-                <div
-                  onScroll={interviewFade.onScroll}
-                  className="max-h-[260px] overflow-y-auto p-3.5"
-                >
-                  <StructuredMarkdownPreview markdown={pack.interviewPrepMarkdown} />
-                </div>
-                <ScrollFade
-                  progress={interviewFade.progress}
-                  surfaceClassName="from-background-secondary-default"
-                />
+              <div className="rounded-2xl border border-separator-border bg-background-secondary-default/55 p-3.5">
+                <StructuredMarkdownPreview markdown={pack.interviewPrepMarkdown} />
               </div>
             </TabPanel>
           </Tabs>
@@ -679,7 +638,7 @@ export const JobDeliveryPackModal: React.FC<JobDeliveryPackModalProps> = ({
         </div>
       </ModalBody>
 
-      <ModalFooter className="flex-col-reverse gap-2.5 sm:flex-row sm:items-start sm:justify-between">
+      <ModalFooter className="flex-col-reverse gap-2.5 border-t border-separator-border pt-3 sm:flex-row sm:items-start sm:justify-between">
         {allowJobDeliveryPack ? (
           <>
             <Button
