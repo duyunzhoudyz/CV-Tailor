@@ -11,15 +11,17 @@ import { Button } from '@/components/base/buttons/button';
 import { Chip, type ChipColor } from '@/components/base/badges/chip';
 import type { ResumeDocument } from '@/core/resumeSchema';
 import {
-  evaluateHardGateReadiness,
   inferAudienceCoordinates,
   resolvePolicySync,
-  type DomainFamilyId,
-  type HardGateCheck,
-  type HardGateReadinessReport,
-  type HardGateStatus,
-  type SubmissionTrackId,
-} from '@/methodology/policy';
+} from '@/methodology/policy/policyResolver';
+import { evaluateHardGateReadiness } from '@/methodology/policy/resumeViewProjector';
+import type {
+  DomainFamilyId,
+  HardGateCheck,
+  HardGateReadinessReport,
+  HardGateStatus,
+  SubmissionTrackId,
+} from '@/methodology/policy/types';
 import { cx } from '@/utils/cx';
 
 export interface HardGateReadinessCardProps {
@@ -109,13 +111,21 @@ const CHECK_KIND_META: Record<
   degree: { zh: '学历门槛', en: 'Degree', section: 'education' },
   major: { zh: '专业匹配', en: 'Major', section: 'education' },
   years: { zh: '有效全职年限', en: 'Full-time tenure', section: 'experience' },
-  credential: { zh: '执业资格状态', en: 'Credentials', section: 'education' },
+  credential: { zh: '执业资格状态', en: 'Credentials', section: 'extension:credentials' },
   language: { zh: '语言门槛', en: 'Language', section: 'education' },
-  'political-status': { zh: '政治面貌', en: 'Political status', section: 'basics' },
+  'political-status': {
+    zh: '政治面貌',
+    en: 'Political status',
+    section: 'extension:channel-dossier',
+  },
   education: { zh: '教育四要素', en: 'Education fields', section: 'education' },
   internship: { zh: '实习/全职分列', en: 'Internship split', section: 'experience' },
   eeo: { zh: '渠道合规（EEO）', en: 'Channel compliance (EEO)', section: 'basics' },
-  'representative-works': { zh: '代表性成果', en: 'Representative works', section: 'projects' },
+  'representative-works': {
+    zh: '代表性成果',
+    en: 'Representative works',
+    section: 'extension:publications',
+  },
 };
 
 const CHECK_STATUS_ORDER: Record<HardGateStatus, number> = {
@@ -293,6 +303,10 @@ export const HardGateReadinessCard: React.FC<HardGateReadinessCardProps> = ({
 
   const { audience, policy, report, sortedChecks } = useMemo(() => {
     const inferredAudience = inferAudienceCoordinates(doc);
+    const preferredPageLimit =
+      doc.targetProfile?.preferredPageLimit && doc.targetProfile.preferredPageLimit !== 'auto'
+        ? doc.targetProfile.preferredPageLimit
+        : doc.layout.preferredPageLimit;
     const resolvedPolicy = resolvePolicySync({
       domainFamily: inferredAudience.domainFamily,
       secondaryDomainFamily: inferredAudience.secondaryDomainFamily,
@@ -301,7 +315,7 @@ export const HardGateReadinessCard: React.FC<HardGateReadinessCardProps> = ({
       states: inferredAudience.states,
       postingPolicy: doc.targetJd.trim() ? { jd: doc.targetJd } : undefined,
       userOverrides: {
-        preferredPageLimit: doc.layout.preferredPageLimit,
+        preferredPageLimit,
         showAvatar: doc.layout.showAvatar,
       },
     });

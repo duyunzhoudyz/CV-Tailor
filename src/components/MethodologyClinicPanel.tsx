@@ -1509,6 +1509,10 @@ export const MethodologyClinicPanel: React.FC<MethodologyClinicPanelProps> = ({
             onLocateSection={
               onLocateIssue
                 ? (section) => {
+                    if (section.startsWith('extension:')) {
+                      onLocateIssue({ section: 'education', itemId: section });
+                      return;
+                    }
                     const validSections: ReadonlyArray<AuditTargetRef['section']> = [
                       'target',
                       'basics',

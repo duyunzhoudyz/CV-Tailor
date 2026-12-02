@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   RiAddLine,
   RiArrowDownLine,
@@ -29,7 +29,7 @@ import {
   type SectionSlot,
 } from '@/core/resumeSchema';
 import { useOptionalI18n, type UiLocale } from '@/core/i18n';
-import { inferAudienceCoordinates } from '@/methodology/policy';
+import { inferAudienceCoordinates } from '@/methodology/policy/policyResolver';
 import { Button } from '@/components/base/buttons/button';
 import { IconButton } from '@/components/base/buttons/icon-button';
 import { Chip } from '@/components/base/badges/chip';
@@ -40,8 +40,9 @@ import { cx } from '@/utils/cx';
 
 export interface ExtensionBlocksSectionProps {
   doc: ResumeDocument;
-  onChangeDocument: (next: ResumeDocument) => void;
+  onChangeDocument: (next: ResumeDocument, options?: { coalesce?: boolean }) => void;
   uiLanguage?: UiLocale;
+  focusBlockRequest?: { kind: ExtensionBlockKind; seq?: number } | null;
 }
 
 interface BlockKindMeta {
@@ -297,6 +298,7 @@ export const ExtensionBlocksSection: React.FC<ExtensionBlocksSectionProps> = ({
   doc,
   onChangeDocument,
   uiLanguage,
+  focusBlockRequest = null,
 }) => {
   const i18n = useOptionalI18n();
   const effectiveUiLanguage: UiLocale = uiLanguage ?? i18n?.locale ?? 'zh-CN';
@@ -311,6 +313,19 @@ export const ExtensionBlocksSection: React.FC<ExtensionBlocksSectionProps> = ({
   const [showSlotOrganizer, setShowSlotOrganizer] = useState<boolean>(
     () => Boolean(doc.layout.sectionSlots?.length) || blocks.some((b) => b.kind !== 'channel-dossier')
   );
+
+  useEffect(() => {
+    if (!focusBlockRequest) return;
+    const matching = (doc.extensionBlocks ?? []).filter((b) => b.kind === focusBlockRequest.kind);
+    if (matching.length === 0) return;
+    setExpandedBlockIds((prev) => {
+      const next = { ...prev };
+      for (const block of matching) {
+        next[block.id] = true;
+      }
+      return next;
+    });
+  }, [doc.extensionBlocks, focusBlockRequest]);
 
   const recommendedKinds = useMemo<ReadonlySet<ExtensionBlockKind>>(() => {
     const rec = new Set<ExtensionBlockKind>();
@@ -347,17 +362,34 @@ export const ExtensionBlocksSection: React.FC<ExtensionBlocksSectionProps> = ({
 
   const updateBlocks = (
     nextBlocks: ExtensionBlock[],
-    removedBlockId?: string
+    options?: {
+      removedBlockId?: string;
+      addedSlotBlockId?: string;
+      coalesce?: boolean;
+    }
   ) => {
-    const nextSectionSlots =
-      removedBlockId && doc.layout.sectionSlots
-        ? doc.layout.sectionSlots.filter((slot) => slot.ref !== `block:${removedBlockId}`)
-        : doc.layout.sectionSlots;
-    onChangeDocument({
+    const removedBlockId = options?.removedBlockId;
+    const addedSlotBlockId = options?.addedSlotBlockId;
+    let nextSectionSlots = doc.layout.sectionSlots;
+    let slotsChanged = false;
+
+    if (removedBlockId && nextSectionSlots) {
+      nextSectionSlots = nextSectionSlots.filter((slot) => slot.ref !== `block:${removedBlockId}`);
+      slotsChanged = true;
+    }
+    if (addedSlotBlockId && nextSectionSlots && nextSectionSlots.length > 0) {
+      const ref = `block:${addedSlotBlockId}`;
+      if (!nextSectionSlots.some((slot) => slot.ref === ref)) {
+        nextSectionSlots = [...nextSectionSlots, { ref, visible: true }];
+        slotsChanged = true;
+      }
+    }
+
+    const nextDoc: ResumeDocument = {
       ...doc,
       updatedAt: new Date().toISOString(),
       extensionBlocks: nextBlocks,
-      ...(removedBlockId && doc.layout.sectionSlots
+      ...(slotsChanged
         ? {
             layout: {
               ...doc.layout,
@@ -365,7 +397,13 @@ export const ExtensionBlocksSection: React.FC<ExtensionBlocksSectionProps> = ({
             },
           }
         : {}),
-    });
+    };
+
+    if (options?.coalesce !== undefined) {
+      onChangeDocument(nextDoc, { coalesce: options.coalesce });
+    } else {
+      onChangeDocument(nextDoc);
+    }
   };
 
   const handleAddBlock = (kind: ExtensionBlockKind) => {
@@ -378,7 +416,7 @@ export const ExtensionBlocksSection: React.FC<ExtensionBlocksSectionProps> = ({
             ? { ...b, entries: [...b.entries, createInitialEntry(kind)] }
             : b
         );
-        updateBlocks(nextBlocks);
+        updateBlocks(nextBlocks, { addedSlotBlockId: existing.id, coalesce: false });
       }
       return;
     }
@@ -396,32 +434,50 @@ export const ExtensionBlocksSection: React.FC<ExtensionBlocksSectionProps> = ({
     if (kind !== 'channel-dossier') {
       setShowSlotOrganizer(true);
     }
-    updateBlocks([...blocks, created]);
+    updateBlocks([...blocks, created], {
+      addedSlotBlockId: kind !== 'channel-dossier' ? created.id : undefined,
+      coalesce: false,
+    });
   };
 
   const handleRemoveBlock = (blockId: string) => {
+    updateBlocks(blocks.filter((b) => b.id !== blockId), {
+      removedBlockId: blockId,
+      coalesce: false,
+    });
+  };
+
+  const handlePatchBlock = (
+    blockId: string,
+    updater: (block: ExtensionBlock) => ExtensionBlock,
+    options?: { coalesce?: boolean }
+  ) => {
     updateBlocks(
-      blocks.filter((b) => b.id !== blockId),
-      blockId
+      blocks.map((b) => (b.id === blockId ? updater(b) : b)),
+      options
     );
   };
 
-  const handlePatchBlock = (blockId: string, updater: (block: ExtensionBlock) => ExtensionBlock) => {
-    updateBlocks(blocks.map((b) => (b.id === blockId ? updater(b) : b)));
-  };
-
   const handleAddEntry = (block: ExtensionBlock) => {
-    handlePatchBlock(block.id, (prev) => ({
-      ...prev,
-      entries: [...prev.entries, createInitialEntry(block.kind)],
-    }));
+    handlePatchBlock(
+      block.id,
+      (prev) => ({
+        ...prev,
+        entries: [...prev.entries, createInitialEntry(block.kind)],
+      }),
+      { coalesce: false }
+    );
   };
 
   const handleRemoveEntry = (blockId: string, entryId: string) => {
-    handlePatchBlock(blockId, (prev) => ({
-      ...prev,
-      entries: prev.entries.filter((entry) => entry.id !== entryId),
-    }));
+    handlePatchBlock(
+      blockId,
+      (prev) => ({
+        ...prev,
+        entries: prev.entries.filter((entry) => entry.id !== entryId),
+      }),
+      { coalesce: false }
+    );
   };
 
   const handlePatchEntryField = (
@@ -452,24 +508,31 @@ export const ExtensionBlocksSection: React.FC<ExtensionBlocksSectionProps> = ({
     entryId: string,
     visibility: EvidenceVisibility
   ) => {
-    handlePatchBlock(blockId, (prev) => ({
-      ...prev,
-      entries: prev.entries.map((entry) =>
-        entry.id === entryId ? { ...entry, visibility } : entry
-      ),
-    }));
+    handlePatchBlock(
+      blockId,
+      (prev) => ({
+        ...prev,
+        entries: prev.entries.map((entry) =>
+          entry.id === entryId ? { ...entry, visibility } : entry
+        ),
+      }),
+      { coalesce: false }
+    );
   };
 
   const commitSectionSlots = (rows: ResolvedSlotRow[]) => {
     const nextSlots: SectionSlot[] = rows.map(({ ref, visible }) => ({ ref, visible }));
-    onChangeDocument({
-      ...doc,
-      updatedAt: new Date().toISOString(),
-      layout: {
-        ...doc.layout,
-        sectionSlots: nextSlots,
+    onChangeDocument(
+      {
+        ...doc,
+        updatedAt: new Date().toISOString(),
+        layout: {
+          ...doc.layout,
+          sectionSlots: nextSlots,
+        },
       },
-    });
+      { coalesce: false }
+    );
   };
 
   const handleMoveSlot = (index: number, delta: -1 | 1) => {
@@ -519,14 +582,17 @@ export const ExtensionBlocksSection: React.FC<ExtensionBlocksSectionProps> = ({
   };
 
   const handleResetSectionSlots = () => {
-    onChangeDocument({
-      ...doc,
-      updatedAt: new Date().toISOString(),
-      layout: {
-        ...doc.layout,
-        sectionSlots: undefined,
+    onChangeDocument(
+      {
+        ...doc,
+        updatedAt: new Date().toISOString(),
+        layout: {
+          ...doc.layout,
+          sectionSlots: undefined,
+        },
       },
-    });
+      { coalesce: false }
+    );
   };
 
   const toggleBlockExpanded = (blockId: string) => {
@@ -1068,7 +1134,7 @@ export const ExtensionBlocksSection: React.FC<ExtensionBlocksSectionProps> = ({
 
                             <div className="grid grid-cols-1 gap-2.5 rounded-xl border border-separator-border bg-background-secondary-default/70 p-2.5 sm:grid-cols-2">
                               <Input
-                                label={isEn ? 'Access password (review-before-share)' : '访问密码（标为 review-before-share）'}
+                                label={isEn ? 'Access password (local only)' : '访问密码（仅本地留存）'}
                                 size="small"
                                 dir="ltr"
                                 value={accessPwd}
@@ -1081,7 +1147,11 @@ export const ExtensionBlocksSection: React.FC<ExtensionBlocksSectionProps> = ({
                                     val.trim() ? 'review-before-share' : 'shareable'
                                   )
                                 }
-                                placeholder={isEn ? 'Optional access code' : '选填，填写后自动标为分享前复核'}
+                                placeholder={
+                                  isEn
+                                    ? 'Optional — hidden automatically when publicly displayed'
+                                    : '选填，公开展示作品时自动隐去密码'
+                                }
                               />
                               <Select
                                 label={isEn ? 'Sharing visibility' : '可见性策略'}
@@ -1106,6 +1176,14 @@ export const ExtensionBlocksSection: React.FC<ExtensionBlocksSectionProps> = ({
                                   {isEn ? 'Private (local only)' : '仅本地留存（private）'}
                                 </SelectItem>
                               </Select>
+                              <p className="flex items-center gap-1.5 text-caption-2-medium text-text-secondary sm:col-span-2">
+                                <RiLock2Line className="size-3.5 shrink-0 text-status-orange-text" aria-hidden />
+                                <span>
+                                  {isEn
+                                    ? 'Access passwords stay local only and are automatically hidden when works are publicly displayed.'
+                                    : '访问密码仅本地留存，公开展示作品时自动隐去密码'}
+                                </span>
+                              </p>
                             </div>
                           </div>
                         );
@@ -1303,7 +1381,16 @@ export const ExtensionBlocksSection: React.FC<ExtensionBlocksSectionProps> = ({
               {isEn ? 'Free Section Order & Visibility' : '自由模块编排（上移 / 下移 / 显隐）'}
             </span>
             {hasCustomSlots ? (
-              <Chip color="blue" variant="caption" className="py-0">
+              <Chip
+                color="blue"
+                variant="caption"
+                className="py-0"
+                title={
+                  isEn
+                    ? 'When custom section order is enabled, templates prioritize single-column reading order'
+                    : '启用自定义模块顺序时将优先按单栏阅读顺序排版'
+                }
+              >
                 {isEn ? 'Custom order' : '已自定义排序'}
               </Chip>
             ) : null}
@@ -1328,12 +1415,26 @@ export const ExtensionBlocksSection: React.FC<ExtensionBlocksSectionProps> = ({
           ) : null}
         </div>
 
+        {hasCustomSlots ? (
+          <p
+            data-testid="custom-slot-order-hint"
+            className="flex items-center gap-1.5 rounded-xl border border-separator-border bg-background-primary-default/80 px-2.5 py-1.5 text-caption-2-regular text-text-secondary"
+          >
+            <RiInformationLine className="size-3.5 shrink-0 text-accent-600" aria-hidden />
+            <span>
+              {isEn
+                ? 'Custom section order is active — templates will prioritize single-column reading order across preview, PDF, and DOCX.'
+                : '已启用自定义模块顺序，排版将优先按单栏阅读顺序呈现（画布、PDF 与 DOCX 保持一致）。'}
+            </span>
+          </p>
+        ) : null}
+
         {showSlotOrganizer ? (
           <div className="space-y-1.5">
             <p className="text-caption-2-regular text-text-tertiary">
               {isEn
-                ? 'Reorder core and extension sections freely (e.g. move Publications after Education and before Experience). Untouched résumés keep legacy ordering.'
-                : '可自由调整核心分区与扩展块的展示顺序与显隐（支持一键将论文/资格/作品集排到教育背景之后、工作经历之前）；未手动调整时不改写旧简历默认顺序。'}
+                ? 'Reorder core and extension sections freely (e.g. move Publications after Education and before Experience). Custom section order prioritizes single-column reading order; untouched résumés keep legacy ordering.'
+                : '可自由调整核心分区与扩展块的展示顺序与显隐（支持一键将论文/资格/作品集排到教育背景之后、工作经历之前）；启用自定义模块顺序时将优先按单栏阅读顺序排版，未手动调整时不改写旧简历默认顺序。'}
             </p>
             <ul className="space-y-1.5">
               {effectiveSlots.map((slot, index) => (

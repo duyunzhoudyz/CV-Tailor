@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { HardGateReadinessCard } from '@/components/HardGateReadinessCard';
 import { MethodologyClinicPanel } from '@/components/MethodologyClinicPanel';
 import { QuickApplyCopyModal } from '@/components/QuickApplyCopyModal';
+import { JobDeliveryPackModal } from '@/components/aha/JobDeliveryPackModal';
 import { StandaloneAtsPage } from '@/pages/StandaloneAtsPage';
 import { I18nProvider, UI_LOCALE_STORAGE_KEY } from '@/core/i18n';
+import * as jobDeliveryPack from '@/core/jobDeliveryPack';
 import {
   ResumeDocumentSchema,
   type ExtensionBlock,
@@ -173,7 +175,7 @@ describe('P1-Wave 2C: HardGateReadinessCard, ClinicPanel L1, StandaloneAtsPage &
       expect(screen.getByText(/规培合格证不能替代执业资格/)).toBeInTheDocument();
 
       fireEvent.click(screen.getByRole('button', { name: '定位补全' }));
-      expect(onLocateSection).toHaveBeenCalledWith('education');
+      expect(onLocateSection).toHaveBeenCalledWith('extension:credentials');
     });
 
     it('renders ready when physician holds an active medical practice license and all hard gates pass', () => {
@@ -359,10 +361,13 @@ describe('P1-Wave 2C: HardGateReadinessCard, ClinicPanel L1, StandaloneAtsPage &
       expect(screen.getAllByText(/修改前后对照（Diff）/).length).toBeGreaterThanOrEqual(1);
       expect(screen.getAllByText(/真实性护栏（Risk Guard）/).length).toBeGreaterThanOrEqual(1);
 
-      // Clicking HardGate locate triggers onLocateIssue
+      // Clicking HardGate locate triggers onLocateIssue with extension block hint
       const locateHardGateBtns = within(hardGateCard).getAllByRole('button', { name: '定位补全' });
       await user.click(locateHardGateBtns[0]);
-      expect(onLocateIssue).toHaveBeenCalledWith({ section: 'education' });
+      expect(onLocateIssue).toHaveBeenCalledWith({
+        section: 'education',
+        itemId: 'extension:credentials',
+      });
 
       // Advisory tab shows L1 BYOK explanation
       await user.click(screen.getByRole('button', { name: /只读咨询/ }));
@@ -433,6 +438,82 @@ describe('P1-Wave 2C: HardGateReadinessCard, ClinicPanel L1, StandaloneAtsPage &
 
       expect(screen.getByTestId('hard-gate-readiness-card')).toBeInTheDocument();
       expectZeroChinese(enContainer);
+    });
+
+    it('routes political-status and representative-works locate actions to extension blocks instead of public basics/projects', async () => {
+      const user = userEvent.setup();
+      const onLocateIssue = vi.fn();
+      const institutionalDoc = makeBaseDoc({
+        targetRole: '某市政府办公室党务干事',
+        targetJd: '任职要求：本科及以上学历，须为中共党员，熟悉机关公文写作。',
+        audienceProfile: {
+          domainFamily: 'public-sector-education',
+          submissionTrack: 'cn-institutional',
+          states: [],
+          userConfirmed: true,
+        },
+        extensionBlocks: [],
+      });
+
+      const { unmount } = render(
+        <I18nProvider>
+          <MethodologyClinicPanel
+            document={institutionalDoc}
+            audit={auditResumeDocument(institutionalDoc)}
+            canUseBatchRewrite={false}
+            canExportAuditReport={false}
+            isBatchRunning={false}
+            onRunBatchRewrite={vi.fn()}
+            onExportAuditReport={vi.fn()}
+            onOpenUpgradeModal={vi.fn()}
+            onLocateIssue={onLocateIssue}
+            onInsertCoachedBullet={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+
+      const politicalItem = screen.getByTestId('hard-gate-check-political-status');
+      await user.click(within(politicalItem).getByRole('button', { name: '定位补全' }));
+      expect(onLocateIssue).toHaveBeenLastCalledWith({
+        section: 'education',
+        itemId: 'extension:channel-dossier',
+      });
+      unmount();
+
+      const academicDoc = makeBaseDoc({
+        targetJd: '硕士及以上学历，临床医学专业。',
+        audienceProfile: {
+          domainFamily: 'healthcare-pharma',
+          submissionTrack: 'academic-clinical-cv',
+          states: [],
+          userConfirmed: true,
+        },
+        extensionBlocks: [],
+      });
+
+      render(
+        <I18nProvider>
+          <MethodologyClinicPanel
+            document={academicDoc}
+            audit={auditResumeDocument(academicDoc)}
+            canUseBatchRewrite={false}
+            canExportAuditReport={false}
+            isBatchRunning={false}
+            onRunBatchRewrite={vi.fn()}
+            onExportAuditReport={vi.fn()}
+            onOpenUpgradeModal={vi.fn()}
+            onLocateIssue={onLocateIssue}
+            onInsertCoachedBullet={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+
+      const worksItem = screen.getByTestId('hard-gate-check-representative-works');
+      await user.click(within(worksItem).getByRole('button', { name: '定位补全' }));
+      expect(onLocateIssue).toHaveBeenLastCalledWith({
+        section: 'education',
+        itemId: 'extension:publications',
+      });
     });
   });
 
@@ -816,6 +897,343 @@ describe('P1-Wave 2C: HardGateReadinessCard, ClinicPanel L1, StandaloneAtsPage &
       await user.click(within(instCard).getByRole('checkbox'));
       expect(within(instCard).getByText('CPC Member')).toBeVisible();
       expectZeroChinese(dialog);
+    });
+  });
+
+  describe('5. JobDeliveryPackModal mounted integration: 4th tab, one-time opt-in, export snapshot parity, dynamic manifest count & en-US purity', () => {
+    function makeInstitutionalDossierDoc(id = 'p1-w2-pack-inst'): ResumeDocument {
+      return makeBaseDoc({
+        id,
+        targetRole: '某市三甲医院消化内科医师',
+        targetJd: '硕士及以上学历，临床医学专业，须为中共党员。',
+        audienceProfile: {
+          domainFamily: 'healthcare-pharma',
+          submissionTrack: 'cn-institutional',
+          states: [],
+          userConfirmed: true,
+        },
+        extensionBlocks: [
+          makeBlock(
+            'channel-dossier',
+            {
+              politicalStatus: '中共党员',
+              nativePlace: '江苏南京',
+              expectedSalary: '25–30k',
+              earliestStartDate: '2026-03',
+            },
+            'review-before-share',
+            'dossier-pack-1',
+          ),
+        ],
+      });
+    }
+
+    it('keeps private channel fields out of 04-channel-draft by default, syncs preview and ZIP export snapshot on opt-in, and auto-resets on close or doc switch', async () => {
+      const user = userEvent.setup();
+      vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+      if (typeof URL.createObjectURL !== 'function') {
+        Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:mock-pack') });
+      } else {
+        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-pack');
+      }
+      if (typeof URL.revokeObjectURL !== 'function') {
+        Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() });
+      } else {
+        vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+      }
+
+      const zipSpy = vi.spyOn(jobDeliveryPack, 'exportJobDeliveryPackZip').mockResolvedValue({
+        blob: new Blob(['mock-zip'], { type: 'application/zip' }),
+        filename: '林清和-Delivery-Pack.zip',
+      });
+
+      const doc1 = makeInstitutionalDossierDoc('pack-doc-1');
+      const doc2 = makeInstitutionalDossierDoc('pack-doc-2');
+      const audit1 = auditResumeDocument(doc1);
+
+      const { rerender } = render(
+        <I18nProvider>
+          <JobDeliveryPackModal
+            isOpen
+            onClose={vi.fn()}
+            currentDoc={doc1}
+            activeTemplateId="ats-standard"
+            activeTemplateName="标准网申 · ATS 经典"
+            audit={audit1}
+            allowJobDeliveryPack
+            onTriggerPrintPdf={vi.fn()}
+            onExportFreeDocx={vi.fn()}
+            onOpenUpgrade={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+
+      const dialog = screen.getByRole('dialog');
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      // Dynamic manifest count reflects 5 files (1 DOCX + 4 Markdown including 04-channel-draft.md)
+      expect(within(dialog).getByTestId('delivery-pack-manifest')).toHaveTextContent(
+        '将打包的文件清单（共 5 份）',
+      );
+      expect(within(dialog).getByText('04-channel-draft.md')).toBeInTheDocument();
+
+      // One-time authorization checkbox starts unchecked
+      const consentCheckbox = within(
+        within(dialog).getByTestId('delivery-pack-dossier-consent'),
+      ).getByRole('checkbox', {
+        name: '本次投递包草稿授权带入私密渠道字段（仅写入独立草稿，绝不写入 DOCX）',
+      });
+      expect(consentCheckbox).not.toBeChecked();
+
+      // Switch to 4th tab (04 渠道草稿) -> zero private fields leaked before opt-in
+      await user.click(within(dialog).getByRole('tab', { name: '04 渠道草稿' }));
+      const draftPreviewBefore = within(dialog).getByTestId('delivery-pack-channel-draft-preview');
+      expect(draftPreviewBefore).not.toHaveTextContent('中共党员');
+      expect(draftPreviewBefore).not.toHaveTextContent('江苏南京');
+      expect(draftPreviewBefore).not.toHaveTextContent('25–30k');
+
+      // Export before opt-in -> exported pack snapshot also has 0 private leak
+      await user.click(within(dialog).getByRole('button', { name: '打包下载岗位投递包 (.zip)' }));
+      await waitFor(() => expect(zipSpy).toHaveBeenCalledTimes(1));
+      const unauthorizedPack = zipSpy.mock.calls[0][0];
+      expect(unauthorizedPack.channelDraftMarkdown).toBeDefined();
+      expect(unauthorizedPack.channelDraftMarkdown).not.toContain('中共党员');
+      expect(unauthorizedPack.channelDraftMarkdown).not.toContain('江苏南京');
+
+      // Check one-time authorization -> BOTH preview and exported ZIP pack include authorized institutional fields
+      await user.click(consentCheckbox);
+      expect(consentCheckbox).toBeChecked();
+
+      const draftPreviewAfter = within(dialog).getByTestId('delivery-pack-channel-draft-preview');
+      expect(draftPreviewAfter).toHaveTextContent('中共党员');
+      expect(draftPreviewAfter).toHaveTextContent('江苏南京');
+      expect(draftPreviewAfter).not.toHaveTextContent('25–30k');
+
+      await user.click(within(dialog).getByRole('button', { name: '打包下载岗位投递包 (.zip)' }));
+      await waitFor(() => expect(zipSpy).toHaveBeenCalledTimes(2));
+      const authorizedPack = zipSpy.mock.calls[1][0];
+      expect(authorizedPack.channelDraftMarkdown).toContain('中共党员');
+      expect(authorizedPack.channelDraftMarkdown).toContain('江苏南京');
+      expect(authorizedPack.channelDraftMarkdown).not.toContain('25–30k');
+
+      // Close & reopen modal -> authorization resets automatically to false
+      rerender(
+        <I18nProvider>
+          <JobDeliveryPackModal
+            isOpen={false}
+            onClose={vi.fn()}
+            currentDoc={doc1}
+            activeTemplateId="ats-standard"
+            activeTemplateName="标准网申 · ATS 经典"
+            audit={audit1}
+            allowJobDeliveryPack
+            onTriggerPrintPdf={vi.fn()}
+            onExportFreeDocx={vi.fn()}
+            onOpenUpgrade={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+      rerender(
+        <I18nProvider>
+          <JobDeliveryPackModal
+            isOpen
+            onClose={vi.fn()}
+            currentDoc={doc1}
+            activeTemplateId="ats-standard"
+            activeTemplateName="标准网申 · ATS 经典"
+            audit={audit1}
+            allowJobDeliveryPack
+            onTriggerPrintPdf={vi.fn()}
+            onExportFreeDocx={vi.fn()}
+            onOpenUpgrade={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+
+      const reopenedDialog = screen.getByRole('dialog');
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const reopenedCheckbox = within(
+        within(reopenedDialog).getByTestId('delivery-pack-dossier-consent'),
+      ).getByRole('checkbox');
+      expect(reopenedCheckbox).not.toBeChecked();
+      await user.click(within(reopenedDialog).getByRole('tab', { name: '04 渠道草稿' }));
+      expect(
+        within(reopenedDialog).getByTestId('delivery-pack-channel-draft-preview'),
+      ).not.toHaveTextContent('中共党员');
+
+      // Check again, then switch to another document ID -> resets automatically to false
+      await user.click(reopenedCheckbox);
+      expect(reopenedCheckbox).toBeChecked();
+      rerender(
+        <I18nProvider>
+          <JobDeliveryPackModal
+            isOpen
+            onClose={vi.fn()}
+            currentDoc={doc2}
+            activeTemplateId="ats-standard"
+            activeTemplateName="标准网申 · ATS 经典"
+            audit={auditResumeDocument(doc2)}
+            allowJobDeliveryPack
+            onTriggerPrintPdf={vi.fn()}
+            onExportFreeDocx={vi.fn()}
+            onOpenUpgrade={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+      expect(
+        within(screen.getByTestId('delivery-pack-dossier-consent')).getByRole('checkbox'),
+      ).not.toBeChecked();
+      await act(async () => {
+        await Promise.resolve();
+      });
+    });
+
+    it('renders dynamic file counts, dynamic pdfExportNote, and zero Chinese chrome in en-US mode (with and without 4th tab)', async () => {
+      localStorage.setItem(UI_LOCALE_STORAGE_KEY, 'en-US');
+
+      const enBaseDoc = makeBaseDoc({
+        id: 'pack-en-ats',
+        locale: 'en-US',
+        targetRole: 'Senior Frontend Engineer',
+        targetJd: 'Required: React, TypeScript, design systems.',
+        audienceProfile: {
+          domainFamily: 'software-ai',
+          submissionTrack: 'cn-ats-resume',
+          states: [],
+          userConfirmed: true,
+        },
+        basics: {
+          fullName: 'Taylor Chen',
+          headline: 'Senior Frontend Engineer',
+          email: 'taylor@example.com',
+          phone: '+1 555-0199',
+          location: 'Austin, TX',
+          yearsOfExperience: '5 years',
+          summary: 'Frontend engineer specializing in design systems and web performance.',
+          hasAvatar: false,
+        },
+        experience: [
+          {
+            id: 'exp-en-pack',
+            company: 'Acme Cloud',
+            role: 'Senior Frontend Engineer',
+            department: 'Web',
+            location: 'Austin, TX',
+            employmentType: 'full-time',
+            startDate: '2021.01',
+            endDate: '2025.06',
+            techStack: ['React', 'TypeScript'],
+            bullets: [{ id: 'b-en-pack', text: 'Cut bundle size by 34% across 4 web apps.' }],
+          },
+        ],
+        skills: [{ id: 'sk-en-pack', category: 'Frontend', items: ['React', 'TypeScript'] }],
+        education: [
+          {
+            id: 'edu-en-pack',
+            school: 'UT Austin',
+            degree: 'B.S.',
+            major: 'Computer Science',
+            location: 'Austin, TX',
+            startDate: '2016.09',
+            endDate: '2020.05',
+            gpa: '',
+            honors: '',
+          },
+        ],
+        extensionBlocks: [],
+      });
+
+      const { rerender } = render(
+        <I18nProvider>
+          <JobDeliveryPackModal
+            isOpen
+            onClose={vi.fn()}
+            currentDoc={enBaseDoc}
+            activeTemplateId="ats-standard"
+            activeTemplateName="ATS Standard"
+            audit={auditResumeDocument(enBaseDoc, { uiLocale: 'en-US' })}
+            allowJobDeliveryPack
+            onTriggerPrintPdf={vi.fn()}
+            onExportFreeDocx={vi.fn()}
+            onOpenUpgrade={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+
+      const dialog4 = screen.getByRole('dialog');
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(within(dialog4).queryByRole('tab', { name: '04 Channel Draft' })).not.toBeInTheDocument();
+      expect(within(dialog4).getByTestId('delivery-pack-manifest')).toHaveTextContent(
+        'ZIP bundle manifest (4 files)',
+      );
+      expect(within(dialog4).getByTestId('delivery-pack-pdf-note')).toHaveTextContent(
+        'three Markdown files',
+      );
+      expect(within(dialog4).getByTestId('delivery-pack-pdf-note')).not.toHaveTextContent(
+        '3 Markdown notes only',
+      );
+      expectZeroChinese(dialog4);
+
+      // Now switch to a doc that generates a 4th channel draft (5 files total)
+      const enWithChannelDraft: ResumeDocument = {
+        ...enBaseDoc,
+        id: 'pack-en-platform',
+        audienceProfile: {
+          domainFamily: 'software-ai',
+          submissionTrack: 'cn-platform-card',
+          states: [],
+          userConfirmed: true,
+        },
+        extensionBlocks: [
+          makeBlock(
+            'channel-dossier',
+            { expectedSalary: '35-45k', earliestStartDate: 'Within 2 weeks' },
+            'review-before-share',
+            'dossier-en-platform',
+          ),
+        ],
+      };
+
+      rerender(
+        <I18nProvider>
+          <JobDeliveryPackModal
+            isOpen
+            onClose={vi.fn()}
+            currentDoc={enWithChannelDraft}
+            activeTemplateId="ats-standard"
+            activeTemplateName="ATS Standard"
+            audit={auditResumeDocument(enWithChannelDraft, { uiLocale: 'en-US' })}
+            allowJobDeliveryPack
+            onTriggerPrintPdf={vi.fn()}
+            onExportFreeDocx={vi.fn()}
+            onOpenUpgrade={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+
+      const dialog5 = screen.getByRole('dialog');
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(within(dialog5).getByRole('tab', { name: '04 Channel Draft' })).toBeInTheDocument();
+      expect(within(dialog5).getByTestId('delivery-pack-manifest')).toHaveTextContent(
+        'ZIP bundle manifest (5 files)',
+      );
+      expect(within(dialog5).getByTestId('delivery-pack-pdf-note')).toHaveTextContent(
+        'four Markdown files',
+      );
+      expect(within(dialog5).getByTestId('delivery-pack-pdf-note')).not.toHaveTextContent(
+        '3 Markdown notes only',
+      );
+      expectZeroChinese(within(dialog5).getByTestId('delivery-pack-dossier-consent'));
+      expectZeroChinese(within(dialog5).getByTestId('delivery-pack-manifest'));
+      expectZeroChinese(within(dialog5).getByRole('tablist'));
     });
   });
 });

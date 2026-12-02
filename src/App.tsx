@@ -60,7 +60,7 @@ import {
   inferAudienceCoordinates,
   preloadDomainPack,
   resolvePolicySync,
-} from './methodology/policy';
+} from './methodology/policy/policyResolver';
 import {
   type BatchBulletDiffItem,
   BatchPolishResult,
@@ -141,6 +141,7 @@ import {
   buildTemplateCssVars,
   getTemplateManifest,
   type TemplateLayoutCssInput,
+  type TemplateRenderManifest,
 } from './templates/renderer/templateManifest';
 import { printResumeInIsolatedIframe } from './templates/renderer/printChannel';
 import {
@@ -824,6 +825,51 @@ function resolveDocumentPolicy(doc: ResumeDocument) {
       showAvatar: doc.layout.showAvatar,
     },
   });
+}
+
+function isDocumentUnlimitedCvMode(
+  doc: ResumeDocument,
+  policy?: ReturnType<typeof resolveDocumentPolicy>
+): boolean {
+  const resolved = policy ?? resolveDocumentPolicy(doc);
+  return (
+    resolved.track.id === 'academic-clinical-cv' ||
+    doc.targetProfile?.preferredPageLimit === 'unlimited-cv' ||
+    doc.layout.preferredPageLimit === 'unlimited-cv'
+  );
+}
+
+function hasVisibleSectionSlots(doc: ResumeDocument): boolean {
+  return Boolean(doc.layout.sectionSlots?.some((slot) => slot.visible));
+}
+
+function resolveEffectivePrintManifest(
+  templateId: string,
+  doc: ResumeDocument
+): TemplateRenderManifest {
+  const baseManifest = getTemplateManifest(templateId);
+  if (
+    hasVisibleSectionSlots(doc) &&
+    (baseManifest.shell === 'sidebar' || baseManifest.shell === 'split')
+  ) {
+    return { ...baseManifest, shell: 'single' };
+  }
+  return baseManifest;
+}
+
+function resolveEffectivePrintLayout<T extends TemplateLayoutCssInput>(
+  layout: T,
+  doc: ResumeDocument,
+  policy?: ReturnType<typeof resolveDocumentPolicy>
+): T {
+  if (!isDocumentUnlimitedCvMode(doc, policy)) {
+    return layout;
+  }
+  return {
+    ...layout,
+    autoBalanceOnePage: false,
+    compactLevel: 0,
+  };
 }
 
 function escapeRegExpForRedaction(value: string): string {
@@ -2850,14 +2896,15 @@ const AppInner: React.FC = () => {
     : activePreviewTemplateId
       ? previewAccentColor || previewLayoutPatch?.accentColor || currentTemplate.defaultAccent
       : resumeDoc.layout.accentColor || currentTemplate.defaultAccent;
-  const currentCompactLevel = effectiveRenderDoc.layout.compactLevel ?? 0;
   const isMeasuredPreview = physicalMetrics && physicalMetrics.measured !== false && physicalMetrics.contentHeightPx > 0;
-  const isUnlimitedCvMode =
-    resolvedPolicy.track.id === 'academic-clinical-cv' ||
-    resumeDoc.targetProfile?.preferredPageLimit === 'unlimited-cv' ||
-    resumeDoc.layout.preferredPageLimit === 'unlimited-cv';
+  const isUnlimitedCvMode = isDocumentUnlimitedCvMode(resumeDoc, resolvedPolicy);
   const isOnePageFitterBlocked =
     resolvedPolicy.track.allowOnePageFitter === false || isUnlimitedCvMode;
+  const effectiveMeasuredLayout = useMemo(
+    () => resolveEffectivePrintLayout(effectiveRenderDoc.layout, resumeDoc, resolvedPolicy),
+    [effectiveRenderDoc.layout, resolvedPolicy, resumeDoc]
+  );
+  const currentCompactLevel = effectiveMeasuredLayout.compactLevel ?? 0;
   const onePageDisabledTooltip = isUnlimitedCvMode
     ? uiLocale === 'en-US'
       ? 'Academic/Clinical multi-page CV mode active — forced 1-page compression is disabled'
@@ -2869,7 +2916,8 @@ const AppInner: React.FC = () => {
   const previewFillLabel = isMeasuredPreview
     ? `${physicalMetrics.actualFillPercent}% · ${physicalMetrics.actualPageCount} ${t('studio.preview.pageUnit')}`
     : `${auditReport.estimatedPageFillPercent}%`;
-  const autoBalanceFlag = effectiveRenderDoc.layout.autoBalanceOnePage === false ? '0' : '1';
+  const autoBalanceFlag =
+    isUnlimitedCvMode || effectiveMeasuredLayout.autoBalanceOnePage === false ? '0' : '1';
   const canvasTransitionKey = `${effectiveDisplayTemplateId}|${effectiveDisplayAccent}|${Math.round(currentCompactLevel)}|${autoBalanceFlag}|${effectiveRenderDoc.layout.density}|${effectiveRenderDoc.layout.fontScale}`;
   const effectiveSectionOrderKey = effectiveRenderDoc.layout.sectionOrder.join(',');
   const metricsVersionKey = useMemo(
@@ -2880,7 +2928,7 @@ const AppInner: React.FC = () => {
         effectiveDisplayTemplateId,
         effectiveRenderDoc.layout.density,
         effectiveRenderDoc.layout.fontScale,
-        effectiveRenderDoc.layout.compactLevel ?? 0,
+        currentCompactLevel,
         autoBalanceFlag,
         effectiveRenderDoc.layout.headingFont || 'auto',
         effectiveRenderDoc.layout.bodyFont || 'auto',
@@ -2893,7 +2941,7 @@ const AppInner: React.FC = () => {
       effectiveDisplayTemplateId,
       effectiveRenderDoc.layout.density,
       effectiveRenderDoc.layout.fontScale,
-      effectiveRenderDoc.layout.compactLevel,
+      currentCompactLevel,
       autoBalanceFlag,
       effectiveRenderDoc.layout.headingFont,
       effectiveRenderDoc.layout.bodyFont,
@@ -4725,7 +4773,11 @@ const AppInner: React.FC = () => {
       };
       void resolveAvatarDataUrl()
         .then((avatarDataUrl) =>
-          exportToDocxBlob(docxTargetDoc, { avatarDataUrl, privacyMask: isMasked })
+          exportToDocxBlob(docxTargetDoc, {
+            avatarDataUrl,
+            privacyMask: isMasked,
+            showAvatar: allowExportAvatar,
+          })
         )
         .then((blob) => {
           const baseName = buildSafeExportBasename(docxTargetDoc, isMasked);
@@ -4824,12 +4876,14 @@ const AppInner: React.FC = () => {
         return;
       }
 
+      const activeDoc = latestResumeDocRef.current;
       const targetTemplateId =
         overrides?.templateIdOverride ||
         liveTemplateId ||
         activeTemplateId;
-      const targetManifest = getTemplateManifest(targetTemplateId);
-      const targetLayout = overrides?.layoutOverride ?? effectiveRenderDoc.layout;
+      const targetManifest = resolveEffectivePrintManifest(targetTemplateId, activeDoc);
+      const rawTargetLayout = overrides?.layoutOverride ?? effectiveRenderDoc.layout;
+      const targetLayout = resolveEffectivePrintLayout(rawTargetLayout, activeDoc);
       const targetAccent =
         overrides?.accentOverride !== undefined ? overrides.accentOverride : effectiveDisplayAccent;
 
@@ -4890,7 +4944,7 @@ const AppInner: React.FC = () => {
     }
     const liveDoc = latestResumeDocRef.current;
     const activeTpl = getTemplateById(activePreviewTemplateId || liveDoc.layout.templateId);
-    const manifest = getTemplateManifest(activeTpl.id);
+    const manifest = resolveEffectivePrintManifest(activeTpl.id, liveDoc);
     const baseLayout = activePreviewTemplateId && previewLayoutPatch
       ? { ...liveDoc.layout, ...previewLayoutPatch }
       : liveDoc.layout;
@@ -5127,11 +5181,15 @@ const AppInner: React.FC = () => {
         ? exportTemplateId
         : options?.overrideTemplateId || targetDoc.layout.templateId;
       const frozenTargetTemplate = getTemplateById(frozenTargetTemplateId);
-      const frozenTargetManifest = getTemplateManifest(frozenTargetTemplate.id);
-      const frozenExportLayout: ResumeDocument['layout'] =
+      const frozenTargetManifest = resolveEffectivePrintManifest(
+        frozenTargetTemplate.id,
+        targetDoc
+      );
+      const rawFrozenExportLayout: ResumeDocument['layout'] =
         !frozenNeedsFreeFallback && !options?.overrideDoc && activePreviewTemplateId && previewLayoutPatch
           ? { ...targetDoc.layout, ...previewLayoutPatch }
           : targetDoc.layout;
+      const frozenExportLayout = resolveEffectivePrintLayout(rawFrozenExportLayout, targetDoc);
       const frozenExportAccent = frozenNeedsFreeFallback
         ? freeExportAccentColor
         : !options?.overrideDoc && activePreviewTemplateId
@@ -8318,7 +8376,7 @@ const AppInner: React.FC = () => {
             previewTemplate={currentTemplate}
             previewAccentColor={previewAccentColor || previewLayoutPatch?.accentColor || currentTemplate.defaultAccent}
             fallbackTemplate={exportTemplate}
-            avatarUrl={effectiveAvatarUrl}
+            avatarUrl={effectivePreviewAvatarUrl}
             privacyMask={proExportRedactedOverride ?? privacyMask}
             highlightMetrics={highlightMetrics}
             onUnlockAndExport={() => {
