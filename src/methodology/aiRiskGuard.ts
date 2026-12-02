@@ -16,13 +16,12 @@ import {
   VerifiedFact,
   normalizeDateToken,
 } from '../core/resumeSchema';
-import { ROLE_CATEGORY_PROFILES, getRoleCategoryProfile } from './careerProfiles';
 import {
   METRIC_PLACEHOLDER_REGEX,
   getMetricPlaceholderHint,
 } from './methodologyContract';
 import { extractJdKeywords } from './resumeAuditEngine';
-import { matchesTechTerm, resolveTechSynonyms } from './techLexicon';
+import { matchesTechTerm, splitTechBaseAndVersion } from './techLexicon';
 
 export { METRIC_PLACEHOLDER_REGEX, getMetricPlaceholderHint };
 
@@ -1871,68 +1870,89 @@ const GENERIC_NON_TOOL_KEYWORDS = new Set([
   '视觉规范', '交互架构', '信息架构',
 ]);
 
-const GLOBAL_TECH_SYNONYM_GROUPS: ReadonlyArray<ReadonlyArray<string>> = [
+/**
+ * Strict unambiguous equivalence whitelist for anti-fabrication skill verification.
+ * Intentionally decoupled from broad ATS recall synonyms (`ATS_SYNONYM_GROUPS` / `profile.synonyms`):
+ * - Preserves 1:1 abbreviations/spellings (`K8s <-> Kubernetes`, `JS <-> JavaScript`, `TS <-> TypeScript`,
+ *   `PG <-> PostgreSQL`, `Golang <-> Go`, `NodeJS <-> Node.js`).
+ * - NEVER equates bare `"node"` (e.g. `"cluster node"`) with `"Node.js"`, and NEVER equates
+ *   generic `"向量检索"` / `"检索增强"` with `"RAG"`.
+ */
+const STRICT_SKILL_EQUIVALENCE_GROUPS: ReadonlyArray<ReadonlyArray<string>> = [
   ['k8s', 'kubernetes'],
   ['ts', 'typescript'],
   ['js', 'javascript'],
-  ['golang', 'go'],
-  ['postgres', 'postgresql'],
+  ['pg', 'postgres', 'postgresql'],
+  ['golang', 'go', 'go语言'],
+  ['nodejs', 'node.js'],
+  ['nextjs', 'next.js'],
+  ['nuxtjs', 'nuxt.js'],
+  ['vuejs', 'vue.js', 'vue'],
+  ['reactjs', 'react.js', 'react'],
+  ['.net', 'dotnet', '.net core'],
+  ['c#', 'csharp'],
+  ['c++', 'cpp'],
   ['mongo', 'mongodb'],
   ['es', 'elasticsearch'],
-  ['nextjs', 'next.js'],
-  ['nodejs', 'node.js'],
-  ['llm', '大模型', '大语言模型'],
-  ['rag', '检索增强', '向量检索'],
-  ['sse', '流式交互', '流式渲染'],
-  ['wcag', 'a11y', '无障碍', '可访问性'],
+  ['wasm', 'webassembly'],
+  ['websocket', 'websockets'],
+  ['http2', 'http/2', 'http 2'],
+  ['es6', 'ecmascript 6', 'es2015'],
+  ['llm', 'large language model', '大语言模型', '大模型'],
+  ['rag', 'retrieval-augmented generation', '检索增强生成'],
+  ['sft', 'supervised fine-tuning', '有监督微调'],
+  ['sse', 'server-sent events'],
+  ['wcag', 'web content accessibility guidelines'],
+  ['a11y', 'accessibility', '无障碍', '可访问性'],
+  ['cpa', '注册会计师'],
+  ['pmp', 'project management professional', '项目管理专业人士'],
+  ['cfa', '特许金融分析师'],
+  ['cka', 'certified kubernetes administrator'],
 ];
 
-function containsHardSkillToken(corpus: string, skill: string): boolean {
+function containsHardSkillToken(corpus: string, skill: string, isSkillToken = false): boolean {
   const trimmed = skill.trim();
-  if (!trimmed) return false;
+  if (!trimmed || !corpus) return false;
   const lowerSkill = trimmed.normalize('NFKC').toLowerCase();
-  if (lowerSkill === 'go' || lowerSkill === 'c' || lowerSkill.startsWith('.')) {
-    return matchesTechTerm(corpus, trimmed, { allowSynonyms: false });
+  if (lowerSkill === 'go' || lowerSkill === 'c' || lowerSkill === 'node' || lowerSkill.startsWith('.')) {
+    return matchesTechTerm(corpus, trimmed, {
+      allowSynonyms: false,
+      sourceType: isSkillToken ? 'skill' : 'experience',
+    });
   }
   const lowerCorpus = corpus.normalize('NFKC').toLowerCase();
 
   if (/^[a-z0-9+#./\s-]+$/i.test(lowerSkill)) {
     const escaped = escapeRegexLiteral(lowerSkill).replace(/\\\s+/g, '\\s+');
     const re = new RegExp(`(?<![a-z0-9+#.-])${escaped}(?![a-z0-9+#-])`, 'i');
-    return re.test(lowerCorpus);
+    if (re.test(lowerCorpus)) return true;
+    return matchesTechTerm(corpus, trimmed, {
+      allowSynonyms: false,
+      sourceType: isSkillToken ? 'skill' : 'experience',
+    });
   }
   return lowerCorpus.includes(lowerSkill);
 }
 
-function buildSkillEquivalentSet(skill: string, roleCategory?: RoleCategory): string[] {
-  const lower = skill.trim().toLowerCase();
+function buildStrictSkillEquivalentSet(skill: string): string[] {
+  const trimmed = skill.trim();
+  const lower = trimmed.toLowerCase();
   const equivalents = new Set<string>([lower]);
 
-  // Strip trailing major version so "React 19" in techStack grounds "React" in JD (and vice versa if base matches,
-  // note version numbers themselves are checked separately by numeric guard!)
-  const baseWithoutVer = lower.replace(/\s*v?\d+(?:\.\d+)*$/, '').trim();
+  // Strip glued or spaced version suffix so "Vue3" / "React 19" grounds "Vue" / "React"
+  // (specific version numbers themselves are audited separately by the numeric guard).
+  const split = splitTechBaseAndVersion(trimmed);
+  const baseWithoutVer =
+    split.majorVersion !== null
+      ? split.base
+      : lower.replace(/\s*v?\d+(?:\.\d+)*$/, '').trim();
   if (baseWithoutVer.length >= 2) {
     equivalents.add(baseWithoutVer);
   }
 
-  for (const syn of resolveTechSynonyms(skill, roleCategory)) {
-    equivalents.add(syn.toLowerCase());
-  }
-  for (const group of GLOBAL_TECH_SYNONYM_GROUPS) {
+  for (const group of STRICT_SKILL_EQUIVALENCE_GROUPS) {
     if (group.includes(lower) || group.includes(baseWithoutVer)) {
       for (const alias of group) equivalents.add(alias);
-    }
-  }
-
-  const profiles = roleCategory
-    ? [getRoleCategoryProfile(roleCategory)]
-    : Object.values(ROLE_CATEGORY_PROFILES);
-  for (const profile of profiles) {
-    for (const [k, list] of Object.entries(profile.synonyms)) {
-      if (k.toLowerCase() === lower || list.some((item) => item.toLowerCase() === lower)) {
-        equivalents.add(k.toLowerCase());
-        for (const item of list) equivalents.add(item.toLowerCase());
-      }
     }
   }
 
@@ -2002,12 +2022,12 @@ export function detectUnverifiedJdSkillsAdded(params: {
   );
   if (jdSkills.length === 0) return [];
 
-  const groundedSkillCorpus = [
+  const groundedProseCorpus = [
     params.originalText,
-    ...(params.techStack ?? []),
     params.factsText,
     params.extraGroundedSkillText || '',
   ].join(' \n ');
+  const techStackItems = (params.techStack ?? []).map((item) => item.trim()).filter(Boolean);
 
   const warnings: AiRiskWarning[] = [];
   const flaggedLower = new Set<string>();
@@ -2015,12 +2035,14 @@ export function detectUnverifiedJdSkillsAdded(params: {
   for (const skill of jdSkills) {
     const lower = skill.toLowerCase();
     if (flaggedLower.has(lower)) continue;
-    if (!containsHardSkillToken(params.rewrittenText, skill)) continue;
+    if (!containsHardSkillToken(params.rewrittenText, skill, false)) continue;
 
-    const equivalents = buildSkillEquivalentSet(skill, params.roleCategory);
-    const isGrounded =
-      matchesTechTerm(groundedSkillCorpus, skill, { roleCategory: params.roleCategory }) ||
-      equivalents.some((eq) => containsHardSkillToken(groundedSkillCorpus, eq));
+    const equivalents = buildStrictSkillEquivalentSet(skill);
+    const isGrounded = equivalents.some(
+      (eq) =>
+        containsHardSkillToken(groundedProseCorpus, eq, false) ||
+        techStackItems.some((stackItem) => containsHardSkillToken(stackItem, eq, true)),
+    );
     if (!isGrounded) {
       flaggedLower.add(lower);
       for (const eq of equivalents) flaggedLower.add(eq);

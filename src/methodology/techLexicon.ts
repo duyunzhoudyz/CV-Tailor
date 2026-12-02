@@ -101,7 +101,7 @@ export const ATS_SYNONYM_GROUPS: ReadonlyArray<ReadonlyArray<string>> = [
   ['Nuxt.js', 'NuxtJS', 'Nuxt'],
   ['Vue', 'Vue.js', 'VueJS'],
   ['React', 'React.js', 'ReactJS'],
-  ['.NET', 'DotNet', '.NET Core'],
+  ['.NET', 'DotNet', '.NET Core', 'ASP.NET', 'ASP.NET Core'],
   ['C#', 'CSharp'],
   ['C++', 'CPP'],
   ['MongoDB', 'Mongo'],
@@ -136,14 +136,26 @@ export const ATS_SYNONYM_GROUPS: ReadonlyArray<ReadonlyArray<string>> = [
 const GO_COMMON_ENGLISH_PHRASE_REGEX =
   /\b(?:ready\s+to\s+go|good\s+to\s+go|on\s+the\s+go|way\s+to\s+go|let\s+go|go\s*-\s*to|go\s+to|go\s+live|go\s+through|go\s+beyond|go\s+ahead|go\s+back|go\s+on|go\s+out|go\s+into|go\s+over|go\s+with|go\s+from|go\s+up|go\s+down|go\s*\/\s*no\s*-\s*go|no\s*-\s*go|give\s+it\s+a\s+go)\b/gi;
 
+const GO_TECH_PEER_TOKEN =
+  '(?:\\.NET|ASP\\.NET|DotNet|Spring|Gin|Echo|Fiber|Kratos|gRPC|Protobuf|Kubernetes|K8s|Docker|Redis|Kafka|MySQL|PostgreSQL|Postgres|MongoDB|Rust|Java|Python|C\\+\\+|C#|C(?![A-Za-z0-9+#.-])|TypeScript|TS|JavaScript|JS|Node(?:\\.js|JS)?|Ruby|PHP|Scala|Kotlin|Swift|Elixir|SQL|Linux)';
+
 const GO_TECH_CONTEXT_PATTERNS: readonly RegExp[] = [
   /(?<![A-Za-z0-9])Go\s*(?:语言|协程|微服务|服务|后端|开发|框架|生态|工程|代码|项目|程序|网关|并发|SDK|runtime|module|mod|1\.\d+)(?![A-Za-z0-9])/i,
-  /(?<![A-Za-z0-9-])Go(?=\s*[/+]|(?:\s+(?:and|&|with)\s+(?:Gin|Echo|Fiber|Kratos|gRPC|Protobuf|Kubernetes|K8s|Docker|Redis|Kafka|MySQL|PostgreSQL|Rust|Java|Python|C\+\+|C#|TypeScript|Node\.js)\b))/,
-  /(?:基于|使用|采用|精通|熟悉|熟练|掌握|编写|用)\s*Go(?![A-Za-z0-9+#-])/,
-  /\b(?:[Ww]ritten\s+in|[Bb]uilt\s+(?:in|with)|[Dd]eveloped\s+(?:in|with)|[Ss]ervices?\s+in|[Mm]icroservices?\s+in|[Bb]ackend\s+in|[Uu]sing|[Pp]roficient\s+in|[Ee]xperience\s+(?:in|with))\s+Go(?![A-Za-z0-9+#-])/,
+  /\bGo\s+(?:engineer(?:ing|s)?|developer(?:s)?|architect(?:s|ure)?|programmer(?:s)?|backend|back-end|microservices?|services?|apis?|sdk|grpc|runtime|modules?|goroutines?|channels?|concurrency|codebase)\b/i,
+  new RegExp(
+    `(?<![A-Za-z0-9-])Go(?=\\s*(?:[,，、/+&]|\\band\\b|\\bor\\b|\\bwith\\b)\\s*(?<![A-Za-z0-9])${GO_TECH_PEER_TOKEN}(?![A-Za-z0-9+#]))`,
+    'i',
+  ),
+  new RegExp(
+    `(?<![A-Za-z0-9])${GO_TECH_PEER_TOKEN}\\s*(?:[,，、/+&]|,\\s*(?:and|or)\\s+|\\s+(?:and|or)\\s+)\\s*Go(?![A-Za-z0-9+#-])`,
+    'i',
+  ),
+  /(?:基于|使用|采用|精通|熟悉|熟练|掌握|编写|用)\s*Go(?![A-Za-z0-9+#-])/i,
+  /\b(?:written\s+in|built\s+(?:in|with)|developed\s+(?:in|with)|services?\s+in|microservices?\s+in|backend\s+in|using|proficient\s+in|experience\s+(?:in|with)|migrated\s+to|ported\s+to)\s+Go(?![A-Za-z0-9+#-])/i,
+  /(?<=[\u4e00-\u9fff、，])Go(?=[\u4e00-\u9fff、，,/+)）]|$)/i,
   /(?<=[\u4e00-\u9fff、，,/+(（\s])Go(?=[\u4e00-\u9fff、，,/+)）]|$)/,
-  /(?<=[\u4e00-\u9fff])Go(?=\s+(?:与|和|及|开发|构建|实现|重构|服务|后端))/,
-  /(?<![A-Za-z0-9-])Go(?=\s*\((?:1\.\d+|Gin|gRPC|Protobuf|Golang))/,
+  /(?<=[\u4e00-\u9fff])Go(?=\s*(?:与|和|及|开发|构建|实现|重构|服务|后端))/i,
+  /(?<![A-Za-z0-9-])Go(?=\s*\((?:1\.\d+|Gin|gRPC|Protobuf|Golang))/i,
 ];
 
 const LEXICON_EN_STOPWORDS = new Set([
@@ -219,11 +231,28 @@ export function splitTechBaseAndVersion(rawTerm: string): SplitTechVersion {
   };
 }
 
+function splitSkillListTokens(raw: string): string[] {
+  return raw
+    .split(/[,，、;/|｜\n]+/)
+    .map((part) =>
+      part
+        .replace(/^[^:：]{1,24}[:：]\s*/, '')
+        .replace(/\s*[（(][^）)]*[）)]\s*$/, '')
+        .trim(),
+    )
+    .filter(Boolean);
+}
+
 export function matchesGoLanguageInText(corpus: string, isSkillToken = false): boolean {
   const trimmed = corpus.trim();
   if (!trimmed) return false;
-  if (isSkillToken && /^Go(?:\s+\d+(?:\.\d+)*)?$/i.test(trimmed)) {
-    return true;
+  if (isSkillToken) {
+    if (/^Go(?:\s+v?\d+(?:\.\d+)*)?$/i.test(trimmed)) {
+      return true;
+    }
+    if (splitSkillListTokens(trimmed).some((tok) => /^Go(?:\s+v?\d+(?:\.\d+)*)?$/i.test(tok))) {
+      return true;
+    }
   }
   if (/^Go$/i.test(trimmed)) {
     return true;
@@ -232,13 +261,52 @@ export function matchesGoLanguageInText(corpus: string, isSkillToken = false): b
   return GO_TECH_CONTEXT_PATTERNS.some((pattern) => pattern.test(stripped));
 }
 
+/**
+ * Finds highlight spans for the `"Go"` language keyword while masking common English idioms
+ * (`ready to go`, `good to go`, `go-to`, `go live`, etc.) identically to `matchesTechTerm`.
+ */
+export function findGoHighlightSpans(text: string): Array<{ start: number; end: number }> {
+  if (!text) return [];
+  const masked = text.replace(GO_COMMON_ENGLISH_PHRASE_REGEX, (m) => ' '.repeat(m.length));
+  if (!matchesGoLanguageInText(masked, true)) {
+    return [];
+  }
+
+  const spans: Array<{ start: number; end: number }> = [];
+  const rx = /(?<![A-Za-z0-9-])Go(?![A-Za-z0-9+#-])/gi;
+  let match: RegExpExecArray | null;
+  while ((match = rx.exec(masked)) !== null) {
+    const start = match.index;
+    const end = start + match[0].length;
+    const leftChar = start > 0 ? masked[start - 1] : '';
+    const rightChar = end < masked.length ? masked[end] : '';
+    const isDelimitedSkillItem =
+      (leftChar === '' || /[,，、;/|｜:：(\[（【\n]/.test(leftChar) || (/\s/.test(leftChar) && /[,，、;/|｜:：\n]/.test(masked.slice(Math.max(0, start - 3), start)))) &&
+      (rightChar === '' || /[,，、;/|｜)\]）】\n]/.test(rightChar) || (/\s/.test(rightChar) && /^(?:\s*v?\d+(?:\.\d+)*|\s*[（(][^）)]*[）)])\s*(?:[,，、;/|｜\n]|$)/.test(masked.slice(end))));
+
+    const windowStart = Math.max(0, start - 40);
+    const windowEnd = Math.min(masked.length, end + 40);
+    const localWindow = masked.slice(windowStart, windowEnd);
+
+    if (isDelimitedSkillItem || matchesGoLanguageInText(localWindow, false)) {
+      spans.push({ start, end });
+    }
+  }
+  return spans;
+}
+
 function matchesCLanguageInText(corpus: string, isSkillToken = false): boolean {
   const trimmed = corpus.trim();
   if (!trimmed) return false;
-  if (isSkillToken && /^C(?:\s*(?:99|11|17|23|语言))?$/i.test(trimmed)) {
-    return true;
+  if (isSkillToken) {
+    if (/^C(?:\s*(?:99|11|17|23|语言))?$/i.test(trimmed)) {
+      return true;
+    }
+    if (splitSkillListTokens(trimmed).some((tok) => /^C(?:\s*(?:99|11|17|23|语言))?$/i.test(tok))) {
+      return true;
+    }
   }
-  if (/C\s*语言/.test(trimmed)) return true;
+  if (/C\s*语言/i.test(trimmed)) return true;
   // Require uppercase C, not preceded by alnum/dot/hyphen (`B2C`, `Objective-C`) and not followed by `++`, `#`, `.`, `-`, `端`, `轮`
   return /(?<![A-Za-z0-9.#+-])C(?![A-Za-z0-9+#.-]|\s*[端轮])/u.test(trimmed);
 }
@@ -447,13 +515,18 @@ export function resolveTechSynonyms(term: string, roleCategory?: RoleCategory): 
     : Object.values(ROLE_CATEGORY_PROFILES);
 
   for (const profile of profiles) {
-    const direct = profile.synonyms[lower] || profile.synonyms[trimmed];
+    const direct =
+      Object.hasOwn(profile.synonyms, lower) && Array.isArray(profile.synonyms[lower])
+        ? profile.synonyms[lower]
+        : Object.hasOwn(profile.synonyms, trimmed) && Array.isArray(profile.synonyms[trimmed])
+          ? profile.synonyms[trimmed]
+          : undefined;
     if (direct) {
       for (const alias of direct) result.add(alias);
     }
     if (roleCategory) {
       for (const [k, list] of Object.entries(profile.synonyms)) {
-        if (list.some((item) => item.toLowerCase() === lower)) {
+        if (Array.isArray(list) && list.some((item) => item.toLowerCase() === lower)) {
           result.add(k);
           for (const item of list) result.add(item);
         }
@@ -557,9 +630,16 @@ export function matchesTechTerm(
 const TECH_TOKEN_SCAN_REGEX =
   /(?<![A-Za-z0-9])(?:\.[A-Za-z][A-Za-z0-9+#.-]*(?:\s+(?:Core|Framework|\d+(?:\.\d+)*))?|C\+\+(?:\d{2})?|C#|F#|[A-Za-z][A-Za-z0-9+#./@-]*(?:\s+\d+(?:\.\d+)*)?)(?![A-Za-z0-9+#])/g;
 
-const ALL_ROLE_ZH_KEYWORDS: string[] = Array.from(
-  new Set(Object.values(ROLE_CATEGORY_PROFILES).flatMap((p) => p.domainKeywordsZh)),
-);
+let cachedAllRoleZhKeywords: string[] | null = null;
+
+function getAllRoleZhKeywords(): string[] {
+  if (!cachedAllRoleZhKeywords) {
+    cachedAllRoleZhKeywords = Array.from(
+      new Set(Object.values(ROLE_CATEGORY_PROFILES).flatMap((p) => p.domainKeywordsZh)),
+    );
+  }
+  return cachedAllRoleZhKeywords;
+}
 
 /**
  * Extracts symbol-preserved technical terms and domain phrases from Chinese/English mixed text.
@@ -636,7 +716,7 @@ export function extractTechTermsFromText(
 
   // 3. Role-specific Chinese phrases first, then global domain dictionary
   const rolePhrases = roleCategory ? getRoleCategoryProfile(roleCategory).domainKeywordsZh : [];
-  const orderedZhPhrases = Array.from(new Set([...rolePhrases, ...ALL_ROLE_ZH_KEYWORDS]));
+  const orderedZhPhrases = Array.from(new Set([...rolePhrases, ...getAllRoleZhKeywords()]));
   for (const phrase of orderedZhPhrases) {
     if (cleaned.includes(phrase)) {
       candidates.push(phrase);

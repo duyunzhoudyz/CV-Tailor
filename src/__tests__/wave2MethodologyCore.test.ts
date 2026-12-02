@@ -25,14 +25,16 @@ import {
 } from '../methodology/interviewPrepEngine';
 import {
   analyzeJdGapWithMaster,
+  buildHighlightedSegments,
   containsBoundaryAwareKeyword,
   parseTieredJdRequirements,
 } from '../methodology/jdGapAnalyzer';
 import {
   BANNED_AI_BUZZWORDS,
   CONTRACT_STRONG_ACTION_VERBS,
+  METRIC_PLACEHOLDER_REGEX,
   evaluateContractBullet,
-   evaluateContractStrongLead,
+  evaluateContractStrongLead,
   simulateBulletScoreDelta,
 } from '../methodology/methodologyContract';
 import {
@@ -673,6 +675,282 @@ describe('Wave 2 · W2-A Core Methodology Architecture Suite', () => {
       expect(derived.doc.interviewPrep).toBeUndefined();
       expect(derived.doc.layout.sectionOrder).toEqual(customOrder);
       expect(masterWithPrep.interviewPrep).toBeDefined();
+    });
+  });
+
+  describe('5. Wave 2 Blind-Review R1 Closure (Prototype Safety, Strict Skill Guard, Role Inference, Tenure/Language Gates & P2 Hardening)', () => {
+    it('[Codex P1-1] does not crash with TypeError when JD or terms contain Object.prototype keys (constructor / toString / valueOf)', () => {
+      for (const protoKey of ['constructor', 'toString', 'valueOf', 'hasOwnProperty', '__proto__']) {
+        expect(() => resolveTechSynonyms(protoKey)).not.toThrow();
+        expect(() => resolveTechSynonyms(protoKey, 'backend')).not.toThrow();
+        expect(resolveTechSynonyms(protoKey)).toEqual([protoKey]);
+        expect(() => matchesTechTerm('Java constructor syntax and valueOf overrides', protoKey)).not.toThrow();
+      }
+      expect(matchesTechTerm('Java constructor syntax and valueOf overrides', 'constructor')).toBe(true);
+      expect(matchesTechTerm('Java constructor syntax and valueOf overrides', '__proto__')).toBe(false);
+
+      const protoJd =
+        'Requirements:\n- Deep mastery of Java constructor syntax, toString, valueOf, and Spring Boot microservices.';
+      expect(() =>
+        auditAiBulletProposal({
+          originalText: 'Built payment settlement services in Java and Spring Boot, cutting latency by 35%.',
+          rewrittenText: 'Engineered payment settlement services in Java and Spring Boot, cutting latency by 35%.',
+          targetJd: protoJd,
+          roleCategory: 'backend',
+        }),
+      ).not.toThrow();
+
+      const doc = cloneDoc();
+      doc.targetJd = protoJd;
+      doc.targetProfile = { ...doc.targetProfile, roleCategory: 'backend' };
+      expect(() => auditResumeDocument(doc)).not.toThrow();
+      expect(() => analyzeJdGapWithMaster({ currentDoc: doc })).not.toThrow();
+    });
+
+    it('[Codex P1-2] enforces strict skill equivalence in aiRiskGuard (blocks "cluster node" -> "Node.js" and "向量检索" -> "RAG")', () => {
+      // "cluster node" in original text MUST NOT ground hallucinated "Node.js"
+      const nodeStuffed = auditAiBulletProposal({
+        originalText: 'Maintained 6-broker Kafka cluster node failover automation with 99.99% SLA.',
+        rewrittenText: 'Built Node.js services and 6-broker Kafka cluster node failover automation with 99.99% SLA.',
+        targetJd: 'Requirements: Proficient in Node.js, TypeScript, and Kafka.',
+        roleCategory: 'backend',
+      });
+      const nodeSkillWarnings = nodeStuffed.warnings.filter((w) => w.code === 'UNVERIFIED_SKILL_ADDED');
+      expect(nodeSkillWarnings.some((w) => w.claim.toLowerCase() === 'node.js')).toBe(true);
+
+      // Bare "向量检索" in original text MUST NOT ground hallucinated "RAG"
+      const ragStuffed = auditAiBulletProposal({
+        originalText: '基于向量检索优化商品知识库相似度匹配，使 Top-5 召回率提升 18%。',
+        rewrittenText: '构建企业级 RAG 架构并基于向量检索优化知识库匹配，使 Top-5 召回率提升 18%。',
+        targetJd: '任职要求：精通 RAG、LLM 应用研发与评测体系。',
+        roleCategory: 'ai-algorithm',
+      });
+      const ragSkillWarnings = ragStuffed.warnings.filter((w) => w.code === 'UNVERIFIED_SKILL_ADDED');
+      expect(ragSkillWarnings.some((w) => w.claim.toUpperCase() === 'RAG')).toBe(true);
+
+      // Unambiguous 1:1 abbreviations still pass cleanly without false warnings
+      const strictAbbrevOk = auditAiBulletProposal({
+        originalText: '基于 Golang、PG、TS、JS 与 K8s 构建高并发网关，结合检索增强生成将准确率提升 22%。',
+        rewrittenText:
+          '基于 Go、PostgreSQL、TypeScript、JavaScript 与 Kubernetes 构建高并发网关，结合 RAG 将准确率提升 22%。',
+        targetJd: '精通 Go、PostgreSQL、TypeScript、JavaScript、Kubernetes、RAG',
+        roleCategory: 'backend',
+      });
+      expect(strictAbbrevOk.warnings.filter((w) => w.code === 'UNVERIFIED_SKILL_ADDED')).toEqual([]);
+    });
+
+    it('[Grok P1-1] infers English & bare tech titles (Senior Go Engineer / Backend Engineer / Frontend Engineer / 架构师 / 数据库) while keeping non-tech roles in general-business', () => {
+      const seniorGo = inferTargetProfileFromContent({
+        headline: 'Senior Go Engineer',
+        summary: '5+ years building low-latency gRPC services.',
+      });
+      expect(seniorGo.roleCategory).toBe('backend');
+      expect(seniorGo.roleSubcategory).toBe('go-distributed');
+      expect(seniorGo.roleLevel).toBe('senior');
+
+      const backendEn = inferTargetProfileFromContent({
+        headline: 'Backend Engineer',
+      });
+      expect(backendEn.roleCategory).toBe('backend');
+
+      const frontendEn = inferTargetProfileFromContent({
+        headline: 'Frontend Engineer',
+      });
+      expect(frontendEn.roleCategory).toBe('frontend');
+
+      const bareArchitect = inferTargetProfileFromContent({
+        headline: '架构师',
+      });
+      expect(bareArchitect.roleCategory).toBe('backend');
+
+      const dbEngineer = inferTargetProfileFromContent({
+        headline: '数据库研发工程师',
+      });
+      expect(dbEngineer.roleCategory).toBe('backend');
+      expect(dbEngineer.roleSubcategory).toBe('storage-database');
+
+      // Clinical, teaching, manufacturing, and generic macro researchers stay out of tech categories
+      expect(inferTargetProfileFromContent({ headline: '骨科临床主治医师' }).roleCategory).toBe('general-business');
+      expect(inferTargetProfileFromContent({ headline: '重点中学高级教师' }).roleCategory).toBe('general-business');
+      expect(inferTargetProfileFromContent({ headline: '精密机械制造工艺工程师' }).roleCategory).toBe('general-business');
+      expect(inferTargetProfileFromContent({ headline: '宏观研究员' }).roleCategory).toBe('general-business');
+    });
+
+    it('[Codex P1-3 & P1-4] excludes future experience dates, preserves YYYY-MM-DD day precision without rounding up, and enforces exact JLPT / IELTS / TOEFL levels & scores', () => {
+      // 1. Future stint 2090.01 - 2094.12 must be excluded rather than counted as 5 years
+      const futureDoc = cloneDoc();
+      futureDoc.basics.yearsOfExperience = '';
+      futureDoc.experience = [
+        {
+          ...futureDoc.experience[0],
+          employmentType: 'full-time',
+          startDate: '2090.01',
+          endDate: '2094.12',
+        },
+      ];
+      const futureGates = parseTieredJdRequirements('任职要求：3年以上全职工作经验。', 'backend', futureDoc);
+      const futureYearsGate = futureGates.hardGates.find((g) => g.kind === 'years');
+      expect(futureYearsGate?.resumeStatus).toBe('gap');
+
+      // 2. Sub-year full date range 2024-12-31..2025-11-01 (~0.84 yr) and 2024-12-31..2025-12-20 (~0.97 yr) must NOT pass 1-year gate
+      const subYearDoc = cloneDoc();
+      subYearDoc.basics.yearsOfExperience = '';
+      subYearDoc.experience = [
+        {
+          ...subYearDoc.experience[0],
+          employmentType: 'full-time',
+          startDate: '2024-12-31',
+          endDate: '2025-11-01',
+        },
+      ];
+      const subYearGates = parseTieredJdRequirements('Requirements: 1+ years of backend experience.', 'backend', subYearDoc);
+      expect(subYearGates.hardGates.find((g) => g.kind === 'years')?.resumeStatus).toBe('gap');
+
+      subYearDoc.experience[0].endDate = '2025-12-20';
+      const almostOneYearGates = parseTieredJdRequirements(
+        'Requirements: 1+ years of backend experience.',
+        'backend',
+        subYearDoc,
+      );
+      expect(almostOneYearGates.hardGates.find((g) => g.kind === 'years')?.resumeStatus).toBe('gap');
+
+      subYearDoc.experience[0].startDate = '2024-01-01';
+      subYearDoc.experience[0].endDate = '2024-12-31';
+      const fullOneYearGates = parseTieredJdRequirements(
+        'Requirements: 1+ years of backend experience.',
+        'backend',
+        subYearDoc,
+      );
+      expect(fullOneYearGates.hardGates.find((g) => g.kind === 'years')?.resumeStatus).toBe('matched');
+
+      // 3. Language gates: JLPT N2 fails JLPT N1; IELTS and TOEFL do not cross-satisfy each other and check score thresholds
+      const langDoc = cloneDoc();
+      langDoc.basics.headline = '后端研发工程师';
+      langDoc.basics.summary = '专注分布式账务系统研发。';
+      langDoc.skills = [{ id: 'sk-lang', category: '后端', items: ['Java'] }];
+      langDoc.education = [
+        {
+          id: 'ed-1',
+          school: '复旦大学',
+          degree: '本科',
+          major: '软件工程',
+          location: '上海',
+          startDate: '2018.09',
+          endDate: '2022.06',
+          gpa: '',
+          honors: '',
+        },
+      ];
+      langDoc.customSections = [];
+      langDoc.certifications = ['JLPT N2', 'TOEFL 105'];
+
+      const n1AndIeltsJd = '任职要求：具备 JLPT N1 证书，且雅思 7.0 及以上。';
+      const parsedLangFail = parseTieredJdRequirements(n1AndIeltsJd, 'backend', langDoc);
+      const jlptGateFail = parsedLangFail.hardGates.find((g) => /JLPT/i.test(g.rawRequirement));
+      const ieltsGateCross = parsedLangFail.hardGates.find((g) => /雅思|IELTS/i.test(g.rawRequirement));
+      expect(jlptGateFail?.resumeStatus).toBe('gap');
+      expect(ieltsGateCross?.resumeStatus).toBe('unverified');
+
+      // Lower IELTS score (6.5 < 7.0) is flagged as gap; TOEFL 105 satisfies TOEFL 100
+      langDoc.certifications = ['JLPT N1', '雅思 6.5', 'TOEFL 105'];
+      const parsedScoreCheck = parseTieredJdRequirements(
+        '任职要求：持有 JLPT N1，雅思 7.0，托福 100。',
+        'backend',
+        langDoc,
+      );
+      expect(parsedScoreCheck.hardGates.find((g) => /JLPT/i.test(g.rawRequirement))?.resumeStatus).toBe('matched');
+      expect(parsedScoreCheck.hardGates.find((g) => /雅思/i.test(g.rawRequirement))?.resumeStatus).toBe('gap');
+      expect(parsedScoreCheck.hardGates.find((g) => /托福/i.test(g.rawRequirement))?.resumeStatus).toBe('matched');
+    });
+
+    it('[Grok P2-1/P2-4 & Codex P2-2] avoids noun-phrase/unparseable-endDate tense false positives, matches "Go, Java, Python" & ASP.NET, skips "ready to go" highlights, and bounds placeholder regex', () => {
+      // 1. Noun-phrase leads ("Lead time", "Lead engineer", "Design system", "Build pipelines") & unparseable endDate
+      const enDoc = cloneDoc();
+      enDoc.locale = 'en-US';
+      enDoc.enTranslation = undefined;
+      enDoc.experience = [
+        {
+          id: 'exp-ended',
+          company: 'CloudCorp',
+          role: 'Staff Engineer',
+          department: '',
+          location: 'Remote',
+          employmentType: 'full-time',
+          startDate: '2021.01',
+          endDate: '2023.12',
+          techStack: ['Go'],
+          bullets: [
+            { id: 'np-1', text: 'Lead time dropped by 42% after introducing incremental build caching across 18 repos.' },
+            { id: 'np-2', text: 'Lead engineer for regional settlement services processing 15k TPS at 99.99% SLA.' },
+            { id: 'np-3', text: 'Design system adoption reached 94% across 12 web applications within 2 quarters.' },
+            { id: 'np-4', text: 'Build pipelines completed 3x faster by parallelizing container layer stages.' },
+          ],
+        },
+        {
+          id: 'exp-unparsed-end',
+          company: 'CurrentVenture',
+          role: 'Principal Engineer',
+          department: '',
+          location: 'Remote',
+          employmentType: 'full-time',
+          startDate: '2024.03',
+          endDate: '2024.15', // Unparseable month -> endIdx === null, must NOT be treated as ended role
+          techStack: ['Go'],
+          bullets: [
+            { id: 'up-1', text: 'Build distributed consensus engines in Go, cutting failover recovery time by 50%.' },
+          ],
+        },
+      ];
+      enDoc.projects = [];
+
+      const audit = auditResumeDocument(enDoc, { uiLocale: 'en-US' });
+      expect(audit.actionableChecklist.map((c) => c.id)).not.toContain('en-past-tense-consistency');
+
+      // 2. Comma-delimited skill list "Go, Java, Python", ASP.NET <-> .NET synonym, and highlight exclusion for "ready to go"
+      expect(matchesTechTerm('Go, Java, Python', 'Go', { sourceType: 'skill' })).toBe(true);
+      expect(matchesTechTerm('后端语言：Java、Go、Python', 'Go', { sourceType: 'skill' })).toBe(true);
+      expect(resolveTechSynonyms('.NET')).toContain('ASP.NET');
+      expect(matchesTechTerm('重构 ASP.NET 企业级账务后台', '.NET')).toBe(true);
+
+      const skillListDoc = cloneDoc();
+      skillListDoc.targetJd = 'Requirements: Proficient in Go and .NET enterprise services.';
+      skillListDoc.experience = [
+        {
+          ...skillListDoc.experience[0],
+          techStack: [],
+          bullets: [{ id: 'asp-1', text: '重构 ASP.NET 结算服务并降低超时率 35%。' }],
+        },
+      ];
+      skillListDoc.projects = [];
+      skillListDoc.skills = [{ id: 'sk-comma', category: 'Languages', items: ['Go, Java, Python'] }];
+      const gapReport = analyzeJdGapWithMaster({ currentDoc: skillListDoc });
+      expect(gapReport.matchedKeywords).toEqual(expect.arrayContaining(['Go', '.NET']));
+
+      const mixedGoHighlight = buildHighlightedSegments(
+        'Release pipelines are ready to go, powered by Go microservices.',
+        ['Go'],
+      );
+      expect(mixedGoHighlight.map((s) => s.text).join('')).toBe(
+        'Release pipelines are ready to go, powered by Go microservices.',
+      );
+      const highlightedParts = mixedGoHighlight.filter((s) => s.kind !== 'plain');
+      expect(highlightedParts).toEqual([{ text: 'Go', kind: 'matched' }]);
+      expect(
+        buildHighlightedSegments('All systems are ready to go.', ['Go']).every((s) => s.kind === 'plain'),
+      ).toBe(true);
+
+      // 3. Bounded non-nested placeholder scan in methodologyContract
+      const nestedMetric = 'Keep [Metric unclosed outer prefix intact and strip [Metric: +40% QPS] cleanly.';
+      expect([...nestedMetric.matchAll(METRIC_PLACEHOLDER_REGEX)].map((m) => m[0])).toEqual([
+        '[Metric: +40% QPS]',
+      ]);
+      const nestedTodo = 'Keep [TODO unclosed outer prefix intact and strip [TODO: 补充峰值 QPS] cleanly.';
+      expect(nestedTodo.replace(METRIC_PLACEHOLDER_REGEX, '')).toContain('unclosed outer prefix intact');
+
+      const t0 = performance.now();
+      const pathological = `[Metric ${'a'.repeat(25_000)}`;
+      expect(pathological.replace(METRIC_PLACEHOLDER_REGEX, '')).toBe(pathological);
+      expect(performance.now() - t0).toBeLessThan(100);
     });
   });
 });

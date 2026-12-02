@@ -7,9 +7,9 @@ const BRACKETED_PLACEHOLDER_LABEL =
   '(?:待补充(?:量化指标|指标|数据|结果)?|待填(?:写)?|待确认|待完善|[mM][eE][tT][rR][iI][cC]\\b|[pP][lL][aA][cC][eE][hH][oO][lL][dD][eE][rR]\\b|[tT][oO][dD][oO]\\b|[tT][bB][dD]\\b|[tT][bB][aA]\\b|[fF][iI][xX][mM][eE]\\b)';
 const PLACEHOLDER_LABEL =
   /(?:待补充(?:量化指标|指标|数据|结果)?|待填(?:写)?|待确认|待完善|metric\b|placeholder\b|todo\b|tbd\b|tba\b|fixme\b)/i;
-const BRACKETED_LABELED_PLACEHOLDER = `(?:[\\[［【]\\s*${BRACKETED_PLACEHOLDER_LABEL}[^\\]］】]*[\\]］】]|[(（]\\s*${BRACKETED_PLACEHOLDER_LABEL}[^)）]*[)）])`;
+const BRACKETED_LABELED_PLACEHOLDER = `(?:[\\[［【][ \\t]{0,16}${BRACKETED_PLACEHOLDER_LABEL}[^\\[\\]［］【】\\r\\n]{0,120}[\\]］】]|[(（][ \\t]{0,16}${BRACKETED_PLACEHOLDER_LABEL}[^()（）\\r\\n]{0,120}[)）])`;
 const BRACKETED_ELLIPSIS_OR_BLANK =
-  '(?:[\\[［【]\\s*(?:\\.{3,}|…+|_+|[xX]{1,3}\\s*[%％]?|N\\/A)\\s*[\\]］】]|[(（]\\s*(?:\\.{3,}|…+|_+|[xX]{1,3}\\s*[%％]?|N\\/A)\\s*[)）])';
+  '(?:[\\[［【][ \\t]{0,16}(?:\\.{3,32}|…{1,32}|_{1,32}|[xX]{1,3}[ \\t]{0,4}[%％]?|N\\/A)[ \\t]{0,16}[\\]］】]|[(（][ \\t]{0,16}(?:\\.{3,32}|…{1,32}|_{1,32}|[xX]{1,3}[ \\t]{0,4}[%％]?|N\\/A)[ \\t]{0,16}[)）])';
 const STANDALONE_PLACEHOLDER_TOKEN =
   '(?:\\b(?:TBD|TODO|TBA|FIXME)\\b|待补充(?:量化指标|指标|数据|结果)?|待填写|待填|待确认|(?<![A-Za-z0-9])[Xx]{1,3}\\s*(?:%|％|倍|ms|s(?![A-Za-z])|万|亿|pp|pt)(?![A-Za-z0-9]))';
 

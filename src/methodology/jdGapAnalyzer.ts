@@ -8,6 +8,7 @@ import { resolveLocalizedResumeView } from './localizedView';
 import { METRIC_REGEX, extractJdKeywords } from './resumeAuditEngine';
 import {
   buildTechBoundaryRegex,
+  findGoHighlightSpans,
   matchTechTermWithDetail,
   matchesTechTerm,
   type TechMatchKind,
@@ -323,6 +324,14 @@ export function buildHighlightedSegments(
     chosenSpans.some((s) => start < s.end && end > s.start);
 
   for (const cand of orderedCandidates) {
+    if (cand.keyword.trim().toLowerCase() === 'go') {
+      for (const span of findGoHighlightSpans(text)) {
+        if (span.end > span.start && !overlapsExisting(span.start, span.end)) {
+          chosenSpans.push({ start: span.start, end: span.end, kind: cand.kind });
+        }
+      }
+      continue;
+    }
     const regex = buildBoundaryAwareRegex(cand.keyword, true);
     if (!regex) continue;
     let match: RegExpExecArray | null;
@@ -713,10 +722,11 @@ const TIERED_META_STOPWORDS = new Set([
   'cet-4',
 ]);
 
-function stripMetaWordsForExtraction(rawText: string): string {
+function normalizeLinesForKeywordExtraction(rawText: string): string {
   // Normalize each line: strip leading list numbering/bullets and join with ' ; '
-  // so extractJdKeywords' "(?:\s+\d+)?" never stitches an item's trailing token with the next line's index (e.g. "Rust\n2").
-  const normalized = rawText
+  // so extractJdKeywords' "(?:\s+\d+)?" never stitches an item's trailing token with the next line's index (e.g. "Rust\n2"),
+  // while keeping inline English phrasing intact so `Go` context & idiom filters ("Proficient in Go" vs "Good to go") work accurately.
+  return rawText
     .replace(/'s\b/gi, ' ')
     .split(/\r?\n/)
     .map((line) =>
@@ -727,10 +737,6 @@ function stripMetaWordsForExtraction(rawText: string): string {
     )
     .filter(Boolean)
     .join(' ; ');
-
-  return normalized.replace(/(?<![A-Za-z0-9])[A-Za-z][A-Za-z0-9-]*(?![A-Za-z0-9+#])/g, (word) =>
-    TIERED_META_STOPWORDS.has(word.toLowerCase()) ? ' ' : word
-  );
 }
 
 function extractTieredCleanKeywords(
@@ -740,14 +746,18 @@ function extractTieredCleanKeywords(
 ): string[] {
   const cleaned = text.trim();
   if (!cleaned) return [];
-  const prepared = stripMetaWordsForExtraction(cleaned);
+  const prepared = normalizeLinesForKeywordExtraction(cleaned);
   const raw = extractJdKeywords(prepared, roleCategory);
   const seen = new Set<string>();
   const prelim: string[] = [];
   for (const kw of raw) {
     const trimmed = kw.replace(/\s*\n\s*\d+$/, '').trim();
     const lower = trimmed.toLowerCase();
-    if (!trimmed || TIERED_META_STOPWORDS.has(lower) || seen.has(lower)) continue;
+    const isStopwordWithNumber =
+      /^[a-z-]+\s+\d+(?:\.\d+)*$/.test(lower) && TIERED_META_STOPWORDS.has(lower.split(/\s+/)[0]);
+    if (!trimmed || TIERED_META_STOPWORDS.has(lower) || isStopwordWithNumber || seen.has(lower)) {
+      continue;
+    }
     seen.add(lower);
     prelim.push(trimmed);
   }
@@ -862,39 +872,161 @@ function isNonFullTimeExperience(exp: ResumeDocument['experience'][number]): boo
   return /(?:实习|兼职|自由职业|\bintern(?:ship)?\b|\bpart[- ]time\b|\bfreelance\b)/i.test(exp.role || '');
 }
 
-function estimateResumeYears(doc: ResumeDocument): { years: number | null; sourceNote: string } {
+function getDaysInCalendarMonth(year: number, month1To12: number): number {
+  return new Date(Date.UTC(year, month1To12, 0)).getUTCDate();
+}
+
+function getCurrentMonthCoord(now: Date = new Date()): number {
+  const year = now.getFullYear();
+  const month1To12 = now.getMonth() + 1;
+  const day = now.getDate();
+  const dim = getDaysInCalendarMonth(year, month1To12);
+  return year * 12 + (month1To12 - 1) + day / dim;
+}
+
+/**
+ * Maps a start/end date token onto a continuous half-open month coordinate `[startCoord, endCoord)`
+ * while preserving exact day-level precision for `YYYY-MM-DD` / `MM/DD/YYYY` dates.
+ */
+function parseExperienceBoundaryMonthCoord(
+  raw: string,
+  boundary: 'start' | 'end',
+  nowCoord: number,
+): number | null {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return null;
+  if (/^(至今|现在|目前|在职|present|current|now|ongoing|to\s*date)$/i.test(trimmed)) {
+    return nowCoord;
+  }
+
+  const ymd = trimmed.match(/^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?$/);
+  if (ymd) {
+    const year = Number(ymd[1]);
+    const month = Number(ymd[2]);
+    const day = Number(ymd[3]);
+    if (month < 1 || month > 12) return null;
+    const dim = getDaysInCalendarMonth(year, month);
+    if (day < 1 || day > dim) return null;
+    const base = year * 12 + (month - 1);
+    return boundary === 'start' ? base + (day - 1) / dim : base + day / dim;
+  }
+
+  const mdy = trimmed.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+  if (mdy) {
+    const month = Number(mdy[1]);
+    const day = Number(mdy[2]);
+    const year = Number(mdy[3]);
+    if (month >= 1 && month <= 12) {
+      const dim = getDaysInCalendarMonth(year, month);
+      if (day >= 1 && day <= dim) {
+        const base = year * 12 + (month - 1);
+        return boundary === 'start' ? base + (day - 1) / dim : base + day / dim;
+      }
+    }
+  }
+
+  const monthIdx = parseDateToMonthIndex(trimmed);
+  if (monthIdx === null) return null;
+  return boundary === 'start' ? monthIdx - 1 : monthIdx;
+}
+
+function mergeContinuousIntervals(
+  intervals: ReadonlyArray<readonly [number, number]>,
+): Array<[number, number]> {
+  if (intervals.length === 0) return [];
+  const sorted = [...intervals]
+    .map(([s, e]): [number, number] => [s, e])
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged: Array<[number, number]> = [sorted[0]];
+  for (let i = 1; i < sorted.length; i += 1) {
+    const current = merged[merged.length - 1];
+    const next = sorted[i];
+    if (next[0] <= current[1]) {
+      current[1] = Math.max(current[1], next[1]);
+    } else {
+      merged.push(next);
+    }
+  }
+  return merged;
+}
+
+function formatUnroundedYearsDisplay(rawYears: number): string {
+  const floored = Math.floor((rawYears + 1e-7) * 10) / 10;
+  return String(Number(floored.toFixed(1)));
+}
+
+function estimateResumeYears(doc: ResumeDocument): {
+  years: number | null;
+  displayYears: string | null;
+  sourceNote: string;
+} {
   const rawYoe = (doc.basics.yearsOfExperience || '').trim();
   const explicitMatch = rawYoe.match(/(\d+(?:\.\d+)?)\s*(?:\+)?\s*(?:年|years?|yrs?)/i);
   const explicitYears = explicitMatch ? Number(explicitMatch[1]) : null;
 
+  const nowCoord = getCurrentMonthCoord();
   const fullTimeIntervals: Array<[number, number]> = [];
+  let sawFutureFullTimeRange = false;
+
   for (const exp of doc.experience) {
     if (isNonFullTimeExperience(exp)) continue;
-    const startIdx = parseDateToMonthIndex(exp.startDate);
-    const endIdx = parseDateToMonthIndex(exp.endDate);
-    if (startIdx !== null && endIdx !== null && endIdx >= startIdx) {
-      fullTimeIntervals.push([startIdx, endIdx]);
+    const startCoord = parseExperienceBoundaryMonthCoord(exp.startDate, 'start', nowCoord);
+    const rawEndCoord = parseExperienceBoundaryMonthCoord(exp.endDate, 'end', nowCoord);
+    if (startCoord === null || rawEndCoord === null || rawEndCoord <= startCoord) continue;
+
+    // Exclude future stints that have not yet started as of verification time
+    if (startCoord > nowCoord) {
+      sawFutureFullTimeRange = true;
+      continue;
+    }
+
+    // Clamp future end dates to the current verification date
+    const effectiveEndCoord = Math.min(rawEndCoord, nowCoord);
+    if (effectiveEndCoord > startCoord) {
+      fullTimeIntervals.push([startCoord, effectiveEndCoord]);
     }
   }
 
-  const mergedIntervals = mergeMonthIntervals(fullTimeIntervals);
-  const totalMonths = mergedIntervals.reduce((sum, [s, e]) => sum + (e - s + 1), 0);
-  const timelineYears = totalMonths > 0 ? Number((totalMonths / 12).toFixed(1)) : null;
+  const mergedIntervals = mergeContinuousIntervals(fullTimeIntervals);
+  const totalMonths = mergedIntervals.reduce((sum, [s, e]) => sum + Math.max(0, e - s), 0);
+  // Keep exact unrounded floating-point tenure so < 1 yr (`0.84` / `0.97`) never rounds up to `1.0`!
+  const timelineYears = totalMonths > 0 ? totalMonths / 12 : null;
+  const timelineDisplay = timelineYears !== null ? formatUnroundedYearsDisplay(timelineYears) : null;
 
   if (explicitYears !== null && timelineYears !== null) {
     const chosen = Math.max(explicitYears, timelineYears);
     return {
       years: chosen,
-      sourceNote: `简历标注「${rawYoe}」/ 全职合并时间轴约 ${timelineYears} 年`,
+      displayYears: formatUnroundedYearsDisplay(chosen),
+      sourceNote: `简历标注「${rawYoe}」/ 全职合并时间轴约 ${timelineDisplay} 年`,
     };
   }
   if (explicitYears !== null) {
-    return { years: explicitYears, sourceNote: `简历标注「${rawYoe}」` };
+    return {
+      years: explicitYears,
+      displayYears: formatUnroundedYearsDisplay(explicitYears),
+      sourceNote: `简历标注「${rawYoe}」`,
+    };
   }
   if (timelineYears !== null) {
-    return { years: timelineYears, sourceNote: `全职工作时间轴合并约 ${timelineYears} 年` };
+    return {
+      years: timelineYears,
+      displayYears: timelineDisplay,
+      sourceNote: `全职工作时间轴合并约 ${timelineDisplay} 年`,
+    };
   }
-  return { years: null, sourceNote: '简历未标注工作年限且缺少完整全职起止时间' };
+  if (sawFutureFullTimeRange) {
+    return {
+      years: 0,
+      displayYears: '0',
+      sourceNote: '全职工作时间轴仅含尚未到达的未来日期区间（有效工龄 0 年）',
+    };
+  }
+  return {
+    years: null,
+    displayYears: null,
+    sourceNote: '简历未标注工作年限且缺少完整全职起止时间',
+  };
 }
 
 function extractHardGates(mustHaveText: string, doc?: ResumeDocument): TieredJdHardGate[] {
@@ -977,7 +1109,7 @@ function extractHardGates(mustHaveText: string, doc?: ResumeDocument): TieredJdH
             resumeStatus: 'unverified',
             note: `${est.sourceNote}，建议在基础信息补全工作年限。`,
           });
-        } else if (est.years >= reqYears) {
+        } else if (est.years + 1e-7 >= reqYears) {
           gates.push({
             kind: 'years',
             rawRequirement,
@@ -1008,11 +1140,61 @@ function extractHardGates(mustHaveText: string, doc?: ResumeDocument): TieredJdH
       ].join(' \n ')
     : '';
 
+  const parseZhJlptLevel = (zhDigit?: string): number | null => {
+    const map: Record<string, number> = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5 };
+    return zhDigit && Object.hasOwn(map, zhDigit) ? map[zhDigit] : null;
+  };
+
+  const extractBestResumeJlptLevel = (corpus: string): number | null => {
+    let best: number | null = null;
+    const consider = (lv: number | null) => {
+      if (lv !== null && lv >= 1 && lv <= 5) {
+        best = best === null ? lv : Math.min(best, lv);
+      }
+    };
+    const directRx =
+      /(?:JLPT[\s/-]*N([1-5])|(?:日语|日本语)(?:能力(?:考试|测试|考)?)?[\s:：/-]*(?:N([1-5])|(一|二|三|四|五)级))/gi;
+    let m: RegExpExecArray | null;
+    while ((m = directRx.exec(corpus)) !== null) {
+      consider(m[1] ? Number(m[1]) : m[2] ? Number(m[2]) : parseZhJlptLevel(m[3]));
+    }
+    for (const line of corpus.split('\n')) {
+      if (/(?:JLPT|日语|日本语|Japanese)/i.test(line)) {
+        const lineMatches = line.matchAll(/\bN([1-5])\b/gi);
+        for (const lm of lineMatches) {
+          consider(Number(lm[1]));
+        }
+      }
+    }
+    return best;
+  };
+
+  const extractBestExamScore = (
+    corpus: string,
+    scoreRegex: RegExp,
+    minValid: number,
+    maxValid: number,
+  ): number | null => {
+    let best: number | null = null;
+    let m: RegExpExecArray | null;
+    while ((m = scoreRegex.exec(corpus)) !== null) {
+      const val = Number(m[1]);
+      if (Number.isFinite(val) && val >= minValid && val <= maxValid) {
+        best = best === null ? val : Math.max(best, val);
+      }
+    }
+    return best;
+  };
+
   const languageGateSpecs: Array<{
     key: string;
     regex: RegExp;
     suppressGeneralEnglish?: boolean;
-    verify: (corpus: string, d: ResumeDocument) => { status: 'matched' | 'unverified' | 'gap'; note: string };
+    verify: (
+      corpus: string,
+      match: RegExpMatchArray,
+      d: ResumeDocument,
+    ) => { status: 'matched' | 'unverified' | 'gap'; note: string };
   }> = [
     {
       key: 'cet-6',
@@ -1052,34 +1234,104 @@ function extractHardGates(mustHaveText: string, doc?: ResumeDocument): TieredJdH
     },
     {
       key: 'ielts',
-      regex: /(?:IELTS(?:\s*\d(?:\.\d)?)?|雅思(?:\s*\d(?:\.\d)?)?)/i,
+      regex: /(?:IELTS|雅思)(?:\s*(?:>=|≥|不低于|达到|至少)?\s*(\d(?:\.\d)?)\s*(?:\+|分)?(?:及以上|以上)?)?/i,
       suppressGeneralEnglish: true,
-      verify: (corpus) => {
-        if (/(?:IELTS|雅思|TOEFL|托福)/i.test(corpus)) {
-          return { status: 'matched', note: '简历已包含雅思/托福成绩记录，请确认分数达标。' };
+      verify: (corpus, match) => {
+        const rawReq = match[0].trim();
+        const parsedReq = match[1] ? Number(match[1]) : NaN;
+        const reqScore = parsedReq >= 4 && parsedReq <= 9 ? parsedReq : null;
+        if (!/(?:IELTS|雅思)/i.test(corpus)) {
+          return { status: 'unverified', note: `简历未检出雅思（IELTS）成绩，如持有请补充至证书荣誉。` };
         }
-        return { status: 'unverified', note: '简历未检出雅思成绩，如持有请补充至证书荣誉。' };
+        const bestScore = extractBestExamScore(
+          corpus,
+          /(?:IELTS|雅思)\s*(?:成绩|总分|分数|overall|score|band)?\s*[:：]?\s*(\d(?:\.\d)?)/gi,
+          1,
+          9,
+        );
+        if (reqScore !== null) {
+          if (bestScore === null) {
+            return {
+              status: 'unverified',
+              note: `简历已提及雅思但未注明具体分数，请核实是否达到「${rawReq}」。`,
+            };
+          }
+          if (bestScore >= reqScore) {
+            return {
+              status: 'matched',
+              note: `简历雅思成绩 ${bestScore}，满足「${rawReq}」门槛。`,
+            };
+          }
+          return {
+            status: 'gap',
+            note: `简历雅思成绩 ${bestScore}，低于 JD 要求的「${rawReq}」门槛。`,
+          };
+        }
+        return { status: 'matched', note: '简历已包含雅思（IELTS）成绩记录。' };
       },
     },
     {
       key: 'toefl',
-      regex: /(?:TOEFL(?:\s*\d{2,3})?|托福(?:\s*\d{2,3})?)/i,
+      regex: /(?:TOEFL|托福)(?:\s*(?:iBT)?\s*(?:>=|≥|不低于|达到|至少)?\s*(\d{2,3})\s*(?:\+|分)?(?:及以上|以上)?)?/i,
       suppressGeneralEnglish: true,
-      verify: (corpus) => {
-        if (/(?:TOEFL|托福|IELTS|雅思)/i.test(corpus)) {
-          return { status: 'matched', note: '简历已包含托福/雅思成绩记录，请确认分数达标。' };
+      verify: (corpus, match) => {
+        const rawReq = match[0].trim();
+        const parsedReq = match[1] ? Number(match[1]) : NaN;
+        const reqScore = parsedReq >= 60 && parsedReq <= 120 ? parsedReq : null;
+        if (!/(?:TOEFL|托福)/i.test(corpus)) {
+          return { status: 'unverified', note: `简历未检出托福（TOEFL）成绩，如持有请补充至证书荣誉。` };
         }
-        return { status: 'unverified', note: '简历未检出托福成绩，如持有请补充至证书荣誉。' };
+        const bestScore = extractBestExamScore(
+          corpus,
+          /(?:TOEFL|托福)(?:\s*iBT)?\s*(?:成绩|总分|分数|score)?\s*[:：]?\s*(\d{2,3})/gi,
+          40,
+          120,
+        );
+        if (reqScore !== null) {
+          if (bestScore === null) {
+            return {
+              status: 'unverified',
+              note: `简历已提及托福但未注明具体分数，请核实是否达到「${rawReq}」。`,
+            };
+          }
+          if (bestScore >= reqScore) {
+            return {
+              status: 'matched',
+              note: `简历托福成绩 ${bestScore}，满足「${rawReq}」门槛。`,
+            };
+          }
+          return {
+            status: 'gap',
+            note: `简历托福成绩 ${bestScore}，低于 JD 要求的「${rawReq}」门槛。`,
+          };
+        }
+        return { status: 'matched', note: '简历已包含托福（TOEFL）成绩记录。' };
       },
     },
     {
       key: 'jlpt',
-      regex: /(?:JLPT\s*N[12]|日语\s*N[12]|日语一级|日语二级)/i,
-      verify: (corpus) => {
-        if (/(?:JLPT\s*N[12]|日语\s*N[12]|日语一级|日语二级)/i.test(corpus)) {
-          return { status: 'matched', note: '简历已包含日语等级证书证明。' };
+      regex: /(?:JLPT[\s/-]*N([1-5])|(?:日语|日本语)(?:能力(?:考试|测试|考)?)?\s*N([1-5])|(?:日语|日本语)(一|二|三|四|五)级)(?:及以上|以上)?/i,
+      verify: (corpus, match) => {
+        const rawReq = match[0].trim();
+        const reqLevel =
+          (match[1] ? Number(match[1]) : match[2] ? Number(match[2]) : parseZhJlptLevel(match[3])) ?? 2;
+        const bestResumeLevel = extractBestResumeJlptLevel(corpus);
+        if (bestResumeLevel === null) {
+          return {
+            status: 'unverified',
+            note: `简历未检出日语等级证明（要求 ${rawReq}），如持有请补充至证书荣誉。`,
+          };
         }
-        return { status: 'unverified', note: '简历未检出日语等级证明，如持有请补充至证书荣誉。' };
+        if (bestResumeLevel <= reqLevel) {
+          return {
+            status: 'matched',
+            note: `简历已包含日语 N${bestResumeLevel} 等级证明，满足「${rawReq}」要求。`,
+          };
+        }
+        return {
+          status: 'gap',
+          note: `简历目前仅标注日语 N${bestResumeLevel}，未达到 JD 要求的「${rawReq}」。`,
+        };
       },
     },
   ];
@@ -1102,7 +1354,7 @@ function extractHardGates(mustHaveText: string, doc?: ResumeDocument): TieredJdH
         note: '提供简历后可自动核对语言条件。',
       });
     } else {
-      const verified = spec.verify(resumeCertCorpus, doc);
+      const verified = spec.verify(resumeCertCorpus, m, doc);
       gates.push({
         kind: 'language-cert',
         subKind: 'language',

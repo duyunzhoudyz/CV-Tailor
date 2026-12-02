@@ -5,6 +5,7 @@ import type {
   RoleLevel,
   StrategyFocus,
 } from '../core/resumeSchema';
+import { matchesGoLanguageInText } from './techLexicon';
 
 export interface CascaderOption {
   value: string;
@@ -1959,8 +1960,10 @@ export function inferTargetProfileFromContent(input: {
   roleSubcategory: string;
   roleLevel: RoleLevel;
 } {
-  const combined = `${input.targetRole || ''} ${input.headline || ''} ${input.summary || ''}`.toLowerCase();
+  const rawCombined = `${input.targetRole || ''} ${input.headline || ''} ${input.summary || ''}`;
+  const combined = rawCombined.toLowerCase();
   const roleLead = `${input.targetRole || ''} ${input.headline || ''}`.toLowerCase();
+  const hasGoSignal = matchesGoLanguageInText(rawCombined, false);
 
   let roleCategory: RoleCategory = 'general-business';
   let roleSubcategory = '';
@@ -1977,12 +1980,26 @@ export function inferTargetProfileFromContent(input: {
   if (hasAiDomainSignal) {
     roleCategory = 'ai-algorithm';
     roleSubcategory = 'llm-agent-rag';
-  } else if (/(?:前端|\breact\b|\bvue\b|\btypescript\b|客户端|\bios\b|\bandroid\b|全栈|\bweb\s*(?:前端|开发|工程|应用|架构)|小程序|next\.js)/i.test(combined)) {
+  } else if (
+    /(?:前端|\bfront[ -]?end\b|\bfull[ -]?stack\b|\breact\b|\bvue\b|\btypescript\b|客户端|\bios\b|\bandroid\b|全栈|\bweb\s*(?:前端|开发|工程|应用|架构)|小程序|next\.js)/i.test(
+      combined,
+    )
+  ) {
     roleCategory = 'frontend';
     roleSubcategory = /(?:\bai\b|大模型|\bllm\b)/i.test(combined) ? 'ai-frontend' : 'react-workbench';
-  } else if (/(?:后端|服务端|golang|\bgo\b\s*(?:语言|开发|后端|微服务|工程)|\bjava\b|分布式|微服务|系统架构师|云原生|\bsre\b|\bdevops\b|数据库内核|c\+\+|\brust\b)/i.test(combined)) {
+  } else if (
+    hasGoSignal ||
+    /(?:后端|服务端|\bback[ -]?end\b|golang|\bjava\b|分布式|微服务|(?<!交互|信息|视觉|品牌|组织)架构师|云原生|\bsre\b|\bdevops\b|(?<!万得|wind\s*|临床|医药|文献)数据库|\bdba\b|c\+\+|\brust\b)/i.test(
+      combined,
+    )
+  ) {
     roleCategory = 'backend';
-    roleSubcategory = /(?:\bgo\b|golang|分布式)/i.test(combined) ? 'go-distributed' : 'java-microservice';
+    roleSubcategory =
+      hasGoSignal || /(?:golang|分布式)/i.test(combined)
+        ? 'go-distributed'
+        : /(?:数据库|\bdba\b)/i.test(combined)
+          ? 'storage-database'
+          : 'java-microservice';
   } else if (/(?:产品经理|产品负责人|\bpm\b|\bsaas\b|\bplg\b|商业化产品|\bprd\b)/i.test(combined)) {
     roleCategory = 'product';
     roleSubcategory = /(?:\bai\b|大模型)/i.test(combined) ? 'ai-pm' : 'saas-b2b-pm';

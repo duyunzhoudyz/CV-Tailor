@@ -684,15 +684,30 @@ const EN_PRESENT_TO_PAST_MAP: Record<string, string> = {
   writes: 'Wrote',
 };
 
+const EN_NOUN_PHRASE_OPENING_REGEX =
+  /^(?:lead\s+(?:times?|engineers?|developers?|architects?|designers?|analysts?|researchers?|scientists?|managers?|roles?|positions?|authors?|generation)|design\s+(?:systems?|tokens?|patterns?|specs?|specifications?|docs?|documents?|reviews?|language)|build\s+(?:pipelines?|times?|tools?|tooling|caches?|artifacts?|scripts?|systems?|duration|speed)|run\s+(?:times?|books?|rates?))\b/i;
+
+const EN_COMPOUND_SUBJECT_PAST_VERB_REGEX =
+  /^[A-Za-z]+\s+[A-Za-z-]+\s+(?:dropped|fell|rose|grew|increased|decreased|reduced|improved|reached|achieved|exceeded|surpassed|doubled|tripled|halved|was|were)\b/i;
+
 function detectPresentTenseLeadInPastBullet(text: string): { presentVerb: string; suggestedPast: string } | null {
   const cleaned = text
     .trim()
     .replace(/^(?:successfully|effectively|actively|independently|solely)\s+/i, '');
+  if (
+    EN_NOUN_PHRASE_OPENING_REGEX.test(cleaned) ||
+    EN_COMPOUND_SUBJECT_PAST_VERB_REGEX.test(cleaned)
+  ) {
+    return null;
+  }
   const firstToken = cleaned.match(/^([A-Za-z]+)\b/)?.[1];
   if (!firstToken || firstToken.length < 3) return null;
   // Ignore all-uppercase technical acronyms such as API, LED, SQL, AWS
   if (firstToken === firstToken.toUpperCase()) return null;
-  const past = EN_PRESENT_TO_PAST_MAP[firstToken.toLowerCase()];
+  const lowerFirst = firstToken.toLowerCase();
+  const past = Object.hasOwn(EN_PRESENT_TO_PAST_MAP, lowerFirst)
+    ? EN_PRESENT_TO_PAST_MAP[lowerFirst]
+    : undefined;
   if (!past) return null;
   return { presentVerb: firstToken, suggestedPast: past };
 }
@@ -770,7 +785,7 @@ export function auditResumeDocument(
       .filter((exp) => {
         if (!exp.endDate || exp.endDate === '至今') return false;
         const endIdx = parseDateToMonthIndex(exp.endDate);
-        return endIdx === null || endIdx < nowIdx;
+        return endIdx !== null && endIdx < nowIdx;
       })
       .map((exp) => exp.id)
   );
