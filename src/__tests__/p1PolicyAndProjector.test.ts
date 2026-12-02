@@ -183,6 +183,23 @@ describe('硬门槛可投性', () => {
     expect(qualified.check('major')).toBe('ready');
   });
 
+  it.each([
+    ['计算机科学与技术', '专业：计算机科学与技术，'],
+    ['机械设计制造及其自动化', '机械设计制造及其自动化专业'],
+    ['数据科学与大数据技术', '专业：数据科学与大数据技术,'],
+    ['Computer Science and Engineering', 'Degree in Computer Science and Engineering,'],
+  ])('复合专业「%s」保留全名并忽略尾随逗号', (major, targetJd) => {
+    const result = readiness(doc({ targetJd, education: [education({ major })] }));
+    expect(result.status).toBe('ready');
+    expect(result.check('major')).toBe('ready');
+  });
+
+  it('忽略专业要求末尾的逗号，但仍拦截不符的专业', () => {
+    const targetJd = 'Degree in Computer Science and Engineering,';
+    expect(readiness(doc({ targetJd, education: [education({ major: 'Computer Science and Engineering' })] })).check('major')).toBe('ready');
+    expect(readiness(doc({ targetJd, education: [education({ major: 'Physics' })] })).check('major')).toBe('blocked');
+  });
+
   it('985/211 任一可核验的标识可满足条件，缺标识则待核实', () => {
     const candidateEducation = education({ degree: '全日制硕士', honors: '211 工程院校' });
     const candidate = doc({ targetJd: '全日制本科及以上学历，985、211 院校毕业', education: [candidateEducation] });
