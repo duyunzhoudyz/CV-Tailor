@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  RiArrowDownSLine,
   RiArrowRightLine,
   RiBriefcase4Line,
   RiCodeBoxLine,
@@ -8,6 +9,7 @@ import {
   RiGraduationCapLine,
   RiMagicLine,
   RiPulseLine,
+  RiStackLine,
   RiUser3Line,
 } from '@remixicon/react';
 import type { CareerStage, ResumeDocument, RoleCategory } from '@/core/resumeSchema';
@@ -17,6 +19,8 @@ import type { ByokConfig } from '@/byok/byokClient';
 import { Button } from '@/components/base/buttons/button';
 import { Chip } from '@/components/base/badges/chip';
 import { cx } from '@/utils/cx';
+import { AudienceTrackBar } from './editor/AudienceTrackBar';
+import { ExtensionBlocksSection } from './editor/ExtensionBlocksSection';
 import { TargetProfileSection } from './editor/TargetProfileSection';
 import { BasicsSection } from './editor/BasicsSection';
 import { ExperienceAndProjectsSection } from './editor/ExperienceAndProjectsSection';
@@ -112,6 +116,7 @@ const ResumeEditorContent = React.memo(function ResumeEditorContent({
   const [uncontrolledSection, setUncontrolledSection] = useState<EditorSectionKey>(
     initialSection ?? 'basics'
   );
+  const [extensionBlocksExpandedOverride, setExtensionBlocksExpandedOverride] = useState<boolean | null>(null);
   const [activeHighlight, setActiveHighlight] = useState<{
     bulletId?: string;
     itemId?: string;
@@ -217,9 +222,22 @@ const ResumeEditorContent = React.memo(function ResumeEditorContent({
   const roundedScore = typeof auditScore === 'number' ? Math.round(auditScore) : null;
   const issueCount =
     typeof highPriorityIssueCount === 'number' ? Math.max(0, Math.round(highPriorityIssueCount)) : null;
+  const activeExtensionBlockCount = (doc.extensionBlocks ?? []).length;
+  const hasCustomSectionSlots = Boolean(doc.layout.sectionSlots && doc.layout.sectionSlots.length > 0);
+  const isExtensionBlocksOpen =
+    extensionBlocksExpandedOverride !== null
+      ? extensionBlocksExpandedOverride
+      : activeSection === 'education';
 
   return (
     <div className="space-y-3">
+      {/* Zero-Quiz 1-Row Audience Coordinates & Submission Track Capsule */}
+      <AudienceTrackBar
+        doc={doc}
+        uiLanguage={effectiveUiLanguage}
+        onChangeDocument={onChangeDocument}
+      />
+
       {/* Compact 1-Row Diagnostic Pulse Bar */}
       {roundedScore !== null ? (
         <div
@@ -364,6 +382,7 @@ const ResumeEditorContent = React.memo(function ResumeEditorContent({
           <TargetProfileSection
             doc={doc}
             audit={audit}
+            uiLanguage={effectiveUiLanguage}
             onChangeDocument={onChangeDocument}
             onApplyStageStrategy={onApplyStageStrategy}
             onJumpToClinic={onJumpToClinic}
@@ -425,6 +444,57 @@ const ResumeEditorContent = React.memo(function ResumeEditorContent({
             audit={audit}
             onChangeDocument={onChangeDocument}
           />
+        ) : null}
+      </section>
+
+      {/* Progressive Disclosure: Cross-Industry Extension Blocks & Free Section Ordering */}
+      <section
+        data-testid="editor-extension-blocks-disclosure"
+        className="rounded-2xl border border-border-button-default bg-background-primary-default shadow-2xs"
+      >
+        <button
+          type="button"
+          aria-expanded={isExtensionBlocksOpen}
+          onClick={() => setExtensionBlocksExpandedOverride(!isExtensionBlocksOpen)}
+          className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 text-start transition-colors hover:bg-background-secondary-default/70 outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+        >
+          <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+            <RiStackLine className="size-4 shrink-0 text-accent-600" aria-hidden />
+            <span className="text-body-2-semibold text-text-primary">
+              {isEnUi
+                ? 'Cross-Industry Blocks & Section Order'
+                : '跨行业扩展块与自由排序'}
+            </span>
+            {activeExtensionBlockCount > 0 ? (
+              <Chip color="blue" variant="caption" className="py-0 tabular-nums">
+                {isEnUi
+                  ? `${activeExtensionBlockCount} active`
+                  : `${activeExtensionBlockCount} 项已启用`}
+              </Chip>
+            ) : null}
+            {hasCustomSectionSlots ? (
+              <Chip color="soft" variant="caption" className="py-0">
+                {isEnUi ? 'Custom order' : '自定义顺序'}
+              </Chip>
+            ) : null}
+          </span>
+          <RiArrowDownSLine
+            className={cx(
+              'size-4 shrink-0 text-foreground-icon-tertiary transition-transform duration-150',
+              isExtensionBlocksOpen && 'rotate-180'
+            )}
+            aria-hidden
+          />
+        </button>
+
+        {isExtensionBlocksOpen ? (
+          <div className="border-t border-separator-border p-3.5">
+            <ExtensionBlocksSection
+              doc={doc}
+              uiLanguage={effectiveUiLanguage}
+              onChangeDocument={onChangeDocument}
+            />
+          </div>
         ) : null}
       </section>
     </div>

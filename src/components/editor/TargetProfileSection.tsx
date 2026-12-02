@@ -9,11 +9,13 @@ import {
 import {
   CareerStage,
   DEFAULT_TARGET_PROFILE,
+  PreferredPageLimit,
   ResumeDocument,
   RoleCategory,
   RoleLevel,
   StrategyFocus,
 } from '@/core/resumeSchema';
+import { useOptionalI18n, type UiLocale } from '@/core/i18n';
 import {
   CAREER_STAGE_PROFILES,
   ROLE_CASCADER_TREE,
@@ -43,6 +45,7 @@ export interface TargetProfileSectionProps {
   onChangeDocument: (next: ResumeDocument) => void;
   onApplyStageStrategy: (stage: CareerStage, roleCategory: RoleCategory) => void;
   onJumpToClinic?: () => void;
+  uiLanguage?: UiLocale;
 }
 
 const STAGE_LIST: CareerStage[] = [
@@ -62,9 +65,17 @@ export const TargetProfileSection: React.FC<TargetProfileSectionProps> = ({
   onChangeDocument,
   onApplyStageStrategy,
   onJumpToClinic,
+  uiLanguage,
 }) => {
+  const i18n = useOptionalI18n();
+  const effectiveUiLanguage: UiLocale = uiLanguage ?? i18n?.locale ?? 'zh-CN';
+  const isEn = effectiveUiLanguage === 'en-US';
   const profile = doc.targetProfile || DEFAULT_TARGET_PROFILE;
   const stageProfile = getCareerStageProfile(profile.careerStage);
+  const effectivePageLimit: PreferredPageLimit =
+    profile.preferredPageLimit && profile.preferredPageLimit !== 'auto'
+      ? profile.preferredPageLimit
+      : doc.layout.preferredPageLimit ?? 'auto';
 
   const patchProfile = (patch: Partial<ResumeDocument['targetProfile']>) => {
     onChangeDocument({
@@ -353,31 +364,62 @@ export const TargetProfileSection: React.FC<TargetProfileSectionProps> = ({
           </SegmentedControl>
         </div>
 
-        <div className="space-y-1">
-          <Label>篇幅上限</Label>
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <Label>{isEn ? 'Page limit preference' : '篇幅上限'}</Label>
+            {effectivePageLimit === 'unlimited-cv' ? (
+              <Chip color="lime" variant="caption" className="py-0">
+                {isEn ? 'Free · Multi-page' : '多页免费开放'}
+              </Chip>
+            ) : null}
+          </div>
           <SegmentedControl
-            aria-label="目标篇幅上限"
-            selectedKeys={[profile.preferredPageLimit]}
+            aria-label={isEn ? 'Target page limit' : '目标篇幅上限'}
+            selectedKeys={[effectivePageLimit]}
             onSelectionChange={(keys) => {
               const first = Array.from(keys)[0];
               if (first) {
-                patchProfile({
-                  preferredPageLimit: String(first) as ResumeDocument['targetProfile']['preferredPageLimit'],
+                const nextLimit = String(first) as PreferredPageLimit;
+                onChangeDocument({
+                  ...doc,
+                  updatedAt: new Date().toISOString(),
+                  targetProfile: {
+                    ...profile,
+                    preferredPageLimit: nextLimit,
+                  },
+                  layout: {
+                    ...doc.layout,
+                    preferredPageLimit: nextLimit,
+                  },
                 });
               }
             }}
-            className="w-full"
+            className="grid w-full grid-cols-3 gap-1"
           >
-            <SegmentedControlItem id="auto" className="flex-1 px-1.5">
-              自动（{stageProfile.maxRecommendedPageFill > 130 ? '2 页' : '1 页'}）
+            <SegmentedControlItem id="auto" className="w-full px-1.5">
+              {isEn
+                ? `Auto (${stageProfile.maxRecommendedPageFill > 130 ? '2p' : '1p'})`
+                : `自动（${stageProfile.maxRecommendedPageFill > 130 ? '2 页' : '1 页'}）`}
             </SegmentedControlItem>
-            <SegmentedControlItem id="1-page" className="flex-1 px-1.5">
-              1 页
+            <SegmentedControlItem id="1-page" className="w-full px-1.5">
+              {isEn ? '1 page' : '1 页'}
             </SegmentedControlItem>
-            <SegmentedControlItem id="2-page" className="flex-1 px-1.5">
-              2 页
+            <SegmentedControlItem id="2-page" className="w-full px-1.5">
+              {isEn ? '2 pages' : '2 页'}
+            </SegmentedControlItem>
+            <SegmentedControlItem id="unlimited-cv" className="col-span-3 w-full px-2">
+              {isEn
+                ? 'Academic/Clinical CV (Unlimited · Free)'
+                : '学术/临床长 CV（不限页·免费）'}
             </SegmentedControlItem>
           </SegmentedControl>
+          {effectivePageLimit === 'unlimited-cv' ? (
+            <p className="text-caption-2-regular text-text-secondary">
+              {isEn
+                ? 'Free unlimited-page CV mode is enabled — forced 1-page compression is turned off (no Pro paywall).'
+                : '已开启学术/临床长 CV 不限页模式（免费开放，无付费墙），预览工具栏将关闭强制压至一页。'}
+            </p>
+          ) : null}
         </div>
       </div>
 

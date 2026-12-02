@@ -4,11 +4,13 @@ import { Header, ListBoxSection } from 'react-aria-components';
 import { z } from 'zod';
 import {
   CareerStage,
+  DomainFamilyId,
   InterviewPrepPack,
   ResumeDocument,
   ResumeLocale,
   RoleCategory,
   VerifiedFact,
+  computeDeterministicHash,
   createStableId,
   getResumeContentFingerprint,
   normalizeBulletText,
@@ -54,6 +56,11 @@ import {
   getCareerStageProfile,
   getRoleCategoryProfile,
 } from './methodology/careerProfiles';
+import {
+  inferAudienceCoordinates,
+  preloadDomainPack,
+  resolvePolicySync,
+} from './methodology/policy';
 import {
   type BatchBulletDiffItem,
   BatchPolishResult,
@@ -797,6 +804,26 @@ function resolveFreeExportAccentColor(
   return baseDoc.layout.templateId === fallbackTemplate.id
     ? baseDoc.layout.accentColor || fallbackTemplate.defaultAccent
     : fallbackTemplate.defaultAccent;
+}
+
+function resolveDocumentPolicy(doc: ResumeDocument) {
+  const inferred = inferAudienceCoordinates(doc);
+  const preferredPageLimit =
+    doc.targetProfile?.preferredPageLimit && doc.targetProfile.preferredPageLimit !== 'auto'
+      ? doc.targetProfile.preferredPageLimit
+      : doc.layout.preferredPageLimit;
+  return resolvePolicySync({
+    domainFamily: inferred.domainFamily,
+    secondaryDomainFamily: inferred.secondaryDomainFamily,
+    careerStage: inferred.careerStage,
+    submissionTrack: inferred.submissionTrack,
+    states: inferred.states,
+    postingPolicy: doc.targetJd.trim() ? { jd: doc.targetJd } : undefined,
+    userOverrides: {
+      preferredPageLimit,
+      showAvatar: doc.layout.showAvatar,
+    },
+  });
 }
 
 function escapeRegExpForRedaction(value: string): string {
@@ -2616,7 +2643,44 @@ const AppInner: React.FC = () => {
     };
   }, [resumeDoc.id, resumeDoc.basics.hasAvatar, avatarReloadTick]);
 
+  const [domainPackLoadTick, setDomainPackLoadTick] = useState(0);
+  const preloadedDomainFamiliesRef = useRef<Set<DomainFamilyId>>(new Set());
+  const resolvedPolicy = useMemo(
+    () => resolveDocumentPolicy(resumeDoc),
+    [resumeDoc, domainPackLoadTick]
+  );
+
+  useEffect(() => {
+    const familiesToPreload = [
+      resolvedPolicy.domainFamily,
+      resolvedPolicy.secondaryDomainFamily,
+    ].filter(
+      (family): family is DomainFamilyId =>
+        Boolean(family && family !== 'general' && !preloadedDomainFamiliesRef.current.has(family))
+    );
+    if (familiesToPreload.length === 0) return;
+    let cancelled = false;
+    for (const family of familiesToPreload) {
+      preloadedDomainFamiliesRef.current.add(family);
+    }
+    void Promise.all(familiesToPreload.map((family) => preloadDomainPack(family)))
+      .then(() => {
+        if (!cancelled) {
+          setDomainPackLoadTick((tick) => tick + 1);
+        }
+      })
+      .catch(() => {
+        for (const family of familiesToPreload) {
+          preloadedDomainFamiliesRef.current.delete(family);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [resolvedPolicy.domainFamily, resolvedPolicy.secondaryDomainFamily]);
+
   const effectiveAvatarUrl = resumeDoc.basics.hasAvatar === true ? avatarUrl : null;
+  const effectivePreviewAvatarUrl = resolvedPolicy.showAvatar ? effectiveAvatarUrl : null;
 
   // Flush pending edits synchronously before tab closes or unmount; never resurrect deleted docs or discard failed writes
   useEffect(() => {
@@ -2725,7 +2789,39 @@ const AppInner: React.FC = () => {
     deferredResumeDoc.layout !== resumeDoc.layout || deferredResumeDoc.locale !== resumeDoc.locale
     ? resumeDoc
     : deferredResumeDoc;
-  const contentFingerprint = useMemo(() => getResumeContentFingerprint(previewDoc), [previewDoc]);
+  const sheetGeometryFingerprint = useMemo(
+    () =>
+      computeDeterministicHash(
+        JSON.stringify({
+          basics: previewDoc.basics,
+          experience: previewDoc.experience,
+          projects: previewDoc.projects,
+          skills: previewDoc.skills,
+          education: previewDoc.education,
+          certifications: previewDoc.certifications,
+          customSections: previewDoc.customSections,
+          extensionBlocks: previewDoc.extensionBlocks ?? [],
+          sectionSlots: previewDoc.layout.sectionSlots ?? null,
+          showAvatar: Boolean(effectivePreviewAvatarUrl) && previewDoc.layout.showAvatar !== false,
+          enTranslation: previewDoc.locale === 'zh-CN' ? null : (previewDoc.enTranslation ?? null),
+        })
+      ).toString(16),
+    [
+      effectivePreviewAvatarUrl,
+      previewDoc.basics,
+      previewDoc.certifications,
+      previewDoc.customSections,
+      previewDoc.education,
+      previewDoc.enTranslation,
+      previewDoc.experience,
+      previewDoc.extensionBlocks,
+      previewDoc.layout.sectionSlots,
+      previewDoc.layout.showAvatar,
+      previewDoc.locale,
+      previewDoc.projects,
+      previewDoc.skills,
+    ]
+  );
   const effectiveRenderDoc = useMemo<ResumeDocument>(() => {
     if (printDocumentOverride?.document.id === previewDoc.id &&
         printDocumentOverride.templateId === effectiveDisplayTemplateId) {
@@ -2756,6 +2852,19 @@ const AppInner: React.FC = () => {
       : resumeDoc.layout.accentColor || currentTemplate.defaultAccent;
   const currentCompactLevel = effectiveRenderDoc.layout.compactLevel ?? 0;
   const isMeasuredPreview = physicalMetrics && physicalMetrics.measured !== false && physicalMetrics.contentHeightPx > 0;
+  const isUnlimitedCvMode =
+    resolvedPolicy.track.id === 'academic-clinical-cv' ||
+    resumeDoc.targetProfile?.preferredPageLimit === 'unlimited-cv' ||
+    resumeDoc.layout.preferredPageLimit === 'unlimited-cv';
+  const isOnePageFitterBlocked =
+    resolvedPolicy.track.allowOnePageFitter === false || isUnlimitedCvMode;
+  const onePageDisabledTooltip = isUnlimitedCvMode
+    ? uiLocale === 'en-US'
+      ? 'Academic/Clinical multi-page CV mode active — forced 1-page compression is disabled'
+      : '当前为学术/临床长 CV 多页模式，已关闭强制压一页'
+    : uiLocale === 'en-US'
+      ? 'Forced 1-page compression is disabled for the current submission track'
+      : '当前投递轨已关闭强制压一页';
   const canFitPreviewOnePage = Boolean(isMeasuredPreview && physicalMetrics.actualPageCount > 1);
   const previewFillLabel = isMeasuredPreview
     ? `${physicalMetrics.actualFillPercent}% · ${physicalMetrics.actualPageCount} ${t('studio.preview.pageUnit')}`
@@ -2767,7 +2876,7 @@ const AppInner: React.FC = () => {
     () =>
       [
         resumeDoc.id,
-        contentFingerprint,
+        sheetGeometryFingerprint,
         effectiveDisplayTemplateId,
         effectiveRenderDoc.layout.density,
         effectiveRenderDoc.layout.fontScale,
@@ -2780,7 +2889,7 @@ const AppInner: React.FC = () => {
       ].join('::'),
     [
       resumeDoc.id,
-      contentFingerprint,
+      sheetGeometryFingerprint,
       effectiveDisplayTemplateId,
       effectiveRenderDoc.layout.density,
       effectiveRenderDoc.layout.fontScale,
@@ -4585,12 +4694,23 @@ const AppInner: React.FC = () => {
         toast.info(t('studio.toast.docxFreeFallback', { name: fallbackTpl.name }));
       }
       const isMasked = options?.overrideRedacted ?? privacyMask;
+      const targetPolicy = resolveDocumentPolicy(targetDoc);
+      const allowExportAvatar = targetPolicy.showAvatar;
+      const docxTargetDoc: ResumeDocument = allowExportAvatar
+        ? targetDoc
+        : {
+            ...targetDoc,
+            layout: {
+              ...targetDoc.layout,
+              showAvatar: false,
+            },
+          };
       const resolveAvatarDataUrl = async (): Promise<string | null> => {
-        if (isMasked) return null;
-        if (!targetDoc.basics.hasAvatar || targetDoc.layout.showAvatar === false) {
+        if (isMasked || !allowExportAvatar) return null;
+        if (!docxTargetDoc.basics.hasAvatar || docxTargetDoc.layout.showAvatar === false) {
           return null;
         }
-        const stored = await loadAvatarBlob(targetDoc.id);
+        const stored = await loadAvatarBlob(docxTargetDoc.id);
         if (typeof stored === 'string' && stored.startsWith('data:')) return stored;
         if (stored instanceof Blob) {
           return await new Promise<string | null>((resolve) => {
@@ -4605,10 +4725,10 @@ const AppInner: React.FC = () => {
       };
       void resolveAvatarDataUrl()
         .then((avatarDataUrl) =>
-          exportToDocxBlob(targetDoc, { avatarDataUrl, privacyMask: isMasked })
+          exportToDocxBlob(docxTargetDoc, { avatarDataUrl, privacyMask: isMasked })
         )
         .then((blob) => {
-          const baseName = buildSafeExportBasename(targetDoc, isMasked);
+          const baseName = buildSafeExportBasename(docxTargetDoc, isMasked);
           triggerBrowserDownload(`${baseName}.docx`, blob);
           toast.success(
             isMasked ? t('studio.toast.docxExportedMasked') : t('studio.toast.docxExported')
@@ -4733,6 +4853,24 @@ const AppInner: React.FC = () => {
 
   const handleAutoFitOnePage = useCallback(() => {
     if (pdfExportInFlightRef.current) return;
+    const guardDoc = latestResumeDocRef.current;
+    const guardPolicy = resolveDocumentPolicy(guardDoc);
+    const guardUnlimitedCv =
+      guardPolicy.track.id === 'academic-clinical-cv' ||
+      guardDoc.targetProfile?.preferredPageLimit === 'unlimited-cv' ||
+      guardDoc.layout.preferredPageLimit === 'unlimited-cv';
+    if (guardPolicy.track.allowOnePageFitter === false || guardUnlimitedCv) {
+      toast.info(
+        guardUnlimitedCv
+          ? uiLocale === 'en-US'
+            ? 'Academic/Clinical multi-page CV mode active — forced 1-page compression is disabled'
+            : '当前为学术/临床长 CV 多页模式，已关闭强制压一页'
+          : uiLocale === 'en-US'
+            ? 'Forced 1-page compression is disabled for the current submission track'
+            : '当前投递轨已关闭强制压一页'
+      );
+      return;
+    }
     if (!sheetRef.current) {
       toast.info(t('studio.toast.onePageNeedSheetView'));
       return;
@@ -4908,6 +5046,7 @@ const AppInner: React.FC = () => {
     previewLayoutPatch,
     syncPaginationBeforePrint,
     t,
+    uiLocale,
     updateResumeDoc,
   ]);
   const autoFitOnePageRef = useRef(handleAutoFitOnePage);
@@ -7593,13 +7732,15 @@ const AppInner: React.FC = () => {
               </span>
               <Chip
                 color={
-                  (isMeasuredPreview
-                    ? physicalMetrics.actualFillPercent <= 100 && physicalMetrics.actualFillPercent >= 70
-                    : auditReport.pageFitStatus === 'ideal-one-page')
-                    ? 'lime'
-                    : (isMeasuredPreview ? physicalMetrics.actualFillPercent < 70 : auditReport.pageFitStatus === 'underfilled')
-                      ? 'neutral'
-                      : 'orange'
+                  isUnlimitedCvMode
+                    ? 'blue'
+                    : (isMeasuredPreview
+                          ? physicalMetrics.actualFillPercent <= 100 && physicalMetrics.actualFillPercent >= 70
+                          : auditReport.pageFitStatus === 'ideal-one-page')
+                      ? 'lime'
+                      : (isMeasuredPreview ? physicalMetrics.actualFillPercent < 70 : auditReport.pageFitStatus === 'underfilled')
+                        ? 'neutral'
+                        : 'orange'
                 }
                 variant="caption"
                 className="shrink-0"
@@ -7609,9 +7750,43 @@ const AppInner: React.FC = () => {
                   ? `${physicalMetrics.actualPageCount} ${t('studio.preview.pageUnit')}`
                   : previewFillLabel}
               </Chip>
-              {previewMode === 'a4-paper' && !useTryOnToolsMenu && (canFitPreviewOnePage || currentCompactLevel > 0) ? (
+              {previewMode === 'a4-paper' &&
+              !useTryOnToolsMenu &&
+              (canFitPreviewOnePage || currentCompactLevel > 0 || isOnePageFitterBlocked) ? (
                 <div className="flex shrink-0 items-center gap-1">
-                  {canFitPreviewOnePage ? (
+                  {isOnePageFitterBlocked ? (
+                    <>
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        leadingIcon={RiContractUpDownLine}
+                        disabled
+                        aria-label={t('studio.preview.fitOnePage')}
+                        title={onePageDisabledTooltip}
+                        iconOnly={showTryOnDock}
+                        className="shrink-0"
+                      >
+                        {t('studio.preview.fitOnePage')}
+                      </Button>
+                      {!showTryOnDock ? (
+                        <Chip
+                          color="blue"
+                          variant="caption"
+                          data-testid="cv-multipage-guard-badge"
+                          title={onePageDisabledTooltip}
+                          className="shrink-0"
+                        >
+                          {isUnlimitedCvMode
+                            ? isEn
+                              ? 'Multi-page CV · Free'
+                              : '长 CV 多页保护 · 免费'
+                            : isEn
+                              ? 'No 1-page clamp'
+                              : '已关闭强压一页'}
+                        </Chip>
+                      ) : null}
+                    </>
+                  ) : canFitPreviewOnePage ? (
                     <Button
                       variant="secondary"
                       size="xs"
@@ -7665,7 +7840,7 @@ const AppInner: React.FC = () => {
                       <RiSparkling2Line className="size-4 shrink-0" aria-hidden />
                       {t('studio.preview.metrics')}
                     </DropdownItem>
-                    {canFitPreviewOnePage ? (
+                    {canFitPreviewOnePage && !isOnePageFitterBlocked ? (
                       <DropdownItem onSelect={handleAutoFitOnePage}>{t('studio.preview.fitOnePage')}</DropdownItem>
                     ) : null}
                     {currentCompactLevel > 0 ? (
@@ -7892,14 +8067,14 @@ const AppInner: React.FC = () => {
                           ? freeExportAccentColor
                           : previewAccentColor || previewLayoutPatch?.accentColor || null
                       }
-                      avatarUrl={effectiveAvatarUrl}
+                      avatarUrl={effectivePreviewAvatarUrl}
                       transitionKey={canvasTransitionKey}
                       overflowMm={
-                        physicalMetrics?.measured === false
+                        isOnePageFitterBlocked || physicalMetrics?.measured === false
                           ? undefined
                           : physicalMetrics?.overflowMm
                       }
-                      onOnePageFit={fitOnePageFromCanvas}
+                      onOnePageFit={isOnePageFitterBlocked ? undefined : fitOnePageFromCanvas}
                       isOnePageFitting={isOnePageFitting}
                       justConvergedOnePage={justConvergedOnePage}
                       onSelectCanvasBlock={handleSelectCanvasBlock}
@@ -7928,7 +8103,7 @@ const AppInner: React.FC = () => {
                             highlightMetrics={highlightMetrics}
                             previewTemplateId={exportTemplateId}
                             previewAccentColor={freeExportAccentColor}
-                            avatarUrl={effectiveAvatarUrl}
+                            avatarUrl={effectivePreviewAvatarUrl}
                             thumbnailMode
                           />
                         </div>
