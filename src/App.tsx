@@ -79,6 +79,7 @@ import {
 import {
   getDeviceTokenExpiryMs,
   getPurchaseExpiryMs,
+  parseTicketPayload,
   readCrossTabLicenseState,
   shouldSkipRecentLicenseVerify,
   subscribeCrossTabLicenseSync,
@@ -1675,16 +1676,35 @@ const AppInner: React.FC = () => {
   const [isOnePageFitting, setIsOnePageFitting] = useState(false);
   const [justConvergedOnePage, setJustConvergedOnePage] = useState(false);
   const [openProseTightening, setOpenProseTightening] = useState(false);
+  useEffect(() => {
+    if (!openProseTightening) return;
+    if (appRoute !== 'studio' || leftTab !== 'clinic') {
+      setOpenProseTightening(false);
+      return;
+    }
+    const timeout = setTimeout(() => setOpenProseTightening(false), 1000);
+    return () => clearTimeout(timeout);
+  }, [appRoute, leftTab, openProseTightening]);
   const focusProseTightening = useCallback((clinic: HTMLDivElement | null) => {
     if (!clinic || !openProseTightening) return;
-    const title = tRef.current('studio.clinic.proseTighteningTitle');
-    const trigger = Array.from(clinic.querySelectorAll<HTMLButtonElement>('button[aria-expanded]'))
-      .find((button) => button.textContent?.includes(title));
-    if (!trigger) return;
     const frame = requestAnimationFrame(() => {
-      if (trigger.getAttribute('aria-expanded') === 'false') trigger.click();
-      trigger.focus({ preventScroll: true });
-      trigger.scrollIntoView?.({ block: 'center' });
+      const title = tRef.current('studio.clinic.proseTighteningTitle');
+      const findTrigger = () => Array.from(clinic.querySelectorAll<HTMLButtonElement>('button[aria-expanded]'))
+        .find((button) => button.textContent?.includes(title));
+      let trigger = findTrigger();
+      if (!trigger) {
+        const auditTab = Array.from(clinic.querySelectorAll<HTMLButtonElement>('button[aria-pressed="false"]'))
+          .find((button) => /^(6 维体检（|6D Audit \()/.test(button.textContent?.trim() ?? ''));
+        if (auditTab) {
+          flushSync(() => auditTab.click());
+          trigger = findTrigger();
+        }
+      }
+      if (trigger) {
+        if (trigger.getAttribute('aria-expanded') === 'false') trigger.click();
+        trigger.focus({ preventScroll: true });
+        trigger.scrollIntoView?.({ block: 'center' });
+      }
       setOpenProseTightening(false);
     });
     return () => cancelAnimationFrame(frame);
@@ -1895,7 +1915,11 @@ const AppInner: React.FC = () => {
     previewScrollFade.reset();
   }, [previewMode, resumeDoc.id, previewScrollFade.reset]);
 
-  const clearExpiredPurchase = useCallback((state: LicenseState, now: number) => {
+  const clearExpiredPurchase = useCallback((
+    state: LicenseState,
+    now: number,
+    { allowOnlineRecovery = false, previous = state }: { allowOnlineRecovery?: boolean; previous?: LicenseState } = {},
+  ) => {
     const deadline = getPurchaseExpiryMs(state);
     if (deadline === null || now < deadline) {
       if (state.deviceToken && warnedClockTokenRef.current === state.deviceToken) {
@@ -1912,7 +1936,8 @@ const AppInner: React.FC = () => {
       // An explicit time ignores the wall clock. The verifier still checks the signature and stored clock floors.
       const checked = verifyBootLicenseState({ ...state, tier: 'pro' }, { nowSec: 0 });
       if (checked.deviceToken) {
-        if (state.tier !== 'community') setLicenseState({ ...state, tier: 'community' }, state);
+        if (state.tier !== 'community') setLicenseState({ ...state, tier: 'community' }, previous);
+        if (allowOnlineRecovery) return false;
         if (warnedClockTokenRef.current !== state.deviceToken) {
           warnedClockTokenRef.current = state.deviceToken;
           toast.info(tRef.current('studio.toast.licenseClockAhead'));
@@ -1920,7 +1945,7 @@ const AppInner: React.FC = () => {
         return true;
       }
     }
-    setLicenseState({ ...state, tier: 'community', deviceToken: undefined }, state);
+    setLicenseState({ ...state, tier: 'community', deviceToken: undefined }, previous);
     bootLicenseToastSentRef.current = true;
     toast.error(tRef.current('studio.toast.licenseExpired'));
     return true;
@@ -1930,17 +1955,20 @@ const AppInner: React.FC = () => {
   // preserve expired signed tickets for online recovery while clearing explicitly rejected/invalid ones.
   const runOnlineLicenseCheck = useCallback(
     (trigger: 'boot' | 'visibility' | 'scheduled' | 'online') => {
-      const current = licenseStateRef.current;
-      const isDevSandbox = isSandboxPreviewAllowed() && current.sandboxPreviewEnabled;
+      const state = licenseStateRef.current;
+      const isDevSandbox = isSandboxPreviewAllowed() && state.sandboxPreviewEnabled;
       const isRecoveryEligible =
-        current.tier === 'community' &&
-        Boolean(current.deviceToken) &&
-        Boolean(current.licenseKey);
+        state.tier === 'community' &&
+        Boolean(state.deviceToken) &&
+        Boolean(state.licenseKey);
 
-      if (isDevSandbox || (current.tier !== 'pro' && !isRecoveryEligible)) return;
+      if (isDevSandbox || (state.tier !== 'pro' && !isRecoveryEligible)) return;
 
       const now = Date.now();
-      if (clearExpiredPurchase(current, now)) return;
+      const allowOnlineRecovery = (trigger === 'boot' || trigger === 'online') && navigator.onLine;
+      if (clearExpiredPurchase(state, now, { allowOnlineRecovery })) return;
+      const current = licenseStateRef.current;
+      if (current.deviceToken !== state.deviceToken) return;
       const expiryMs = current.deviceToken ? getDeviceTokenExpiryMs(current.deviceToken) : null;
       const isAtOrPastExpiry = expiryMs !== null && now >= expiryMs;
 
@@ -1983,17 +2011,18 @@ const AppInner: React.FC = () => {
         .then((res) => {
           const latest = licenseStateRef.current;
           // Ignore stale verification if user replaced or cleared license while request was in flight
-          if (latest.deviceToken !== tokenBeingChecked || clearExpiredPurchase(latest, Date.now())) return;
+          if (latest.deviceToken !== tokenBeingChecked) return;
           if (res.valid) {
             const nextToken = res.renewedDeviceToken || latest.deviceToken;
             const restoredFromOfflineExpiry = latest.tier !== 'pro';
+            const renewed: LicenseState = {
+              ...latest,
+              tier: 'pro',
+              deviceToken: nextToken,
+              expiresAt: parseTicketPayload(res.renewedDeviceToken ?? '')?.expiresAt ?? latest.expiresAt,
+            };
+            if (clearExpiredPurchase(renewed, Date.now(), { previous: latest })) return;
             if (restoredFromOfflineExpiry || nextToken !== latest.deviceToken) {
-              const renewed: LicenseState = {
-                ...latest,
-                tier: 'pro',
-                deviceToken: nextToken,
-              };
-              if (clearExpiredPurchase(renewed, Date.now())) return;
               setLicenseState(renewed, latest);
               if (restoredFromOfflineExpiry) {
                 bootLicenseToastSentRef.current = false;
@@ -2004,6 +2033,7 @@ const AppInner: React.FC = () => {
           }
 
           if (res.preserveTokenForOnlineRecovery === true) {
+            if (clearExpiredPurchase(latest, Date.now())) return;
             // Offline ticket grace expired without server rejection: disable Pro immediately,
             // but retain the signed deviceToken so the `online` listener can renew automatically.
             if (latest.tier !== 'community') {
@@ -2026,14 +2056,11 @@ const AppInner: React.FC = () => {
             deviceToken: undefined,
           };
           setLicenseState(downgraded, latest);
-          if (!bootLicenseToastSentRef.current) {
-            bootLicenseToastSentRef.current = true;
-            toast.error(
-              uiLocaleRef.current === 'en-US'
-                ? tRef.current('studio.toast.licenseRevokedOrExpired')
-                : res.message || tRef.current('studio.toast.licenseRevokedOrExpired')
-            );
-          }
+          bootLicenseToastSentRef.current = true;
+          const message = res.reason === 'EXPIRED'
+            ? tRef.current('studio.toast.licenseExpired')
+            : (uiLocaleRef.current === 'en-US' ? undefined : res.message) || tRef.current('studio.toast.licenseRevokedOrExpired');
+          toast.error(message);
         })
         .finally(() => {
           licenseVerifyInFlightRef.current = false;
@@ -2280,6 +2307,7 @@ const AppInner: React.FC = () => {
   useEffect(() => {
     if (appRoute !== 'studio' || studioBootCommittedRef.current) return;
     studioBootCommittedRef.current = true;
+    const hadExternalConflict = Boolean(getActiveSaveConflict());
     let skipStaleBootRegister = false;
 
     if (latestResumeDocRef.current === initialLoad.doc) {
@@ -2346,6 +2374,8 @@ const AppInner: React.FC = () => {
       });
       if (pendingSaveDocRef.current === null) {
         lastCommittedDocRef.current = latestResumeDocRef.current;
+      }
+      if (!hadExternalConflict) {
         activeStorageRevisionRef.current = readActiveStorageRevision(latestResumeDocRef.current.id);
       }
       setDocIndex(initializedIndex);
@@ -3146,6 +3176,8 @@ const AppInner: React.FC = () => {
   };
 
   const handleDeleteDocument = (docId: string) => {
+    const flushRes = flushPendingActiveSave();
+    if (flushRes && !flushRes.ok) return;
     const index = listResumeDocuments();
     if (index.length <= 1 || !index.some(({ id }) => id === docId)) return;
     const deletingActive = docId === resumeDoc.id;
@@ -3177,6 +3209,12 @@ const AppInner: React.FC = () => {
         return;
       }
       reportStorageWriteResult(result);
+    } else {
+      const conflict = getActiveSaveConflict();
+      if (conflict) {
+        reportStorageWriteResult(conflict);
+        return;
+      }
     }
     if (!deleteResumeDocumentById(docId)) {
       if (nextActive) {
@@ -3186,6 +3224,8 @@ const AppInner: React.FC = () => {
       toast.error(t('studio.toast.docDeleteIndexFailed'));
       return;
     }
+    const survivingId = deletingActive && nextActive ? nextActive.id : resumeDoc.id;
+    activeStorageRevisionRef.current = readActiveStorageRevision(survivingId);
 
     deletedDocIdsRef.current.add(docId);
     if (pendingSaveDocRef.current?.id === docId) {
@@ -4165,6 +4205,12 @@ const AppInner: React.FC = () => {
 
       let existingDocs = currentIndex;
       for (const original of originals) {
+        const isActive = activeStorageRevisionRef.current?.docId === original.id;
+        const conflict = isActive && getActiveSaveConflict();
+        if (conflict) {
+          reportStorageWriteResult(conflict);
+          return;
+        }
         const master = existingDocs.find((d) => d.role === 'master');
         const archiveRes = saveResumeDocumentById(original.id, original, {
           role: master ? 'tailored' : 'master',
@@ -4177,6 +4223,7 @@ const AppInner: React.FC = () => {
           toast.error(t('studio.toast.importArchiveFailed'));
           return;
         }
+        if (isActive) activeStorageRevisionRef.current = readActiveStorageRevision(original.id);
         setHasStoredLocalData(true);
       }
 
@@ -4202,7 +4249,7 @@ const AppInner: React.FC = () => {
         targetJobTitle: params.doc.targetRole || undefined,
       });
     },
-    [commitImportedDocument, flushPendingActiveSave, t]
+    [commitImportedDocument, flushPendingActiveSave, getActiveSaveConflict, reportStorageWriteResult, t]
   );
 
   const handleResolveQuotaKeepExisting = useCallback(() => {
@@ -4675,6 +4722,11 @@ const AppInner: React.FC = () => {
       return;
     }
 
+    if (autoFitRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(autoFitRafRef.current);
+      autoFitRafRef.current = null;
+    }
+
     // The fitter probes the live DOM and needs the latest text before measuring.
     flushSync(() => setIsOnePageFitting(true));
     const sheetEl = sheetRef.current;
@@ -4720,6 +4772,9 @@ const AppInner: React.FC = () => {
         scale: a4Scale,
         currentCompactLevel: baseLayout.compactLevel ?? 0,
       });
+    } catch (error) {
+      setIsOnePageFitting(false);
+      throw error;
     } finally {
       for (const [prop, prevVal] of savedInlineVars.entries()) {
         if (prevVal) {
@@ -4728,10 +4783,10 @@ const AppInner: React.FC = () => {
           sheetEl.style.removeProperty(prop);
         }
       }
-      setIsOnePageFitting(false);
     }
 
     if (res.unmeasured) {
+      setIsOnePageFitting(false);
       setJustConvergedOnePage(false);
       toast.info(t('studio.toast.onePageUnmeasured'));
       return;
@@ -4795,7 +4850,12 @@ const AppInner: React.FC = () => {
     }
 
     const syncAndReportFit = () => {
-      const metrics = syncPaginationBeforePrint(syncOptions);
+      let metrics: PhysicalPageMetrics | undefined;
+      try {
+        metrics = syncPaginationBeforePrint(syncOptions);
+      } finally {
+        setIsOnePageFitting(false);
+      }
       if (!res.fitted || latestResumeDocRef.current.id !== expectedDocId ||
           effectiveDisplayTemplateIdRef.current !== expectedTemplateId) return;
       if (metrics && metrics.actualPageCount > 1) {
@@ -4814,10 +4874,6 @@ const AppInner: React.FC = () => {
       }, 3000);
       toast.success(t('studio.toast.onePageFitted', { level: res.compactLevel }));
     };
-    if (autoFitRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(autoFitRafRef.current);
-      autoFitRafRef.current = null;
-    }
     if (typeof requestAnimationFrame === 'function') {
       autoFitRafRef.current = requestAnimationFrame(() => {
         autoFitRafRef.current = null;

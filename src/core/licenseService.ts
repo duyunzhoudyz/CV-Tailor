@@ -642,8 +642,15 @@ export async function verifyCurrentDeviceToken(
   nowSecOrOptions?: number | VerifyDeviceTokenOptions
 ): Promise<DeviceVerification> {
   const opts = typeof nowSecOrOptions === 'number' ? { nowSec: nowSecOrOptions } : nowSecOrOptions;
+  const canRecoverFromWallClockExpiry = (result: DeviceVerification) => {
+    // An explicit verification time still applies. Only the browser wall clock can be ignored for recovery.
+    if (result.reason !== 'EXPIRED' || opts?.nowSec !== undefined) return false;
+    const checked = verifyLocalDeviceToken(deviceToken, { ...opts, nowSec: 0 });
+    return checked.valid || checked.preserveTokenForOnlineRecovery === true;
+  };
   const local = verifyLocalDeviceToken(deviceToken, opts);
-  if ((!local.valid && !local.preserveTokenForOnlineRecovery) || deviceToken.startsWith('local.')) {
+  if (deviceToken.startsWith('local.') ||
+      (!local.valid && !local.preserveTokenForOnlineRecovery && !canRecoverFromWallClockExpiry(local))) {
     return local.valid ? local : { ...local, preserveTokenForOnlineRecovery: false };
   }
 
@@ -682,7 +689,7 @@ export async function verifyCurrentDeviceToken(
   }
   // Recheck after the request: an outage or old server cannot extend the offline ticket.
   const current = verifyLocalDeviceToken(deviceToken, opts);
-  return current;
+  return canRecoverFromWallClockExpiry(current) ? { ...current, preserveTokenForOnlineRecovery: true } : current;
 }
 
 export function readCrossTabLicenseState(previous?: Pick<LicenseState, 'tier' | 'deviceToken'>): LicenseState | null {
@@ -739,7 +746,7 @@ if (typeof window !== 'undefined') {
         if (verified !== state) {
           const { deviceToken } = state;
           const deadline = getPurchaseExpiryMs(state);
-          // An explicit time ignores the wall clock while still checking the signature and saved clock floors.
+          // Keep a wall-clock-expired ticket in Community so boot can ask the server to confirm the deadline.
           const retainForRecovery = typeof deviceToken === 'string' && !deviceToken.startsWith('local.') &&
             deadline !== null && Number.isFinite(deadline) && Date.now() >= deadline &&
             verifyBootLicenseState(state, { nowSec: 0 }).deviceToken === deviceToken;

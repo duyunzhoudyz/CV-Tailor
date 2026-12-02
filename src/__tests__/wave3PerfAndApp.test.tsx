@@ -1,6 +1,7 @@
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useDeferredValue } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { Toaster, toast } from '../components/base/toast/toast';
@@ -11,15 +12,23 @@ import { DEFAULT_RESUME_DOCUMENT } from '../core/sampleResumes';
 import {
   ACTIVE_RESUME_KEY,
   ensureDefaultMasterIndex,
+  listResumeDocuments,
   loadActiveResume,
   loadResumeDocumentById,
   saveActiveResume,
+  saveResumeDocumentById,
 } from '../core/storageRepository';
 import * as auditEngine from '../methodology/resumeAuditEngine';
+import * as pageCanvas from '../templates/renderer/A4PageCanvas';
 import * as onePageFitter from '../templates/renderer/onePageFitter';
 import * as printChannel from '../templates/renderer/printChannel';
 import { ResumeSheetRenderer } from '../templates/ResumeSheetRenderer';
 import { getTemplateById } from '../templates/templateCatalog';
+
+vi.mock('react', async (importOriginal) => {
+  const react = await importOriginal<typeof import('react')>();
+  return { ...react, useDeferredValue: vi.fn(react.useDeferredValue) };
+});
 
 const loadZip = vi.hoisted(() => vi.fn());
 vi.mock('jszip', async (importOriginal) => {
@@ -38,19 +47,53 @@ function readBlob(blob: Blob) {
 
 const licenseStorageKey = 'rmp_license_state_v1';
 
-function signedMonthlyLicense(now: number) {
-  const expiresAt = new Date(now + 10 * 60_000).toISOString();
+function monthlyLicenseSigner() {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   vi.stubEnv('VITE_LICENSE_ED25519_PUBLIC_KEY', publicKey.export({ type: 'spki', format: 'pem' }).toString());
   const licenseKey = 'JJ-PRO-M-SKIP-0001';
-  const claims = Buffer.from(JSON.stringify({
-    code: licenseKey, deviceId: getOrCreateDeviceId(), alg: 'Ed25519', deviceBound: true,
-    iat: now / 1000 - 60, exp: now / 1000 + 3600, expiresAt,
-  })).toString('base64url');
-  const signature = sign(null, Buffer.from(claims), privateKey).toString('base64url');
-  return {
-    tier: 'pro', plan: 'monthly', licenseKey, deviceToken: claims + '.' + signature, expiresAt, sandboxPreviewEnabled: false,
-  } as const;
+  return (now: number) => {
+    const expiresAt = new Date(now + 10 * 60_000).toISOString();
+    const claims = Buffer.from(JSON.stringify({
+      code: licenseKey, deviceId: getOrCreateDeviceId(), alg: 'Ed25519', deviceBound: true,
+      iat: now / 1000 - 60, exp: now / 1000 + 3600, expiresAt,
+    })).toString('base64url');
+    const signature = sign(null, Buffer.from(claims), privateKey).toString('base64url');
+    return {
+      tier: 'pro', plan: 'monthly', licenseKey, deviceToken: claims + '.' + signature, expiresAt, sandboxPreviewEnabled: false,
+    } as const;
+  };
+}
+
+function resumeFixture(id: string, fullName: string) {
+  const doc = structuredClone(DEFAULT_RESUME_DOCUMENT);
+  return { ...doc, id, title: fullName, basics: { ...doc.basics, fullName } };
+}
+
+async function clickInAct(element: HTMLElement) {
+  await act(async () => { fireEvent.click(element); });
+}
+
+async function deleteFromLibrary(title: string) {
+  await clickInAct(screen.getByRole('radio', { name: /多岗与简历库/ }));
+  await clickInAct(await screen.findByRole('button', { name: '管理全部简历与跨版本 Diff' }));
+  await clickInAct(await screen.findByRole('button', { name: `删除简历 ${title}` }));
+  await clickInAct(await screen.findByRole('button', { name: '确认删除' }));
+  await clickInAct(screen.getByRole('button', { name: '关闭文档库抽屉' }));
+}
+
+async function editActiveName(before: string, after: string) {
+  await clickInAct(screen.getByRole('radio', { name: '内容与改写' }));
+  await clickInAct(screen.getByRole('button', { name: '基础' }));
+  await act(async () => { fireEvent.change(screen.getByDisplayValue(before), { target: { value: after } }); });
+}
+
+function mockOverflowingSheet() {
+  const measure = HTMLElement.prototype.getBoundingClientRect;
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this.id === 'resume-a4-sheet') return new DOMRect(0, 0, 794, 1300);
+    if (this.classList.contains('a4-mm-ruler')) return new DOMRect(0, 0, 794, 1122);
+    return measure.call(this);
+  });
 }
 
 const canvas = () => document.getElementById('resume-a4-sheet');
@@ -66,6 +109,7 @@ afterEach(() => {
   toast.dismiss();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.mocked(useDeferredValue).mockReset();
   vi.unstubAllEnvs();
   localStorage.clear();
   window.history.replaceState(null, '', '/');
@@ -105,7 +149,7 @@ describe('Wave 3 performance and Studio integration', () => {
     expect(report.dimensions.map(({ label }) => label)).toContain('ATS Readability & Structure');
     expect(report.dimensions.every(({ label }) => !/\p{Script=Han}/u.test(label))).toBe(true);
 
-    await user.click(screen.getByRole('radio', { name: /Audit & clinic/ }));
+    await clickInAct(screen.getByRole('radio', { name: /Audit & clinic/ }));
     expect(await screen.findByText('ATS Structure')).toBeInTheDocument();
   });
 
@@ -144,7 +188,7 @@ describe('Wave 3 performance and Studio integration', () => {
   it('places Pro try-on controls over the bottom of the preview and leaves the toolbar on one row', async () => {
     const user = userEvent.setup();
     render(<App />);
-    await user.click(screen.getByRole('radio', { name: /模板与精排/ }));
+    await clickInAct(screen.getByRole('radio', { name: /模板与精排/ }));
     await user.click(await screen.findByRole('button', { name: /试穿预览 Pro 模板「典藏象牙/ }));
 
     const dock = screen.getByRole('group', { name: 'Pro 试穿中' });
@@ -163,14 +207,9 @@ describe('Wave 3 performance and Studio integration', () => {
     expect(dock).not.toBeInTheDocument();
   });
 
-  it('opens and focuses the clinic widow-line panel when the freshly edited sheet still overflows', async () => {
+  it.each(['editor', 'interview'] as const)('focuses the clinic widow-line panel for overflow from %s', async (view) => {
     const user = userEvent.setup();
-    const measure = HTMLElement.prototype.getBoundingClientRect;
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      if (this.id === 'resume-a4-sheet') return new DOMRect(0, 0, 794, 1300);
-      if (this.classList.contains('a4-mm-ruler')) return new DOMRect(0, 0, 794, 1122);
-      return measure.call(this);
-    });
+    mockOverflowingSheet();
     const fit = vi.spyOn(onePageFitter, 'fitSheetToOnePageDom').mockImplementation((sheet) => {
       expect(sheet).toHaveTextContent('刚修改的一页压缩稿');
       return { compactLevel: 100, fitted: false, reachedReadabilityFloor: true, remainingOverflowPx: 70, iterations: 7 };
@@ -178,6 +217,11 @@ describe('Wave 3 performance and Studio integration', () => {
     render(<><App /><Toaster duration={Infinity} /></>);
     await user.click(screen.getByRole('button', { name: '基础' }));
     fireEvent.change(screen.getByDisplayValue(DEFAULT_RESUME_DOCUMENT.basics.fullName), { target: { value: '刚修改的一页压缩稿' } });
+    if (view === 'interview') {
+      await clickInAct(screen.getByRole('radio', { name: /方法论体检/ }));
+      await user.click(await screen.findByRole('button', { name: '面试弹药库' }));
+      expect(screen.queryByRole('button', { name: /文风精炼 · 同质动词与孤行省行/ })).not.toBeInTheDocument();
+    }
     const toolbar = within(screen.getByTestId('preview-stage-toolbar'));
     await user.click(await toolbar.findByRole('button', { name: '一键压至一页' }));
     expect(fit).toHaveBeenCalledTimes(1);
@@ -185,6 +229,102 @@ describe('Wave 3 performance and Studio integration', () => {
     const disclosure = await screen.findByRole('button', { name: /文风精炼 · 同质动词与孤行省行/ });
     await waitFor(() => expect(disclosure).toHaveAttribute('aria-expanded', 'true'));
     expect(disclosure).toHaveFocus();
+  });
+
+  it('measures the live text in the fit frame while the deferred preview still has the old text', async () => {
+    mockOverflowingSheet();
+    vi.mocked(useDeferredValue).mockImplementation((value) =>
+      typeof value === 'object' && value !== null && 'basics' in value
+        ? { ...value, basics: DEFAULT_RESUME_DOCUMENT.basics }
+        : value
+    );
+    vi.spyOn(onePageFitter, 'fitSheetToOnePageDom').mockReturnValue({
+      compactLevel: 0, fitted: true, reachedReadabilityFloor: false, remainingOverflowPx: 0, iterations: 1,
+    });
+    const updatedName = '复测前的最新文字';
+    const measureSheet = pageCanvas.measureSheetPageGeometry;
+    const measuredText: string[] = [];
+    render(<App />);
+    await clickInAct(screen.getByRole('button', { name: '基础' }));
+    const toolbar = within(screen.getByTestId('preview-stage-toolbar'));
+    const fitButton = await toolbar.findByRole('button', { name: '一键压至一页' });
+    vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
+    await clickInAct(fitButton);
+    await act(async () => {
+      fireEvent.change(screen.getByDisplayValue(DEFAULT_RESUME_DOCUMENT.basics.fullName), { target: { value: updatedName } });
+    });
+    vi.spyOn(pageCanvas, 'measureSheetPageGeometry').mockImplementation((sheet, options) => {
+      measuredText.push(sheet.textContent ?? '');
+      return measureSheet(sheet, options);
+    });
+
+    act(() => vi.advanceTimersToNextFrame());
+
+    expect(measuredText).toEqual([expect.stringContaining(updatedName)]);
+  });
+
+  it('saves a non-default free template chosen on the landing page after Studio boots', async () => {
+    window.history.replaceState(null, '', '/#/');
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const user = userEvent.setup();
+    const notice = vi.spyOn(toast, 'info');
+    const template = getTemplateById('campus-scholar');
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: /展开查阅全部 21 套版式/ }));
+    await user.click(screen.getByRole('button', { name: new RegExp(template.name) }));
+    await screen.findByTestId('preview-stage-toolbar');
+
+    await waitFor(() => expect(localStorage.getItem(ACTIVE_RESUME_KEY)).toEqual(expect.stringContaining(template.id)));
+    expect(loadActiveResume(DEFAULT_RESUME_DOCUMENT, { heal: false }).doc.layout.templateId).toBe(template.id);
+    expect(loadResumeDocumentById(DEFAULT_RESUME_DOCUMENT.id)?.layout.templateId).toBe(template.id);
+    expect(notice).not.toHaveBeenCalledWith(expect.stringContaining('检测到另一标签页'), expect.anything());
+  });
+
+  it('saves the active tailored version after its parent master is deleted in the same tab', async () => {
+    const master = resumeFixture('deleted-master', '待删母版');
+    const tailored = resumeFixture('remaining-tailored', '剩余定向版');
+    ensureDefaultMasterIndex(master);
+    expect(saveResumeDocumentById(tailored.id, tailored, { role: 'tailored', parentId: master.id }).ok).toBe(true);
+    expect(saveActiveResume(tailored).ok).toBe(true);
+    const notice = vi.spyOn(toast, 'info');
+    render(<App />);
+
+    await deleteFromLibrary(master.title);
+    expect(listResumeDocuments().map(({ id }) => id)).toEqual([tailored.id]);
+    await editActiveName(tailored.basics.fullName, '删除母版后的定向版');
+
+    await waitFor(() => expect(loadResumeDocumentById(tailored.id)?.basics.fullName).toBe('删除母版后的定向版'));
+    expect(loadActiveResume(tailored, { heal: false }).doc.basics.fullName).toBe('删除母版后的定向版');
+    expect(notice).not.toHaveBeenCalledWith(expect.stringContaining('检测到另一标签页'), expect.anything());
+  });
+
+  it('saves a recovery draft archived by import after cancelling the quota dialog', async () => {
+    const master = resumeFixture('quota-master', '文档库母版');
+    const tailored = resumeFixture('quota-tailored', '释放槽位');
+    const draft = resumeFixture('quota-recovery-draft', '未入库活动草稿');
+    ensureDefaultMasterIndex(master);
+    expect(saveResumeDocumentById(tailored.id, tailored, { role: 'tailored', parentId: master.id }).ok).toBe(true);
+    expect(saveActiveResume(draft).ok).toBe(true);
+    const notice = vi.spyOn(toast, 'info');
+    render(<App />);
+
+    await deleteFromLibrary(tailored.title);
+    expect(loadResumeDocumentById(draft.id)).toBeNull();
+    const json = JSON.stringify(resumeFixture('quota-import', '待导入简历'));
+    const file = new File([json], 'resume.json', { type: 'application/json' });
+    Object.defineProperty(file, 'text', { value: async () => json });
+    await clickInAct(screen.getByRole('button', { name: '导入' }));
+    const fileInput = await screen.findByLabelText('选择要上传的简历文件');
+    await act(async () => { fireEvent.change(fileInput, { target: { files: [file] } }); });
+    await clickInAct(await screen.findByRole('button', { name: '确认导入并体检' }));
+    const quota = within(await screen.findByRole('dialog', { name: '免费版文档库已达上限（2 份）' }));
+    expect(loadResumeDocumentById(draft.id)?.basics.fullName).toBe(draft.basics.fullName);
+    await clickInAct(quota.getByRole('button', { name: '继续现有简历' }));
+    await editActiveName(draft.basics.fullName, '取消导入后编辑草稿');
+
+    await waitFor(() => expect(loadResumeDocumentById(draft.id)?.basics.fullName).toBe('取消导入后编辑草稿'));
+    expect(loadActiveResume(draft, { heal: false }).doc.basics.fullName).toBe('取消导入后编辑草稿');
+    expect(notice).not.toHaveBeenCalledWith(expect.stringContaining('检测到另一标签页'), expect.anything());
   });
 
   it('keeps the draft editable and declines to overwrite a newer revision from a different tab', async () => {
@@ -214,7 +354,7 @@ describe('Wave 3 performance and Studio integration', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2030-02-03T04:05:06Z'));
     const now = Date.now();
-    const license = signedMonthlyLicense(now);
+    const license = monthlyLicenseSigner()(now);
     localStorage.setItem(licenseStorageKey, JSON.stringify(license));
     const licenseFetcher = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('offline'));
     const notice = vi.spyOn(toast, 'info');
@@ -225,11 +365,12 @@ describe('Wave 3 performance and Studio integration', () => {
     await act(async () => { window.dispatchEvent(new Event('online')); });
     expect(JSON.parse(localStorage.getItem(licenseStorageKey)!)).toMatchObject({ tier: 'community', deviceToken: license.deviceToken });
     expect(notice).toHaveBeenCalledWith(expect.stringContaining('请核对系统时间'));
+    expect(licenseFetcher).toHaveBeenCalledTimes(1);
 
     vi.setSystemTime(now + 1000);
     vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
     await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
-    expect(licenseFetcher).toHaveBeenCalledTimes(1);
+    expect(licenseFetcher).toHaveBeenCalledTimes(2);
     expect(JSON.parse(localStorage.getItem(licenseStorageKey)!)).toMatchObject({ tier: 'pro', deviceToken: license.deviceToken });
   });
 
@@ -238,7 +379,7 @@ describe('Wave 3 performance and Studio integration', () => {
     async (cause) => {
       vi.useFakeTimers();
       vi.setSystemTime(new Date('2030-02-03T04:05:06Z'));
-      const license = signedMonthlyLicense(Date.now());
+      const license = monthlyLicenseSigner()(Date.now());
       const deadline = Date.parse(license.expiresAt);
       const deviceToken = cause === 'invalid signature' ? license.deviceToken.split('.')[0] + '.AAAAAAAA' : license.deviceToken;
       if (cause === 'server-confirmed expiry') {
@@ -256,6 +397,58 @@ describe('Wave 3 performance and Studio integration', () => {
       else expect(stored).not.toHaveProperty('deviceToken');
     },
   );
+
+  it.each([200, 401, 403])('checks purchase expiry on cold boot and clears the ticket after server status %d', async (status) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2030-02-03T04:05:06Z'));
+    const license = monthlyLicenseSigner()(Date.now());
+    localStorage.setItem(licenseStorageKey, JSON.stringify(license));
+    vi.setSystemTime(Date.parse(license.expiresAt) + 1_000);
+    vi.resetModules();
+    await import('../core/licenseService');
+    expect(JSON.parse(localStorage.getItem(licenseStorageKey)!)).toMatchObject({ tier: 'community', deviceToken: license.deviceToken });
+
+    const response = status === 200 ? Response.json({ valid: false, reason: 'EXPIRED' }) : new Response(null, { status });
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response);
+    const info = vi.spyOn(toast, 'info');
+    const error = vi.spyOn(toast, 'error');
+    await act(async () => { render(<App />); });
+
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith('/api/license', expect.objectContaining({ method: 'POST' }));
+    expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toMatchObject({ action: 'verify', deviceToken: license.deviceToken });
+    const stored = JSON.parse(localStorage.getItem(licenseStorageKey)!);
+    expect(stored.tier).toBe('community');
+    expect(stored).not.toHaveProperty('deviceToken');
+    expect(info).not.toHaveBeenCalledWith(expect.stringContaining('请核对系统时间'));
+    expect(error).toHaveBeenCalledWith(translateUi('zh-CN', status === 200 ? 'studio.toast.licenseExpired' : 'studio.toast.licenseRevokedOrExpired'));
+  });
+
+  it('keeps Community and the recovery ticket on offline cold boot, then saves the renewed deadline when back online', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2030-02-03T04:05:06Z'));
+    const issue = monthlyLicenseSigner();
+    const license = issue(Date.now());
+    localStorage.setItem(licenseStorageKey, JSON.stringify(license));
+    vi.setSystemTime(Date.parse(license.expiresAt) + 1_000);
+    const onLine = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    const renewal = issue(Date.now());
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({
+      valid: true, renewedDeviceToken: renewal.deviceToken, expiresAt: renewal.expiresAt,
+    }));
+    const notice = vi.spyOn(toast, 'info');
+    await act(async () => { render(<App />); });
+
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(JSON.parse(localStorage.getItem(licenseStorageKey)!)).toMatchObject({ tier: 'community', deviceToken: license.deviceToken });
+    expect(notice).toHaveBeenCalledWith(expect.stringContaining('请核对系统时间'));
+
+    onLine.mockReturnValue(true);
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(localStorage.getItem(licenseStorageKey)!)).toMatchObject({
+      tier: 'pro', deviceToken: renewal.deviceToken, expiresAt: renewal.expiresAt,
+    });
+  });
 
   it('has both locales and matching placeholders for the new controls and notices', () => {
     const keys = [
