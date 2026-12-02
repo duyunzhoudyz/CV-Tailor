@@ -1,5 +1,6 @@
 import { ed25519 } from '@noble/curves/ed25519';
 import { bytesToHex } from '@noble/curves/utils';
+import { sha256 } from '@noble/hashes/sha2';
 import type { LicensePlanType, LicenseState } from './editionManager';
 
 const DEVICE_ID_STORAGE_KEY = 'jj_device_fingerprint_v1';
@@ -170,10 +171,10 @@ export interface TransferLicenseResponse extends RedeemLicenseResponse {
   remainingTransfersIn30d?: number;
 }
 
-function verifyIssuedDeviceToken<T extends RedeemLicenseResponse>(result: T, expectedLicenseKey?: string): T {
+function verifyIssuedDeviceToken<T extends RedeemLicenseResponse>(result: T, expectedLicenseKey: string): T {
   if (!result.ok || (typeof result.deviceToken === 'string' &&
-      (!expectedLicenseKey || parseTicketPayload(result.deviceToken)?.code === expectedLicenseKey) &&
-      verifyLocalDeviceToken(result.deviceToken).valid)) return result;
+      parseTicketPayload(result.deviceToken)?.code === expectedLicenseKey &&
+      verifyLocalDeviceToken(result.deviceToken, undefined, 'online').valid)) return result;
   return {
     ...result,
     ok: false,
@@ -219,7 +220,7 @@ export async function redeemSingleUseLicense(
       if (result.ok && normalizedKey === DEMO_KEY && isLocalDemoAllowed()) {
         return { ...result, deviceToken: `local.${DEMO_KEY}.${proof.deviceId}` };
       }
-      return verifyIssuedDeviceToken(result);
+      return verifyIssuedDeviceToken(result, normalizedKey);
     }
   } catch {
     // Network failure falls through. A real 16688 key must still be redeemed server-side.
@@ -258,34 +259,33 @@ interface PendingTransfer {
 
 const pendingTransfers = new Map<string, PendingTransfer>();
 
-async function sha256Hex(value: string): Promise<string | undefined> {
-  const digest = await crypto.subtle?.digest('SHA-256', new TextEncoder().encode(value));
-  return digest && bytesToHex(new Uint8Array(digest));
+async function sha256Hex(value: string): Promise<string> {
+  const bytes = new TextEncoder().encode(value);
+  if (!crypto.subtle?.digest) return bytesToHex(sha256(bytes));
+  return bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
 }
 
 async function prepareTransferRequest(licenseKey: string, owner: string, recoveryCode: string, deviceSecret: string) {
   const input = JSON.stringify([licenseKey, owner, recoveryCode, deviceSecret]);
   const [licenseDigest, requestDigest] = await Promise.all([sha256Hex(licenseKey), sha256Hex(input)]);
-  const storageKey = licenseDigest && `${PENDING_TRANSFER_KEY_PREFIX}${licenseDigest}`;
-  const memoryKey = storageKey ?? licenseKey;
-  const binding = requestDigest ?? input;
-  let previous = pendingTransfers.get(memoryKey);
-  if (previous?.binding !== binding && storageKey) {
+  const storageKey = `${PENDING_TRANSFER_KEY_PREFIX}${licenseDigest}`;
+  let previous = pendingTransfers.get(storageKey);
+  if (previous?.binding !== requestDigest) {
     try {
       const saved = JSON.parse(localStorage.getItem(storageKey) ?? 'null') as PendingTransfer | null;
-      if (saved?.binding === binding && typeof saved.id === 'string' && /^[0-9a-f]{32}$/.test(saved.id)) previous = saved;
+      if (saved?.binding === requestDigest && typeof saved.id === 'string' && /^[0-9a-f]{32}$/.test(saved.id)) previous = saved;
     } catch { /* Keep the request in this tab if storage is unavailable. */ }
   }
-  const pending = previous?.binding === binding ? previous : { binding, id: secureRandomHex(16) };
+  const pending = previous?.binding === requestDigest ? previous : { binding: requestDigest, id: secureRandomHex(16) };
   const serialized = JSON.stringify(pending);
-  pendingTransfers.set(memoryKey, pending);
-  try { if (storageKey) localStorage.setItem(storageKey, serialized); } catch { /* In-memory retry still works. */ }
+  pendingTransfers.set(storageKey, pending);
+  try { localStorage.setItem(storageKey, serialized); } catch { /* In-memory retry still works. */ }
   return {
     id: pending.id,
     confirm() {
-      if (pendingTransfers.get(memoryKey) === pending) pendingTransfers.delete(memoryKey);
+      if (pendingTransfers.get(storageKey) === pending) pendingTransfers.delete(storageKey);
       try {
-        if (storageKey && localStorage.getItem(storageKey) === serialized) localStorage.removeItem(storageKey);
+        if (localStorage.getItem(storageKey) === serialized) localStorage.removeItem(storageKey);
       } catch { /* An unremoved request can only replay its own short-lived result. */ }
     },
   };
@@ -503,6 +503,7 @@ export interface DeviceVerification {
 }
 
 const unavailableStorageFloors = new Map<string, number>();
+let trustedUseResetPending = false;
 let trustedTimeAnchor: { floor: number; monotonicMs: number } | undefined;
 
 function parseClockFloor(raw: string | null): number {
@@ -512,19 +513,29 @@ function parseClockFloor(raw: string | null): number {
 
 function mergeClockFloor(key: string, candidate = 0): number {
   let floor = Math.max(unavailableStorageFloors.get(key) ?? 0, candidate);
+  const replaceStored = key === LAST_TRUSTED_USE_STORAGE_KEY && trustedUseResetPending;
   try {
     const stored = parseClockFloor(localStorage.getItem(key));
-    floor = Math.max(stored, floor);
-    if (floor > stored) localStorage.setItem(key, String(floor));
+    if (!replaceStored) floor = Math.max(stored, floor);
+    if (floor !== stored) localStorage.setItem(key, String(floor));
     unavailableStorageFloors.delete(key);
+    if (replaceStored) trustedUseResetPending = false;
   } catch {
     unavailableStorageFloors.set(key, floor);
   }
   return floor;
 }
 
-function effectiveLicenseNowSec(observedIat = 0, nowSec?: number): number {
-  const floor = Math.max(mergeClockFloor(SERVER_CLOCK_STORAGE_KEY, observedIat), mergeClockFloor(LAST_TRUSTED_USE_STORAGE_KEY));
+function resetTrustedUseFloor(iat: number): void {
+  // Keep the correction in memory until the browser allows the write.
+  unavailableStorageFloors.set(LAST_TRUSTED_USE_STORAGE_KEY, iat);
+  trustedUseResetPending = true;
+  mergeClockFloor(LAST_TRUSTED_USE_STORAGE_KEY);
+  trustedTimeAnchor = { floor: iat, monotonicMs: performance.now() };
+}
+
+function effectiveLicenseNowSec(nowSec?: number, serverClockFloor = mergeClockFloor(SERVER_CLOCK_STORAGE_KEY)): number {
+  const floor = Math.max(serverClockFloor, mergeClockFloor(LAST_TRUSTED_USE_STORAGE_KEY));
   if (nowSec !== undefined) return Math.max(nowSec, floor);
   const monotonicMs = performance.now();
   if (trustedTimeAnchor?.floor !== floor) trustedTimeAnchor = { floor, monotonicMs };
@@ -540,7 +551,11 @@ export function shouldSkipRecentLicenseVerify(token: string): boolean {
   return now - claims.iat < 6 * 3600 && Math.min(purchase, claims.exp) - now > 5 * 60;
 }
 
-function verifyLocalDeviceToken(deviceToken: string, options?: VerifyDeviceTokenOptions): DeviceVerification {
+function verifyLocalDeviceToken(
+  deviceToken: string,
+  options?: VerifyDeviceTokenOptions,
+  source: 'offline' | 'online' = 'offline',
+): DeviceVerification {
   if (!deviceToken) return { valid: false, reason: 'MISSING_TOKEN', message: '缺少设备凭证。' };
   if (deviceToken.startsWith('local.')) {
     return isLocalDemoAllowed() && deviceToken === `local.${DEMO_KEY}.${getOrCreateDeviceId()}`
@@ -550,7 +565,7 @@ function verifyLocalDeviceToken(deviceToken: string, options?: VerifyDeviceToken
 
   const payload = parseTicketPayload(deviceToken);
   if (!payload || payload.exp <= payload.iat || payload.exp - payload.iat > OFFLINE_TICKET_MAX_TTL_SEC ||
-      (payload.alg !== 'Ed25519' && payload.iat > effectiveLicenseNowSec(0, options?.nowSec) + 60)) {
+      (payload.alg !== 'Ed25519' && payload.iat > effectiveLicenseNowSec(options?.nowSec) + 60)) {
     return { valid: false, reason: 'INVALID_OFFLINE_TICKET', message: '离线授权凭证无效，请重新激活。' };
   }
   if (payload.code.toUpperCase() === DEMO_KEY && !isLocalDemoAllowed()) {
@@ -563,23 +578,39 @@ function verifyLocalDeviceToken(deviceToken: string, options?: VerifyDeviceToken
   if (!key || payload.alg !== 'Ed25519' || !verifyEd25519Ticket(deviceToken, key)) {
     return { valid: false, reason: 'INVALID_OFFLINE_SIGNATURE', message: '授权票据未通过 Ed25519 验签，请联网重新激活。' };
   }
-  let nowSec = effectiveLicenseNowSec(payload.iat, options?.nowSec);
-  if (options?.nowSec === undefined) {
-    // An incorrect future wall clock must not persist a floor beyond this ticket's signed lifetime.
-    const lastUse = mergeClockFloor(LAST_TRUSTED_USE_STORAGE_KEY, Math.min(nowSec, payload.exp));
-    nowSec = Math.max(nowSec, lastUse);
+  const serverClockFloor = mergeClockFloor(SERVER_CLOCK_STORAGE_KEY, payload.iat);
+  if (source === 'online' && payload.iat < serverClockFloor) {
+    return { valid: false, reason: 'STALE_SERVER_TICKET' };
   }
+  const nowSec = source === 'online' ? payload.iat : effectiveLicenseNowSec(options?.nowSec, serverClockFloor);
   if (!isUnexpired(payload.expiresAt, nowSec * 1000)) {
-    return { valid: false, reason: 'EXPIRED', message: '该授权已到期，请续费后重新激活。' };
+    return expiredPurchase(payload.expiresAt, options?.nowSec, serverClockFloor);
   }
   if (nowSec >= payload.exp) {
-    return { valid: false, reason: 'TICKET_EXPIRED', message: '设备授权票据已过期，请联网续签。' };
+    return { valid: false, reason: 'TICKET_EXPIRED', message: '设备授权票据已过期，请联网续签。', preserveTokenForOnlineRecovery: true };
+  }
+  if (source === 'online') {
+    resetTrustedUseFloor(payload.iat);
+  } else if (options?.nowSec === undefined) {
+    const purchaseExpSec = payload.expiresAt == null ? Infinity : Math.ceil(Date.parse(payload.expiresAt) / 1000);
+    mergeClockFloor(LAST_TRUSTED_USE_STORAGE_KEY, Math.min(nowSec, payload.exp - 1, purchaseExpSec - 1));
   }
   return { valid: true };
 }
 
 function isUnexpired(expiresAt: string | null | undefined, nowMs: number): boolean {
   return expiresAt == null || Date.parse(expiresAt) > nowMs;
+}
+
+function expiredPurchase(expiresAt: string | null | undefined, nowSec?: number, serverClockFloor = mergeClockFloor(SERVER_CLOCK_STORAGE_KEY)): DeviceVerification {
+  const nowWithoutLastUse = Math.max(serverClockFloor, nowSec ?? Math.floor(Date.now() / 1000));
+  const lastUse = mergeClockFloor(LAST_TRUSTED_USE_STORAGE_KEY);
+  return {
+    valid: false,
+    reason: 'EXPIRED',
+    message: '该授权已到期，请续费后重新激活。',
+    preserveTokenForOnlineRecovery: isUnexpired(expiresAt, nowWithoutLastUse * 1000) && !isUnexpired(expiresAt, lastUse * 1000),
+  };
 }
 
 /** A paid state is usable only with a verified, current ticket for this license and browser. */
@@ -589,7 +620,9 @@ function verifyStoredLicense(state: LicenseState, options?: VerifyDeviceTokenOpt
   const code = deviceToken.startsWith('local.') ? DEMO_KEY : parseTicketPayload(deviceToken)?.code;
   if (code !== normalizeLicenseOrRecoveryCode(licenseKey, 'license')) return { valid: false };
   const verified = verifyLocalDeviceToken(deviceToken, options);
-  return isUnexpired(state.expiresAt, effectiveLicenseNowSec(0, options?.nowSec) * 1000) ? verified : { valid: false, reason: 'EXPIRED' };
+  if (!verified.valid && !verified.preserveTokenForOnlineRecovery) return verified;
+  return isUnexpired(state.expiresAt, effectiveLicenseNowSec(options?.nowSec) * 1000)
+    ? verified : expiredPurchase(state.expiresAt, options?.nowSec);
 }
 
 export function isProStateStructurallyValid(state: LicenseState, options?: VerifyDeviceTokenOptions): boolean {
@@ -599,8 +632,7 @@ export function isProStateStructurallyValid(state: LicenseState, options?: Verif
 export function verifyBootLicenseState(state: LicenseState, options?: VerifyDeviceTokenOptions): LicenseState {
   if (state.tier !== 'pro') return state;
   const ticket = verifyStoredLicense(state, options);
-  // Keep a signed expired ticket for online renewal; it grants no offline capabilities.
-  if (ticket.valid || ticket.reason === 'TICKET_EXPIRED') return state;
+  if (ticket.valid || ticket.preserveTokenForOnlineRecovery) return state;
   return { ...state, tier: 'community', deviceToken: undefined };
 }
 
@@ -611,7 +643,7 @@ export async function verifyCurrentDeviceToken(
 ): Promise<DeviceVerification> {
   const opts = typeof nowSecOrOptions === 'number' ? { nowSec: nowSecOrOptions } : nowSecOrOptions;
   const local = verifyLocalDeviceToken(deviceToken, opts);
-  if ((!local.valid && local.reason !== 'TICKET_EXPIRED') || deviceToken.startsWith('local.')) {
+  if ((!local.valid && !local.preserveTokenForOnlineRecovery) || deviceToken.startsWith('local.')) {
     return local.valid ? local : { ...local, preserveTokenForOnlineRecovery: false };
   }
 
@@ -638,7 +670,7 @@ export async function verifyCurrentDeviceToken(
       const replacement = json?.valid === true ? json.renewedDeviceToken : undefined;
       if (typeof replacement === 'string' && !replacement.startsWith('local.') &&
           parseTicketPayload(replacement)?.code === parseTicketPayload(deviceToken)?.code &&
-          verifyLocalDeviceToken(replacement, opts).valid) {
+          verifyLocalDeviceToken(replacement, opts, 'online').valid) {
         return {
           valid: true, renewedDeviceToken: replacement,
           transfersRemaining30d: json?.transfersRemaining30d, transfersMax30d: json?.transfersMax30d,
@@ -650,7 +682,7 @@ export async function verifyCurrentDeviceToken(
   }
   // Recheck after the request: an outage or old server cannot extend the offline ticket.
   const current = verifyLocalDeviceToken(deviceToken, opts);
-  return current.valid ? current : { ...current, preserveTokenForOnlineRecovery: current.reason === 'TICKET_EXPIRED' };
+  return current;
 }
 
 export function readCrossTabLicenseState(previous?: Pick<LicenseState, 'tier' | 'deviceToken'>): LicenseState | null {
@@ -683,8 +715,20 @@ if (typeof window !== 'undefined') {
     const { key } = event;
     if (key !== SERVER_CLOCK_STORAGE_KEY && key !== LAST_TRUSTED_USE_STORAGE_KEY) return;
     if (event.storageArea && event.storageArea !== localStorage) return;
-    // A racing tab can overwrite a greater value. Reconcile both ends of its write.
-    mergeClockFloor(key, Math.max(parseClockFloor(event.oldValue), parseClockFloor(event.newValue)));
+    const previous = parseClockFloor(event.oldValue);
+    const written = parseClockFloor(event.newValue);
+    if (key === LAST_TRUSTED_USE_STORAGE_KEY) {
+      // Only reconcile a live rollback. Queued events must not restore values removed by online renewal.
+      if (trustedUseResetPending || written >= previous || written === 0) return;
+      try { if (localStorage.getItem(key) !== event.newValue) return; } catch { return; }
+      const serverClockFloor = mergeClockFloor(SERVER_CLOCK_STORAGE_KEY);
+      if (written <= serverClockFloor) {
+        unavailableStorageFloors.delete(key);
+        trustedTimeAnchor = { floor: serverClockFloor, monotonicMs: performance.now() };
+        return;
+      }
+    }
+    mergeClockFloor(key, Math.max(previous, written));
   });
   try {
     const raw = localStorage.getItem(LICENSE_STATE_STORAGE_KEY);

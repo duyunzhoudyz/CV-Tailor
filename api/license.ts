@@ -349,7 +349,9 @@ function issueDeviceToken(
 ): string {
   const iat = resolveNowSec(options);
   const limit = record?.initialTicketUntil ?? 0;
-  const exp = limit > iat ? limit : iat + DEVICE_TOKEN_TTL_SEC;
+  const rawExp = limit > iat ? limit : iat + DEVICE_TOKEN_TTL_SEC;
+  const purchaseExp = expiresAt ? Math.ceil(Date.parse(expiresAt) / 1000) : Infinity;
+  const exp = rawExp > purchaseExp ? Math.max(iat + 60, purchaseExp) : rawExp;
   const privKey = resolveEd25519PrivateKey(options);
   const alg: 'Ed25519' | 'HS256' = privKey ? 'Ed25519' : 'HS256';
   const payload: DeviceTokenPayload = {
@@ -1115,8 +1117,8 @@ export async function handleLicenseAction(
         }
         const expiresAt = updated.expiresAt ?? null;
         const keepInitialTicket = parsed.deviceBound && parsed.exp === updated.initialTicketUntil && parsed.exp > nowSec;
-        const renewal = keepInitialTicket ? deviceToken
-          : issueDeviceToken(parsed.code, parsed.deviceId, updated.tokenVersion, updated.plan, expiresAt, options, updated);
+        const renewal = issueDeviceToken(parsed.code, parsed.deviceId, updated.tokenVersion, updated.plan, expiresAt,
+          { ...options, nowSec }, updated, keepInitialTicket ? parsed.recoveryHash : undefined);
         if (!await putRec(updated, currentLicenseWriteCondition(existing))) continue;
         return {
           status: 200,

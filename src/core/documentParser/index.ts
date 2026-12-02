@@ -8,21 +8,13 @@ import {
   extractJobMetadataFromJd,
   type JdGapAnalysisReport,
 } from '../../methodology/jdGapAnalyzer';
-import { sniffResumeFile } from './fileSniffer';
-import { extractPdfResume, ResumeImportError, type PdfExtractionResult } from './pdfExtractor';
+import { readResumeBlob, sniffResumeFile } from './fileSniffer';
+import { enforceExtractedTextBudget, extractPdfResume, ResumeImportError, type PdfExtractionResult } from './pdfExtractor';
 import { extractDocxResume } from './docxExtractor';
 import { mapRawTextToResumeByRules } from './ruleResumeMapper';
 import { refineResumeWithByokParser } from './aiResumeMapper';
 
 export { ResumeImportError } from './pdfExtractor';
-
-const MAX_RESUME_TEXT_CHARS = 100_000;
-
-function enforceTextBudget(text: string) {
-  if (text.length > MAX_RESUME_TEXT_CHARS) {
-    throw new ResumeImportError('TEXT_TOO_LONG', `简历文本超过 ${MAX_RESUME_TEXT_CHARS} 字。`);
-  }
-}
 
 // The existing mapper accepts a fetch adapter; keep its timeout as well as the import's cancellation.
 function createAbortableParserFetch(signal: AbortSignal | undefined): typeof fetch | undefined {
@@ -128,7 +120,7 @@ export async function parseResumeFile(params: {
   }
 
   if (sniff.kind === 'json') {
-    const text = await params.file.text();
+    const text = new TextDecoder().decode(await readResumeBlob(params.file));
     signal?.throwIfAborted();
     const doc = importFromJsonPayload(text, params.fallbackBase);
     return finalizeParsedPreview({
@@ -177,8 +169,8 @@ export async function parseResumeFile(params: {
     warnings = [...docxRes.warnings];
   } else {
     sourceFormat = 'text';
-    rawText = await params.file.text();
-    enforceTextBudget(rawText);
+    rawText = new TextDecoder().decode(await readResumeBlob(params.file));
+    enforceExtractedTextBudget(rawText);
     rawText = rawText.replace(/^\uFEFF/, '').trim();
   }
   signal?.throwIfAborted();
@@ -261,7 +253,7 @@ export async function parseResumeRawText(params: {
 }): Promise<ParsedResumeImportPreview> {
   const { signal } = params;
   signal?.throwIfAborted();
-  enforceTextBudget(params.rawText);
+  enforceExtractedTextBudget(params.rawText);
   const cleaned = params.rawText.trim();
   if (stripUntrustedFenceTags(cleaned).trim().length < 20) {
     throw new ResumeImportError('TEXT_TOO_SHORT', '粘贴的简历正文过短（至少 20 字）。');

@@ -575,10 +575,15 @@ export function diffResumeDocuments(
   }
 
   // 6. 证书/荣誉列表 Diff
-  const baseCertSet = new Set(baseDoc.certifications.map((c) => c.trim().toLowerCase()));
-  const targetCertSet = new Set(targetDoc.certifications.map((c) => c.trim().toLowerCase()));
-  const certAdded = targetDoc.certifications.filter((c) => !baseCertSet.has(c.trim().toLowerCase()));
-  const certRemoved = baseDoc.certifications.filter((c) => !targetCertSet.has(c.trim().toLowerCase()));
+  const certPairs = pairByIdThenFallback(
+    baseDoc.certifications.map((name, index) => ({ id: `base:${index}`, name })),
+    targetDoc.certifications.map((name, index) => ({ id: `target:${index}`, name })),
+    ({ name }) => normalizeStr(name),
+  );
+  const certOrder = diffOrder('certifications', '证书顺序重排', certPairs, ({ name }) => name);
+  if (certOrder) basicsChanges.push(certOrder);
+  const certAdded = certPairs.flatMap(({ base, target }) => !base && target ? [target.name] : []);
+  const certRemoved = certPairs.flatMap(({ base, target }) => base && !target ? [base.name] : []);
 
   const countBy = <T extends { status: DiffStatus }>(list: T[], status: DiffStatus): number =>
     list.filter((x) => x.status === status).length;

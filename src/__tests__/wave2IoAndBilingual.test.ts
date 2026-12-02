@@ -7,14 +7,14 @@ import { EnglishTranslationModal } from '@/components/EnglishTranslationModal';
 import { ResumeImportModal } from '@/components/ResumeImportModal';
 import { SkillsEducationSection } from '@/components/editor/SkillsEducationSection';
 import { DEFAULT_BYOK_CONFIG, type ByokConfig } from '@/byok/byokClient';
-import { pruneTranslationOrphans, translateResumeIncrementalWithByok } from '@/core/bilingualTranslator';
-import { parseResumeRawText } from '@/core/documentParser';
+import { getEnglishTranslationStatus, pruneTranslationOrphans, translateResumeIncrementalWithByok } from '@/core/bilingualTranslator';
+import { parseResumeFile, parseResumeRawText } from '@/core/documentParser';
 import { extractDocxResume } from '@/core/documentParser/docxExtractor';
 import { readResumeBlob } from '@/core/documentParser/fileSniffer';
 import { reconstructPageReadingOrder, type PositionedTextSpan } from '@/core/documentParser/layoutOrder';
 import { extractPdfResume } from '@/core/documentParser/pdfExtractor';
 import { extractContactAnchors, mapRawTextToResumeByRules } from '@/core/documentParser/ruleResumeMapper';
-import { exportToDocxBlob, exportToMarkdown, importFromJsonPayload } from '@/core/importExport';
+import { exportAuditReportToMarkdown, exportToDocxBlob, exportToMarkdown, importFromJsonPayload } from '@/core/importExport';
 import { buildJobDeliveryPackPreview, exportJobDeliveryPackZip } from '@/core/jobDeliveryPack';
 import type { ResumeDocument } from '@/core/resumeSchema';
 import { DEFAULT_RESUME_DOCUMENT } from '@/core/sampleResumes';
@@ -76,17 +76,28 @@ function pdfPage(width: number, height: number, items: unknown[] = []) {
   };
 }
 
+function sidebarColumn(content: string[], x: number, width: number): PositionedTextSpan[] {
+  return content.map((str, index) => ({ str, x, width, y: 65 + index * 30, height: 10, fontSize: index === 0 && x < 50 ? 20 : 10 }));
+}
+
+async function docxWithBody(body: string): Promise<File> {
+  const zip = await JSZip.loadAsync(await readResumeBlob(await exportToDocxBlob(emptyDoc())));
+  zip.file('word/document.xml', `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}</w:body></w:document>`);
+  return new File([await zip.generateAsync({ type: 'arraybuffer' })], 'fixture.docx');
+}
+
+function docxCell(...paragraphs: string[]): string {
+  return `<w:tc>${paragraphs.map((p) => `<w:p><w:r><w:t>${p}</w:t></w:r></w:p>`).join('')}</w:tc>`;
+}
+
 const numberedBullet = '统筹 2023-2025 架构演进';
 const pastedResume = `林知远\n+1-415-555-0199\nPlatform Engineer\n工作经历\n2020.01 - 2022.12 | 星云科技 | 工程师\n1、${numberedBullet}`;
 
 describe('Wave 2 document import', () => {
   it('puts a 22% left sidebar candidate and contact above main-column section headings', () => {
-    const column = (content: string[], x: number, width: number): PositionedTextSpan[] => content.map((str, index) => ({
-      str, x, width, y: 65 + index * 30, height: 10, fontSize: index === 0 && x < 50 ? 20 : 10,
-    }));
     const spans = [
-      ...column(['林知远', 'lin@example.test', '+1-415-555-0199', '专业技能', '编程：TypeScript、React', '工具：Vite'], 12, 114),
-      ...column(['工作经历', '2020.01 - 2022.12 | 星云科技 | 工程师', '1、统筹 2023-2025 架构演进', '2．维护核心服务', '3. 增强监控覆盖', '4、完成交付'], 151, 410),
+      ...sidebarColumn(['林知远', 'lin@example.test', '+1-415-555-0199', '专业技能', '编程：TypeScript、React', '工具：Vite'], 12, 114),
+      ...sidebarColumn(['工作经历', '2020.01 - 2022.12 | 星云科技 | 工程师', '1、统筹 2023-2025 架构演进', '2．维护核心服务', '3. 增强监控覆盖', '4、完成交付'], 151, 410),
     ];
     const layout = reconstructPageReadingOrder(spans, 600, 800);
     expect(layout.isTwoColumn).toBe(true);
@@ -97,6 +108,16 @@ describe('Wave 2 document import', () => {
       [numberedBullet, '维护核心服务', '增强监控覆盖', '完成交付'],
     ]);
   });
+
+  it.each(['工作经历', 'Work Experience', '个人优势 · Summary', '联系方式：'])(
+    'keeps a large sidebar section header %s and its following lines in the sidebar', (heading) => {
+      const left = [heading, 'lin@example.test', '就职于星云科技', '维护内部平台', '带教新人', '维护文档'];
+      const right = ['教育背景', '2016.09 - 2020.06 | 海湾大学 | 本科', '修读计算机科学', '主攻云计算', '参加科创竞赛', '校内实践'];
+      const layout = reconstructPageReadingOrder([...sidebarColumn(left, 12, 114), ...sidebarColumn(right, 151, 410)], 600, 800);
+      expect(layout.isTwoColumn).toBe(true);
+      expect(layout.lines).toEqual([...right, '', ...left]);
+    },
+  );
 
   it('keeps an international number out of the headline and accepts common country codes', async () => {
     for (const phone of ['+852 9123 4567', '+44 20 7946 0958', '+86 138 1234 5678', '+886 912 345 678', '+853 6123 4567']) {
@@ -109,22 +130,74 @@ describe('Wave 2 document import', () => {
   });
 
   it('reads columns vertically across rows in a real two-column DOCX layout table', async () => {
-    const docx = await exportToDocxBlob(emptyDoc());
-    const zip = await JSZip.loadAsync(await readResumeBlob(docx));
-    const cell = (...paragraphs: string[]) => `<w:tc>${paragraphs.map((p) => `<w:p><w:r><w:t>${p}</w:t></w:r></w:p>`).join('')}</w:tc>`;
-    zip.file('word/document.xml', `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+    const file = await docxWithBody(`
       <w:p><w:r><w:t>林知远</w:t></w:r></w:p>
       <w:tbl><w:tblPr/><w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid>
-        <w:tr>${cell('工作经历', '2020.01 - 2022.12 | 星云科技 | 工程师')}${cell('个人优势', '拥有跨团队交付经验')}</w:tr>
-        <w:tr>${cell('1、负责核心服务')}${cell('持续维护文档')}</w:tr>
+        <w:tr>${docxCell('工作经历', '2020.01 - 2022.12 | 星云科技 | 工程师')}${docxCell('个人优势', '拥有跨团队交付经验')}</w:tr>
+        <w:tr>${docxCell('1、负责核心服务')}${docxCell('持续维护文档')}</w:tr>
       </w:tbl>
-    </w:body></w:document>`);
-    const file = new File([await zip.generateAsync({ type: 'arraybuffer' })], 'columns.docx');
+    `);
     const extracted = await extractDocxResume(file);
     expect(extracted.rawText).toBe('林知远\n工作经历\n2020.01 - 2022.12 | 星云科技 | 工程师\n1、负责核心服务\n\n个人优势\n拥有跨团队交付经验\n持续维护文档');
     const { document } = mapRawTextToResumeByRules({ rawText: extracted.rawText, sourceFormat: 'docx', fileName: file.name });
     expect(document.experience[0].bullets[0].text).toBe('负责核心服务');
     expect(document.basics.summary).toContain('拥有跨团队交付经验');
+  });
+
+  it.each([2, 3])('keeps a %i-column ordinary information table paired by row despite a long value', async (columns) => {
+    const long = '负责协作和交付工作。'.repeat(8);
+    const values = [['简介', long, '研发部'], ['邮箱', 'lin@example.test', '企业邮箱'], ['姓名', '林知远', '候选人']]
+      .map((row) => row.slice(0, columns));
+    const file = await docxWithBody(`<w:tbl><w:tblGrid>${'<w:gridCol/>'.repeat(columns)}</w:tblGrid>
+      ${values.map((row) => `<w:tr>${row.map((value) => docxCell(value)).join('')}</w:tr>`).join('')}
+    </w:tbl>`);
+    expect((await extractDocxResume(file)).rawText).toBe(values.map((row) => row.join('\t')).join('\n'));
+  });
+
+  it('reads a table vertically when most rows have multiline text in parallel cells', async () => {
+    const file = await docxWithBody(`<w:tbl><w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid>
+      <w:tr>${docxCell('左上甲', '左上乙')}${docxCell('右上甲', '右上乙')}</w:tr>
+      <w:tr>${docxCell('左中甲', '左中乙')}${docxCell('右中甲', '右中乙')}</w:tr>
+      <w:tr>${docxCell('左下')}${docxCell('右下')}</w:tr>
+    </w:tbl>`);
+    expect((await extractDocxResume(file)).rawText).toBe('左上甲\n左上乙\n左中甲\n左中乙\n左下\n\n右上甲\n右上乙\n右中甲\n右中乙\n右下');
+  });
+
+  it('rejects cumulative PDF, DOCX, native and open JSON, and TXT bodies with the same error before BYOK', async () => {
+    const doc = emptyDoc();
+    const long = '正文。'.repeat(33_334);
+    const fetchImpl = vi.fn();
+    vi.stubGlobal('fetch', fetchImpl);
+    const parse = (file: File) => parseResumeFile({ file, fallbackBase: doc, byokConfig: config, useAiRefinement: true });
+    const item = { str: long.slice(0, long.length / 2), transform: [10, 0, 0, 10, 30, 690], width: 400, height: 10 };
+    const pdf = mockPdf([pdfPage(600, 800, [item]), pdfPage(600, 800, [item]), pdfPage(600, 800)]);
+    const docx = await docxWithBody(`<w:p><w:r><w:t>${item.str}</w:t></w:r></w:p>`.repeat(2));
+    const native = new File([JSON.stringify({ ...doc, unmappedNotes: long })], 'native.json');
+    const standard = new File([JSON.stringify({ basics: { name: '林知远' }, work: [
+      { name: '星云科技', highlights: [item.str, item.str] },
+    ] })], 'standard.json');
+    for (const file of [pdfFile(), docx, native, standard, new File([long], 'resume.txt')]) {
+      await expect(parse(file), file.name).rejects.toMatchObject({ code: 'TEXT_TOO_LONG', message: '简历文本超过 100000 字。' });
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(pdf.render).not.toHaveBeenCalled();
+    expect(pdf.destroy).toHaveBeenCalledOnce();
+  });
+
+  it('ignores embedded JSON photos but rejects dense text structures even below the character budget', async () => {
+    const doc = emptyDoc();
+    const json = (data: unknown) => new File([JSON.stringify(data)], 'resume.json');
+    const parse = (file: File) => parseResumeFile({ file, fallbackBase: doc });
+    const photo = `data:image/png;base64,${'A'.repeat(100_001)}`;
+    const imported = await parse(json({ basics: { name: '林知远', image: photo, summary: '平台工程师' } }));
+    expect(imported.document.basics).toMatchObject({ fullName: '林知远', summary: '平台工程师' });
+    const densePage = pdfPage(600, 800, Array(10_001).fill({ type: 'beginMarkedContent' }));
+    const pdf = mockPdf([densePage, densePage]);
+    for (const file of [pdfFile(), json({ basics: { name: '林知远' }, skills: [{ keywords: Array(20_001).fill('x') }] }),
+      new File(['行\n'.repeat(20_000), '末行'], 'dense.txt')]) {
+      await expect(parse(file)).rejects.toMatchObject({ code: 'TEXT_TOO_LONG', message: '简历文本结构超过 20000 项。' });
+    }
+    expect(pdf.destroy).toHaveBeenCalledOnce();
   });
 
   it('rejects oversized inputs with recoverable codes before rasterizing or mapping them', async () => {
@@ -202,19 +275,67 @@ describe('Wave 2 bilingual sync', () => {
     expect(result.warnings).toEqual([expect.stringMatching(/basics:.*numeric values or units/)]);
   });
 
-  it('preserves glossary terms edited while a translation is in flight', async () => {
+  it.each([
+    ['获一等奖', 'Won 1 award.'],
+    ['累计服务 2 千万用户', 'Generated $20M.'],
+    ['融资五百万，累计服务 2 千万用户', 'Raised $5M and generated $20M.'],
+    ['指标从0到1%', 'Built the metric from scratch.'],
+    ['处理量从0到1万次', 'Built the service from scratch.'],
+    ['延时从0到1ms', 'Started measuring from scratch.'],
+    ['处理量从0到1次', 'Built the service from scratch.'],
+  ])('rejects loss or invention of numeric facts: %s → %s', async (source, summary) => {
     const doc = emptyDoc();
+    doc.basics.summary = source;
+    const result = await translateResumeIncrementalWithByok({ config, doc, fetchImpl: async () => reply({ fullName: 'Zhiyuan Lin', summary }) });
+    expect(result.pendingBlockIds).toEqual(['basics']);
+    expect(result.overlay.basics?.summary).toBeUndefined();
+  });
+
+  it('retains official employer and job title glossary entries and applies only validated whole-field matches', async () => {
+    const doc = emptyDoc();
+    doc.basics.headline = '首席工程师';
+    doc.experience = [{ ...DEFAULT_RESUME_DOCUMENT.experience[0], company: '星云科技', role: '首席工程师',
+      location: '', department: '', techStack: [], bullets: [] }];
+    doc.enTranslation = { glossary: { '星\u200b云科技': 'Nebula Technologies', 首席工程师: 'Principal Engineer',
+      云科技: 'Partial Employer', 林知远: 'Not a person alias', '版本2': 'Version 3', '过长': 'x'.repeat(121) } };
+    const model = vi.fn<typeof fetch>(async () => {
+      const content = JSON.stringify({ basics: { fullName: 'Zhiyuan Lin', headline: 'Engineer' },
+        experience: [{ id: doc.experience[0].id, company: 'Nebula', role: 'Engineer' }] });
+      return Response.json({ choices: [{ message: { content }, finish_reason: 'stop' }] });
+    });
+    const result = await translateResumeIncrementalWithByok({ config, doc, fetchImpl: model });
+    expect(result.overlay.glossary).toEqual({ 星云科技: 'Nebula Technologies', 首席工程师: 'Principal Engineer',
+      云科技: 'Partial Employer', 林知远: 'Not a person alias', '版本2': 'Version 3' });
+    expect(result.overlay.basics).toMatchObject({ fullName: 'Zhiyuan Lin', headline: 'Principal Engineer' });
+    expect(result.overlay.experience?.[doc.experience[0].id]).toMatchObject({ company: 'Nebula Technologies', role: 'Principal Engineer' });
+    const prompt = JSON.parse(String(model.mock.calls[0][1]?.body)).messages[1].content;
+    expect(prompt).not.toMatch(/Nebula Technologies|Principal Engineer|Partial Employer|Not a person alias|Version 3/);
+  });
+
+  it('preserves a published shard and the latest glossary, and skips all remaining requests after a glossary edit', async () => {
+    const doc = emptyDoc();
+    doc.skills = Array.from({ length: 13 }, (_, index) => ({ id: `skill-${index}`, category: '技能', items: ['平台'] }));
     doc.enTranslation = { glossary: { 平台: 'Platform' } };
     let current = doc;
+    const onChunkCommitted = vi.fn();
+    const model = vi.fn<typeof fetch>().mockResolvedValueOnce(reply({ fullName: 'Zhiyuan Lin' })).mockImplementationOnce(async () => {
+      current = { ...current, enTranslation: { ...current.enTranslation, glossary: { 平台: 'Infrastructure', 工具链: 'Toolchain' } } };
+      return reply({});
+    });
     const result = await translateResumeIncrementalWithByok({
-      config, doc, getCurrentDocument: () => current,
-      fetchImpl: async () => {
-        current = { ...doc, enTranslation: { glossary: { 平台: 'Platform', 工具链: 'Toolchain' } } };
-        return reply({ fullName: 'Zhiyuan Lin' });
+      config, doc, getCurrentDocument: () => current, fetchImpl: model,
+      onChunkCommitted: (partial) => {
+        onChunkCommitted(partial);
+        current = { ...current, enTranslation: partial.overlay };
       },
     });
-    expect(result.overlay.glossary).toEqual({ 平台: 'Platform', 工具链: 'Toolchain' });
-    expect(result.pendingBlockIds).toContain('basics');
+    expect(model).toHaveBeenCalledTimes(2);
+    expect(onChunkCommitted).toHaveBeenCalledOnce();
+    expect(result.overlay.glossary).toEqual({ 平台: 'Infrastructure', 工具链: 'Toolchain' });
+    expect(result.overlay.basics?.fullName).toBe('Zhiyuan Lin');
+    expect(result.translatedBlockIds).toEqual(['basics']);
+    expect(result.pendingBlockIds).toHaveLength(13);
+    expect(getEnglishTranslationStatus({ ...current, enTranslation: result.overlay }).staleBlockIds).toContain('basics');
   });
 
   it('drops orphaned blocks, bullet translations, and trailing list slots', () => {
@@ -255,6 +376,62 @@ describe('Wave 2 bilingual sync', () => {
     const last = changed.mock.lastCall![0] as ResumeDocument;
     expect(last.customSections[0].items).toEqual(['条目乙']);
     expect(last.enTranslation?.customSections?.pub.items).toEqual(['Entry B']);
+  });
+
+  it('deletes only the selected duplicate certificate and custom item, keeping other translation slots aligned', async () => {
+    const user = userEvent.setup();
+    const doc = emptyDoc();
+    doc.certifications = ['PMP', 'AWS', 'PMP'];
+    doc.customSections = [{ id: 'pub', title: '成果', items: ['甲', '乙', '甲'] }];
+    doc.enTranslation = { certifications: ['PMP A', 'AWS B', 'PMP C'], customSections: { pub: { items: ['A', 'B', 'C'] } } };
+    const changed = vi.fn<(next: ResumeDocument) => void>();
+    const section = (current: ResumeDocument) => React.createElement(SkillsEducationSection, {
+      mode: 'education', doc: current, audit: auditResumeDocument(current), onChangeDocument: changed,
+    });
+    const rendered = render(section(doc));
+    await user.click(within(screen.getByRole('grid', { name: '重复证书条目' })).getByRole('button'));
+    const next = changed.mock.lastCall![0];
+    expect(next.certifications).toEqual(['PMP', 'AWS']);
+    expect(next.enTranslation?.certifications).toEqual(['PMP A', 'AWS B']);
+    rendered.rerender(section(next));
+    const primaryItems = within(screen.getByRole('grid', { name: '模块条目（回车添加一条）列表' }));
+    await user.click(within(primaryItems.getByRole('row', { name: '甲' })).getByRole('button'));
+    const last = changed.mock.lastCall![0];
+    expect(last.customSections?.[0].items).toEqual(['乙', '甲']);
+    expect(last.enTranslation?.customSections?.pub.items).toEqual(['B', 'C']);
+  });
+
+  it('removes skill slots by original index and prunes removed skill and education blocks without touching siblings', async () => {
+    const user = userEvent.setup();
+    const doc = emptyDoc();
+    doc.skills = [{ id: 'tools', category: '工具', items: ['PMP', 'AWS', 'PMP'] }, { id: 'keep', category: '保留', items: ['C'] }];
+    const edu = { ...DEFAULT_RESUME_DOCUMENT.education[0], id: 'school' };
+    doc.education = [edu];
+    const meta = { sourceHash: 'old', editedByUser: true };
+    doc.enTranslation = {
+      skills: { tools: { items: ['First PMP', 'AWS', 'Last PMP'] }, keep: { items: ['C'] } },
+      education: { school: { school: 'School' } }, blockMeta: { 'skill:tools': meta, 'skill:keep': meta, 'edu:school': meta },
+    };
+    const changed = vi.fn<(next: ResumeDocument) => void>();
+    const section = (current: ResumeDocument, mode: 'skills' | 'education' = 'skills') => React.createElement(SkillsEducationSection, {
+      mode, doc: current, audit: auditResumeDocument(current), onChangeDocument: changed,
+    });
+    const rendered = render(section(doc));
+    await user.click(within(screen.getByText('AWS').parentElement!).getByRole('button'));
+    const next = changed.mock.lastCall![0];
+    expect(next.skills[0].items).toEqual(['PMP', 'PMP']);
+    expect(next.enTranslation?.skills?.tools.items).toEqual(['First PMP', 'Last PMP']);
+    expect(next.enTranslation?.blockMeta).not.toHaveProperty('skill:tools');
+    // Exercise whole-block pruning independently of the slot edit's metadata invalidation.
+    rendered.rerender(section(doc));
+    await user.click(screen.getByRole('button', { name: '删除技能分组 工具' }));
+    const withoutGroup = changed.mock.lastCall![0];
+    expect(withoutGroup.enTranslation?.skills).toEqual({ keep: { items: ['C'] } });
+    expect(withoutGroup.enTranslation?.blockMeta).toEqual({ 'skill:keep': meta, 'edu:school': meta });
+    rendered.rerender(section(withoutGroup, 'education'));
+    await user.click(screen.getByRole('button', { name: `删除教育 ${edu.school}` }));
+    expect(changed.mock.lastCall![0].enTranslation).toMatchObject({ education: {}, blockMeta: { 'skill:keep': meta } });
+    expect(changed.mock.lastCall![0].enTranslation?.blockMeta).not.toHaveProperty('edu:school');
   });
 
   it('keeps a focused list edit across a translation refresh and commits it on blur', () => {
@@ -321,6 +498,34 @@ describe('Wave 2 resume exports and version comparison', () => {
     const zip = await JSZip.loadAsync(await readResumeBlob(await exportToDocxBlob(doc)));
     const xml = await zip.file('word/document.xml')!.async('string');
     for (const value of ['https://example.test/project_(a)', 'Boston, MA', 'Builds resilient systems.']) expect(xml).toContain(value);
+  });
+
+  it('escapes audit candidate, keyword, and bullet text as inline Markdown', () => {
+    const doc = emptyDoc();
+    doc.basics.fullName = '**林知远** <img src=x>';
+    doc.experience = [{ ...DEFAULT_RESUME_DOCUMENT.experience[0], company: '*星云*',
+      bullets: [{ id: 'bullet', text: '[详情](https://example.test)\n# 未授权章节 <b>正文</b>' }] }];
+    const audit = auditResumeDocument(doc);
+    audit.jdMatch.hasTargetJd = true;
+    audit.jdMatch.evidenceDetails = [{ keyword: '`C++` <kbd>', tier: 'must-have', evidenceLevel: 'missing' }];
+    const markdown = exportAuditReportToMarkdown(doc, audit);
+    expect(markdown).toContain('候选人**：\\*\\*林知远\\*\\* &lt;img src=x&gt;');
+    expect(markdown).toContain('必备缺失词：\\`C++\\` &lt;kbd&gt;');
+    expect(markdown).toContain('\\[详情\\](https://example.test) # 未授权章节 &lt;b&gt;正文&lt;/b&gt;');
+    expect(markdown).not.toMatch(/^# 未授权章节|<img|<kbd|<b>/m);
+  });
+
+  it('reports a certificate-only swap but not a relative reorder for an insertion', () => {
+    const before = { ...emptyDoc(), certifications: ['PMP', 'AWS'] };
+    const swapped = diffResumeDocuments(before, { ...before, certifications: ['AWS', 'PMP'] });
+    expect(swapped.hasChanges).toBe(true);
+    expect(swapped.summary.totalChanges).toBe(1);
+    expect(swapped.certifications).toEqual({ added: [], removed: [] });
+    expect(swapped.basicsChanges).toEqual([expect.objectContaining({ field: 'certifications.reordered',
+      before: '1. PMP\n2. AWS', after: '1. AWS\n2. PMP' })]);
+    const inserted = diffResumeDocuments(before, { ...before, certifications: ['PMP', 'CKA', 'AWS'] });
+    expect(inserted.basicsChanges).toEqual([]);
+    expect(inserted.certifications).toEqual({ added: ['CKA'], removed: [] });
   });
 
   it('infers missing native and JSON Resume role levels and ignores non-string compatibility fields', () => {

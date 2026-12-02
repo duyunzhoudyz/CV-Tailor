@@ -36,6 +36,7 @@ export interface IncrementalTranslationResult {
 const PREFIX = { experience: 'exp', projects: 'proj', skills: 'skill', education: 'edu', customSections: 'custom' } as const;
 type Section = keyof typeof PREFIX;
 type Bullet = { id: string; text: string };
+const OFFICIAL_TERM_FIELDS = ['company', 'role', 'headline'] as const;
 type SourceFields = Record<string, string | string[] | Bullet[] | null>;
 type TranslationBlock =
   | { blockId: 'basics'; section: 'basics'; fields: SourceFields }
@@ -162,6 +163,7 @@ export function buildBilingualTranslationPayloadJson(doc: ResumeDocument, maxJso
 }
 
 const MEASURE_UNITS: Array<[string, RegExp]> = [
+  ['award-rank', /^等奖/],
   ['pp', /^(?:个百分点|百分点|percentage\s+points?\b|pp\b)/i],
   ['%', /^(?:%|percent\b|per\s+cent\b)/i],
   ['‰', /^(?:‰|per\s+mille\b)/i],
@@ -178,7 +180,7 @@ const MEASURE_UNITS: Array<[string, RegExp]> = [
   ['RPS', /^(?:RPS\b|requests\s+per\s+second\b)/i],
   ['TPS', /^(?:TPS\b|transactions\s+per\s+second\b)/i],
   ['CNY', /^(?:元|人民币|[¥￥]|CNY\b|RMB\b)/i],
-  ['USD', /^(?:美元|\$|USD\b|US\s+dollars?\b)/i],
+  ['USD', /^(?:美元|美金|\$|USD\b|US\s+dollars?\b)/i],
   ['EUR', /^(?:欧元|€|EUR\b|euros?\b)/i],
   ['GBP', /^(?:英镑|£|GBP\b|pounds?\s+sterling\b)/i],
   ['bp', /^(?:基点|bps?\b|basis\s+points?\b)/i],
@@ -197,6 +199,12 @@ function matchedUnit(text: string): string | undefined {
 const ZH_DIGITS = '零一二三四五六七八九';
 const toArabicDigit = (digit: string) => String(ZH_DIGITS.indexOf(digit));
 const ZH_SMALL_UNITS: Record<string, number> = { 十: 10, 百: 100, 千: 1000 };
+const CHINESE_SCALE = /^(?:十亿|亿|千万|百万|万)/;
+const CHINESE_COUNT_UNIT = /^(?:次|个|名|位|人|户|件|条|项|笔|份|台|套|组|家|单|字|用户|客户|请求|事件|记录|订单)/;
+const MONEY_CONTEXT = /美元|美金|营收|收入|销售额|融资|估值|\b(?:GMV|ARR)\b/i;
+const CLAUSE_BREAK = /[，,。；;！？!?\r\n]/;
+const ORDINAL_AWARD_DIGIT: Record<string, string> = { f: '1', s: '2', t: '3' };
+const EXTRA_METRIC_UNIT = /^(?:[+℃℉°]|千克|公斤|千米|公里|米|秒钟|毫升|升|瓦|赫兹|[kcmµu]?g\b|(?:cm|mm|km|kg|ml|hz|khz|rpm|dpi|px)\b|(?:user|request|event|character|record|order|customer)s?\b)/i;
 
 function expandChineseScaleNumber(value: string): string {
   let total = 0;
@@ -212,9 +220,15 @@ function expandChineseScaleNumber(value: string): string {
 
 function numericFacts(text: string, source = false): string[] {
   const normalized = text.normalize('NFKC').replace(/−/g, '-')
-    .replace(/从\s*0\s*到\s*1(?!\d|\.\d|万|亿)|\bfrom\s+0\s+to\s+1\b(?!\.\d)/gi, '')
+    .replace(/从\s*0\s*到\s*1|\bfrom\s+0\s+to\s+1/gi, (phrase, offset: number, full: string) => {
+      const tail = full.slice(offset + phrase.length);
+      const unit = tail.trimStart();
+      return /^(?:[\da-z_]|[.,]\d)/i.test(tail) || matchedUnit(unit) || CHINESE_COUNT_UNIT.test(unit) ||
+        EXTRA_METRIC_UNIT.test(unit) || SCALES.some(([, pattern]) => pattern.test(unit)) ? phrase : '';
+    })
     .replace(/([一二三])等奖/g, (_, digit: string) => `${toArabicDigit(digit)}等奖`)
-    .replace(/\b(first|second|third)(?=\s+(?:prize|award)\b)/gi, (rank) => ({ f: '1', s: '2', t: '3' })[rank[0].toLowerCase()]!)
+    .replace(/\b(first|second|third|1st|2nd|3rd)[\s-]+(?:prize|award)\b/gi, (_, rank: string) =>
+      `${ORDINAL_AWARD_DIGIT[rank[0].toLowerCase()] ?? rank[0]}等奖`)
     .replace(/第[一二三四五](?![十百千万亿])/g, '')
     .replace(/(?<![〇零一二两三四五六七八九十百千万亿])([一二三四五六七八九])(?=[级級])/g, toArabicDigit)
     .replace(/(?<!\d\s*)([零一二两三四五六七八九十百千]+)(?=[万亿])/g, expandChineseScaleNumber)
@@ -246,8 +260,9 @@ function numericFacts(text: string, source = false): string[] {
     const point = integer.length + (scale?.[0] ?? 0);
     const whole = digits.slice(0, point).padEnd(point, '0').replace(/^0+(?=\d)/, '');
     const decimal = digits.slice(point).replace(/0+$/, '');
-    const unspecifiedScale = source && !unit && scale && /^(?:十亿|亿|千万|百万|万)/.test(after);
-    facts.push(`${sign}${whole}${decimal ? `.${decimal}` : ''}${plus ? '+' : ''}:${unspecifiedScale ? '~' : PREFIX_UNITS[unit] ?? unit}`);
+    const unspecifiedCurrency = source && !unit && scale && CHINESE_SCALE.test(after) && !CHINESE_COUNT_UNIT.test(unitText) &&
+      MONEY_CONTEXT.test(`${before.split(CLAUSE_BREAK).at(-1)} ${unitText.split(CLAUSE_BREAK, 1)[0]}`);
+    facts.push(`${sign}${whole}${decimal ? `.${decimal}` : ''}${plus ? '+' : ''}:${unspecifiedCurrency ? '~' : PREFIX_UNITS[unit] ?? unit}`);
   }
   return facts.sort();
 }
@@ -267,7 +282,7 @@ function preservesNumericFacts(source: string, translation: string): boolean {
         remaining.set(fact, count - 1);
       }
     }
-    // A bare magnitude such as 五百万 can be rendered as 5M or $5M; explicit currencies must match.
+    // A Chinese magnitude without an explicit currency may take USD only in a monetary clause.
     for (const fact of unlabelled) {
       const key = remaining.get(fact) ? fact : `${fact}USD`;
       const count = remaining.get(key) ?? 0;
@@ -283,20 +298,24 @@ function preservesNumericFacts(source: string, translation: string): boolean {
     matches(numericFacts(explicitLength, true));
 }
 
-function effectiveGlossary(doc: ResumeDocument, entries: Record<string, string> | undefined): Record<string, string> {
-  const employerNames = doc.experience.map((exp) => normalizedText(exp.company).toLowerCase()).filter(Boolean);
-  const protectedNames = [doc.basics.fullName, doc.basics.headline,
-    ...doc.experience.flatMap((exp) => [exp.company, exp.role]),
-    ...doc.projects.map((project) => project.role),
-  ].map((value) => normalizedText(value).toLowerCase()).filter(Boolean);
+function sanitizeGlossary(entries: Record<string, string> | undefined): Record<string, string> {
   return Object.fromEntries(Object.entries(entries ?? {}).flatMap(([rawKey, rawValue]) => {
     const key = stripUntrustedFenceTags(rawKey).trim();
     const value = stripUntrustedFenceTags(rawValue).trim();
-    const lowerKey = key.toLowerCase();
-    if (!key || !value || key.length > 80 || value.length > 120 || /[\r\n]/.test(key + value) ||
-      protectedNames.includes(lowerKey) || (key.length >= 3 && employerNames.some((name) => name.includes(lowerKey))) ||
-      !preservesNumericFacts(key, value)) return [];
+    if (!key || !value || key.length > 80 || value.length > 120 || /[\r\n\t]/.test(key + value)) return [];
     return [[key, value]];
+  }));
+}
+
+function effectiveGlossary(doc: ResumeDocument, entries: Record<string, string>): Record<string, string> {
+  const employerNames = doc.experience.map((exp) => normalizedText(exp.company).toLowerCase()).filter(Boolean);
+  const wholeTerms = new Set([...employerNames, ...[doc.basics.headline, ...doc.experience.map((exp) => exp.role),
+    ...doc.projects.map((project) => project.role)].map((value) => normalizedText(value).toLowerCase())]);
+  const person = normalizedText(doc.basics.fullName).toLowerCase();
+  return Object.fromEntries(Object.entries(entries).filter(([key, value]) => {
+    const lowerKey = normalizedText(key).toLowerCase();
+    return lowerKey !== person && (wholeTerms.has(lowerKey) || key.length < 3 || !employerNames.some((name) => name.includes(lowerKey))) &&
+      preservesNumericFacts(key, value);
   }));
 }
 
@@ -312,7 +331,7 @@ function hashBlocks(blocks: TranslationBlock[], glossary: Record<string, string>
 }
 
 export function computeTranslationBlockHashes(doc: ResumeDocument): Record<string, string> {
-  return hashBlocks(collectTranslationBlocks(doc), effectiveGlossary(doc, doc.enTranslation?.glossary));
+  return hashBlocks(collectTranslationBlocks(doc), effectiveGlossary(doc, sanitizeGlossary(doc.enTranslation?.glossary)));
 }
 
 function validateText(source: string, value: unknown, verifyFacts: boolean, onMismatch?: () => void): string | undefined {
@@ -362,6 +381,7 @@ function validateBlock(
   verifyFacts: boolean,
   restoredTechStacks?: Set<string>,
   onMismatch?: () => void,
+  officialTerms?: ReadonlyMap<string, string>,
 ): TranslatedFields | undefined {
   if (block.section === 'certifications') return validateList(block.fields, value, verifyFacts, onMismatch);
   const candidate = record(value);
@@ -370,7 +390,9 @@ function validateBlock(
   let restoredTechStack = false;
   for (const [field, source] of Object.entries(block.fields)) {
     if (READ_ONLY_FIELDS.has(field) || source === null) continue;
-    const item = own(candidate, field);
+    const officialTerm = typeof source === 'string' && (field === 'role' || field === 'company' || field === 'headline')
+      ? officialTerms?.get(source.toLowerCase()) : undefined;
+    const item = officialTerm ?? own(candidate, field);
     // Older overlays may omit these auxiliary fields when the source was kept as-is.
     if (!verifyFacts && item === undefined && (
       (block.section === 'basics' && (field === 'location' || field === 'yearsOfExperience')) ||
@@ -479,7 +501,7 @@ function translationStatus(
 
 export function getEnglishTranslationStatus(doc: ResumeDocument): EnglishTranslationStatus {
   const blocks = collectTranslationBlocks(doc);
-  const glossary = effectiveGlossary(doc, doc.enTranslation?.glossary);
+  const glossary = effectiveGlossary(doc, sanitizeGlossary(doc.enTranslation?.glossary));
   return translationStatus(doc, blocks, hashBlocks(blocks, glossary), glossary);
 }
 
@@ -491,7 +513,7 @@ export function hasEnglishTranslationCoverage(doc: ResumeDocument): boolean {
 const TRANSLATION_PROMPT = `Translate the supplied resume blocks into concise, idiomatic English. Return only one JSON object in the input structure, with the same IDs and the same list order. Return every supplied bullet and list item. Omit read-only dateRange, employmentType, and projectType from the output.
 Use standard Pinyin for Chinese names (given name followed by family name), and preserve any existing English or romanized name.
 Start each bullet with a strong action verb grounded in the source. For ended roles and projects use the simple past. For ongoing roles and projects use the present for continuing responsibilities and the past for completed achievements. Do not guess dates or status from missing context. Never open a bullet with "Responsible for", "Handled", or an adverb such as "Independently". Omit first-person pronouns (I, my, we, our) and literal idioms such as "eat bitterness". Use natural English without adding accomplishments.
-Keep all employers, role levels, names, technical acronyms, exact quantities and units faithful to the source. Use digits for exact quantities and certification levels; do not infer score denominators. Preserve metric units and qualifiers even when they appear in lists. When a Chinese document length is given in characters, do not express it as a word count. Keep technology names and version numbers verbatim. A glossary may guide matching technical or domain terms only. Never let it rename employers or people, change titles or seniority, invent metrics, or alter dates or employment context.`;
+Keep all employers, role levels, names, technical acronyms, exact quantities and units faithful to the source. Use digits for exact quantities and certification levels; do not infer score denominators. Preserve metric units and qualifiers even when they appear in lists. When a Chinese document length is given in characters, do not express it as a word count. Keep technology names and version numbers verbatim. Use glossary entries for technical and domain terms, and for official employer names or job titles only when the whole source field matches. Never let a glossary rename people, change seniority, invent metrics, or alter dates or employment context.`;
 
 function planTranslationShards(blocks: TranslationBlock[]): TranslationBlock[][] {
   // Seven blocks cannot be split into 4–6-block groups; prefer one request to a 3-block tail.
@@ -555,9 +577,23 @@ export async function translateResumeIncrementalWithByok(params: {
   const { doc, forceAll = false, signal } = params;
   const blocks = collectTranslationBlocks(doc);
   const previous = pruneTranslationOrphans(doc).enTranslation;
-  const storedGlossaryVersion = glossaryVersion(previous?.glossary ?? {});
-  const configuredGlossary = { ...previous?.glossary, ...params.glossary };
+  const storedGlossary = sanitizeGlossary(previous?.glossary);
+  let observedGlossaryVersion = glossaryVersion(storedGlossary);
+  let configuredGlossary = { ...storedGlossary, ...sanitizeGlossary(params.glossary) };
   const glossary = effectiveGlossary(doc, configuredGlossary);
+  const requestGlossaryVersion = glossaryVersion(glossary);
+  const normalizedGlossary = new Map(Object.entries(glossary).map(([key, value]) => [normalizedText(key).toLowerCase(), value]));
+  const officialTerms = new Map<string, string>();
+  for (const block of blocks) {
+    if (block.section === 'certifications') continue;
+    for (const field of OFFICIAL_TERM_FIELDS) {
+      const source = block.fields[field];
+      if (typeof source !== 'string') continue;
+      const key = source.toLowerCase();
+      const term = normalizedGlossary.get(key);
+      if (term) officialTerms.set(key, term);
+    }
+  }
   const hashes = hashBlocks(blocks, glossary);
   const fingerprint = getResumeContentFingerprint({ ...doc, locale: 'zh-CN' });
   const { staleBlockIds, lockedBlockIds } = translationStatus(doc, blocks, hashes, glossary);
@@ -572,7 +608,7 @@ export async function translateResumeIncrementalWithByok(params: {
     ...previous,
     sourceFingerprint: previous?.sourceFingerprint ?? fingerprint,
     translatedAt: previous?.translatedAt ?? now,
-    glossary: Object.keys(glossary).length ? glossary : undefined,
+    glossary: Object.keys(configuredGlossary).length ? configuredGlossary : undefined,
     certifications: blocks.some((block) => block.section === 'certifications') ? previous?.certifications : [],
     blockMeta: Object.fromEntries(blocks.flatMap(({ blockId }) => {
       const meta = previous?.blockMeta?.[blockId];
@@ -609,19 +645,27 @@ export async function translateResumeIncrementalWithByok(params: {
     for (const { block } of updates) committed.add(block.blockId);
     params.onChunkCommitted?.(result());
   };
-  const glossaryFence = Object.keys(glossary).length > 0
-    ? wrapUntrustedData('translation_glossary', JSON.stringify(glossary, null, 2)) : undefined;
-  const currentHashes = () => {
+  // Exact employer/title overrides are local so they cannot leak into unrelated prose in the same shard.
+  const promptTerms = Object.fromEntries(Object.entries(glossary)
+    .filter(([key]) => !officialTerms.has(normalizedText(key).toLowerCase())));
+  const glossaryFence = Object.keys(promptTerms).length > 0
+    ? wrapUntrustedData('translation_glossary', JSON.stringify(promptTerms, null, 2)) : undefined;
+  const readCurrentGlossary = () => {
     const current = params.getCurrentDocument?.() ?? doc;
-    const glossaryEntries = current.enTranslation?.glossary ?? {};
-    const glossaryChanged = glossaryVersion(glossaryEntries) !== storedGlossaryVersion;
-    if (current.id === doc.id && glossaryChanged) overlay = { ...overlay, glossary: current.enTranslation?.glossary };
-    const currentGlossary = effectiveGlossary(current,
-      glossaryChanged ? glossaryEntries : configuredGlossary);
-    return {
-      current,
-      hashes: current.id === doc.id ? hashBlocks(collectTranslationBlocks(current), currentGlossary) : {},
-    };
+    const glossaryEntries = sanitizeGlossary(current.enTranslation?.glossary);
+    const version = glossaryVersion(glossaryEntries);
+    if (current.id === doc.id && version !== observedGlossaryVersion) {
+      observedGlossaryVersion = version;
+      configuredGlossary = glossaryEntries;
+      overlay = { ...overlay, glossary: Object.keys(glossaryEntries).length ? glossaryEntries : undefined };
+    }
+    const currentGlossary = effectiveGlossary(current, configuredGlossary);
+    return { current, currentGlossary, glossaryChanged: glossaryVersion(currentGlossary) !== requestGlossaryVersion };
+  };
+  const currentHashes = () => {
+    const state = readCurrentGlossary();
+    const currentBlocks = state.current.id === doc.id ? collectTranslationBlocks(state.current) : [];
+    return { ...state, currentBlocks, hashes: hashBlocks(currentBlocks, state.currentGlossary) };
   };
   const preserveNewLocks = (current: ResumeDocument) => {
     if (current.id !== doc.id) return;
@@ -641,8 +685,10 @@ export async function translateResumeIncrementalWithByok(params: {
     if (updates.length) overlay = mergeTranslationBlocks(overlay, updates, overlay.translatedAt ?? now);
   };
 
-  const translateShard = async (shard: TranslationBlock[], canRetry: boolean): Promise<void> => {
+  const translateShard = async (shard: TranslationBlock[], canRetry: boolean): Promise<boolean> => {
     signal?.throwIfAborted();
+    const beforeRequest = readCurrentGlossary();
+    if (beforeRequest.glossaryChanged || beforeRequest.current.id !== doc.id) return false;
     const wrapped = wrapUntrustedData('resume_blocks', serializeTranslationBlocks(shard));
     const systemPrompt = [TRANSLATION_PROMPT, buildUntrustedDataGuardEn(wrapped.nonce, 'resume_blocks'),
       ...(glossaryFence ? [buildUntrustedDataGuardEn(glossaryFence.nonce, 'translation_glossary')] : []),
@@ -667,26 +713,26 @@ export async function translateResumeIncrementalWithByok(params: {
       if (error instanceof ByokClientError && error.code === 'OUTPUT_TRUNCATED') {
         if (canRetry && shard.length > 1) {
           const middle = Math.ceil(shard.length / 2);
-          await translateShard(shard.slice(0, middle), false);
-          await translateShard(shard.slice(middle), false);
+          return await translateShard(shard.slice(0, middle), false) && await translateShard(shard.slice(middle), false);
         } else {
           interruptedBy ??= error.code;
         }
-        return;
+        return true;
       }
       if (error instanceof ByokClientError && error.code === 'INVALID_JSON') {
         interruptedBy ??= error.code;
-        return;
+        return true;
       }
       throw error;
     }
     if (!response) {
       interruptedBy ??= 'INVALID_JSON';
-      return;
+      return true;
     }
 
     const latest = currentHashes();
     preserveNewLocks(latest.current);
+    if (latest.glossaryChanged || latest.current.id !== doc.id) return false;
     const updates: BlockUpdate[] = [];
     for (const block of shard) {
       const sourceHash = hashes[block.blockId];
@@ -695,7 +741,7 @@ export async function translateResumeIncrementalWithByok(params: {
       const candidate = 'id' in block && Array.isArray(section)
         ? section.find((item) => record(item)?.id === block.id) : section;
       let numericMismatch = false;
-      const value = validateBlock(block, candidate, true, restoredTechStacks, () => { numericMismatch = true; });
+      const value = validateBlock(block, candidate, true, restoredTechStacks, () => { numericMismatch = true; }, officialTerms);
       if (!value) {
         if (numericMismatch && lookupBlock(overlay, block) !== undefined) {
           numericWarnings.add(`${block.blockId}: Preserved the existing translation because numeric values or units did not match the source.`);
@@ -706,13 +752,14 @@ export async function translateResumeIncrementalWithByok(params: {
       if (locked.has(block.blockId)) deferredLocked.push(update);
       else updates.push(update);
     }
-    if (latest.current.id === doc.id) overlay = pruneTranslationOrphans({ ...latest.current, enTranslation: overlay }).enTranslation!;
+    overlay = pruneTranslationOrphans({ ...latest.current, enTranslation: overlay }).enTranslation!;
     publish(updates);
+    return true;
   };
 
   try {
     for (const shard of planTranslationShards(blocks.filter(({ blockId }) => targetBlockIds.has(blockId)))) {
-      await translateShard(shard, true);
+      if (!await translateShard(shard, true)) break;
     }
   } catch (error) {
     if (!committed.size) throw error;
@@ -722,8 +769,10 @@ export async function translateResumeIncrementalWithByok(params: {
   }
   const latest = currentHashes();
   preserveNewLocks(latest.current);
+  // Keep published shards on glossary-only edits; their old metadata lets the next sync refresh them.
+  const publishedHashes = latest.glossaryChanged ? hashBlocks(latest.currentBlocks, glossary) : latest.hashes;
   for (const id of committed) {
-    if (overlay.blockMeta?.[id]?.sourceHash !== latest.hashes[id]) committed.delete(id);
+    if (overlay.blockMeta?.[id]?.sourceHash !== publishedHashes[id]) committed.delete(id);
   }
   if (deferredLocked.length && committed.size + deferredLocked.length === targetBlockIds.size) {
     const stillValid = deferredLocked.every(({ block, meta }) =>

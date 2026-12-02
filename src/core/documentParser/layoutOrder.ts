@@ -18,6 +18,14 @@ export interface ReconstructedLine {
 
 const CJK_CHAR_RE = /[\u4e00-\u9fa5\u3000-\u303f\uff00-\uffef]/;
 
+const RESUME_SECTION_TITLE = /^(?:基本信息|个人信息|联系方式|求职意向|个人总结|个人优势|自我评价|个人简介|职业概要|核心优势|工作(?:经历|经验|与实习经历)|实习经历|职业履历|任职经历|项目(?:经历|经验)|(?:核心|代表|开源|科研)项目|(?:专业|个人|核心)技能|技术栈|技能(?:清单|特长)|专业能力|教育(?:背景|经历)|(?:学历|学术)背景|证书与荣誉|资格证书|荣誉奖项|获奖(?:经历|情况)|语言与证书|发表论文|论文与专利|专利|校园经历|社团经历|开源贡献|personal\s+info(?:rmation)?|contact(?:\s+(?:info(?:rmation)?|details))?|(?:executive\s+)?summary|profile|about\s+me|(?:(?:work|professional|project)\s+)?experience|employment|(?:selected\s+)?projects|(?:(?:technical|core)\s+)?skills|education|certifications(?:\s*&\s*honors)?|awards|honors|publications|volunteer|interests)$/i;
+
+export function isExtractedResumeSectionTitle(line: string): boolean {
+  const cleaned = line.trim().replace(/^[#\s■●◆▸▶【\[\d.．、]+|[\]】：:\s]+$/g, '')
+    .replace(/\s*[（(]\s*(?:续|continued)\s*[）)]$/i, '');
+  return cleaned.split(/\s*[/|·\-—]\s*/).every((part) => RESUME_SECTION_TITLE.test(part));
+}
+
 function joinSpansOnLine(spans: PositionedTextSpan[], pageGutter: number): string {
   const sorted = [...spans].sort((a, b) => a.x - b.x);
   let out = '';
@@ -191,12 +199,16 @@ export function reconstructPageReadingOrder(
       // Move only the leading identity block, not the sidebar's resume sections.
       const identityLine = /(?:^(?:姓名|联系(?:电话|方式)|name|phone|email)\s*[:：]|\S+@\S+\.\S+|(?:\+\d{1,3}[\s-]*)?\d(?:[ \d()-]*\d){6,})/i;
       const nameLine = /^(?:[\p{Script=Han}·]{2,5}|[\p{L}][\p{L}.'’\-]*(?:\s+[\p{L}][\p{L}.'’\-]*){1,3})$/u;
-      const first = leftLines[0];
-      const leading = leftLines.slice(0, 6).filter((line) => line.y < pageHeight * 0.25);
-      let contactEnd = leading.length - 1;
-      while (contactEnd >= 0 && !identityLine.test(leading[contactEnd].text)) contactEnd--;
-      const prominentName = leading.length > 0 && nameLine.test(first.text) &&
-        first.fontSize > 1.25 * (leftLines[1]?.fontSize ?? first.fontSize);
+      let contactEnd = -1;
+      let prominentName = false;
+      for (let i = 0; i < Math.min(6, leftLines.length); i++) {
+        const line = leftLines[i];
+        if (line.y >= pageHeight * 0.25 || isExtractedResumeSectionTitle(line.text)) break;
+        if (identityLine.test(line.text)) contactEnd = i;
+        if (i === 0 && nameLine.test(line.text)) {
+          prominentName = line.fontSize > 1.25 * (leftLines[1]?.fontSize ?? line.fontSize);
+        }
+      }
       const identityLength = Math.max(contactEnd + 1, prominentName ? 1 : 0);
       return finish([
         ...headerOrdered, ...leftLines.slice(0, identityLength),
