@@ -106,7 +106,7 @@ describe('Wave 3 performance and Studio integration', () => {
     expect(report.dimensions.every(({ label }) => !/\p{Script=Han}/u.test(label))).toBe(true);
 
     await user.click(screen.getByRole('radio', { name: /Audit & clinic/ }));
-    expect(await screen.findByText('ATS Readability & Structure')).toBeInTheDocument();
+    expect(await screen.findByText('ATS Structure')).toBeInTheDocument();
   });
 
   it('prints in color by default and sends the switched ink mode and newest text to the print channel', async () => {
