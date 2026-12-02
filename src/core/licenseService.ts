@@ -736,7 +736,16 @@ if (typeof window !== 'undefined') {
       const state = JSON.parse(raw) as LicenseState;
       if (state?.tier === 'pro') {
         const verified = verifyBootLicenseState(state);
-        if (verified !== state) localStorage.setItem(LICENSE_STATE_STORAGE_KEY, JSON.stringify(verified));
+        if (verified !== state) {
+          const { deviceToken } = state;
+          const deadline = getPurchaseExpiryMs(state);
+          // An explicit time ignores the wall clock while still checking the signature and saved clock floors.
+          const retainForRecovery = typeof deviceToken === 'string' && !deviceToken.startsWith('local.') &&
+            deadline !== null && Number.isFinite(deadline) && Date.now() >= deadline &&
+            verifyBootLicenseState(state, { nowSec: 0 }).deviceToken === deviceToken;
+          const repaired = retainForRecovery ? { ...verified, deviceToken } : verified;
+          localStorage.setItem(LICENSE_STATE_STORAGE_KEY, JSON.stringify(repaired));
+        }
       }
     }
   } catch {
