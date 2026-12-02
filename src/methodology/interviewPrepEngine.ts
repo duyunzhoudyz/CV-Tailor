@@ -103,19 +103,144 @@ function isTechRoleCategory(roleCategory: RoleCategory): boolean {
 }
 
 const PUBLIC_SECTOR_INTERVIEW_CONTEXT_REGEX =
-  /(?:公务员|公考|省考|国考|选调生?|事业编|事业单位|国企|央企|国有企业|国资|党政|党建|党务|党委|党支部|支部书记|纪检|纪委|组织部|街道办?|机关|政务|结构化面试|公办教师|公办学校|公立学校|公立医院|在编|体制内|科员|综合文字岗)/i;
+  /(?:公务员|公考|考公|省考|国考|选调生?|事业编|事业单位|国企|央企|国有企业|国资|党政|党建|党务|党委|党支部|支部书记|纪检|纪委|组织部|宣传部|街道办?|社区居委|社区工作者|乡镇|机关|政务|结构化面试|公办教师|公办学校|公立学校|公立中学|公立小学|公立医院|三甲医院|三级甲等|人民医院|中医院|附属医院|卫生院|高校辅导员|专职辅导员|行政执法|参公|参照公务员|军队文职|文职人员|三支一扶|特岗教师|招教|教师招聘|医疗编|遴选|大学生村官|西部计划|援疆|援藏|法院|检察院|法官助理|检察官助理|书记员|公安|人民警察|税务局|税务总局|海关|卫健委|教育局|人社局|财政局|疾控中心|在编|体制内|科员|综合文字岗)/gi;
+
+const PUBLIC_SECTOR_VENDOR_CONTEXT_REGEX =
+  /(?:大?客户|解决方案|交付|ToG|to\s*G|销售|\bBD\b|商机|乙方面?)/i;
+
+function escapeRegExpLiteral(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function isVendorCommercialMatch(text: string, matchStart: number, matchEnd: number): boolean {
+  const leftRaw = text.slice(Math.max(0, matchStart - 16), matchStart);
+  const rightRaw = text.slice(matchEnd, Math.min(text.length, matchEnd + 20));
+  const leftClause = leftRaw.split(/[，,；;。！？!?\n]/).at(-1) ?? '';
+  const rightClause = rightRaw.split(/[，,；;。！？!?\n]/, 1)[0] ?? '';
+  return PUBLIC_SECTOR_VENDOR_CONTEXT_REGEX.test(`${leftClause} ${rightClause}`);
+}
 
 export function isPublicSectorInterviewContext(doc: ResumeDocument): boolean {
-  const corpus = [
+  const targetFields = [
     doc.targetRole,
-    doc.targetJd,
-    doc.targetProfile?.targetIndustry || '',
     doc.basics.headline,
-    doc.basics.summary,
-    ...doc.experience.flatMap((e) => [e.company, e.role, e.department]),
-    ...(doc.customSections || []).flatMap((cs) => [cs.title, ...cs.items]),
-  ].join(' ');
-  return PUBLIC_SECTOR_INTERVIEW_CONTEXT_REGEX.test(corpus);
+    doc.targetProfile?.targetIndustry || '',
+    doc.targetJd,
+  ].filter((field): field is string => Boolean(field && field.trim()));
+
+  for (const field of targetFields) {
+    PUBLIC_SECTOR_INTERVIEW_CONTEXT_REGEX.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = PUBLIC_SECTOR_INTERVIEW_CONTEXT_REGEX.exec(field)) !== null) {
+      const start = match.index;
+      const end = start + match[0].length;
+      if (!isVendorCommercialMatch(field, start, end)) {
+        return true;
+      }
+      if (match[0].length === 0) {
+        PUBLIC_SECTOR_INTERVIEW_CONTEXT_REGEX.lastIndex += 1;
+      }
+    }
+  }
+  return false;
+}
+
+function collectPublicSectorSensitiveTerms(doc: ResumeDocument): {
+  names: string[];
+  schools: string[];
+} {
+  const nameSet = new Set<string>();
+  for (const raw of [doc.basics.fullName, doc.enTranslation?.basics?.fullName]) {
+    const clean = (raw || '').trim();
+    if (clean.length >= 2) {
+      nameSet.add(clean);
+    }
+  }
+
+  const schoolSet = new Set<string>();
+  const genericSchoolPlaceholders = new Set(['某高校', '所学专业院校', '某院校', '某学校', 'my university']);
+  const rawSchools = [
+    ...(doc.education || []).map((ed) => ed.school),
+    ...Object.values(doc.enTranslation?.education || {}).map((ed) => ed.school || ''),
+  ];
+  for (const raw of rawSchools) {
+    const clean = (raw || '').trim();
+    if (clean.length >= 2 && !genericSchoolPlaceholders.has(clean.toLowerCase())) {
+      schoolSet.add(clean);
+      const baseName = clean.replace(/\s*[（(][^）)]*[）)]\s*$/, '').trim();
+      if (baseName.length >= 3 && baseName !== clean && !genericSchoolPlaceholders.has(baseName.toLowerCase())) {
+        schoolSet.add(baseName);
+      }
+    }
+  }
+
+  return {
+    names: Array.from(nameSet).sort((a, b) => b.length - a.length),
+    schools: Array.from(schoolSet).sort((a, b) => b.length - a.length),
+  };
+}
+
+export function anonymizePublicSectorPitchText(
+  text: string,
+  doc: ResumeDocument,
+  isEn = false
+): string {
+  if (!text) return text;
+  const { names, schools } = collectPublicSectorSensitiveTerms(doc);
+  let out = text;
+
+  for (const name of names) {
+    const escaped = escapeRegExpLiteral(name);
+    const isAscii = /^[\x20-\x7E]+$/.test(name);
+    const rightBound = isAscii ? '(?![A-Za-z0-9])' : '';
+    const leftBound = isAscii ? '(?<![A-Za-z0-9])' : '';
+    const flags = isAscii ? 'gi' : 'g';
+
+    out = out
+      .replace(
+        new RegExp(`(?:我叫|我是|本人(?:叫|是|系|为)?)\\s*${escaped}${rightBound}\\s*[，,、；;]\\s*`, flags),
+        ''
+      )
+      .replace(
+        new RegExp(`(?:我叫|我是|本人(?:叫|是|系|为)?)\\s*${escaped}${rightBound}`, flags),
+        isEn ? 'Candidate #X' : 'X号考生'
+      )
+      .replace(
+        new RegExp(`姓名(?:是|为)?[:：]?\\s*${escaped}${rightBound}\\s*[，,、；;]?\\s*`, flags),
+        ''
+      )
+      .replace(
+        new RegExp(`\\b(?:my\\s+name\\s+is|I(?:'m|\\s+am))\\s+${escaped}${rightBound}`, 'gi'),
+        'Candidate #X'
+      )
+      .replace(
+        new RegExp(`${leftBound}${escaped}${rightBound}`, flags),
+        isEn ? 'Candidate #X' : 'X号考生'
+      );
+  }
+
+  const schoolReplacement = isEn ? 'my university' : '某高校';
+  for (const school of schools) {
+    const escaped = escapeRegExpLiteral(school);
+    const isAscii = /^[\x20-\x7E]+$/.test(school);
+    const flags = isAscii ? 'gi' : 'g';
+    const pattern = isAscii
+      ? new RegExp(`(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`, flags)
+      : new RegExp(escaped, flags);
+    out = out.replace(pattern, schoolReplacement);
+  }
+
+  if (!isEn) {
+    out = out
+      .replace(/贵司/g, '贵单位')
+      .replace(/^面试官您好(?=[，,！!。\s])/, '各位考官好');
+  }
+
+  return out
+    .replace(/(简言之[，,]?)\s*[，,、；;]+/g, '$1')
+    .replace(/([，,；;。：:])\s*[，,、；;]+/g, '$1')
+    .replace(/^\s*[，,、；;]+\s*/, '')
+    .trim();
 }
 
 /**
@@ -231,7 +356,7 @@ export function buildContextualFollowUpQuestions(
           : '例如：减少重复人工核对环节，保障 300 份核心材料/案件按期零差错交付',
       hint: isEn
         ? 'Connects execution details to real downstream impact.'
-        : '补齐「为什么做 + 谁受益」的结果闭环，让经历从执行层跃升到成效层。',
+        : '补齐「为什么做 + 谁受益」的结果链路，让经历从执行层跃升到成效层。',
       targetRef: {
         section: noImpactBullet.section,
         bulletId: noImpactBullet.bulletId,
@@ -403,7 +528,7 @@ const FUNCTIONAL_LEVEL_UPGRADE_GUIDES: UpgradeGuideTable = {
     upgraded: '针对多主体口径不一痛点，重构 14 家子公司合并报表与内控复核体系，保障年审一次通过率达 100%。',
   },
   'staff-lead': {
-    focus: '聚焦专业方法论沉淀、跨部门协同规范与既有经营周转结果，忠于原文团队规模与数据。',
+    focus: '聚焦专业方法体系积累、跨部门协同规范与既有经营周转结果，忠于原文团队规模与数据。',
     anti: '带领 6 人财务分析团队建立月度经营分析与回款预警机制，将应收账款周转天数由 68 天压降至 42 天。',
     upgraded: '带领 6 人财务分析团队确立月度经营分析与回款预警体系，推动应收账款周转天数由 68 天压降至 42 天。',
   },
@@ -427,7 +552,7 @@ const BUSINESS_PRO_LEVEL_UPGRADE_GUIDES: UpgradeGuideTable = {
   },
   mid: {
     focus: '保留原有职责边界，用行业专业语言交代「工作量级 + 执行规范 + 原有质量/满意度结果」。',
-    anti: '负责年度 180 场核心专业服务交付与流程复盘，服务满意度由 88% 提升到 97%。',
+    anti: '负责年度 180 场核心专业服务交付与流程回顾，服务满意度由 88% 提升到 97%。',
     upgraded: '优化年度 180 场核心专业服务交付与质控流程，将服务满意度由 88% 提升至 97%。',
   },
   senior: {
@@ -541,9 +666,15 @@ const nullishArray = <T extends z.ZodTypeAny>(itemSchema: T) =>
     z.array(itemSchema)
   );
 
-function buildSanitizedEducationPayload(doc: Pick<ResumeDocument, 'education'>) {
+function buildSanitizedEducationPayload(
+  doc: Pick<ResumeDocument, 'education'>,
+  options?: { maskSchool?: boolean; isEn?: boolean }
+) {
+  const maskedSchoolLabel = options?.isEn ? 'my university' : '某高校';
   return (doc.education || []).slice(0, 4).map((edu) => ({
-    school: sanitizeUntrustedText(edu.school, 80),
+    school: options?.maskSchool
+      ? maskedSchoolLabel
+      : sanitizeUntrustedText(edu.school, 80),
     degree: sanitizeUntrustedText(edu.degree, 40),
     major: sanitizeUntrustedText(edu.major, 60),
     startDate: sanitizeUntrustedText(edu.startDate, 20),
@@ -1135,58 +1266,74 @@ export async function generateInterviewPrepPackWithByok(params: {
   const existingSkills = stripped.skills.flatMap((s) => s.items).slice(0, 24);
   const isTechRole = isTechRoleCategory(profile.roleCategory);
   const isPublicSector = isPublicSectorInterviewContext(params.doc);
+  const isEnByok = effectiveUiLocale === 'en-US';
+  const scrubForByok = (text: string): string =>
+    isPublicSector ? anonymizePublicSectorPitchText(text, params.doc, isEnByok) : text;
   const roleProfile = getRoleCategoryProfile(profile.roleCategory);
 
   const untrustedPayload = JSON.stringify(
     {
       candidate: {
-        headline: sanitizeUntrustedText(stripped.basics.headline, 160),
+        headline: sanitizeUntrustedText(scrubForByok(stripped.basics.headline), 160),
         yearsOfExperience: sanitizeUntrustedText(stripped.basics.yearsOfExperience || '', 40),
-        targetRole: sanitizeUntrustedText(stripped.targetRole, 120),
-        summary: sanitizeUntrustedText(stripped.basics.summary, 700),
+        targetRole: sanitizeUntrustedText(scrubForByok(stripped.targetRole), 120),
+        summary: sanitizeUntrustedText(scrubForByok(stripped.basics.summary), 700),
         careerStage: {
           id: stageProfile.id,
           label: stageProfile.label,
           guidance: stageProfile.promptGuidance,
         },
-        education: buildSanitizedEducationPayload(stripped),
+        education: buildSanitizedEducationPayload(stripped, {
+          maskSchool: isPublicSector,
+          isEn: isEnByok,
+        }),
         existingSkills,
         certifications: (stripped.certifications || [])
           .slice(0, 12)
-          .map((c) => sanitizeUntrustedText(c, 100))
+          .map((c) => sanitizeUntrustedText(scrubForByok(c), 100))
           .filter(Boolean),
         customSections: (stripped.customSections || []).slice(0, 6).map((cs) => ({
-          title: sanitizeUntrustedText(cs.title, 80),
+          title: sanitizeUntrustedText(scrubForByok(cs.title), 80),
           items: (cs.items || [])
             .slice(0, 6)
-            .map((item) => sanitizeUntrustedText(item, 200))
+            .map((item) => sanitizeUntrustedText(scrubForByok(item), 200))
             .filter(Boolean),
         })),
       },
       targetJd: sanitizeUntrustedText(stripped.targetJd, 2000),
       experience: stripped.experience.slice(0, 5).map((e) => ({
-        company: sanitizeUntrustedText(e.company, 80),
-        role: sanitizeUntrustedText(e.role, 80),
+        company: sanitizeUntrustedText(scrubForByok(e.company), 80),
+        role: sanitizeUntrustedText(scrubForByok(e.role), 80),
         dates: `${e.startDate}-${e.endDate}`,
         techStack: e.techStack.slice(0, 10),
-        bullets: e.bullets.slice(0, 5).map((b) => sanitizeUntrustedText(b.text, 240)),
+        bullets: e.bullets.slice(0, 5).map((b) => sanitizeUntrustedText(scrubForByok(b.text), 240)),
       })),
       projects: stripped.projects.slice(0, 4).map((p) => ({
         techStack: p.techStack.slice(0, 10),
-        name: sanitizeUntrustedText(p.name, 80),
+        name: sanitizeUntrustedText(scrubForByok(p.name), 80),
         projectType: p.projectType,
-        bullets: p.bullets.slice(0, 4).map((b) => sanitizeUntrustedText(b.text, 240)),
+        bullets: p.bullets.slice(0, 4).map((b) => sanitizeUntrustedText(scrubForByok(b.text), 240)),
       })),
-      verifiedFacts: cleanFacts,
+      verifiedFacts: cleanFacts.map((f) => scrubForByok(f)),
       selectedForcedKeywords,
-      modifiedBullets: cleanModifiedBullets,
-      adoptedVerifiedBullets,
+      modifiedBullets: cleanModifiedBullets.map((m) => ({
+        context: scrubForByok(m.context),
+        before: scrubForByok(m.before),
+        after: scrubForByok(m.after),
+      })),
+      adoptedVerifiedBullets: adoptedVerifiedBullets.map((item) => ({
+        ...item,
+        entryTitle: scrubForByok(item.entryTitle),
+        text: scrubForByok(item.text),
+        verifiedFacts: item.verifiedFacts.map((f) => scrubForByok(f)),
+        linkedSource: scrubForByok(item.linkedSource),
+      })),
       weakSpots: audit.bulletDiagnostics
         .filter((b) => b.score < 80)
         .slice(0, 5)
         .map((b) => ({
-          parentTitle: sanitizeUntrustedText(b.parentTitle, 100),
-          text: sanitizeUntrustedText(b.text, 200),
+          parentTitle: sanitizeUntrustedText(scrubForByok(b.parentTitle), 100),
+          text: sanitizeUntrustedText(scrubForByok(b.text), 200),
           issues: b.issues.slice(0, 3),
         })),
     },
@@ -1366,8 +1513,17 @@ ${buildUntrustedDataGuard([wrapped.tagName])}`;
     });
   }
 
+  const sanitizedPitch1Min = isPublicSector
+    ? anonymizePublicSectorPitchText(rawParsed.pitch1Min, params.doc, isEnByok)
+    : rawParsed.pitch1Min;
+  const sanitizedPitch3Min = isPublicSector
+    ? anonymizePublicSectorPitchText(rawParsed.pitch3Min, params.doc, isEnByok)
+    : rawParsed.pitch3Min;
+
   return {
     ...rawParsed,
+    pitch1Min: sanitizedPitch1Min,
+    pitch3Min: sanitizedPitch3Min,
     pressureQuestions: normalizedQuestions,
     keywordDefenseNotes: alignedDefenseNotes,
     generatedBy: 'byok',
@@ -1469,7 +1625,7 @@ export function buildLocalInterviewPrepPack(
       cleanRecordedText(proj.summary),
     ])
     .find(Boolean);
-  const cleanSummary = cleanRecordedText(viewDoc.basics.summary);
+  const cleanSummaryRaw = cleanRecordedText(viewDoc.basics.summary);
   const noAccomplishmentNotice = isEn
     ? 'No recorded accomplishment in this resume.'
     : '简历中暂无已记录要点。';
@@ -1478,11 +1634,16 @@ export function buildLocalInterviewPrepPack(
   const isPublicSector = isPublicSectorInterviewContext(viewDoc);
   const orgTermZh = isPublicSector ? '贵单位' : '贵司';
 
-  const recordedHighlight =
+  const scrubPitchSegment = (text: string): string =>
+    isPublicSector ? anonymizePublicSectorPitchText(text, viewDoc, isEn) : text;
+
+  const cleanSummary = scrubPitchSegment(cleanSummaryRaw);
+  const recordedHighlightRaw =
     adoptedVerifiedBullets[0]?.text || firstExpBullet || firstProjAccomplishment || '';
+  const recordedHighlight = scrubPitchSegment(recordedHighlightRaw);
   const hasRecordedAccomplishment = Boolean(recordedHighlight);
 
-  const pitch1Min = isEn
+  const pitch1MinRaw = isEn
     ? isPublicSector
       ? [
           `Good day, examiners (Note: structured civil-service/public-sector interviews strictly prohibit revealing your real name, alma mater, or family workplace—refer to yourself as "Candidate #X"). I am applying for ${targetRole}, ${yoeText}. `,
@@ -1534,11 +1695,13 @@ export function buildLocalInterviewPrepPack(
               : `期待在${orgTermZh}岗位实践中快速胜任并创造扎实成效。`,
         ].join('');
 
+  const pitch1Min = scrubPitchSegment(pitch1MinRaw);
+
   const expWalkthrough = viewDoc.experience
     .slice(0, 2)
     .flatMap((exp) => {
       const validBullets = exp.bullets
-        .map((b) => cleanRecordedText(b.text))
+        .map((b) => scrubPitchSegment(cleanRecordedText(b.text)))
         .filter(Boolean);
       if (validBullets.length === 0) return [];
       return [
@@ -1554,19 +1717,21 @@ export function buildLocalInterviewPrepPack(
     .join(isEn ? ' ' : '');
 
   const latestProjValidLead = latestProj
-    ? latestProj.bullets.map((b) => cleanRecordedText(b.text)).find(Boolean) ||
-      cleanRecordedText(latestProj.summary)
+    ? scrubPitchSegment(
+        latestProj.bullets.map((b) => cleanRecordedText(b.text)).find(Boolean) ||
+          cleanRecordedText(latestProj.summary)
+      )
     : '';
   const projWalkthrough =
     latestProj && latestProjValidLead
       ? isEn
-        ? `${expWalkthrough ? ' ' : ''}In the "${latestProj.name}" project (${latestProj.role || 'contributor'}), I focused on ${latestProjValidLead}.`
-        : `此外在「${latestProj.name}」项目中担任${latestProj.role || '核心成员'}，聚焦${latestProjValidLead}。`
+        ? `${expWalkthrough ? ' ' : ''}In the "${scrubPitchSegment(latestProj.name)}" project (${latestProj.role || 'contributor'}), I focused on ${latestProjValidLead}.`
+        : `此外在「${scrubPitchSegment(latestProj.name)}」项目中担任${latestProj.role || '核心成员'}，聚焦${latestProjValidLead}。`
       : '';
 
   const combinedAccomplishments = `${expWalkthrough}${projWalkthrough}`.trim();
 
-  const pitch3Min = isEn
+  const pitch3MinRaw = isEn
     ? isPublicSector
       ? [
           `Good day, examiners (Note: civil-service/public-sector structured interviews prohibit stating your real name, school, or family workplace—use "Candidate #X"). I am applying for ${targetRole} and will share my background, key accomplishments, and role fit.`,
@@ -1598,7 +1763,7 @@ export function buildLocalInterviewPrepPack(
           `第一，整体画像：${yoeText}，核心专业能力集中在 ${topSkills.join('、') || roleProfile.label}。${
             cleanSummary ? `简言之，${cleanSummary}` : ''
           }`,
-          `第二，核心实绩复盘：${combinedAccomplishments || noAccomplishmentNotice}`,
+          `第二，核心实绩回顾：${combinedAccomplishments || noAccomplishmentNotice}`,
           `第三，报考动机与岗位契合：我高度认同${orgTermZh}在${targetRole}方向的职责定位${
             audit.jdMatch.matchedKeywords.length > 0
               ? `，我的实务积累与岗位要求的 ${audit.jdMatch.matchedKeywords.slice(0, 4).join('、')} 高度契合`
@@ -1610,13 +1775,15 @@ export function buildLocalInterviewPrepPack(
           `第一，整体画像：${yoeText}，核心能力矩阵集中在 ${topSkills.join('、') || roleProfile.label}。${
             cleanSummary ? `简言之，${cleanSummary}` : ''
           }`,
-          `第二，核心成果复盘：${combinedAccomplishments || noAccomplishmentNotice}`,
+          `第二，核心成果回顾：${combinedAccomplishments || noAccomplishmentNotice}`,
           `第三，求职动机与目标对齐：我重点关注${orgTermZh}在${targetRole}方向的业务纵深${
             audit.jdMatch.matchedKeywords.length > 0
               ? `，我的实战积累与岗位要求的 ${audit.jdMatch.matchedKeywords.slice(0, 4).join('、')} 高度重合`
               : ''
           }，希望能把过往已验证的${isTechRole ? '工程与方法论积累' : '专业能力与实务经验'}带入团队。`,
         ].join('\n');
+
+  const pitch3Min = scrubPitchSegment(pitch3MinRaw);
 
   const pressureQuestions: InterviewStarQuestion[] = [];
   const keywordDefenseNotes: InterviewPrepPack['keywordDefenseNotes'] = [];
@@ -1997,12 +2164,12 @@ export function buildLocalInterviewPrepPack(
           ? {
               situationTask: `交代${latestExp.company}对应业务的核心约束（成本、工期、兼容性或稳定性要求）。`,
               action: `说明你提出的两套备选方案及最终权衡依据，重点突出关键风险控制手段。`,
-              result: `复盘上线后的长期收益、团队复用效果以及建立起来的工程规范。`,
+              result: `总结上线后的长期收益、团队复用效果以及建立起来的工程规范。`,
             }
           : {
               situationTask: `交代该项工作的核心约束（合规要求、质量标准、周期压力或资源条件）。`,
               action: `说明关键判断依据、多方沟通协调过程及重点风险防控手段。`,
-              result: `复盘落地后的持续成效、跨团队复用效果以及形成的可复制工作标准。`,
+              result: `总结落地后的持续成效、跨团队复用效果以及形成的可复制工作标准。`,
             },
       followUpProbes: isEn
         ? isTechRole
@@ -2021,7 +2188,7 @@ export function buildLocalInterviewPrepPack(
             ]
           : [
               '推进过程中如遇不同意见或跨部门阻力，你是如何沟通协调并推动达成共识的？',
-              '方案落地后是否存在后续执行成本或潜在风险点？你是如何持续跟踪闭环的？',
+              '方案落地后是否存在后续执行成本或潜在风险点？你是如何持续跟踪后续风险的？',
             ],
       redFlagsToAvoid: isEn
         ? isTechRole
@@ -2054,7 +2221,7 @@ export function buildLocalInterviewPrepPack(
         : {
             situationTask: '30 秒交代项目背景、核心痛点与你的明确目标。',
             action: '用 60% 篇幅聚焦个人主导的关键决策与落地细节。',
-            result: `给出可验证的结果数据与复盘收获（参考：${roleProfile.kpiPlaceholderHint}）。`,
+            result: `给出可验证的结果数据与实践收获（参考：${roleProfile.kpiPlaceholderHint}）。`,
           },
       followUpProbes: isEn
         ? ['What was the biggest unexpected blocker during delivery, and how did you contain it?']

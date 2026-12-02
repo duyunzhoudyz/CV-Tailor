@@ -16,6 +16,7 @@ import {
   METRIC_PLACEHOLDER_REGEX,
   evaluateContractStrongLead,
   getContractColumnLengthPolicy,
+  isMostlyEnglishBullet,
 } from './methodologyContract';
 import type { AuditTargetRef, ResumeAuditReport } from './resumeAuditEngine';
 import { matchesTechTerm } from './techLexicon';
@@ -136,15 +137,9 @@ const ROLE_CATEGORY_HEADLINE_TOKENS: Record<string, string[]> = {
   'general-business': ['医师', '医生', '教师', '讲师', '工程师', '顾问', '主管', '经理', '质量', '项目', '交付', '临床', '教研', '制造', 'specialist', 'consultant', 'coordinator', 'engineer', 'physician', 'doctor', 'teacher', 'instructor', 'lead'],
 };
 
-// Matches meaningful metric anchors in top fold (including GPA 3.8/4.0, rankings, KPI deltas, and cross-industry units) while excluding plain years / tech versions
+// Matches meaningful metric anchors in top fold (including GPA 3.8/4.0, rankings, KPI deltas, and cross-industry units) while excluding ordinals (第1项), resolutions (1920x1080), hex, K8s/5G/4K, and plain years/ranges.
 const METRIC_ANCHOR_GLOBAL_REGEX =
-  /(?:(?:P9[059]|LCP|INP|CLS|FCP|TTFT|TPOT|SLA|NPS|ROI|ROAS|CTR|CVR|ARR|MRR|GMV|DAU|MAU|QPS|TPS|RPS|FPS|AUC|NDCG|IRR|EBITDA|CPK|OEE|IF)\s*(?:延迟|耗时)?\s*(?:由|从)?\s*\d+(?:\.\d+)?\s*(?:ms|s|%|％|万\+?|k|K|M|B|pp|pt|bps)?(?:\s*(?:->|→|至|到|降至|降到|提至|提升至|缩短至)\s*\d+(?:\.\d+)?\s*(?:ms|s|%|％|万\+?|k|K|M|B|pp|pt|bps)?)?)|(?:(?:GPA\s*[:：]?\s*)?\d\.\d{1,2}\s*\/\s*[45](?:\.0+)?)|(?:[¥$€]\s*\d+(?:\.\d+)?\s*[kKmMbBwW万亿]?)|(?:\d+(?:\.\d+)?\s*(?:ms|s|秒|分钟|小时|天|%|％|万元|亿元|元|万|亿|k|K|M|例|台|床|篇|课时|mm|μm|bps)\s*(?:->|→|至|到|降至|降到|提至|提升至|缩短至)\s*\d+(?:\.\d+)?\s*(?:ms|s|秒|分钟|小时|天|%|％|万元|亿元|元|万|亿|k|K|M|例|台|床|篇|课时|mm|μm|bps)?)|(?:(?:日活|月活|并发|覆盖|支撑|服务|团队|管理|管床|病床|床位|带队|接诊|主刀|授课|发表|主持)\s*\d+(?:\.\d+)?\s*(?:\+|万\+?|亿|k|K|M|人|人次|个|条|家|例|台|张|床|篇|项|课时)?)|(?:\d+(?:\.\d+)?\s*(?:%|％|pp|pt|ms|秒|倍|x|X|万元|亿元|元|万\+?|亿|k\+|K\+|M\+|QPS|TPS|Stars|bps\b))|(?:\d+(?:\.\d+)?\s*\+?\s*(?:人次|人|例|台|张?(?:病床|床位)|床|篇|项|件|份|单|家|户|座|课时|节课|节(?!日|假)|(?:mm|μm|um)\b|㎡|平方米|万平|吨|万?公里|km\b|天))|(?:\d+\+\s*(?:团队|成员|人|工程师|服务|组件|产品线|engineers?|users?|teams?|services?))|(?:Top\s*\d+%?|前\s*\d+%|零故障|零事故|零差错|零工伤|零投诉|零违章|\b(?:SCI(?:\s*一区|\s*Q[1-4])?|SSCI|CSSCI|NSFC)\b|国自然|一等奖学金|国家奖学金)/gi;
-
-function isMostlyEnglish(text: string): boolean {
-  const latin = (text.match(/[A-Za-z]/g) || []).length;
-  const cjk = (text.match(/[\u4e00-\u9fff]/g) || []).length;
-  return latin > cjk * 2 && latin >= 16;
-}
+  /(?:(?:P9[059]|LCP|INP|CLS|FCP|TTFT|TPOT|SLA|NPS|ROI|ROAS|CTR|CVR|ARR|MRR|GMV|DAU|MAU|QPS|TPS|RPS|FPS|AUC|NDCG|IRR|EBITDA|CPK|OEE|IF)\s*(?:延迟|耗时)?\s*(?:由|从)?\s*\d+(?:\.\d+)?\s*(?:ms\b|s\b|%|％|万\+?|k\b|K\b|M\b|B\b|pp\b|pt\b|bps\b)?(?:\s*(?:->|→|至|到|降至|降到|提至|提升至|缩短至)\s*\d+(?:\.\d+)?\s*(?:ms\b|s\b|%|％|万\+?|k\b|K\b|M\b|B\b|pp\b|pt\b|bps\b)?)?)|(?:(?:GPA\s*[:：]?\s*)?\d\.\d{1,2}\s*\/\s*[45](?:\.0+)?)|(?:[¥￥$€]\s*\d+(?:\.\d+)?\s*[kKmMbBwW万亿]?)|(?:(?<!第\s*|[A-Za-z\d.])\d+(?:\.\d+)?\s*(?:ms\b|s\b|秒|分钟|小时|天|%|％|万元|亿元|元|万|亿|k\b|K\b|M\b|例|台|床|篇|课时|mm\b|μm\b|bps\b)\s*(?:->|→|至|到|降至|降到|提至|提升至|缩短至)\s*\d+(?:\.\d+)?\s*(?:ms\b|s\b|秒|分钟|小时|天|%|％|万元|亿元|元|万|亿|k\b|K\b|M\b|例|台|床|篇|课时|mm\b|μm\b|bps\b)?)|(?:(?:日活|月活|并发|覆盖|支撑|服务|团队|管理|管床|病床|床位|带队|接诊|主刀|授课|发表|主持)\s*\d+(?:\.\d+)?\s*(?:\+|万\+?|亿|k\b|K\b|M\b|人|人次|个|条|家|例|台|张|床|篇|项|课时)?)|(?:(?<!第\s*|[A-Za-z\d.])\d+(?:\.\d+)?\s*(?:%|％|pp\b|pt\b|ms\b|秒|倍|(?:x|X)\b(?![0-9A-Fa-f])|万元|亿元|元|万\+?|亿|k\+|K\+|M\+|QPS\b|TPS\b|Stars\b|bps\b))|(?:(?<!第\s*|[A-Za-z\d.])\d+(?:\.\d+)?\s*\+?\s*(?:人次|人|例|台|张?(?:病床|床位)|床|篇|项|件|份|单|家|户|座|课时|节课|节(?!日|假)|(?:mm|μm|um)\b|㎡|平方米|万平|吨|万?公里|km\b|天))|(?:(?<!第\s*|[A-Za-z\d.])\d+\+\s*(?:团队|成员|人|工程师|服务|组件|产品线|engineers?|users?|teams?|services?))|(?:Top\s*\d+%?|前\s*\d+%|零故障|零事故|零差错|零工伤|零投诉|零违章|\b(?:SCI(?:\s*一区|\s*Q[1-4])?|SSCI|CSSCI|NSFC)\b|国自然|一等奖学金|国家奖学金)/gi;
 
 function countWords(text: string): number {
   return text.trim().split(/\s+/).filter(Boolean).length;
@@ -178,8 +173,15 @@ function extractHeadlineTokens(raw: string): string[] {
 function extractMetricAnchorsFromText(rawText: string): string[] {
   const sanitized = rawText
     .replace(METRIC_PLACEHOLDER_REGEX, ' ')
+    .replace(/(?<!\d)(?:19|20)\d{2}\s*(?:年\s*)?(?:[-~～–—至到]\s*(?:19|20)\d{2}\s*年?|年)/g, ' ')
     .replace(/\b(?:19|20)\d{2}(?:\.\d{1,2})?\b/g, ' ')
-    .replace(/\b(?:React|Vue|Next\.js|Node\.js|Java|Python|Go|ES|HTML|CSS|HTTP|CET)\s*[-]?\s*\d+(?:\.\d+)?\b/gi, ' ');
+    .replace(/\b0[xX][0-9A-Fa-f]+\b/g, ' ')
+    .replace(/\b\d+\s*[xX×]\s*\d+(?:\s*[xX×]\s*\d+)?\b/g, ' ')
+    .replace(/\b(?:K8s|K3s|i18n|l10n|a11y|W3C|H5|B2B|B2C|C2C|O2O|S3|EC2|[23456]G|[248]K|1080[pP]|720[pP]|480[pP])\b/gi, ' ')
+    .replace(
+      /\b(?:React|Vue|Next\.js|Node\.js|Java|Python|Go|ES|HTML|CSS|HTTP|CET|iPhone|iPad|Android|iOS|JDK|PHP)\s*[-]?\s*\d+(?:\.\d+)?[A-Za-z]?\b/gi,
+      ' '
+    );
 
   const matches = sanitized.match(METRIC_ANCHOR_GLOBAL_REGEX) || [];
   const seen = new Set<string>();
@@ -201,7 +203,7 @@ function extractMetricAnchorsFromText(rawText: string): string[] {
 function extractLeadText(text: string, isEnDoc: boolean): string {
   const trimmed = text.trim();
   if (!trimmed) return '';
-  if (!isPredominantlyChinese(trimmed) && (isEnDoc || isMostlyEnglish(trimmed))) {
+  if (!isPredominantlyChinese(trimmed) && (isEnDoc || isMostlyEnglishBullet(trimmed))) {
     const words = trimmed.split(/\s+/).filter(Boolean);
     return words.slice(0, 2).join(' ');
   }
@@ -677,7 +679,7 @@ export function evaluateRecruiterSkimReadability(
   for (const item of orderedBullets) {
     const trimmed = item.text.trim();
     if (!trimmed) continue;
-    const isBulletEnglish = !isPredominantlyChinese(trimmed) && (isEnContentDoc || isMostlyEnglish(trimmed));
+    const isBulletEnglish = !isPredominantlyChinese(trimmed) && (isEnContentDoc || isMostlyEnglishBullet(trimmed));
     const isWall = isBulletEnglish
       ? countWords(trimmed) > enWallWordThreshold
       : trimmed.length > zhWallThreshold;

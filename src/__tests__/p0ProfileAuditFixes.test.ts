@@ -7,11 +7,14 @@ import { verifyEditedCandidate } from '@/methodology/aiRiskGuard';
 import {
   DEGREE_OPTIONS,
   inferTargetProfileFromContent,
+  parseExplicitYearsOfExperience,
 } from '@/methodology/careerProfiles';
 import {
   buildContextualFollowUpQuestions,
   buildLocalInterviewPrepPack,
+  generateInterviewPrepPackWithByok,
   getRoleLevelUpgradeExamples,
+  isPublicSectorInterviewContext,
   runAdvisoryConsultWithByok,
 } from '@/methodology/interviewPrepEngine';
 import { isPredominantlyChinese } from '@/methodology/localizedView';
@@ -29,9 +32,11 @@ import {
   composeCoachingDraft,
 } from '@/methodology/resumeAuditEngine';
 import {
+  buildLocalBatchPolishProposal,
   buildLocalDeterministicRewriteSuggestion,
   buildSingleBulletPrompts,
   extractJsonObjectFromText,
+  optimizeFullResumeBatchWithByok,
 } from '@/methodology/resumeOptimizer';
 
 function cloneBaseDoc(): ResumeDocument {
@@ -950,6 +955,598 @@ describe('P0 Batch B · Profile Inference, Audit Fairness, Quantification, Optim
         )
         .join(' ');
       expect(joinedQuestions).not.toMatch(/监控\/日志|平均值 vs P99|技术债|模块解耦|线上高并发/);
+      expect(joinedQuestions).not.toMatch(/复盘|闭环|抓手|沉淀|赋能/);
+      expect(joinedFollowUps).not.toMatch(/复盘|闭环|抓手|沉淀|赋能/);
+      expect(`${offlinePack.pitch1Min} ${offlinePack.pitch3Min}`).not.toMatch(/复盘|闭环|抓手|沉淀|赋能/);
+    });
+  });
+
+  describe('8. P0 Round-2 Blind-Review Regression Hardening (Public-Sector Anonymity, CareerProfiles, Audit Contract, Skim & Optimizer)', () => {
+    it('enforces public-sector anonymous mode across hospitals, tax/law enforcement, counselors & 军队文职, scrubs real name/school in offline & BYOK pitches, and never misfires on private-sector or vendor roles', async () => {
+      // 1) Coverage: hospital physician, tax law-enforcement, university counselor, and minimal "军队文职"
+      const publicSectorCases = [
+        { label: '公立医院医师', targetRole: '市第一人民医院临床住院医师', headline: '临床住院医师', targetJd: '' },
+        { label: '税务局行政执法员', targetRole: '国家税务总局海淀区税务局一级行政执法员', headline: '财税合规专员', targetJd: '' },
+        { label: '高校辅导员', targetRole: '山东大学专职辅导员', headline: '思政教育硕士', targetJd: '' },
+        { label: '仅写军队文职', targetRole: '军队文职', headline: '综合管理', targetJd: '' },
+      ];
+
+      for (const tc of publicSectorCases) {
+        const doc = cloneBaseDoc();
+        doc.basics.fullName = '王明月';
+        doc.targetRole = tc.targetRole;
+        doc.basics.headline = tc.headline;
+        doc.targetJd = tc.targetJd;
+        doc.basics.summary = '我是王明月，毕业于山东大学法学院，长期参与社区基层治理调研。';
+        doc.education = [
+          {
+            ...doc.education[0],
+            school: '山东大学',
+            degree: '硕士',
+            major: '法学',
+          },
+        ];
+        doc.experience = [
+          {
+            ...doc.experience[0],
+            company: '济南市历下区基层服务站',
+            role: '助理专员',
+            techStack: [],
+            bullets: [{ id: 'pub-1', text: '本人王明月在山东大学调研队期间整理基层案例 45 份。' }],
+          },
+        ];
+        doc.projects = [];
+        doc.customSections = [];
+
+        expect(isPublicSectorInterviewContext(doc), tc.label).toBe(true);
+        const pack = buildLocalInterviewPrepPack(doc);
+        expect(pack.pitch1Min, `${tc.label} pitch1Min`).toContain('各位考官好');
+        expect(pack.pitch1Min, `${tc.label} pitch1Min`).toContain('X号考生');
+        expect(pack.pitch1Min, `${tc.label} pitch1Min`).not.toContain('王明月');
+        expect(pack.pitch1Min, `${tc.label} pitch1Min`).not.toContain('山东大学');
+        expect(pack.pitch1Min, `${tc.label} pitch1Min`).not.toContain('我叫');
+        expect(pack.pitch1Min, `${tc.label} pitch1Min`).not.toContain('贵司');
+
+        expect(pack.pitch3Min, `${tc.label} pitch3Min`).toContain('各位考官好');
+        expect(pack.pitch3Min, `${tc.label} pitch3Min`).toContain('X号考生');
+        expect(pack.pitch3Min, `${tc.label} pitch3Min`).not.toContain('王明月');
+        expect(pack.pitch3Min, `${tc.label} pitch3Min`).not.toContain('山东大学');
+        expect(pack.pitch3Min, `${tc.label} pitch3Min`).not.toContain('我是王明月');
+        expect(pack.pitch3Min, `${tc.label} pitch3Min`).not.toContain('贵司');
+        expect(pack.pitch3Min, `${tc.label} pitch3Min`).toContain('某高校');
+      }
+
+      // 2) BYOK path: masks school & name on input side AND scrubs disobedient LLM output
+      const byokPublicDoc = cloneBaseDoc();
+      byokPublicDoc.basics.fullName = '王明月';
+      byokPublicDoc.targetRole = '省直机关选调生';
+      byokPublicDoc.basics.headline = '选调生候选人';
+      byokPublicDoc.basics.summary = '我是王明月，毕业于山东大学法学院，长期参与社区基层治理调研。';
+      byokPublicDoc.targetJd = '省直机关选调生招录，结构化面试考查基层治理与公文写作能力。';
+      byokPublicDoc.education = [
+        { ...byokPublicDoc.education[0], school: '山东大学', degree: '硕士', major: '法学' },
+      ];
+      byokPublicDoc.experience = [
+        {
+          ...byokPublicDoc.experience[0],
+          company: '历下区街道办',
+          role: '综合科实习生',
+          techStack: [],
+          bullets: [{ id: 'byok-pub-1', text: '起草基层社区网格化治理调研简报 12 篇。' }],
+        },
+      ];
+      byokPublicDoc.projects = [];
+
+      let capturedUserPrompt = '';
+      const mockByokFetch = vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body || '{}'));
+        capturedUserPrompt = String(body.messages?.[1]?.content || '');
+        return new Response(
+          JSON.stringify({
+            model: 'deepseek-chat',
+            choices: [
+              {
+                finish_reason: 'stop',
+                message: {
+                  content: JSON.stringify({
+                    pitch1Min: '面试官您好，我叫王明月，毕业于山东大学，报考省直机关选调生，期待加入贵司。',
+                    pitch3Min: '各位考官好，本人王明月毕业于山东大学法学院，长期深耕基层社区网格化治理与公文调研，希望服务贵司并踏实履职。',
+                    pressureQuestions: [
+                      {
+                        id: 'q-1',
+                        category: 'behavioral',
+                        question: '面对突发社区群众投诉，你会如何优先排序并协调各方处置？',
+                        whyAsked: '考察结构化应急处置与群众沟通能力。',
+                        starAnswerFramework: {
+                          situationTask: '交代基层应急场景与核心矛盾。',
+                          action: '说明情绪安抚、核实诉求与联动处理的步骤。',
+                          result: '总结群众满意度与后续预防举措。',
+                        },
+                        followUpProbes: ['若投诉方拒绝沟通怎么办？', '如何防止类似问题反复发生？'],
+                        redFlagsToAvoid: ['切忌推诿扯皮或空喊口号'],
+                        linkedSource: '综合科实习生',
+                      },
+                      {
+                        id: 'q-2',
+                        category: 'weakness',
+                        question: '基层工作中如何平衡临时紧急任务与常规材料撰写？',
+                        whyAsked: '评估统筹协调与抗压能力。',
+                        starAnswerFramework: {
+                          situationTask: '说明多任务并行约束。',
+                          action: '阐述轻重缓急分类与节点汇报。',
+                          result: '给出按期保质交付案例。',
+                        },
+                        followUpProbes: ['若上级临时更改口径如何处理？', '如何保证材料零差错？'],
+                        redFlagsToAvoid: ['只强调加班不讲方法'],
+                        linkedSource: '综合科实习生',
+                      },
+                      {
+                        id: 'q-3',
+                        category: 'architecture-depth',
+                        question: '在整理基层社区网格化治理调研简报时，你是如何验证一线数据真实性的？',
+                        whyAsked: '核验调研严谨性与实务落地细节。',
+                        starAnswerFramework: {
+                          situationTask: '交代调研样本与访谈背景。',
+                          action: '说明交叉核验台账与入户走访方法。',
+                          result: '给出简报采纳及后续整改成效。',
+                        },
+                        followUpProbes: ['不同部门口径不一致怎么处理？', '如何确保建议可落地？'],
+                        redFlagsToAvoid: ['只停留在书面汇总不接触一线'],
+                        linkedSource: '综合科实习生',
+                      },
+                    ],
+                    keywordDefenseNotes: [],
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      });
+
+      const byokPack = await generateInterviewPrepPackWithByok({
+        config: { ...DEFAULT_BYOK_CONFIG, apiKey: 'sk-test-public-anon' },
+        doc: byokPublicDoc,
+        fetchImpl: mockByokFetch as unknown as typeof fetch,
+      });
+      expect(capturedUserPrompt).not.toContain('王明月');
+      expect(capturedUserPrompt).not.toContain('山东大学');
+      expect(byokPack.pitch1Min).not.toContain('王明月');
+      expect(byokPack.pitch1Min).not.toContain('山东大学');
+      expect(byokPack.pitch1Min).not.toContain('贵司');
+      expect(byokPack.pitch1Min).toContain('贵单位');
+      expect(byokPack.pitch3Min).not.toContain('王明月');
+      expect(byokPack.pitch3Min).not.toContain('山东大学');
+      expect(byokPack.pitch3Min).not.toContain('贵司');
+      expect(byokPack.pitch3Min).toContain('某高校');
+
+      // 3) Negative control: ByteDance frontend candidate with historical party-branch & gov-outsourcing background MUST NOT trigger anonymous mode
+      const bytedanceDoc = cloneBaseDoc();
+      bytedanceDoc.basics.fullName = '张辰';
+      bytedanceDoc.targetRole = '字节跳动高级前端工程师';
+      bytedanceDoc.basics.headline = '高级前端工程师';
+      bytedanceDoc.targetJd = '负责抖音电商核心增长中台前端架构研发，精通 React 与 TypeScript。';
+      bytedanceDoc.basics.summary = '曾在大学担任学生党支部宣传委员，具备 5 年大型电商前端研发经验。';
+      bytedanceDoc.targetProfile = { ...DEFAULT_TARGET_PROFILE, roleCategory: 'frontend', roleLevel: 'senior' };
+      bytedanceDoc.experience = [
+        {
+          ...bytedanceDoc.experience[0],
+          company: '某政务云外包服务商',
+          role: '高级前端开发工程师',
+          department: '政务业务部',
+          bullets: [{ id: 'bd-1', text: '重构高频表单渲染链路，将首屏 LCP 由 2.8s 降至 1.1s。' }],
+        },
+      ];
+      bytedanceDoc.customSections = [
+        {
+          id: 'cs-campus',
+          title: '校园经历',
+          items: ['计算机学院学生党支部宣传委员'],
+        },
+      ];
+      expect(isPublicSectorInterviewContext(bytedanceDoc)).toBe(false);
+      const bdPack = buildLocalInterviewPrepPack(bytedanceDoc);
+      expect(bdPack.pitch1Min).toContain('面试官您好');
+      expect(bdPack.pitch1Min).toContain('我叫张辰');
+      expect(bdPack.pitch1Min).not.toContain('各位考官好');
+      expect(bdPack.pitch1Min).not.toContain('X号考生');
+
+      // 4) Negative control: private vendor/commercial ToG solution architect MUST NOT trigger anonymous mode
+      const vendorToGDoc = cloneBaseDoc();
+      vendorToGDoc.basics.fullName = '刘洋';
+      vendorToGDoc.targetRole = '政务云解决方案架构师';
+      vendorToGDoc.basics.headline = '政企大客户解决方案专家';
+      vendorToGDoc.targetJd = '负责面向国企客户与政府客户的 ToG 解决方案交付、售前咨询与商机拓展。';
+      expect(isPublicSectorInterviewContext(vendorToGDoc)).toBe(false);
+    });
+
+    it('keeps all offline interview prompts, pitches, upgrade guides & follow-up questions completely free of banned buzzwords (复盘/闭环/抓手/沉淀/赋能)', () => {
+      const bannedBuzzwords = /复盘|闭环|抓手|沉淀|赋能/;
+      const levels: RoleLevel[] = ['intern', 'junior', 'mid', 'senior', 'staff-lead', 'director-exec'];
+      const categories: RoleCategory[] = [
+        'backend',
+        'frontend',
+        'ai-algorithm',
+        'product',
+        'design',
+        'operations',
+        'management',
+        'general-function',
+        'general-business',
+      ];
+
+      for (const cat of categories) {
+        for (const level of levels) {
+          const guide = getRoleLevelUpgradeExamples(level, cat);
+          const combined = `${guide.elevationFocus} ${guide.antiExample} ${guide.upgradedExample} ${guide.promptSnippet}`;
+          expect(combined, `upgradeGuide ${cat}/${level}`).not.toMatch(bannedBuzzwords);
+        }
+      }
+
+      // Check tech, non-tech, public-sector, and minimal empty-experience offline packs
+      const sampleDocs: Array<{ label: string; doc: ResumeDocument }> = [
+        { label: 'tech-default', doc: cloneBaseDoc() },
+        {
+          label: 'minimal-empty',
+          doc: (() => {
+            const d = cloneBaseDoc();
+            d.experience = [];
+            d.projects = [];
+            d.basics.summary = '具备基础业务执行能力。';
+            return d;
+          })(),
+        },
+        {
+          label: 'public-sector',
+          doc: (() => {
+            const d = cloneBaseDoc();
+            d.targetRole = '军队文职';
+            d.targetProfile = { ...DEFAULT_TARGET_PROFILE, roleCategory: 'general-business' };
+            d.experience = [
+              {
+                ...d.experience[0],
+                company: '某单位',
+                role: '综合科员',
+                techStack: [],
+                bullets: [{ id: 'min-1', text: '承担公文流转与日常资料归档工作。' }],
+              },
+            ];
+            d.projects = [];
+            return d;
+          })(),
+        },
+      ];
+
+      for (const { label, doc } of sampleDocs) {
+        const followUps = buildContextualFollowUpQuestions(doc);
+        const followUpText = followUps.map((q) => `${q.question} ${q.placeholder} ${q.hint}`).join(' ');
+        expect(followUpText, `followUps:${label}`).not.toMatch(bannedBuzzwords);
+
+        const pack = buildLocalInterviewPrepPack(doc);
+        const packText = [
+          pack.pitch1Min,
+          pack.pitch3Min,
+          ...pack.pressureQuestions.flatMap((q) => [
+            q.question,
+            q.whyAsked,
+            q.starAnswerFramework.situationTask,
+            q.starAnswerFramework.action,
+            q.starAnswerFramework.result,
+            ...q.followUpProbes,
+            ...q.redFlagsToAvoid,
+          ]),
+        ].join(' ');
+        expect(packText, `offlinePack:${label}`).not.toMatch(bannedBuzzwords);
+      }
+    });
+
+    it('fixes careerProfiles present-end variants (目前在职/迄今), half-year YoE parsing (半年/4年半), and medical title hierarchy (主任医师 >= 主管护师)', () => {
+      // 1) Ongoing present-end tokens never misclassify as unemployed-immediate
+      for (const endDate of ['目前在职', '迄今', '截至目前', '仍在职', '至 今', 'currently', 'up to now']) {
+        const inferred = inferTargetProfileFromContent({
+          headline: '后端工程师',
+          yearsOfExperience: '4年半',
+          experienceDates: [{ startDate: '2021.07', endDate, employmentType: 'full-time' }],
+          educationEndYear: 2021,
+        });
+        expect(inferred.careerStage, `endDate=${endDate}`).toBe('employed-active');
+      }
+
+      // Unparseable non-empty endDate without explicit resignation words defaults to employed-active
+      const unknownOngoing = inferTargetProfileFromContent({
+        headline: 'Java 工程师',
+        yearsOfExperience: '5年',
+        experienceDates: [{ startDate: '2021.03', endDate: '在岗中', employmentType: 'full-time' }],
+      });
+      expect(unknownOngoing.careerStage).toBe('employed-active');
+
+      // Explicit resignation signal with unparseable endDate still classifies as unemployed-immediate
+      const explicitLeft = inferTargetProfileFromContent({
+        headline: 'Java 工程师',
+        summary: '已离职，随时到岗。',
+        yearsOfExperience: '5年',
+        experienceDates: [{ startDate: '2021.03', endDate: '近期离职', employmentType: 'full-time' }],
+      });
+      expect(explicitLeft.careerStage).toBe('unemployed-immediate');
+
+      // 2) Half-year YoE parsing preserves 0.5 precision
+      expect(parseExplicitYearsOfExperience('半年')).toBe(0.5);
+      expect(parseExplicitYearsOfExperience('半载')).toBe(0.5);
+      expect(parseExplicitYearsOfExperience('4年半')).toBe(4.5);
+      expect(parseExplicitYearsOfExperience('四年半')).toBe(4.5);
+      expect(parseExplicitYearsOfExperience('一年半')).toBe(1.5);
+      expect(parseExplicitYearsOfExperience('', '具备半年临床护理经验')).toBe(0.5);
+      expect(parseExplicitYearsOfExperience('', '具备四年半后端开发经验')).toBe(4.5);
+
+      const halfYearProfile = inferTargetProfileFromContent({
+        headline: '前端工程师',
+        yearsOfExperience: '半年',
+      });
+      expect(halfYearProfile.roleLevel).toBe('junior');
+
+      const fourAndHalfProfile = inferTargetProfileFromContent({
+        headline: '后端工程师',
+        yearsOfExperience: '4年半',
+      });
+      expect(fourAndHalfProfile.roleLevel).toBe('mid');
+
+      // 3) Medical professional title hierarchy: 主任医师 (正高) >= 副主任医师 (副高) >= 主管护师 (中级)
+      const levelOrder: Record<RoleLevel, number> = {
+        intern: 0,
+        junior: 1,
+        mid: 2,
+        senior: 3,
+        'staff-lead': 4,
+        'director-exec': 5,
+      };
+      const chiefPhysician = inferTargetProfileFromContent({
+        headline: '心内科主任医师',
+        summary: '三级甲等医院心内科临床与科研工作。',
+      });
+      const associateChiefPhysician = inferTargetProfileFromContent({
+        headline: '心内科副主任医师',
+        summary: '三级甲等医院心内科临床工作。',
+      });
+      const nurseInCharge = inferTargetProfileFromContent({
+        headline: '主管护师',
+        summary: '重症监护室临床护理工作。',
+      });
+      const chiefNurse = inferTargetProfileFromContent({
+        headline: '主任护师',
+      });
+      const seniorTitle = inferTargetProfileFromContent({
+        headline: '正高级工程师',
+      });
+
+      expect(chiefPhysician.roleCategory).toBe('general-business');
+      expect(chiefPhysician.roleSubcategory).toBe('healthcare-clinical');
+      expect(chiefPhysician.roleLevel).toBe('director-exec');
+      expect(chiefNurse.roleLevel).toBe('director-exec');
+      expect(seniorTitle.roleLevel).toBe('director-exec');
+      expect(associateChiefPhysician.roleLevel).toBe('staff-lead');
+      expect(levelOrder[chiefPhysician.roleLevel]).toBeGreaterThanOrEqual(levelOrder[associateChiefPhysician.roleLevel]);
+      expect(levelOrder[chiefPhysician.roleLevel]).toBeGreaterThanOrEqual(levelOrder[nurseInCharge.roleLevel]);
+      expect(levelOrder[associateChiefPhysician.roleLevel]).toBeGreaterThanOrEqual(levelOrder[nurseInCharge.roleLevel]);
+    });
+
+    it('preserves case-sensitive C/TS/Node experience proof, detects 17-char short Chinese JD as low-coverage, classifies block-level nice-to-have Rust, and strips non-held/pending CPA certs in resumeAuditEngine', () => {
+      // 1) Case-sensitive C / TS / Node experience-proven contract
+      const embeddedDoc = cloneBaseDoc();
+      embeddedDoc.targetRole = '嵌入式与上位机开发工程师';
+      embeddedDoc.targetProfile = { ...DEFAULT_TARGET_PROFILE, roleCategory: 'backend', roleLevel: 'senior' };
+      embeddedDoc.targetJd = '岗位要求：精通 C 语言开发，熟悉 TypeScript 与 Node 构建上位机工具。';
+      embeddedDoc.basics.headline = '嵌入式与上位机工程师';
+      embeddedDoc.basics.summary = '专注底层驱动与上位机工具链研发。';
+      embeddedDoc.skills = [];
+      embeddedDoc.projects = [];
+      embeddedDoc.certifications = [];
+      embeddedDoc.experience = [
+        {
+          ...embeddedDoc.experience[0],
+          company: '智行电子',
+          role: '软件工程师',
+          techStack: [],
+          bullets: [
+            { id: 'emb-1', text: '基于 ARM Cortex-M 进行底层固件开发，使用 C 编写 CAN 总线驱动提升吞吐 35%。' },
+            { id: 'emb-2', text: '使用 TS 与 Node 搭建自动化上位机压测流水线，耗时缩短 40%。' },
+          ],
+        },
+      ];
+
+      const embAudit = auditResumeDocument(embeddedDoc);
+      const detailByLower = new Map(
+        (embAudit.jdMatch.evidenceDetails ?? []).map((d) => [d.keyword.toLowerCase(), d])
+      );
+      expect(detailByLower.get('c')?.evidenceLevel).toBe('experience-proven');
+      expect(detailByLower.get('typescript')?.evidenceLevel).toBe('experience-proven');
+      expect(detailByLower.get('node')?.evidenceLevel).toBe('experience-proven');
+      const tsHint = detailByLower.get('typescript')?.atsBracketHint;
+      if (tsHint) {
+        expect(tsHint).toContain('TS');
+        expect(tsHint).not.toContain('「ts」');
+      }
+
+      // 2) 17-char short Chinese JD -> jd-low-coverage (not jd-empty) & score < 78
+      const shortJdDoc = cloneBaseDoc();
+      shortJdDoc.targetRole = '行政前台';
+      shortJdDoc.targetProfile = { ...DEFAULT_TARGET_PROFILE, roleCategory: 'general-function' };
+      shortJdDoc.targetJd = '招聘专职行政前台，形象好，熟练办公';
+      expect(shortJdDoc.targetJd.length).toBe(17);
+      const shortJdAudit = auditResumeDocument(shortJdDoc);
+      expect(shortJdAudit.actionableChecklist.some((c) => c.id === 'jd-low-coverage')).toBe(true);
+      expect(shortJdAudit.actionableChecklist.some((c) => c.id === 'jd-empty')).toBe(false);
+      expect(shortJdAudit.dimensions.find((d) => d.key === 'jdAlignment')?.score).toBeLessThan(78);
+
+      // 3) Block-level nice-to-have section ("加分项：\n1. 熟悉 Rust")
+      const tieredJdDoc = cloneBaseDoc();
+      tieredJdDoc.targetRole = '前端工程师';
+      tieredJdDoc.targetProfile = { ...DEFAULT_TARGET_PROFILE, roleCategory: 'frontend' };
+      tieredJdDoc.targetJd = '岗位要求：\n1. 精通 React 与 TypeScript\n加分项：\n1. 熟悉 Rust\n2. 熟悉 WebAssembly';
+      const tieredAudit = auditResumeDocument(tieredJdDoc);
+      expect(tieredAudit.jdMatch.niceToHaveKeywords.map((k) => k.toLowerCase())).toContain('rust');
+      expect(tieredAudit.jdMatch.mustHaveKeywords.map((k) => k.toLowerCase())).not.toContain('rust');
+      const rustDetail = tieredAudit.jdMatch.evidenceDetails?.find((d) => d.keyword.toLowerCase() === 'rust');
+      expect(rustDetail?.tier).toBe('nice-to-have');
+
+      // 4) Non-held / pending / in-training credentials must NOT match JD keywords
+      const pendingCertDoc = cloneBaseDoc();
+      pendingCertDoc.targetRole = '财务审计经理';
+      pendingCertDoc.targetProfile = { ...DEFAULT_TARGET_PROFILE, roleCategory: 'general-function' };
+      pendingCertDoc.targetJd = '任职要求：持有注册会计师（CPA）证书，具备住院医师规范化培训合格证，熟悉合并报表。';
+      pendingCertDoc.basics.headline = '财务专员';
+      pendingCertDoc.basics.summary = '目前尚在备考 CPA，执业医师资格未取得。';
+      pendingCertDoc.skills = [{ id: 's-fin', category: '技能', items: ['合并报表'] }];
+      pendingCertDoc.experience = [
+        {
+          ...pendingCertDoc.experience[0],
+          techStack: [],
+          bullets: [{ id: 'fin-b1', text: '参与月度合并报表整理与核对工作。' }],
+        },
+      ];
+      pendingCertDoc.projects = [];
+      pendingCertDoc.certifications = [
+        '尚未取得注册会计师（CPA）证书',
+        '住院医师规范化培训（在培，预计2027年取得规培证）',
+        '注册会计师，报考中',
+      ];
+      const pendingCertAudit = auditResumeDocument(pendingCertDoc);
+      expect(pendingCertAudit.jdMatch.matchedKeywords.map((k) => k.toLowerCase())).not.toContain('cpa');
+      const cpaDetail = pendingCertAudit.jdMatch.evidenceDetails?.find((d) => d.keyword.toLowerCase() === 'cpa');
+      expect(cpaDetail?.evidenceLevel).toBe('missing');
+
+      // Affirmative clause paired with pending clause still credits held CPA
+      const mixedCertDoc = structuredClone(pendingCertDoc);
+      mixedCertDoc.certifications = ['已通过 CPA，正在备考 CFA'];
+      const mixedAudit = auditResumeDocument(mixedCertDoc);
+      expect(mixedAudit.jdMatch.matchedKeywords.map((k) => k.toLowerCase())).toContain('cpa');
+    });
+
+    it('prevents recruiterSkimEngine from counting 第1项, 1920x1080, K8s, 5G, and year ranges as top-fold metrics and aligns mixed-language lead extraction', () => {
+      const noisyDoc = cloneBaseDoc();
+      noisyDoc.targetRole = '行政与运维专员';
+      noisyDoc.basics.headline = '行政与运维专员';
+      noisyDoc.basics.summary = '2022至2024年负责日常行政与基础运维支持工作。';
+      noisyDoc.experience = [
+        {
+          ...noisyDoc.experience[0],
+          company: '宏达科技',
+          role: '行政运维专员',
+          techStack: [],
+          bullets: [
+            { id: 'n1', text: '负责第1项日常档案整理与台账归档工作。' },
+            { id: 'n2', text: '完成 1920x1080 宣传展板排版校对与 4K 素材核对。' },
+            { id: 'n3', text: '负责 K8s 集群日常巡检与 5G 基站设备故障登记。' },
+          ],
+        },
+      ];
+      noisyDoc.projects = [];
+      noisyDoc.education = [];
+
+      const skim = evaluateRecruiterSkimReadability(noisyDoc, auditResumeDocument(noisyDoc), {
+        locale: 'zh-CN',
+      });
+      expect(skim.topFoldMetricTokens).toEqual([]);
+      expect(skim.checks.find((c) => c.id === 'top-fold-metrics')?.status).toBe('fail');
+
+      // Mixed Chinese sentence with heavy Latin tech terms stays Chinese in left-edge lead extraction
+      const mixedDoc = cloneBaseDoc();
+      mixedDoc.targetRole = '后端架构师';
+      mixedDoc.basics.headline = '后端架构师';
+      mixedDoc.experience = [
+        {
+          ...mixedDoc.experience[0],
+          bullets: [
+            { id: 'mix-1', text: '重构 SpringCloud Gateway + OAuth2.0 + JWT 网关鉴权，延迟降低 40%。' },
+          ],
+        },
+      ];
+      mixedDoc.projects = [];
+      const mixedSkim = evaluateRecruiterSkimReadability(mixedDoc, auditResumeDocument(mixedDoc), {
+        locale: 'zh-CN',
+      });
+      expect(mixedSkim.leftEdgeLeadStream[0]?.leadText).toBe('重构Spr');
+    });
+
+    it('grounds certifications (e.g. CPA) in resumeOptimizer summary auditing without false UNVERIFIED_SKILL_ADDED while still catching unheld skills', async () => {
+      const cpaDoc = cloneBaseDoc();
+      cpaDoc.targetRole = '高级财务经理';
+      cpaDoc.targetJd = '任职要求：持有 CPA 证书，熟悉集团合并报表与预算管理。';
+      cpaDoc.targetProfile = {
+        ...DEFAULT_TARGET_PROFILE,
+        roleCategory: 'general-function',
+        roleSubcategory: 'finance-audit',
+        roleLevel: 'senior',
+      };
+      cpaDoc.basics.headline = '高级财务经理';
+      cpaDoc.basics.summary = '性格开朗，具备 8 年集团合并报表与全面预算管理经验。';
+      cpaDoc.certifications = ['注册会计师（CPA）'];
+      cpaDoc.skills = [{ id: 's-cpa', category: '专业能力', items: ['合并报表', '预算管理'] }];
+      cpaDoc.experience = [
+        {
+          ...cpaDoc.experience[0],
+          company: '中辰集团',
+          role: '高级财务经理',
+          techStack: [],
+          bullets: [
+            { id: 'cpa-b1', text: '优化 12 家子公司月度合并报表流程，将结账周期由 8 天缩短至 3 天。' },
+          ],
+        },
+      ];
+      cpaDoc.projects = [];
+
+      // 1) BYOK batch optimization citing CPA from certifications in polishedSummary
+      const mockFetch = vi.fn().mockImplementation(async () => {
+        return new Response(
+          JSON.stringify({
+            model: 'deepseek-chat',
+            choices: [
+              {
+                finish_reason: 'stop',
+                message: {
+                  content: JSON.stringify({
+                    polishedSummary: '持有 CPA 资质，具备 8 年集团合并报表与全面预算管理经验，优化 12 家子公司月度合并报表流程并将结账周期由 8 天缩短至 3 天。',
+                    summaryRationale: '前置 CPA 持证资质并提炼结账周期量化成果。',
+                    bulletUpdates: [
+                      {
+                        bulletId: 'cpa-b1',
+                        unchanged: true,
+                        rewrittenText: '优化 12 家子公司月度合并报表流程，将结账周期由 8 天缩短至 3 天。',
+                        frameworkApplied: 'XYZ',
+                        rationale: '已包含量化指标与强动词，保持原文。',
+                      },
+                    ],
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      });
+
+      const byokResult = await optimizeFullResumeBatchWithByok({
+        config: { ...DEFAULT_BYOK_CONFIG, apiKey: 'sk-test-cpa-cert' },
+        doc: cpaDoc,
+        fetchImpl: mockFetch as unknown as typeof fetch,
+      });
+      expect(byokResult.summaryRiskWarningCodes).not.toContain('UNVERIFIED_SKILL_ADDED');
+      expect(byokResult.summaryDefaultChecked).toBe(true);
+
+      // 2) Negative control: without CPA anywhere in resume, summary inventing CPA STILL triggers UNVERIFIED_SKILL_ADDED
+      const noCpaDoc = structuredClone(cpaDoc);
+      noCpaDoc.id = 'resume-no-cpa-control';
+      noCpaDoc.certifications = [];
+      const noCpaResult = await optimizeFullResumeBatchWithByok({
+        config: { ...DEFAULT_BYOK_CONFIG, apiKey: 'sk-test-no-cpa-cert' },
+        doc: noCpaDoc,
+        fetchImpl: mockFetch as unknown as typeof fetch,
+      });
+      expect(noCpaResult.summaryRiskWarningCodes).toContain('UNVERIFIED_SKILL_ADDED');
+
+      // 3) Offline local batch proposal passes doc & certifications cleanly
+      const localResult = buildLocalBatchPolishProposal(cpaDoc);
+      expect(localResult.summaryRiskWarningCodes).not.toContain('UNVERIFIED_SKILL_ADDED');
     });
   });
 });

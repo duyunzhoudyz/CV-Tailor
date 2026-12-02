@@ -814,7 +814,12 @@ function buildFullResumeSkillEvidence(doc: ResumeDocument): string {
     ...doc.experience.flatMap((e) => [e.role, ...e.techStack, ...e.bullets.map((b) => b.text)]),
     ...doc.projects.flatMap((p) => [p.name, p.summary, ...p.techStack, ...p.bullets.map((b) => b.text)]),
     ...doc.skills.flatMap((s) => [s.category, ...s.items]),
-  ].join(' \n ');
+    ...doc.education.flatMap((ed) => [ed.school, ed.degree, ed.major, ed.honors, ed.gpa]),
+    ...doc.certifications,
+    ...(doc.customSections ?? []).flatMap((cs) => [cs.title, ...cs.items]),
+  ]
+    .filter((item): item is string => Boolean(item && item.trim()))
+    .join(' \n ');
 }
 
 function shouldHalveRetryOnChunkError(err: unknown, signal?: AbortSignal): boolean {
@@ -1015,6 +1020,7 @@ export async function optimizeFullResumeBatchWithByok(params: {
     const summaryRisk = summaryUnchanged
       ? null
       : verifyEditedCandidate(baseSummary, polishedSummary, summaryScopedFacts, {
+          doc: viewDoc,
           extraNumericSources: summaryExtraSources,
           extraGroundedSkillText: fullResumeSkillEvidence,
           targetJd: viewDoc.targetJd,
@@ -1961,8 +1967,11 @@ export function buildLocalBatchPolishProposal(
   const summaryRisk = summaryUnchanged
     ? null
     : verifyEditedCandidate(baseSummary, polishedSummary, summaryFacts, {
+        doc: viewDoc,
         extraNumericSources: buildSummaryExtraNumericSources(viewDoc),
         extraGroundedSkillText: buildFullResumeSkillEvidence(viewDoc),
+        targetJd: viewDoc.targetJd,
+        roleCategory: viewDoc.targetProfile?.roleCategory,
       });
 
   return {
