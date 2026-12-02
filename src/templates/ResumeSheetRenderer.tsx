@@ -10,7 +10,10 @@ import {
   ResumeSectionKey,
   SkillGroup,
 } from '../core/resumeSchema';
-import { createResumePrivacyRedactor } from '../core/importExport';
+import {
+  createResumePrivacyRedactor,
+  createResumePrivacyRedactorWithOptions,
+} from '../core/importExport';
 import { getTemplateById } from './templateCatalog';
 import {
   resolveFontStack,
@@ -295,77 +298,33 @@ function maskCompanyName(company: string, idx: number, locale: ResumeLocale): st
 }
 
 /**
- * Normalizes full-width/Unicode variants and redacts identity, contact, employer, and location
- * spans inside body prose (summary, bullets, projects, custom sections, translations) when
- * privacyMask is enabled, seamlessly complementing maskDocumentForPrivacy.
+ * Delegates directly to importExport's unified privacy redactor so university negative lookaheads
+ * (e.g. 上海交通大学), multi-word Latin word boundaries, NFKC full-width normalization, and
+ * locale-aware placeholders ([Redacted] / [已脱敏]) stay 100% consistent across preview & exports.
  */
 function buildSheetPrivacyRedactor(doc: ResumeDocument): (raw: string) => string {
-  const baseRedactor = createResumePrivacyRedactor(doc);
-  const escapeRe = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const rawTokens = [
-    doc.basics.fullName,
-    doc.enTranslation?.basics?.fullName,
-    doc.basics.email,
-    doc.basics.website,
-    doc.basics.github,
-    doc.basics.location,
-    doc.enTranslation?.basics?.location,
-    ...doc.experience.flatMap((exp) => [
-      exp.company,
-      exp.location,
-      doc.enTranslation?.experience?.[exp.id]?.company,
-      doc.enTranslation?.experience?.[exp.id]?.location,
-    ]),
-    ...doc.education.flatMap((edu) => [
-      edu.location,
-      doc.enTranslation?.education?.[edu.id]?.location,
-    ]),
-  ]
-    .map((v) => (v || '').normalize('NFKC').trim())
-    .filter(
-      (v) =>
-        v.length >= 2 &&
-        !/^(?:某知名互联网企业|某科技企业|Tech Company|Company)\s+[A-Z0-9]+$/i.test(v) &&
-        !/^\*+$|^[\u4e00-\u9fa5]\*\*$|^Candidate A$|^某同学$/.test(v)
-    );
-  const uniqueTokens = [...new Set(rawTokens)].sort((a, b) => b.length - a.length);
-  const tokenPatterns = uniqueTokens.map((token) => {
-    const pattern = token.split(/\s+/).map(escapeRe).join('\\s+');
-    return /^[a-z]+$/i.test(token) ? `(?<![a-z])${pattern}(?![a-z])` : pattern;
+  return createResumePrivacyRedactor(doc);
+}
+
+/**
+ * Contact/identity/email/link-only redactor for structured skills and techStack tokens so
+ * short employer names (e.g. "Go") never corrupt technical stack tags like "Go1.22".
+ */
+function buildSheetContactPrivacyRedactor(doc: ResumeDocument): (raw: string) => string {
+  const baseContactRedactor = createResumePrivacyRedactorWithOptions([doc], {
+    includeEmployers: false,
+    includeLocations: false,
   });
-
-  const phoneDigits = (doc.basics.phone || '').normalize('NFKC').replace(/\D/g, '');
-  const phonePatterns: string[] = [];
-  if (phoneDigits.length >= 7) {
-    const variants = new Set<string>([phoneDigits]);
-    // Strip 1-3 digit international country prefix and also match optional trunk leading '0'
-    for (let ccLen = 1; ccLen <= 3; ccLen++) {
-      if (phoneDigits.length - ccLen >= 7) {
-        const local = phoneDigits.slice(ccLen);
-        variants.add(local);
-        if (!local.startsWith('0')) variants.add(`0${local}`);
-      }
-    }
-    if (phoneDigits.startsWith('0') && phoneDigits.length >= 8) {
-      variants.add(phoneDigits.slice(1));
-    }
-    for (const digits of variants) {
-      phonePatterns.push(`(?<!\\d)\\+?${digits.split('').join('[\\s().–—-]*')}(?!\\d)`);
-    }
-  }
-
-  const allPatterns = [...phonePatterns, ...tokenPatterns];
-  const combinedRegex = allPatterns.length > 0 ? new RegExp(allPatterns.join('|'), 'gi') : null;
-  const emailRegex = /[\w.%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+/gi;
+  const replacement = doc.locale === 'en-US' ? '[Redacted]' : '[已脱敏]';
+  const genericUrlRegex = /\b(?:https?:\/\/|www\.)[^\s,;，；)]+/gi;
+  const genericCnPhoneRegex =
+    /(?<!\d)(?:(?:\+|00)\s*86[\s\-().–—]*)?0?1[3-9]\d[\s\-().–—]*\d{4}[\s\-().–—]*\d{4}(?!\d)/g;
 
   return (raw: string): string => {
     if (!raw) return raw;
-    const nfkc = raw.normalize('NFKC');
-    let next = baseRedactor(nfkc).replace(emailRegex, '[已脱敏]');
-    if (combinedRegex) {
-      next = next.replace(combinedRegex, '[已脱敏]');
-    }
-    return next;
+    return baseContactRedactor(raw)
+      .replace(genericUrlRegex, replacement)
+      .replace(genericCnPhoneRegex, replacement);
   };
 }
 
@@ -475,6 +434,7 @@ interface RenderContext {
   privacyMask: boolean;
   thumbnailMode: boolean;
   redactText: (raw: string) => string;
+  redactContactText: (raw: string) => string;
   avatarUrl: string | null;
   avatarShape: AvatarShape;
   isMonochromeMbb: boolean;
@@ -1111,7 +1071,8 @@ const SectionHeading: React.FC<{
 
 const TechStackBadges: React.FC<{ stack: string[]; ctx: RenderContext }> = ({ stack, ctx }) => {
   const mode = ctx.manifest.tokens.techStackStyle;
-  if (stack.length === 0 || mode === 'hidden') return null;
+  const displayStack = stack.map((tech) => ctx.redactContactText(tech)).filter(Boolean);
+  if (displayStack.length === 0 || mode === 'hidden') return null;
 
   if (mode === 'inline-slash') {
     return (
@@ -1120,14 +1081,14 @@ const TechStackBadges: React.FC<{ stack: string[]; ctx: RenderContext }> = ({ st
         className="mt-0.5 font-mono"
         style={{ fontSize: '10.5px', lineHeight: 1.35, color: '#64748B' }}
       >
-        <InlineSlashItems items={stack} separatorColor="#CBD5E1" />
+        <InlineSlashItems items={displayStack} separatorColor="#CBD5E1" />
       </div>
     );
   }
 
   return (
     <div data-tech-stack-style="compact-pills" className="mt-1 flex flex-wrap gap-1">
-      {stack.map((tech, techIdx) => (
+      {displayStack.map((tech, techIdx) => (
         <span
           key={`${tech}-${techIdx}`}
           className="inline-flex items-center rounded-[3px] px-1.5 font-mono font-medium"
@@ -1641,23 +1602,34 @@ const SkillsSectionBody: React.FC<{
 }) => {
   if (groups.length === 0) return null;
   const en = ctx.doc.enTranslation;
+  const visibleGroups = groups
+    .map((group) => {
+      const enSk = en?.skills?.[group.id];
+      const catLabel = ctx.redactContactText(pickInlineText(group.category, enSk?.category, ctx.locale));
+      const items = pickStack(group.items, enSk?.items, ctx.locale)
+        .map((skill) => ctx.redactContactText(skill))
+        .filter(Boolean);
+      return { id: group.id, catLabel, items };
+    })
+    .filter((group) => group.items.length > 0);
+  if (visibleGroups.length === 0) return null;
+
   const bodyFs = 'var(--rs-fs)';
   const metaFs = 'var(--rs-fs-meta)';
   const colon = ctx.locale === 'en-US' ? ': ' : '：';
   const inkColor = ctx.isMonochromeMbb ? '#000000' : '#1E293B';
 
   if (matrixCards) {
-    const isSingle = groups.length === 1;
+    const isSingle = visibleGroups.length === 1;
     return (
       <div
         className={isSingle ? 'grid grid-cols-1' : 'grid grid-cols-2'}
         style={{ gap: 'calc(8px + var(--rs-elastic-item-gap-extra, 0px))' }}
       >
-        {groups.map((group, groupIdx) => {
-          const enSk = en?.skills?.[group.id];
-          const catLabel = pickInlineText(group.category, enSk?.category, ctx.locale);
-          const skills = pickStack(group.items, enSk?.items, ctx.locale);
-          const spanFull = !isSingle && groups.length % 2 === 1 && groupIdx === groups.length - 1;
+        {visibleGroups.map((group, groupIdx) => {
+          const { catLabel, items: skills } = group;
+          const spanFull =
+            !isSingle && visibleGroups.length % 2 === 1 && groupIdx === visibleGroups.length - 1;
           return (
             <div
               key={group.id}
@@ -1708,18 +1680,17 @@ const SkillsSectionBody: React.FC<{
   }
 
   if (borderlessMatrix) {
-    const isSingle = groups.length === 1;
+    const isSingle = visibleGroups.length === 1;
     return (
       <div
         data-ai-skill-matrix="true"
         className={isSingle ? 'grid grid-cols-1' : 'grid grid-cols-2 gap-x-5'}
         style={{ rowGap: 'calc(8px + var(--rs-elastic-item-gap-extra, 0px))' }}
       >
-        {groups.map((group, groupIdx) => {
-          const enSk = en?.skills?.[group.id];
-          const catLabel = pickInlineText(group.category, enSk?.category, ctx.locale);
-          const skills = pickStack(group.items, enSk?.items, ctx.locale);
-          const spanFull = !isSingle && groups.length % 2 === 1 && groupIdx === groups.length - 1;
+        {visibleGroups.map((group, groupIdx) => {
+          const { catLabel, items: skills } = group;
+          const spanFull =
+            !isSingle && visibleGroups.length % 2 === 1 && groupIdx === visibleGroups.length - 1;
           return (
             <div
               key={group.id}
@@ -1762,10 +1733,8 @@ const SkillsSectionBody: React.FC<{
           : 'calc(var(--rs-gap-item) * 0.72 + var(--rs-elastic-item-gap-extra, 0px) * 0.1)',
       }}
     >
-      {groups.map((group) => {
-        const enSk = en?.skills?.[group.id];
-        const catLabel = pickInlineText(group.category, enSk?.category, ctx.locale);
-        const itemsList = pickStack(group.items, enSk?.items, ctx.locale);
+      {visibleGroups.map((group) => {
+        const { catLabel, items: itemsList } = group;
 
         if (inverted) {
           return (
@@ -2705,6 +2674,10 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
     () => (privacyMask ? buildSheetPrivacyRedactor(doc) : (raw: string) => raw),
     [doc, privacyMask]
   );
+  const redactContactText = React.useMemo(
+    () => (privacyMask ? buildSheetContactPrivacyRedactor(doc) : (raw: string) => raw),
+    [doc, privacyMask]
+  );
 
   const isMonochromeMbb = manifest.layoutVariant === 'mbb-classic';
   const metricHighlightColor = isMonochromeMbb
@@ -2725,6 +2698,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
     privacyMask,
     thumbnailMode,
     redactText,
+    redactContactText,
     avatarUrl: avatarUrl || null,
     avatarShape,
     isMonochromeMbb,
@@ -2780,11 +2754,15 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
   );
   const hasSummaryText = effectiveSummaryText.length > 0;
 
+  const hasVisibleSkills = doc.skills.some(
+    (group) => pickStack(group.items, en?.skills?.[group.id]?.items, effectiveLocale).length > 0
+  );
+
   const orderedActiveSections = doc.layout.sectionOrder.filter((key) => {
     if (key === 'summary') return hasSummaryText;
     if (key === 'experience') return doc.experience.length > 0;
     if (key === 'projects') return doc.projects.length > 0;
-    if (key === 'skills') return doc.skills.length > 0;
+    if (key === 'skills') return hasVisibleSkills;
     if (key === 'education') return doc.education.length > 0;
     if (key === 'certifications') return doc.certifications.length > 0;
     return false;
@@ -3980,7 +3958,7 @@ export const ResumeSheetRenderer: React.FC<ResumeSheetRendererProps> = ({
               <aside
                 data-resume-flow-column="sidebar"
                 data-sidebar-side={manifest.sidebarSide || 'right'}
-                className="flex flex-col rounded-md border"
+                className="resume-print-ink-safe-sidebar flex flex-col rounded-md border"
                 style={{
                   gap: 'var(--rs-sidebar-section-gap, var(--rs-gap-sec))',
                   padding: 'calc(10px + var(--rs-header-pb-extra, 0px) * 0.5)',

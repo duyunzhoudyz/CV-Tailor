@@ -199,6 +199,7 @@ export function Toaster({
       role="region"
       aria-live="polite"
       aria-relevant="additions text"
+      data-react-aria-top-layer="true"
       className={cx("pointer-events-none z-[1200]", className)}
       onPointerEnter={() => setHovered(true)}
       onPointerLeave={() => setHovered(false)}
