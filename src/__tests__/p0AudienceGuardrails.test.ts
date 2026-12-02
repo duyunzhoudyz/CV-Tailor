@@ -17,8 +17,20 @@ describe('跨行业改写风控', () => {
   it.each([
     ['营收同比 -5%', '营收同比 +5%', '+5%'],
     ['营收同比下降 5%', '营收同比增长 5%', '5%'],
+    ['营收同比下降 5%', '营收同比上升 5%', '5%'],
+    ['错误率下降5%', '错误率上升5%', '5%'],
+    ['营收同比下跌 5%', '营收同比上涨 5%', '5%'],
+    ['营收同比下滑 5%', '营收同比上升 5%', '5%'],
+    ['转化率 5%', '转化率下降 5%', '5%'],
+    ['转化率回落 5%', '转化率为 5%', '5%'],
+    ['峰值 QPS 下降至 15000', '峰值 QPS 提升至 15000', '15000'],
+    ['营收 500 万', 'Annual revenue of 5M USD', '5M USD'],
+    ['营收 500 万', '营收 500万美金', '500万美金'],
+    ['营收 500 万', 'Annual revenue of 5 million dollars', '5 million dollars'],
+    ['预算 50K HKD', '预算 50K CNY', '50K CNY'],
     ['净息差缩窄 0.5 个百分点', '净息差提升 0.5 个百分点', '0.5 个百分点'],
     ['记录样品 5 mg', '记录样品 5 mL', '5 mL'],
+    ['记录样品 5 mg', '记录样品 5 ug', '5 ug'],
     ['记录样品 5 kg', '记录样品 5 g', '5 g'],
     ['记录样品 5 ng', '记录样品 5', '5'],
     ['记录样品 5 IU/kg', '记录样品 5 IU/mL', '5 IU/mL'],
@@ -36,6 +48,27 @@ describe('跨行业改写风控', () => {
   it.each([
     ['管理预算 500 万元', 'Managed a CNY 5 million budget'],
     ['Managed a RMB 5 million budget', '管理预算 500 万元'],
+    ['预算 5 万元', 'Budget of 50K CNY'],
+    ['预算 500 元', 'Budget of 500 CNY'],
+    ['营收 500 万美金', 'Revenue of 5M USD'],
+    ['营收 500 万美元', 'Revenue of 5 million dollars'],
+    ['预算 5万港元', 'Budget of 50K HKD'],
+    ['预算 5万欧元', 'Budget of 50K EUR'],
+    ['预算 5万英镑', 'Budget of 50K GBP'],
+    ['预算 5万日元', 'Budget of 50K JPY'],
+    ['预算 5万人民币', 'Budget of 50K RMB'],
+    ['转化率达到 5%', '转化率为 5%'],
+    ['转化率走低 5%', '转化率下降 5%'],
+    ['崩溃率降了 92%', '崩溃率下降 92%'],
+    ['开通流程在 10 分钟内完成', '开通耗时缩短至 10 分钟内'],
+    ['统筹产品团队与 3 条业务线', '统筹增长团队与 3 条业务线'],
+    ['Reduced latency from 100ms to 40ms and cut the crash rate by 20%', 'Reduced latency from 100ms to 40ms and crash rate by 20%'],
+    ['撰写 2 篇论文', 'Wrote 2 papers'],
+    ['撰写 2 篇论文', 'Wrote 2 publications'],
+    ['记录样品 5 μg', '记录样品 5 ug'],
+    ['记录样品 5 µL', '记录样品 5 uL'],
+    ['1 paper under review at CVPR 2026', '1 paper accepted for review at CVPR 2026'],
+    ['正在备考注册会计师（CPA），负责集团合并报表编制', 'CPA 备考中，负责集团合并报表编制'],
     ['净息差缩小 50 bps', '净息差缩小 0.50 个百分点'],
     ['净息差缩小 0.50pp', '净息差缩小 50 基点'],
     ['净息差缩小 50 bps', '净息差绝对降幅 0.5%'],
@@ -58,6 +91,18 @@ describe('跨行业改写风控', () => {
     ['向期刊投稿', '发表 SCI Q1 论文'],
     ['论文在审', '论文已被录用'],
     ['备考 CPA', '已取得 CPA'],
+    ['正在备考注册会计师（CPA），负责集团合并报表编制', '注册会计师（CPA），负责集团合并报表编制'],
+    ['未取得执业医师资格', '为执业医师'],
+    ['备考执业医师资格', '具备执业医师资格'],
+    ['备考执业医师资格', '拥有执业医师资格'],
+    ['备考 CPA', 'CPA 持证'],
+    ['1 篇论文在投 CVPR 2026', '1 篇论文已接收于 CVPR 2026'],
+    ['1 paper under review at CVPR 2026', '1 paper accepted to CVPR 2026'],
+    ['submitted the paper', 'the paper was accepted'],
+    ['论文在审', '论文已见刊'],
+    ['论文投稿至学报', '论文已被接收'],
+    ['论文大修中', '论文已刊出'],
+    ['paper pending publication', 'paper in press'],
   ])('无 JD 仍拦截 %s → %s', (before, after) => {
     const result = audit(before, after);
     expect(result).toMatchObject({ defaultChecked: false, hasHardRisk: true });
@@ -104,6 +149,22 @@ describe('跨行业改写风控', () => {
       code: 'UNVERIFIED_NUMBER', claim: '影响因子 86.4', targetPath: 'basics.summary',
     }));
   });
+
+  it.each([
+    ['SCI Q1 期刊论文 1 篇投稿中', '已发表 SCI Q1 期刊论文 1 篇'],
+    ['论文在投', '论文已接收'],
+  ])('禁止总结升级自定义章节中的状态「%s」', (source, summary) => {
+    const beforeDoc = resume();
+    beforeDoc.basics.summary = '临床医学博士，从事转化研究。';
+    beforeDoc.customSections = [{ id: 'research', title: '科研论文', items: [source] }];
+    const afterDoc = structuredClone(beforeDoc);
+    afterDoc.basics.summary = `临床医学博士，${summary}。`;
+    const result = auditAiFullProposal({ beforeDoc, afterDoc });
+    expect(result.hasHardRisk).toBe(true);
+    expect(result.warnings).toContainEqual(expect.objectContaining({
+      code: 'UNVERIFIED_SKILL_ADDED', targetPath: 'basics.summary', severity: 'high',
+    }));
+  });
 });
 
 describe('JD 硬门槛与词法覆盖', () => {
@@ -124,6 +185,46 @@ describe('JD 硬门槛与词法覆盖', () => {
     doc.certifications = ['规培证'];
     const result = parseTieredJdRequirements(`${license}，并须持有规培证`, undefined, doc);
     expect(result.hardGates.filter((gate) => gate.subKind === 'certification').map((gate) => gate.resumeStatus)).toEqual(['unverified', 'matched']);
+  });
+
+  it.each([
+    ['注册会计师资格', '报考注册会计师中'],
+    ['注册会计师资格', '注册会计师，报考中'],
+    ['执业医师资格证', '执业医师资格未取得'],
+    ['执业医师资格证', '执业医师资格（未取得）'],
+    ['规培证', '规培证在读'],
+    ['规培证', '住院医师规范化培训（在培，预计2027年取得规培证）'],
+    ['CPA 证书', 'CPA (pending, exam next year)'],
+    ['CPA 证书', 'CPA candidate'],
+    ['教师资格证', '教师资格证认定中'],
+  ])('「%s」门槛拒绝证书条目「%s」', (required, source) => {
+    const doc = resume();
+    doc.certifications = [source];
+    expect(parseTieredJdRequirements(`任职要求：必须持有${required}`, undefined, doc).hardGates)
+      .toContainEqual(expect.objectContaining({ subKind: 'certification', resumeStatus: 'unverified' }));
+  });
+
+  it.each(['尚未取得 CPA', '报考注册会计师中'])('剔除「%s」且保留同字段内的真实持证', (pending) => {
+    const currentDoc = resume();
+    currentDoc.certifications = [`已通过 PMP，${pending}`, '住院医师规范化培训（在培，预计2027年取得规培证）'];
+    const targetJd = '任职要求：必须持有 PMP、CPA，并持有规培证';
+    const result = analyzeJdGapWithMaster({ currentDoc, targetJd });
+    expect(result.tieredJd?.hardGates.map(({ rawRequirement, resumeStatus }) => [rawRequirement, resumeStatus]))
+      .toEqual([['PMP', 'matched'], ['CPA', 'unverified'], ['规培证', 'unverified']]);
+    expect(result.matchedKeywords).toContain('PMP');
+    expect(result.trueMissingKeywords).toEqual(expect.arrayContaining(['CPA', '规培证']));
+    expect(result.weightedMatchRate).toBeLessThan(100);
+  });
+
+  it.each([
+    ['十年', 10, 'matched'], ['十一年', 11, 'matched'], ['二十年', 20, 'matched'],
+    ['10余年', 10, 'matched'], ['四年半', 5, 'gap'], ['4年半', 4, 'matched'], ['半年', 1, 'gap'],
+  ])('用「%s」核验 %s 年门槛', (years, minimum, status) => {
+    const doc = resume();
+    doc.experience = [];
+    doc.basics.yearsOfExperience = years;
+    expect(parseTieredJdRequirements(`任职要求：${minimum}年以上工作经验`, undefined, doc).hardGates)
+      .toContainEqual(expect.objectContaining({ kind: 'years', resumeStatus: status, note: expect.stringContaining(years) }));
   });
 
   it.each(['中专', '技校', '职高', '高中'])('识别%s学历并低于大专', (degree) => {
@@ -155,6 +256,19 @@ describe('JD 硬门槛与词法覆盖', () => {
     expect(analyzeJdGapWithMaster({ currentDoc: resume(), targetJd })).toMatchObject({ jdCoverageStatus: 'normal', extractedKeywords: expect.arrayContaining([term]) });
   });
 
+  it.each(['', '，会使用 Office 办公软件'])('从护理职责句中提取业务词（附加项「%s」）', (extra) => {
+    const targetJd = `岗位职责：负责心内科病房静脉穿刺、心电监护及院感防控规范执行${extra}`;
+    const terms = ['静脉穿刺', '心电监护', '院感防控规范'];
+    expect(extractTechTermsFromText(targetJd)).toEqual(expect.arrayContaining(terms));
+    const report = analyzeJdGapWithMaster({ currentDoc: resume(), targetJd });
+    expect(report.extractedKeywords).toEqual(expect.arrayContaining(terms));
+    if (extra) expect(report.extractedKeywords).toContain('Office');
+  });
+
+  it('修剪制造业动作尾缀，忽略空泛职责与否定职责', () => {
+    expect(extractTechTermsFromText('负责机械图纸识读，参与数控加工中心编程，负责领导交办的其他工作，开展基本的护理操作，无需负责纸质借阅台账')).toEqual(['机械图纸', '数控加工中心']);
+  });
+
   it('区分未贴 JD 与已贴 JD 但无法抽取岗位关键词', () => {
     const currentDoc = resume();
     expect(analyzeJdGapWithMaster({ currentDoc, targetJd: '   ' })).toMatchObject({ hasTargetJd: false, jdCoverageStatus: 'no-jd' });
@@ -166,7 +280,7 @@ describe('JD 硬门槛与词法覆盖', () => {
     expect(matchesTechTerm(text, 'C')).toBe(false);
   });
 
-  it.each(['精通 C/C++', '掌握 C 语言', '嵌入式 C 开发', 'Linux C', 'Python、C'])('保留编程语境中的 %s', (text) => {
+  it.each(['精通 C/C++', '掌握 C 语言', '嵌入式 C 开发', 'Linux C', 'Python、C', '使用 C 编写 CAN 总线驱动', '熟练掌握 C 编程'])('保留编程语境中的 %s', (text) => {
     expect(extractTechTermsFromText(text)).toContain('C');
     expect(matchesTechTerm(text, 'C')).toBe(true);
   });
@@ -183,11 +297,11 @@ describe('JD 硬门槛与词法覆盖', () => {
 });
 
 describe('跨行业要点评分契约', () => {
-  it.each(['主刀 180 台', '接诊 1500 例', '负责 42 张病床', '统筹 45 人团队', '授课 520 课时', '控制误差 0.01mm', '1500 天零工伤', '净息差缩小 50 bps', '发表 SSCI 论文', '获批国自然项目'])('识别度量「%s」', (text) => {
+  it.each(['主刀 180 台', '接诊 1500 例', '负责 42 张病床', '统筹 45 人团队', '授课 520 课时', '控制误差 0.01mm', '1500 天零工伤', '净息差缩小 50 bps', '发表 SSCI 论文', '获批国自然项目', '延迟由 480ms 降至 60', '返工率从 8 降至 2%'])('识别度量「%s」', (text) => {
     expect(evaluateContractBullet(text).hasMetric).toBe(true);
   });
 
-  it.each(['2024年', '2024年开始工作', '第1项', '第 19 项整改措施'])('排除纯年份或序号「%s」', (text) => {
+  it.each(['2024年', '2024年开始工作', '第1项', '第 19 项整改措施', '负责 K8s 集群日常运维', '参与 5G 基站日常巡检', '维护 4K 显示终端和 iPhone 6s', '2022至2024年负责考勤', '巡查 1 至 3 号楼'])('排除技术名、年份或序号「%s」', (text) => {
     expect(CONTRACT_METRIC_REGEX.test(text)).toBe(false);
   });
 

@@ -207,8 +207,9 @@ export const CONTRACT_STRONG_ACTION_VERBS = [
   'contributed to',
 ] as const;
 
+// A numeric comparison qualifies through its measured endpoint, not its separator.
 export const CONTRACT_METRIC_REGEX =
-  /([¥￥$€]\s*\d+(\.\d+)?\s*[kKmMwW万亿]?)|((?<!第\s*|\d|\.)\d+(?:,\d{3})*(?:\.\d+)?\s*(?:%|％|pp\b|pt\b|bps\b|基点|个?百分点|mm\b|[μµ]m\b|㎡|m²|万平|ms\b|s\b|秒|分钟|小时|倍|x\b|万元|亿元|元|万|亿|[kKmMwWgG]\b|TB\b|QPS\b|TPS\b|RPS\b|FPS\b|Stars\b|人次|人|例|台|张\s*(?:病床|床位)|床|篇|项|件|份|单|家|户|座|课时|节|吨|公里|天|次))|(\bP9[059]\s*(?:延迟|耗时)?\s*(?:<|<=|≤|降至|降到|约|为|达)?\s*\d|\bSLA\s*\d|\bNPS\s*\d|\bROI\s*\d|\bAUC\s*(?:达|提升|为)?\s*\d|\bTop\s*\d+%?|前\s*\d+%|零(?:故障|事故|差错|工伤|投诉|违章)|国自然|\b(?:CCF-[ABC]|CVPR|NeurIPS|ACL|ICML|SCI|SSCI|CSSCI|JCR|NSFC|CPK|OEE|IRR|EBITDA)\b)|(\d+(\.\d+)?\s*(?:ms|s|%|％|万|k|K|M)?\s*(?:->|→|至|到|降到|降至|提至|提升至)\s*\d+(\.\d+)?)/i;
+  /([¥￥$€]\s*\d+(\.\d+)?\s*[kKmMwW万亿]?)|((?<!第\s*|\biPhone\s*|[A-Za-z\d.])(?![3456]G\b|[248]K\b)\d+(?:,\d{3})*(?:\.\d+)?\s*(?:%|％|pp\b|pt\b|bps\b|基点|个?百分点|mm\b|[μµ]m\b|㎡|m²|万平|ms\b|s\b|秒|分钟|小时|倍|x\b|万元|亿元|元|万|亿|[kKmMwWgG]\b|TB\b|QPS\b|TPS\b|RPS\b|FPS\b|Stars\b|人次|人|例|台|张\s*(?:病床|床位)|床|篇|项|件|份|单|家|户|座|课时|节|吨|公里|天|次))|(\bP9[059]\s*(?:延迟|耗时)?\s*(?:<|<=|≤|降至|降到|约|为|达)?\s*\d|\bSLA\s*\d|\bNPS\s*\d|\bROI\s*\d|\bAUC\s*(?:达|提升|为)?\s*\d|\bTop\s*\d+%?|前\s*\d+%|零(?:故障|事故|差错|工伤|投诉|违章)|国自然|\b(?:CCF-[ABC]|CVPR|NeurIPS|ACL|ICML|SCI|SSCI|CSSCI|JCR|NSFC|CPK|OEE|IRR|EBITDA)\b)/i;
 
 export interface ContractColumnLengthPolicy {
   isMultiColumn: boolean;

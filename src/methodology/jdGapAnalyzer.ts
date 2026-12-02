@@ -444,7 +444,10 @@ function collectEvidenceSources(rawDoc: ResumeDocument): MasterEvidenceMatch[] {
     entryTitle: '个人总结',
     snippet: doc.basics.summary,
   });
-  return sources;
+  return sources.flatMap((source) => {
+    const snippet = stripNonHeldCredentialClauses(source.snippet);
+    return snippet.trim() ? [snippet === source.snippet ? source : { ...source, snippet }] : [];
+  });
 }
 
 export function isExperienceEvidence(source: MasterEvidenceMatch): boolean {
@@ -968,8 +971,7 @@ function estimateResumeYears(doc: ResumeDocument): {
   sourceNote: string;
 } {
   const rawYoe = (doc.basics.yearsOfExperience || '').trim();
-  const explicitMatch = rawYoe.match(/(\d+(?:\.\d+)?)\s*(?:\+)?\s*(?:年|years?|yrs?)/i);
-  const explicitYears = explicitMatch ? Number(explicitMatch[1]) : null;
+  const explicitYears = parseResumeYears(rawYoe);
 
   const nowCoord = getCurrentMonthCoord();
   const fullTimeIntervals: Array<[number, number]> = [];
@@ -1036,9 +1038,60 @@ function estimateResumeYears(doc: ResumeDocument): {
   };
 }
 
-// Keep the affirmative part of a field (e.g. “已通过 CPA，正在备考 CFA”) independently usable.
-const NON_HELD_CERT_TAIL = /(?:未(?:取得|获得|持有|通过|拿到|考取|注册)|(?:拟|准备|计划|正在)\s*(?:报考|考取|考|申请|参加)|备考(?:中)?|报考中|尚在报考|(?:^|[\s:：(（]|本人|目前|尚|现|仍)(?:无(?!障碍|锡)|非(?!全日制))|\b(?:not\s+(?:yet\s+)?(?:certified|licensed|obtained)|preparing\s+for|studying\s+for)\b).*$/i;
-const NON_HELD_CERT_SUFFIX = /(?:备考(?:中)?|报考中|申请中|考试中|待考取|尚未取得|未通过|已过期|已失效|\b(?:pending|in progress|expired))\s*[）)\]】]?$/i;
+function parseResumeYears(text: string): number | null {
+  const arabic = /^(\d+(?:\.\d+)?)\+?$|(?<![\d.])(\d+(?:\.\d+)?)\s*\+?\s*(?:余?\s*(?:年|载)(\s*半)?|years?\b|yrs?\b)/i.exec(text);
+  if (arabic) {
+    const years = Number(arabic[1] ?? arabic[2]) + (arabic[3] ? 0.5 : 0);
+    return years <= 50 ? years : null;
+  }
+  const chinese = /(?<![零〇一二两三四五六七八九十])((?:[一二两三四五]?十[一二三四五六七八九]?|[一二两三四五六七八九]))\s*余?\s*(?:年|载)(\s*半)?/.exec(text);
+  if (chinese) {
+    const digits = '零一二三四五六七八九';
+    const [tens, ones] = chinese[1].replace('两', '二').split('十');
+    const whole = ones === undefined
+      ? digits.indexOf(tens)
+      : (tens ? digits.indexOf(tens) : 1) * 10 + (ones ? digits.indexOf(ones) : 0);
+    const years = whole + (chinese[2] ? 0.5 : 0);
+    return years <= 50 ? years : null;
+  }
+  return /半年|半载/.test(text) ? 0.5 : null;
+}
+
+const NON_HELD_CREDENTIAL = String.raw`(?:尚?未(?:取得|获得|持有|通过|拿到|考取|注册)|(?:拟|准备|计划|正在)\s*(?:报考|备考|考取|考|申请|参加)|报考|备考(?:中)?|在读|在培|规培中|预计|待(?:取得|考取)|(?:认定|申请|考试)中|已(?:过期|失效)|(?:^|[\s:：(（]|本人|目前|尚|现|仍)(?:无(?!障碍|锡)|非(?!全日制))|\b(?:not\s+(?:yet\s+)?(?:certified|licensed|obtained)|preparing\s+for|studying\s+for|no\s+(?=\S)|candidate|pending|in progress|expired)\b)`;
+const NON_HELD_CREDENTIAL_REGEX = new RegExp(NON_HELD_CREDENTIAL, 'i');
+const STANDALONE_NON_HELD_STATUS = new RegExp(`^${NON_HELD_CREDENTIAL}\\s*中?$`, 'i');
+
+function stripNonHeldCredentialClauses(field: string): string {
+  if (!NON_HELD_CREDENTIAL_REGEX.test(field)) return field;
+
+  const clauses: string[] = [];
+  let start = 0;
+  let depth = 0;
+  let followsComma = false;
+  const append = (end: number) => {
+    const clause = field.slice(start, end).trim();
+    if (!NON_HELD_CREDENTIAL_REGEX.test(clause)) {
+      clauses.push(clause);
+      return;
+    }
+    // A comma-separated status such as “报考中” modifies the preceding credential.
+    if (followsComma && STANDALONE_NON_HELD_STATUS.test(clause.replace(/^[（(]|[）)]$/g, '').trim())) {
+      clauses[clauses.length - 1] = '';
+    }
+    clauses.push('');
+  };
+  for (const { 0: token, index } of field.matchAll(/[()（），,；;。！？!?\n]|但/g)) {
+    if (token === '(' || token === '（') depth++;
+    else if (token === ')' || token === '）') depth = Math.max(0, depth - 1);
+    else if (depth === 0) {
+      append(index);
+      start = index + token.length;
+      followsComma = token === '，' || token === ',';
+    }
+  }
+  append(field.length);
+  return clauses.filter(Boolean).join('\n');
+}
 
 function extractHardGates(mustHaveText: string, doc?: ResumeDocument): TieredJdHardGate[] {
   const gates: TieredJdHardGate[] = [];
@@ -1148,11 +1201,7 @@ function extractHardGates(mustHaveText: string, doc?: ResumeDocument): TieredJdH
         ...doc.skills.flatMap((s) => [s.category, ...s.items]),
         ...doc.education.flatMap((ed) => [ed.school, ed.degree, ed.honors || '']),
         ...(doc.customSections || []).flatMap((cs) => [cs.title, ...cs.items]),
-      ].flatMap((field) => field.split(/[，,；;。！？!\n]|但/))
-        .map((clause) => clause.trim())
-        .filter((clause) => !NON_HELD_CERT_SUFFIX.test(clause))
-        .map((clause) => clause.replace(NON_HELD_CERT_TAIL, ''))
-        .join('\n')
+      ].map(stripNonHeldCredentialClauses).join('\n')
     : '';
 
   const parseZhJlptLevel = (zhDigit?: string): number | null => {
