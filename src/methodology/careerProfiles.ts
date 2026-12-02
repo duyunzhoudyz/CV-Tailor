@@ -1892,20 +1892,26 @@ function parseZhYearsNumber(raw: string): number | null {
   return value > 0 && value <= 50 ? value : null;
 }
 
+export const PRESENT_END_DATE_REGEX =
+  /^(?:至今|至\s*今|迄今|目前|现在|目前在职|仍在职|在职|截至目前|present|current|currently|ongoing|to\s+date|up\s+to\s+now|now)$/i;
+
+const EXPLICIT_UNEMPLOYED_OR_LEFT_REGEX =
+  /(?:已?离职|待业|空窗|随时到岗|脱产|\bunemployed\b|\bavailable\s+immediately\b)/i;
+
 const ZH_YOE_SUFFIX_RE = new RegExp(
-  `(?<![一二两三四五六七八九十零〇])(${ZH_YEARS_NUM_PATTERN})\\s*余?\\s*年`
+  `(?<![一二两三四五六七八九十零〇])(${ZH_YEARS_NUM_PATTERN})\\s*余?\\s*(?:年|载)\\s*(半)?`
 );
 const ZH_TEXT_EXP_SUFFIX_RE = new RegExp(
-  `(?<![一二两三四五六七八九十零〇])(${ZH_YEARS_NUM_PATTERN})\\s*余?年[\\u4e00-\\u9fa5A-Za-z\\s]{0,10}(?:工作|研发|开发|从业|临床|诊疗|教学|执教|护理|产品|设计|运营|管理|算法|实战|一线)?经验`
+  `(?<![一二两三四五六七八九十零〇])(${ZH_YEARS_NUM_PATTERN})\\s*余?\\s*(?:年|载)\\s*(半)?[\\u4e00-\\u9fa5A-Za-z\\s]{0,10}(?:工作|研发|开发|从业|临床|诊疗|教学|执教|护理|产品|设计|运营|管理|算法|实战|一线)?经验`
 );
 const ZH_WORK_PREFIX_RE = new RegExp(
-  `(?:从医|行医|教龄|工龄|驾龄|执业|护龄|从业|临床工作|临床一线工作|教学工作|护理工作)\\s*(?:满|近|约|超|超过|逾)?\\s*(${ZH_YEARS_NUM_PATTERN})\\s*余?年`
+  `(?:从医|行医|教龄|工龄|驾龄|执业|护龄|从业|临床工作|临床一线工作|教学工作|护理工作)\\s*(?:满|近|约|超|超过|逾)?\\s*(${ZH_YEARS_NUM_PATTERN})\\s*余?\\s*(?:年|载)\\s*(半)?`
 );
 const ZH_PARTY_PREFIX_RE = new RegExp(
-  `党龄\\s*(?:满|近|约|超|超过|逾)?\\s*(${ZH_YEARS_NUM_PATTERN})\\s*余?年`
+  `党龄\\s*(?:满|近|约|超|超过|逾)?\\s*(${ZH_YEARS_NUM_PATTERN})\\s*余?\\s*(?:年|载)\\s*(半)?`
 );
 
-function parseExplicitYearsOfExperience(yoeRaw: string, combinedText: string): number | null {
+export function parseExplicitYearsOfExperience(yoeRaw: string, combinedText = ''): number | null {
   const cleanedYoe = yoeRaw.trim();
   if (cleanedYoe) {
     const bareNum = cleanedYoe.match(/^(\d+(?:\.\d+)?)\+?$/);
@@ -1913,61 +1919,107 @@ function parseExplicitYearsOfExperience(yoeRaw: string, combinedText: string): n
       const val = Number.parseFloat(bareNum[1]);
       if (Number.isFinite(val) && val >= 0 && val <= 50) return val;
     }
-    const yoeNum = cleanedYoe.match(/(?<!\d)(\d+(?:\.\d+)?)\s*\+?\s*(?:余?年|years?\b|yrs?\b)/i);
+    const yoeNum = cleanedYoe.match(
+      /(?<!\d)(\d+(?:\.\d+)?)\s*\+?\s*(?:(?:余?年|载)\s*(半)?|years?\b|yrs?\b)/i
+    );
     if (yoeNum) {
-      const val = Number.parseFloat(yoeNum[1]);
+      const base = Number.parseFloat(yoeNum[1]);
+      const val = base + (yoeNum[2] && Number.isInteger(base) ? 0.5 : 0);
       if (Number.isFinite(val) && val >= 0 && val <= 50) return val;
     }
     const zhYoe = cleanedYoe.match(ZH_YOE_SUFFIX_RE);
     if (zhYoe) {
       const parsed = parseZhYearsNumber(zhYoe[1]);
-      if (parsed !== null) return parsed;
+      if (parsed !== null) {
+        const val = parsed + (zhYoe[2] ? 0.5 : 0);
+        if (val <= 50) return val;
+      }
+    }
+    if (
+      /^(?:约|近|满|超|超过|逾|工作|从业|执业|从医|行医|教龄|工龄|护龄|驾龄)?\s*半\s*(?:年|载)(?:\s*(?:左右|上下|以上|多|余|[\u4e00-\u9fa5]{0,6}经验)?)?$/.test(
+        cleanedYoe
+      )
+    ) {
+      return 0.5;
     }
   }
 
   const textNum = combinedText.match(
-    /(?<!\d)(\d{1,2}(?:\.\d+)?)\s*\+?\s*(?:余?年[\u4e00-\u9fa5A-Za-z\s]{0,12}(?:工作|研发|开发|从业|临床|诊疗|教学|执教|护理|产品|设计|运营|管理|算法|实战|一线)?经验|years?\s+(?:of\s+)?experience)/i
+    /(?<!\d)(\d{1,2}(?:\.\d+)?)\s*\+?\s*(?:余?(?:年|载)\s*(半)?[\u4e00-\u9fa5A-Za-z\s]{0,12}(?:工作|研发|开发|从业|临床|诊疗|教学|执教|护理|产品|设计|运营|管理|算法|实战|一线)?经验|years?\s+(?:of\s+)?experience)/i
   );
   if (textNum) {
-    const val = Number.parseFloat(textNum[1]);
+    const base = Number.parseFloat(textNum[1]);
+    const val = base + (textNum[2] && Number.isInteger(base) ? 0.5 : 0);
     if (Number.isFinite(val) && val >= 0 && val <= 50) return val;
   }
 
   const arabicPrefixNum = combinedText.match(
-    /(?:从医|行医|教龄|工龄|驾龄|执业|护龄|从业|临床工作|临床一线工作|教学工作|护理工作)\s*(?:满|近|约|超|超过|逾)?\s*(\d{1,2}(?:\.\d+)?)\s*\+?\s*余?年/i
+    /(?:从医|行医|教龄|工龄|驾龄|执业|护龄|从业|临床工作|临床一线工作|教学工作|护理工作)\s*(?:满|近|约|超|超过|逾)?\s*(\d{1,2}(?:\.\d+)?)\s*\+?\s*余?(?:年|载)\s*(半)?/i
   );
   if (arabicPrefixNum) {
-    const val = Number.parseFloat(arabicPrefixNum[1]);
+    const base = Number.parseFloat(arabicPrefixNum[1]);
+    const val = base + (arabicPrefixNum[2] && Number.isInteger(base) ? 0.5 : 0);
     if (Number.isFinite(val) && val >= 0 && val <= 50) return val;
   }
 
   const zhText = combinedText.match(ZH_TEXT_EXP_SUFFIX_RE);
   if (zhText) {
     const parsed = parseZhYearsNumber(zhText[1]);
-    if (parsed !== null) return parsed;
+    if (parsed !== null) {
+      const val = parsed + (zhText[2] ? 0.5 : 0);
+      if (val <= 50) return val;
+    }
   }
 
   const zhPrefix = combinedText.match(ZH_WORK_PREFIX_RE);
   if (zhPrefix) {
     const parsed = parseZhYearsNumber(zhPrefix[1]);
-    if (parsed !== null) return parsed;
+    if (parsed !== null) {
+      const val = parsed + (zhPrefix[2] ? 0.5 : 0);
+      if (val <= 50) return val;
+    }
+  }
+
+  if (
+    /(?<![一二两三四五六七八九十零〇\d])半\s*(?:年|载)(?:[\u4e00-\u9fa5A-Za-z\s]{0,8}(?:工作|研发|开发|从业|临床|诊疗|教学|执教|护理|产品|设计|运营|管理|算法|实战|一线)经验)/.test(
+      combinedText
+    ) ||
+    /(?:从医|行医|教龄|工龄|驾龄|执业|护龄|从业|临床工作|临床一线工作|教学工作|护理工作)\s*(?:满|近|约|超|超过|逾)?\s*半\s*(?:年|载)/.test(
+      combinedText
+    )
+  ) {
+    return 0.5;
   }
 
   const arabicPartyNum = combinedText.match(
-    /党龄\s*(?:满|近|约|超|超过|逾)?\s*(\d{1,2}(?:\.\d+)?)\s*\+?\s*余?年/i
+    /党龄\s*(?:满|近|约|超|超过|逾)?\s*(\d{1,2}(?:\.\d+)?)\s*\+?\s*余?(?:年|载)\s*(半)?/i
   );
   if (arabicPartyNum) {
-    const val = Number.parseFloat(arabicPartyNum[1]);
+    const base = Number.parseFloat(arabicPartyNum[1]);
+    const val = base + (arabicPartyNum[2] && Number.isInteger(base) ? 0.5 : 0);
     if (Number.isFinite(val) && val >= 0 && val <= 50) return val;
   }
 
   const zhParty = combinedText.match(ZH_PARTY_PREFIX_RE);
   if (zhParty) {
     const parsed = parseZhYearsNumber(zhParty[1]);
-    if (parsed !== null) return parsed;
+    if (parsed !== null) {
+      const val = parsed + (zhParty[2] ? 0.5 : 0);
+      if (val <= 50) return val;
+    }
   }
 
   return null;
+}
+
+function parseCareerDateToMonthIndex(raw: string): number | null {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return null;
+  if (PRESENT_END_DATE_REGEX.test(trimmed)) {
+    const now = new Date();
+    return now.getFullYear() * 12 + (now.getMonth() + 1);
+  }
+  return parseDateToMonthIndex(trimmed);
 }
 
 function mergeMonthIntervals(intervals: Array<[number, number]>): number {
@@ -2010,8 +2062,8 @@ function estimateFullTimeExperienceYears(
       item.employmentType === 'freelance' ||
       /(?:自由职业|独立顾问|独立设计师|\bfreelance\b)/i.test(roleText);
 
-    const startIdx = parseDateToMonthIndex(item.startDate || '');
-    const endIdx = parseDateToMonthIndex(item.endDate || '');
+    const startIdx = parseCareerDateToMonthIndex(item.startDate || '');
+    const endIdx = parseCareerDateToMonthIndex(item.endDate || '');
 
     if (isFreelance) {
       freelanceCount += 1;
@@ -2083,7 +2135,7 @@ export function inferTargetProfileFromContent(input: {
     );
   const hasExplicitLegalLead = /(?:法务|律师|合规经理|合规主管|合规总监|合规专员|法务总监)/i.test(roleLead);
   const hasClinicalRoleLead =
-    /(?:主治医师|住院医师|住院医|副主任医师|主任医师|执业医师|临床医师|临床医生|全科医师|医师|医生|护士长|护理部主任|护理部|主管护师|护师|护士|临床药师|执业药师|消化内科|心内科|神经内科|呼吸内科|内分泌科|普外科|骨科|妇产科|儿科|急诊科|重症医学|麻醉科|超声科|放射科|口腔科|眼科|皮肤科|中医科|医务科|医务处|\bphysician\b|attending\s+doctor|resident\s+physician|\bclinician\b|registered\s+nurse)/i.test(
+    /(?:主治医师|住院医师|住院医|副主任医师|主任医师|执业医师|临床医师|临床医生|全科医师|医师|医生|护士长|护理部主任|护理部|主任护师|副主任护师|主管护师|护师|护士|主任药师|副主任药师|主管药师|临床药师|执业药师|主任技师|副主任技师|主管技师|消化内科|心内科|神经内科|呼吸内科|内分泌科|普外科|骨科|妇产科|儿科|急诊科|重症医学|麻醉科|超声科|放射科|口腔科|眼科|皮肤科|中医科|医务科|医务处|\bphysician\b|attending\s+doctor|resident\s+physician|\bclinician\b|registered\s+nurse)/i.test(
       roleLead
     );
   const hasClinicalContext =
@@ -2279,9 +2331,8 @@ export function inferTargetProfileFromContent(input: {
   } else if (/(转岗|跨行|转行)/i.test(combined)) {
     careerStage = 'career-switch';
   } else if (input.experienceDates && input.experienceDates.length > 0) {
-    const presentEndRegex = /^(?:至今|现在|目前|在职|present|current|now|to\s*date|ongoing)$/i;
     const hasOngoingExperience = input.experienceDates.some((entry) =>
-      presentEndRegex.test((entry.endDate || '').trim())
+      PRESENT_END_DATE_REGEX.test((entry.endDate || '').trim())
     );
     const hasUndatedLatestOrFullTime =
       !(input.experienceDates[0]?.endDate || '').trim() ||
@@ -2294,7 +2345,7 @@ export function inferTargetProfileFromContent(input: {
       const nowDate = new Date();
       const nowMonthIdx = nowDate.getFullYear() * 12 + (nowDate.getMonth() + 1);
       const validEndIndices = input.experienceDates
-        .map((entry) => parseDateToMonthIndex((entry.endDate || '').trim()))
+        .map((entry) => parseCareerDateToMonthIndex((entry.endDate || '').trim()))
         .filter((idx): idx is number => idx !== null);
       const hasAnyNonEmptyEndDate = input.experienceDates.some(
         (entry) => (entry.endDate || '').trim().length > 0
@@ -2314,12 +2365,18 @@ export function inferTargetProfileFromContent(input: {
           }
         }
       } else if (hasAnyNonEmptyEndDate) {
-        careerStage = 'unemployed-immediate';
+        const endDateTexts = input.experienceDates.map((entry) => entry.endDate || '').join(' ');
+        if (EXPLICIT_UNEMPLOYED_OR_LEFT_REGEX.test(`${stageCorpus} ${endDateTexts}`)) {
+          careerStage = 'unemployed-immediate';
+        } else {
+          careerStage = 'employed-active';
+        }
       }
     }
   }
 
   let roleLevel: RoleLevel = 'mid';
+  const roleTitleSource = roleLead.trim() || combined;
   if (careerStage === 'campus-intern') {
     roleLevel = 'intern';
   } else if (careerStage === 'campus-grad') {
@@ -2327,12 +2384,13 @@ export function inferTargetProfileFromContent(input: {
   } else if (
     /(总监|副总裁|\bvp\b|\bsvp\b|\bcto\b|\bcfo\b|\bceo\b|\bcpo\b|\bgm\b|总经理|事业部负责人|业务线负责人|\bdirector\b|head\s+of|p&l)/i.test(
       combined
-    )
+    ) ||
+    /(?:(?<!副)主任(?:医师|护师|药师|技师)|正高级)/i.test(roleTitleSource)
   ) {
     roleLevel = 'director-exec';
   } else if (
-    /(首席|架构师|tech\s*lead|team\s*lead|\bstaff\b|\bprincipal\b|技术负责人|研发负责人|产研负责人|团队负责人|主管|护理部主任|科室主任|车间主任|厂长|engineering\s*manager|(?<!产品|客户|项目|运营|商务|公关|渠道|销售|招聘|财务|人事|行政)经理)/i.test(
-      roleLead || combined
+    /(首席|架构师|tech\s*lead|team\s*lead|\bstaff\b|\bprincipal\b|技术负责人|研发负责人|产研负责人|团队负责人|副主任(?:医师|护师|药师|技师)|副高级|主管(?!护师|药师|技师)|护理部主任|科室主任|车间主任|厂长|engineering\s*manager|(?<!产品|客户|项目|运营|商务|公关|渠道|销售|招聘|财务|人事|行政)经理)/i.test(
+      roleTitleSource
     )
   ) {
     roleLevel = 'staff-lead';

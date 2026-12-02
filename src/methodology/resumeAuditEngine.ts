@@ -7,10 +7,12 @@ import {
   parseDateToMonthIndex,
 } from '../core/resumeSchema';
 import {
+  PRESENT_END_DATE_REGEX,
   ROLE_CATEGORY_PROFILES,
   getCareerStageProfile,
   getRoleCategoryProfile,
 } from './careerProfiles';
+import { parseTieredJdRequirements } from './jdGapAnalyzer';
 import { isPredominantlyChinese, resolveLocalizedResumeView } from './localizedView';
 import {
   BANNED_AI_BUZZWORDS,
@@ -446,34 +448,126 @@ const STOPWORDS = new Set([
   'team',
 ]);
 
+const EXPANDED_C_LANGUAGE_PROSE_REGEX =
+  /(?<![A-Za-z0-9.#+-])(?<!维生素\s*|法考\s*|安全员\s*)C(?![A-Za-z0-9+#.-]|\s*(?:端|轮|证|照|类份额|反应蛋白))(?=\s*(?:语言|编程|开发|程序|代码|固件|驱动|指针|内存|标准库|编写))/u;
+
 function matchesKeywordWithSynonyms(
   corpus: string,
   keyword: string,
   roleCategory?: RoleCategory,
   sourceType?: string
 ): boolean {
-  return matchesTechTerm(corpus, keyword, {
-    roleCategory,
-    sourceType,
-    allowSynonyms: true,
-  });
+  if (
+    matchesTechTerm(corpus, keyword, {
+      roleCategory,
+      sourceType,
+      allowSynonyms: true,
+    })
+  ) {
+    return true;
+  }
+  return keyword.trim() === 'C' && EXPANDED_C_LANGUAGE_PROSE_REGEX.test(corpus);
 }
 
-function splitJdPrioritySegments(jdText: string): { mustText: string; niceText: string } {
-  const lines = jdText.split(/\r?\n/);
-  const mustLines: string[] = [];
-  const niceLines: string[] = [];
-  for (const line of lines) {
-    if (/(优先|加分|nice\s*to\s*have|bonus|preferred)/i.test(line)) {
-      niceLines.push(line);
-    } else {
-      mustLines.push(line);
+function matchKeywordWithDetail(
+  corpus: string,
+  keyword: string,
+  options: { roleCategory?: RoleCategory; sourceType?: string; uiLocale?: 'zh-CN' | 'en-US' }
+) {
+  const detail = matchTechTermWithDetail(corpus, keyword, options);
+  if (detail.matched) return detail;
+  if (keyword.trim() === 'C' && EXPANDED_C_LANGUAGE_PROSE_REGEX.test(corpus)) {
+    return {
+      matched: true,
+      matchKind: 'exact' as const,
+      matchedVariant: 'C',
+    };
+  }
+  return detail;
+}
+
+const NON_HELD_CREDENTIAL_ENTITY_REGEX =
+  /(?:证书|资格|执业|规培|规范化培训|培训|职称|执照|考取|持证|认证|合格证|结业证|\b(?:CPA|CFA|PMP|FRM|ACCA|CKA|AWS|CISSP|JLPT|IELTS|TOEFL|CET|TEM|CATTI|GCP)\b|会计师|审计师|税务师|精算师|医师|护师|药师|技师|建造师|建筑师|结构师|消防工程师|律师|教师|导游|安全员|焊工|电工|驾照)/i;
+
+const NON_HELD_CREDENTIAL_BRACKET_INNER_REGEX =
+  /(?:在培|规培中|备考(?:中)?|报考中|尚在报考|申请中|考试中|认定中|审核中|待取得|待考取|预计\s*\d{0,4}\s*年?(?:\d{1,2}月?)?[^）)\]】］]{0,12}(?:取得|获得|拿到|考取|通过|获证|拿证|颁证|发证|完成)|尚?未(?:取得|获得|持有|通过|拿到|考取|注册)|已过期|已失效|\b(?:pending|in\s+progress|candidate|expired|not\s+(?:yet\s+)?(?:certified|licensed|obtained))\b)/i;
+
+const NON_HELD_CREDENTIAL_SUFFIX_REGEX =
+  /(?:在培|规培中|备考(?:中)?|报考中|尚在报考|申请中|考试中|认定中|审核中|待取得|待考取|尚?未(?:取得|获得|持有|通过|拿到|考取|注册)|已过期|已失效|预计\s*\d{2,4}\s*年?(?:\d{1,2}月?)?\s*(?:取得|获得|拿到|考取|通过|获证|拿证|颁证|发证)|\b(?:pending|in\s+progress|expired|candidate)\b)\s*[）)\]】］]?$/i;
+
+const NON_HELD_CREDENTIAL_STANDALONE_STATUS_REGEX =
+  /^(?:目前|现|正|正在|尚|仍)?(?:在培|规培中|备考(?:中)?|报考中|尚在报考|申请中|考试中|认定中|审核中|待取得|待考取|尚?未(?:取得|获得|持有|通过|拿到|考取|注册)|已过期|已失效|预计\s*\d{2,4}\s*年?(?:\d{1,2}月?)?\s*(?:取得|获得|拿到|考取|通过|获证|拿证|颁证|发证)|\b(?:pending|in\s+progress|expired|candidate|not\s+(?:yet\s+)?(?:certified|licensed|obtained))\b)\s*$/i;
+
+const AFFIRMATIVE_HELD_CREDENTIAL_REGEX =
+  /(?:已通过|已取得|已获得|已持有|持有|持证|通过了|拿到|取得.*证|\b(?:certified|licensed|obtained|passed|holder)\b)/i;
+
+const NON_HELD_CREDENTIAL_TAIL_REGEX =
+  /(?:尚?未(?:取得|获得|持有|通过|拿到|考取|注册)|(?:拟|准备|计划|正在|预计)\s*(?:\d{2,4}\s*年?(?:\d{1,2}月?)?\s*)?(?:报考|考取|考|申请|参加|取得|获得|拿到|通过|获证|拿证)|备考(?:中)?|报考中|尚在报考|在培|规培中|认定中|待取得|待考取|(?:^|[\s:：(（]|本人|目前|尚|现|仍)(?:无(?=\s*(?:相关)?(?:证书|资格|执业|执照|职称|认证|规培|CPA|CFA|PMP|FRM|ACCA|CKA|注册|一级|二级|四级|六级|雅思|托福|日语|驾照))|非(?!全日制|线性|结构化|关系型|对称|接触|侵入|标))|\b(?:not\s+(?:yet\s+)?(?:certified|licensed|obtained)|preparing\s+for|studying\s+for|no\s+(?:valid\s+|active\s+)?(?:license|licensure|certif\w*|qualification|cpa|cfa|pmp|frm|acca))\b).*$/i;
+
+function splitClausesRespectingBrackets(text: string): string[] {
+  const clauses: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === '(' || ch === '（' || ch === '[' || ch === '【' || ch === '［') {
+      depth += 1;
+      continue;
+    }
+    if (ch === ')' || ch === '）' || ch === ']' || ch === '】' || ch === '］') {
+      depth = Math.max(0, depth - 1);
+      continue;
+    }
+    if (depth === 0 && /[，,；;。！？!\n但]/.test(ch)) {
+      const piece = text.slice(start, i).trim();
+      if (piece) clauses.push(piece);
+      start = i + 1;
     }
   }
-  return {
-    mustText: mustLines.join('\n'),
-    niceText: niceLines.join('\n'),
-  };
+  const tail = text.slice(start).trim();
+  if (tail) clauses.push(tail);
+  return clauses;
+}
+
+function stripNonHeldCredentialClauses(text: string, isCertificationField = false): string {
+  const raw = (text || '').trim();
+  if (!raw) return '';
+  const rawClauses = splitClausesRespectingBrackets(raw);
+  const mergedClauses: string[] = [];
+
+  for (const clause of rawClauses) {
+    if (
+      mergedClauses.length > 0 &&
+      NON_HELD_CREDENTIAL_STANDALONE_STATUS_REGEX.test(clause) &&
+      !AFFIRMATIVE_HELD_CREDENTIAL_REGEX.test(mergedClauses[mergedClauses.length - 1])
+    ) {
+      mergedClauses[mergedClauses.length - 1] = `${mergedClauses[mergedClauses.length - 1]}，${clause}`;
+    } else {
+      mergedClauses.push(clause);
+    }
+  }
+
+  const kept: string[] = [];
+  for (const clause of mergedClauses) {
+    const hasBracketNonHeld =
+      (isCertificationField || NON_HELD_CREDENTIAL_ENTITY_REGEX.test(clause)) &&
+      /[（(\[【［]([^）)\]】］]+)[）)\]】］]/g.test(clause) &&
+      Array.from(clause.matchAll(/[（(\[【［]([^）)\]】］]+)[）)\]】］]/g)).some((m) =>
+        NON_HELD_CREDENTIAL_BRACKET_INNER_REGEX.test(m[1])
+      );
+    if (hasBracketNonHeld) {
+      continue;
+    }
+    if (NON_HELD_CREDENTIAL_SUFFIX_REGEX.test(clause)) {
+      continue;
+    }
+    const stripped = clause.replace(NON_HELD_CREDENTIAL_TAIL_REGEX, '').trim();
+    if (stripped) {
+      kept.push(stripped);
+    }
+  }
+
+  return kept.join('，');
 }
 
 export function extractJdKeywords(jdText: string, roleCategory?: RoleCategory): string[] {
@@ -487,39 +581,66 @@ export function extractJdKeywords(jdText: string, roleCategory?: RoleCategory): 
 export function buildEvidenceCorporaFromResume(doc: ResumeDocument): {
   fullCorpus: string;
   experienceCorpus: string;
+  experienceTechStackCorpus: string;
   skillsSummaryCorpus: string;
+  skillListCorpus: string;
+  summaryProseCorpus: string;
 } {
-  const experienceParts = [
+  const experienceProseParts = [
     ...doc.experience.flatMap((e) => [
       e.company,
       e.role,
       e.department,
-      ...e.techStack,
-      ...e.bullets.map((b) => b.text),
+      ...e.bullets.map((b) => stripNonHeldCredentialClauses(b.text)),
     ]),
     ...doc.projects.flatMap((p) => [
       p.name,
       p.role,
-      p.summary,
-      ...p.techStack,
-      ...p.bullets.map((b) => b.text),
+      stripNonHeldCredentialClauses(p.summary),
+      ...p.bullets.map((b) => stripNonHeldCredentialClauses(b.text)),
     ]),
-  ];
-  const skillsSummaryParts = [
+  ].filter(Boolean);
+
+  const experienceTechStackParts = [
+    ...doc.experience.flatMap((e) => e.techStack),
+    ...doc.projects.flatMap((p) => p.techStack),
+  ]
+    .map((item) => stripNonHeldCredentialClauses(item))
+    .filter(Boolean);
+
+  const skillListParts = [
+    ...doc.skills.flatMap((s) => [s.category, ...s.items.map((item) => stripNonHeldCredentialClauses(item, true))]),
+    ...doc.certifications.map((cert) => stripNonHeldCredentialClauses(cert, true)),
+  ].filter(Boolean);
+
+  const summaryProseParts = [
     doc.basics.fullName,
-    doc.basics.headline,
-    doc.basics.summary,
-    ...doc.skills.flatMap((s) => [s.category, ...s.items]),
-    ...doc.education.flatMap((ed) => [ed.school, ed.degree, ed.major, ed.honors]),
-    ...doc.certifications,
-    ...(doc.customSections || []).flatMap((cs) => [cs.title, ...cs.items]),
-  ];
-  const experienceCorpus = experienceParts.join(' \n ').toLowerCase();
-  const skillsSummaryCorpus = skillsSummaryParts.join(' \n ').toLowerCase();
+    stripNonHeldCredentialClauses(doc.basics.headline),
+    stripNonHeldCredentialClauses(doc.basics.summary),
+    ...doc.education.flatMap((ed) => [
+      ed.school,
+      ed.degree,
+      ed.major,
+      stripNonHeldCredentialClauses(ed.honors),
+    ]),
+    ...(doc.customSections || []).flatMap((cs) => [
+      cs.title,
+      ...cs.items.map((item) => stripNonHeldCredentialClauses(item)),
+    ]),
+  ].filter(Boolean);
+
+  const experienceCorpus = [...experienceProseParts, ...experienceTechStackParts].join(' \n ');
+  const experienceTechStackCorpus = experienceTechStackParts.join(' \n ');
+  const skillListCorpus = skillListParts.join(' \n ');
+  const summaryProseCorpus = summaryProseParts.join(' \n ');
+  const skillsSummaryCorpus = [...summaryProseParts, ...skillListParts].join(' \n ');
   return {
     fullCorpus: `${experienceCorpus} \n ${skillsSummaryCorpus}`,
     experienceCorpus,
+    experienceTechStackCorpus,
     skillsSummaryCorpus,
+    skillListCorpus,
+    summaryProseCorpus,
   };
 }
 
@@ -883,7 +1004,7 @@ export function auditResumeDocument(
   const endedExperienceIds = new Set(
     doc.experience
       .filter((exp) => {
-        if (!exp.endDate || exp.endDate === '至今') return false;
+        if (!exp.endDate || PRESENT_END_DATE_REGEX.test(exp.endDate.trim())) return false;
         const endIdx = parseDateToMonthIndex(exp.endDate);
         return endIdx !== null && endIdx < nowIdx;
       })
@@ -1872,26 +1993,54 @@ export function auditResumeDocument(
     });
   }
 
-  // 6. 3-Layer Differentiated JD Alignment Score
-  const { mustText, niceText } = splitJdPrioritySegments(doc.targetJd);
-  const mustHaveKeywords = extractJdKeywords(mustText, profile.roleCategory).slice(0, 14);
-  const niceRaw = extractJdKeywords(niceText, profile.roleCategory);
+  // 6. 3-Layer Differentiated JD Alignment Score (block-level tiered parsing aligned with jdGapAnalyzer)
+  const tieredJd = parseTieredJdRequirements(doc.targetJd, profile.roleCategory, doc);
+  const mustHaveKeywords = tieredJd.mustHaveKeywords.slice(0, 14);
   const mustLowerSet = new Set(mustHaveKeywords.map((k) => k.toLowerCase()));
-  const niceToHaveKeywords = niceRaw
+  const niceToHaveKeywords = tieredJd.niceToHaveKeywords
     .filter((k) => !mustLowerSet.has(k.toLowerCase()))
     .slice(0, 6);
 
   const extractedKeywords = [...mustHaveKeywords, ...niceToHaveKeywords];
-  const { fullCorpus, experienceCorpus } = buildEvidenceCorporaFromResume(doc);
+  const {
+    experienceCorpus,
+    experienceTechStackCorpus,
+    skillListCorpus,
+    summaryProseCorpus,
+  } = buildEvidenceCorporaFromResume(doc);
 
   const evidenceDetails: JdKeywordDetail[] = extractedKeywords.map((kw) => {
     const tier = mustLowerSet.has(kw.toLowerCase()) ? 'must-have' : 'nice-to-have';
-    const inExp = matchesKeywordWithSynonyms(experienceCorpus, kw, profile.roleCategory, 'experience');
-    const inAny = inExp || matchesKeywordWithSynonyms(fullCorpus, kw, profile.roleCategory, 'skill');
+    const inExpProse = matchesKeywordWithSynonyms(experienceCorpus, kw, profile.roleCategory, 'experience');
+    const inExpStack =
+      !inExpProse &&
+      matchesKeywordWithSynonyms(experienceTechStackCorpus, kw, profile.roleCategory, 'skill');
+    const inExp = inExpProse || inExpStack;
+    const inSkillList =
+      !inExp && matchesKeywordWithSynonyms(skillListCorpus, kw, profile.roleCategory, 'skill');
+    const inSummaryProse =
+      !inExp &&
+      !inSkillList &&
+      matchesKeywordWithSynonyms(summaryProseCorpus, kw, profile.roleCategory, 'experience');
+    const inAny = inExp || inSkillList || inSummaryProse;
+
+    const matchedCorpus = inExpProse
+      ? experienceCorpus
+      : inExpStack
+        ? experienceTechStackCorpus
+        : inSkillList
+          ? skillListCorpus
+          : summaryProseCorpus;
+    const matchedSourceType = inExpProse
+      ? 'experience'
+      : inExpStack || inSkillList
+        ? 'skill'
+        : 'experience';
+
     const detailMatch = inAny
-      ? matchTechTermWithDetail(inExp ? experienceCorpus : fullCorpus, kw, {
+      ? matchKeywordWithDetail(matchedCorpus, kw, {
           roleCategory: profile.roleCategory,
-          sourceType: inExp ? 'experience' : 'skill',
+          sourceType: matchedSourceType,
           uiLocale: options?.uiLocale,
         })
       : undefined;
@@ -1916,7 +2065,7 @@ export function auditResumeDocument(
     .map((d) => d.keyword);
 
   const trimmedTargetJd = doc.targetJd.trim();
-  const hasRawTargetJd = trimmedTargetJd.length >= 20;
+  const hasRawTargetJd = trimmedTargetJd.length > 0;
   const hasTargetJd = extractedKeywords.length > 0;
   const isLowCoverageJd = !hasTargetJd && hasRawTargetJd;
   const coverageRate = hasTargetJd
