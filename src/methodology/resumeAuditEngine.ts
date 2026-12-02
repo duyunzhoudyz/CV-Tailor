@@ -4,8 +4,10 @@ import {
   PRESENT_END_DATE_REGEX,
   ResumeDocument,
   RoleCategory,
+  createPortfolioPasswordScrubber,
   normalizeResumeDocument,
   parseDateToMonthIndex,
+  resolvePreferredPageLimit,
   sanitizeResumeForVisibility,
 } from '../core/resumeSchema';
 import {
@@ -25,7 +27,7 @@ import {
   isMostlyEnglishBullet,
   stripBulletOpeningContextPrefix,
 } from './methodologyContract';
-import { resolvePolicySync } from './policy';
+import { resolvePolicySync } from './policy/policyResolver';
 import {
   extractTechTermsFromText,
   matchTechTermWithDetail,
@@ -572,11 +574,12 @@ export function buildEvidenceCorporaFromResume(doc: ResumeDocument): {
     ]),
   ].filter(Boolean);
 
-  const experienceCorpus = [...experienceProseParts, ...experienceTechStackParts].join(' \n ');
-  const experienceTechStackCorpus = experienceTechStackParts.join(' \n ');
-  const skillListCorpus = skillListParts.join(' \n ');
-  const summaryProseCorpus = summaryProseParts.join(' \n ');
-  const skillsSummaryCorpus = [...summaryProseParts, ...skillListParts].join(' \n ');
+  const scrub = createPortfolioPasswordScrubber(doc) ?? ((text: string) => text);
+  const experienceCorpus = scrub([...experienceProseParts, ...experienceTechStackParts].join(' \n '));
+  const experienceTechStackCorpus = scrub(experienceTechStackParts.join(' \n '));
+  const skillListCorpus = scrub(skillListParts.join(' \n '));
+  const summaryProseCorpus = scrub(summaryProseParts.join(' \n '));
+  const skillsSummaryCorpus = `${summaryProseCorpus}${summaryProseCorpus && skillListCorpus ? ' \n ' : ''}${skillListCorpus}`;
   return {
     fullCorpus: `${experienceCorpus} \n ${skillsSummaryCorpus}`,
     experienceCorpus,
@@ -891,11 +894,13 @@ export function auditResumeDocument(
   const isEnUi = options?.uiLocale === 'en-US';
   const doc = normalizeResumeDocument(resolveLocalizedResumeView(rawDoc));
   const profile = doc.targetProfile || DEFAULT_TARGET_PROFILE;
-  const unlimitedCv = doc.layout.preferredPageLimit === 'unlimited-cv';
-  const policy = doc.audienceProfile || unlimitedCv
+  const pageLimit = resolvePreferredPageLimit(doc);
+  const unlimitedCv = pageLimit === 'unlimited-cv';
+  const policy = doc.audienceProfile
     ? resolvePolicySync({ ...doc.audienceProfile, careerStage: profile.careerStage })
     : undefined;
   const allowMultiPage = unlimitedCv || policy?.track.penalizeMultiPage === false;
+  const quantificationOptional = unlimitedCv || policy?.track.penalizeUnquantified === false;
   const exemptNeutralVerbs = policy?.track.exemptNeutralVerbs;
   const stageProfile = getCareerStageProfile(profile.careerStage);
   const roleProfile = getRoleCategoryProfile(profile.roleCategory);
@@ -1786,11 +1791,11 @@ export function auditResumeDocument(
   const quantifiedCount = bulletDiagnostics.filter((b) => b.hasMetric).length +
     extensionEvidence.filter(({ quantified }) => quantified).length;
   const quantificationRatio = totalEvidenceCount > 0 ? quantifiedCount / totalEvidenceCount : 0;
-  const quantificationScore = totalEvidenceCount === 0
+  const quantificationScore = quantificationOptional ? 100 : totalEvidenceCount === 0
     ? 25
     : Math.min(100, Math.round((quantificationRatio / Math.max(0.45, effectiveQuantTarget + 0.08)) * 92 + 8));
-  const targetPercent = Math.round(effectiveQuantTarget * 100);
-  if (totalEvidenceCount > 0 && quantificationRatio < effectiveQuantTarget) {
+  const targetPercent = quantificationOptional ? 0 : Math.round(effectiveQuantTarget * 100);
+  if (!quantificationOptional && totalEvidenceCount > 0 && quantificationRatio < effectiveQuantTarget) {
     const firstUnquantified = bulletDiagnostics.find((b) => !b.hasMetric);
     checklist.push({
       id: 'quant-low',
@@ -1904,9 +1909,9 @@ export function auditResumeDocument(
     rawUnits * densityMultiplier * fontScaleMultiplier * bilingualMultiplier
   );
   const maxAllowedFill =
-    profile.preferredPageLimit === '2-page'
+    pageLimit === '2-page'
       ? 198
-      : profile.preferredPageLimit === '1-page'
+      : pageLimit === '1-page'
         ? 105
         : stageProfile.maxRecommendedPageFill;
 
@@ -2138,13 +2143,16 @@ export function auditResumeDocument(
       label: isEnUi ? 'Quantified Outcome Density' : '量化指标密度',
       score: quantificationScore,
       weight: weights.quantification,
-      summary: isEnUi
-        ? totalEvidenceCount === 0
-          ? `No bullets yet · Target >= ${targetPercent}% · Score ${quantificationScore}`
-          : `Quantified ${rawQuantPercent}% (${quantifiedCount}/${totalEvidenceCount} ${extensionEvidence.length ? 'evidence entries' : 'bullets'}) · Target >= ${targetPercent}% · Score ${quantificationScore}`
-        : totalEvidenceCount === 0
-          ? `暂无经历要点 · 目标 ≥ ${targetPercent}% · 折合 ${quantificationScore} 分`
-          : `原始量化率 ${rawQuantPercent}%（${quantifiedCount}/${totalEvidenceCount} 条）· 目标 ≥ ${targetPercent}% · 折合 ${quantificationScore} 分`,
+      summary: quantificationOptional
+        ? isEnUi ? `Quantified ${rawQuantPercent}% (${quantifiedCount}/${totalEvidenceCount}) · No minimum for this CV`
+          : `原始量化率 ${rawQuantPercent}%（${quantifiedCount}/${totalEvidenceCount} 条）· 长 CV 不设最低量化率`
+        : isEnUi
+          ? totalEvidenceCount === 0
+            ? `No bullets yet · Target >= ${targetPercent}% · Score ${quantificationScore}`
+            : `Quantified ${rawQuantPercent}% (${quantifiedCount}/${totalEvidenceCount} ${extensionEvidence.length ? 'evidence entries' : 'bullets'}) · Target >= ${targetPercent}% · Score ${quantificationScore}`
+          : totalEvidenceCount === 0
+            ? `暂无经历要点 · 目标 ≥ ${targetPercent}% · 折合 ${quantificationScore} 分`
+            : `原始量化率 ${rawQuantPercent}%（${quantifiedCount}/${totalEvidenceCount} 条）· 目标 ≥ ${targetPercent}% · 折合 ${quantificationScore} 分`,
       rawPercent: rawQuantPercent,
       targetPercent,
       quantifiedCount,

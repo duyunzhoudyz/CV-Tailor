@@ -15,7 +15,6 @@ import {
   ByokConfig,
   invokeByokModel,
   isOfficialDeepSeekEndpoint,
-  stripHeavyFieldsForAi,
 } from '../byok/byokClient';
 import {
   buildUntrustedDataGuard,
@@ -33,7 +32,7 @@ import {
   getCareerStageProfile,
   getRoleCategoryProfile,
 } from './careerProfiles';
-import { extractJsonObjectFromText } from './resumeOptimizer';
+import { extractJsonObjectFromText, prepareByokInput } from './resumeOptimizer';
 import {
   METRIC_PLACEHOLDER_REGEX,
   detectUnverifiedJdSkillsAdded,
@@ -670,19 +669,20 @@ const nullishArray = <T extends z.ZodTypeAny>(itemSchema: T) =>
 
 function buildSanitizedEducationPayload(
   doc: Pick<ResumeDocument, 'education'>,
-  options?: { maskSchool?: boolean; isEn?: boolean }
+  options?: { maskSchool?: boolean; isEn?: boolean; sanitizeText?: (text: string, limit: number) => string }
 ) {
+  const safeText = options?.sanitizeText ?? sanitizeUntrustedText;
   const maskedSchoolLabel = options?.isEn ? 'my university' : '某高校';
   return (doc.education || []).slice(0, 4).map((edu) => ({
     school: options?.maskSchool
       ? maskedSchoolLabel
-      : sanitizeUntrustedText(edu.school, 80),
-    degree: sanitizeUntrustedText(edu.degree, 40),
-    major: sanitizeUntrustedText(edu.major, 60),
-    startDate: sanitizeUntrustedText(edu.startDate, 20),
-    endDate: sanitizeUntrustedText(edu.endDate, 20),
-    dates: `${sanitizeUntrustedText(edu.startDate, 20)}-${sanitizeUntrustedText(edu.endDate, 20)}`,
-    gpa: sanitizeUntrustedText(edu.gpa || '', 30),
+      : safeText(edu.school, 80),
+    degree: safeText(edu.degree, 40),
+    major: safeText(edu.major, 60),
+    startDate: safeText(edu.startDate, 20),
+    endDate: safeText(edu.endDate, 20),
+    dates: `${safeText(edu.startDate, 20)}-${safeText(edu.endDate, 20)}`,
+    gpa: safeText(edu.gpa || '', 30),
   }));
 }
 
@@ -727,14 +727,18 @@ export async function runAdvisoryConsultWithByok(params: {
   doc: ResumeDocument;
   audit?: ResumeAuditReport;
   question?: string;
+  uiLocale?: 'zh-CN' | 'en-US';
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
 }): Promise<AdvisoryConsultResult> {
-  const audit = params.audit ?? auditResumeDocument(params.doc);
-  const profile = params.doc.targetProfile || DEFAULT_TARGET_PROFILE;
+  const byok = prepareByokInput(params.doc, params.uiLocale);
+  const strippedDoc = byok.doc;
+  const safeText = byok.sanitizeText;
+  const hasHiddenSlots = params.doc.layout?.sectionSlots?.some(({ visible }) => !visible);
+  const audit = (!hasHiddenSlots && params.audit) || auditResumeDocument(strippedDoc);
+  const profile = strippedDoc.targetProfile || DEFAULT_TARGET_PROFILE;
   const stageProfile = getCareerStageProfile(profile.careerStage);
   const upgradePack = getRoleLevelUpgradeExamples(profile.roleLevel, profile.roleCategory);
-  const strippedDoc = stripHeavyFieldsForAi(params.doc);
   const explicitQuestion = (params.question ?? '').trim();
   const hasTargetJd = Boolean(strippedDoc.targetJd.trim());
 
@@ -742,45 +746,39 @@ export async function runAdvisoryConsultWithByok(params: {
   const untrustedPayload = JSON.stringify(
     {
       resume: {
-        targetRole: sanitizeUntrustedText(strippedDoc.targetRole, 120),
-        targetJd: sanitizeUntrustedText(strippedDoc.targetJd, 2400),
-        yearsOfExperience: sanitizeUntrustedText(strippedDoc.basics.yearsOfExperience || '', 40),
-        headline: sanitizeUntrustedText(strippedDoc.basics.headline, 160),
-        summary: sanitizeUntrustedText(strippedDoc.basics.summary, 800),
-        education: buildSanitizedEducationPayload(strippedDoc),
+        targetRole: safeText(strippedDoc.targetRole, 120),
+        targetJd: safeText(strippedDoc.targetJd, 2400),
+        yearsOfExperience: safeText(strippedDoc.basics.yearsOfExperience || '', 40),
+        headline: safeText(strippedDoc.basics.headline, 160),
+        summary: safeText(strippedDoc.basics.summary, 800),
+        education: buildSanitizedEducationPayload(strippedDoc, { sanitizeText: safeText }),
         experience: strippedDoc.experience.slice(0, 6).map((e) => ({
-          company: sanitizeUntrustedText(e.company, 80),
-          role: sanitizeUntrustedText(e.role, 80),
-          dates: `${e.startDate}-${e.endDate}`,
-          bullets: e.bullets.slice(0, 5).map((b) => sanitizeUntrustedText(b.text, 240)),
+          company: safeText(e.company, 80),
+          role: safeText(e.role, 80),
+          dates: safeText(`${e.startDate}-${e.endDate}`, 40),
+          bullets: e.bullets.slice(0, 5).map((b) => safeText(b.text, 240)),
         })),
         projects: strippedDoc.projects.slice(0, 4).map((p) => ({
-          name: sanitizeUntrustedText(p.name, 80),
+          name: safeText(p.name, 80),
           projectType: p.projectType,
-          bullets: p.bullets.slice(0, 4).map((b) => sanitizeUntrustedText(b.text, 240)),
+          bullets: p.bullets.slice(0, 4).map((b) => safeText(b.text, 240)),
         })),
-        skills: strippedDoc.skills.flatMap((s) => s.items).slice(0, 24),
-        certifications: (strippedDoc.certifications || [])
-          .slice(0, 12)
-          .map((c) => sanitizeUntrustedText(c, 100))
-          .filter(Boolean),
-        customSections: (strippedDoc.customSections || []).slice(0, 6).map((cs) => ({
-          title: sanitizeUntrustedText(cs.title, 80),
-          items: (cs.items || [])
-            .slice(0, 8)
-            .map((item) => sanitizeUntrustedText(item, 220))
-            .filter(Boolean),
+        skills: strippedDoc.skills.flatMap((s) => s.items).slice(0, 24).map((text) => safeText(text, 100)),
+        certifications: strippedDoc.certifications.slice(0, 12).map((c) => safeText(c, 100)).filter(Boolean),
+        customSections: strippedDoc.customSections.slice(0, 6).map((cs) => ({
+          title: safeText(cs.title, 80),
+          items: cs.items.slice(0, 8).map((item) => safeText(item, 220)).filter(Boolean),
         })),
       },
       auditSummary: {
         overallScore: audit.overallScore,
         grade: audit.grade,
         hasTargetJd,
-        missingKeywords: audit.jdMatch.missingKeywords.slice(0, 10),
-        topChecklist: audit.actionableChecklist.slice(0, 6).map((c) => c.message),
+        missingKeywords: audit.jdMatch.missingKeywords.slice(0, 10).map((keyword) => safeText(keyword, 100)),
+        topChecklist: audit.actionableChecklist.slice(0, 6).map((c) => safeText(c.message, 400)),
       },
       userQuestion: explicitQuestion
-        ? sanitizeUntrustedText(explicitQuestion, 400)
+        ? safeText(explicitQuestion, 400)
         : null,
     },
     null,
@@ -792,12 +790,15 @@ export async function runAdvisoryConsultWithByok(params: {
   const advisoryNonTechGuard = isTechRole
     ? ''
     : '\n7. 行业语态守卫：候选人并非软件研发岗位，严禁建议套用「高并发、解耦、链路、P99、QPS、LCP」等程序员或大厂黑话，须结合其执业资格（certifications）与扩展成果（customSections，如论文/课题/作品/表彰）给出内行建议。';
+  const advisoryVerbRule = byok.exemptNeutralVerbs
+    ? '允许保留准确反映实际分工的「负责 / 配合 / 参与」。建议用具体动作说明分工，严禁擅自拔高职责。'
+    : '严禁建议候选人将「协助 / 参与 / 配合」改为弱起笔词「负责」！保持真实职责边界，指导使用具体专业执行动词（如构建、优化、设计、排查）。';
 
   const systemPrompt = `你是只读「简历战略咨询顾问」。
 你的职责仅限于结合候选人教育背景（学校、学历、专业、起止时间、GPA）、工作年限（yearsOfExperience）、执业资格认证（certifications）、扩展成果（customSections，如论文/课题/作品集/党团表彰）、履历内容与目标 JD 做差距诊断与职级升维策略规划，绝不直接重写或替换用户简历正文，也绝不编造任何虚假经历、学校、头衔或数字。
 
 求职阶段：${stageProfile.label}（${stageProfile.promptGuidance}）
-${upgradePack.promptSnippet}
+${upgradePack.promptSnippet}${byok.guidance}
 
 硬性规模与口径禁令（必须严格遵守，防止输出冗长截断）：
 1. diagnosisSummary：≤ 140 字，直指核心短板与校招届别/学历/年限硬门槛匹配结论。
@@ -805,7 +806,7 @@ ${upgradePack.promptSnippet}
 3. roleLevelUpgradeStrategy：**至多 3 条**（1-3 条），每条 ≤ 70 字。
 4. rewritePriorities：**至多 3 条**（1-3 条），每条 direction ≤ 80 字。
 5. directAnswer：≤ 180 字；当 userQuestion 非空时**必须正面作答**（若当前简历或 JD 缺少足够事实依据，必须在 directAnswer 中明确指明缺少哪些证据，严禁留空或返回 null）；当 userQuestion 为 null 时可返回 ""。
-6. 动词与套话铁律：**严禁建议候选人将「协助 / 参与 / 配合」改为弱起笔词「负责」**！在保持真实职责边界的前提下，统一指导替换为具体专业执行动词（如：构建、重构、优化、设计、推进、排查、搭建等）；**全面禁用「抓手、赋能、闭环、沉淀」**等空洞套话。${advisoryNonTechGuard}
+6. 动词与套话铁律：${advisoryVerbRule} **全面禁用「抓手、赋能、闭环、沉淀」**等空洞套话。${advisoryNonTechGuard}
 
 输出要求：仅返回合法纯 JSON，严禁输出 Markdown 围栏以外的多余说明：
 {
@@ -1232,54 +1233,48 @@ export async function generateInterviewPrepPackWithByok(params: {
 }): Promise<InterviewPrepPackResult> {
   const effectiveUiLocale: 'zh-CN' | 'en-US' =
     params.uiLocale ?? (params.doc.locale === 'en-US' ? 'en-US' : 'zh-CN');
-  const audit = params.audit ?? auditResumeDocument(params.doc);
-  const profile = params.doc.targetProfile || DEFAULT_TARGET_PROFILE;
+  const byok = prepareByokInput(params.doc, params.uiLocale);
+  const stripped = byok.doc;
+  const hasHiddenSlots = params.doc.layout?.sectionSlots?.some(({ visible }) => !visible);
+  const audit = (!hasHiddenSlots && params.audit) || auditResumeDocument(stripped);
+  const profile = stripped.targetProfile || DEFAULT_TARGET_PROFILE;
   const stageProfile = getCareerStageProfile(profile.careerStage);
   const upgradePack = getRoleLevelUpgradeExamples(profile.roleLevel, profile.roleCategory);
-  const stripped = stripHeavyFieldsForAi(params.doc);
-  const cleanFacts = formatVerifiedFactsForPrompt(params.verifiedFacts).map((f) =>
-    sanitizeUntrustedText(f, 300)
-  );
+  const isEnByok = effectiveUiLocale === 'en-US';
+  const isPublicSector = isPublicSectorInterviewContext(stripped);
+  const safeText = (text: string, limit: number) => isPublicSector
+    ? sanitizeUntrustedText(anonymizePublicSectorPitchText(byok.scrub(text), params.doc, isEnByok), limit)
+    : byok.sanitizeText(text, limit);
+  const cleanFacts = formatVerifiedFactsForPrompt(params.verifiedFacts).map((f) => safeText(f, 300));
   const selectedForcedKeywords = selectHighRiskForcedKeywords(
-    params.forcedKeywords || [],
-    params.doc,
-    audit,
-    2
+    (params.forcedKeywords ?? []).filter((keyword) => byok.scrub(keyword) === keyword), stripped, audit, 2
   );
   const cleanModifiedBullets = (params.modifiedBullets || [])
     .slice(0, 4)
-    .map((m) => ({
-      context: sanitizeUntrustedText(m.context || '', 100),
-      before: sanitizeUntrustedText(m.before, 220),
-      after: sanitizeUntrustedText(m.after, 220),
-    }))
+    .map((m) => ({ context: safeText(m.context || '', 100), before: safeText(m.before, 220), after: safeText(m.after, 220) }))
     .filter((m) => m.before || m.after);
 
-  const adoptedVerifiedBullets = extractAdoptedVerifiedBulletsForPrep(params.doc)
+  const adoptedVerifiedBullets = extractAdoptedVerifiedBulletsForPrep(stripped)
     .slice(0, 4)
     .map((item) => ({
-      entryTitle: sanitizeUntrustedText(item.entryTitle, 100),
+      entryTitle: safeText(item.entryTitle, 100),
       methodologyTag: item.methodologyTag ?? null,
-      text: sanitizeUntrustedText(item.text, 220),
-      verifiedFacts: item.verifiedFactTexts.slice(0, 2).map((f) => sanitizeUntrustedText(f, 180)),
-      linkedSource: sanitizeUntrustedText(item.linkedSource, 120),
+      text: safeText(item.text, 220),
+      verifiedFacts: item.verifiedFactTexts.slice(0, 2).map((f) => safeText(f, 180)),
+      linkedSource: safeText(item.linkedSource, 120),
     }));
 
-  const existingSkills = stripped.skills.flatMap((s) => s.items).slice(0, 24);
+  const existingSkills = stripped.skills.flatMap((s) => s.items).slice(0, 24).map((skill) => safeText(skill, 100));
   const isTechRole = isTechRoleCategory(profile.roleCategory);
-  const isPublicSector = isPublicSectorInterviewContext(params.doc);
-  const isEnByok = effectiveUiLocale === 'en-US';
-  const scrubForByok = (text: string): string =>
-    isPublicSector ? anonymizePublicSectorPitchText(text, params.doc, isEnByok) : text;
   const roleProfile = getRoleCategoryProfile(profile.roleCategory);
 
   const untrustedPayload = JSON.stringify(
     {
       candidate: {
-        headline: sanitizeUntrustedText(scrubForByok(stripped.basics.headline), 160),
-        yearsOfExperience: sanitizeUntrustedText(stripped.basics.yearsOfExperience || '', 40),
-        targetRole: sanitizeUntrustedText(scrubForByok(stripped.targetRole), 120),
-        summary: sanitizeUntrustedText(scrubForByok(stripped.basics.summary), 700),
+        headline: safeText(stripped.basics.headline, 160),
+        yearsOfExperience: safeText(stripped.basics.yearsOfExperience || '', 40),
+        targetRole: safeText(stripped.targetRole, 120),
+        summary: safeText(stripped.basics.summary, 700),
         careerStage: {
           id: stageProfile.id,
           label: stageProfile.label,
@@ -1288,55 +1283,46 @@ export async function generateInterviewPrepPackWithByok(params: {
         education: buildSanitizedEducationPayload(stripped, {
           maskSchool: isPublicSector,
           isEn: isEnByok,
+          sanitizeText: safeText,
         }),
         existingSkills,
         certifications: (stripped.certifications || [])
           .slice(0, 12)
-          .map((c) => sanitizeUntrustedText(scrubForByok(c), 100))
+          .map((c) => safeText(c, 100))
           .filter(Boolean),
         customSections: (stripped.customSections || []).slice(0, 6).map((cs) => ({
-          title: sanitizeUntrustedText(scrubForByok(cs.title), 80),
+          title: safeText(cs.title, 80),
           items: (cs.items || [])
             .slice(0, 6)
-            .map((item) => sanitizeUntrustedText(scrubForByok(item), 200))
+            .map((item) => safeText(item, 200))
             .filter(Boolean),
         })),
       },
-      targetJd: sanitizeUntrustedText(stripped.targetJd, 2000),
+      targetJd: safeText(stripped.targetJd, 2000),
       experience: stripped.experience.slice(0, 5).map((e) => ({
-        company: sanitizeUntrustedText(scrubForByok(e.company), 80),
-        role: sanitizeUntrustedText(scrubForByok(e.role), 80),
-        dates: `${e.startDate}-${e.endDate}`,
-        techStack: e.techStack.slice(0, 10),
-        bullets: e.bullets.slice(0, 5).map((b) => sanitizeUntrustedText(scrubForByok(b.text), 240)),
+        company: safeText(e.company, 80),
+        role: safeText(e.role, 80),
+        dates: safeText(`${e.startDate}-${e.endDate}`, 40),
+        techStack: e.techStack.slice(0, 10).map((item) => safeText(item, 100)),
+        bullets: e.bullets.slice(0, 5).map((b) => safeText(b.text, 240)),
       })),
       projects: stripped.projects.slice(0, 4).map((p) => ({
-        techStack: p.techStack.slice(0, 10),
-        name: sanitizeUntrustedText(scrubForByok(p.name), 80),
+        techStack: p.techStack.slice(0, 10).map((item) => safeText(item, 100)),
+        name: safeText(p.name, 80),
         projectType: p.projectType,
-        bullets: p.bullets.slice(0, 4).map((b) => sanitizeUntrustedText(scrubForByok(b.text), 240)),
+        bullets: p.bullets.slice(0, 4).map((b) => safeText(b.text, 240)),
       })),
-      verifiedFacts: cleanFacts.map((f) => scrubForByok(f)),
+      verifiedFacts: cleanFacts,
       selectedForcedKeywords,
-      modifiedBullets: cleanModifiedBullets.map((m) => ({
-        context: scrubForByok(m.context),
-        before: scrubForByok(m.before),
-        after: scrubForByok(m.after),
-      })),
-      adoptedVerifiedBullets: adoptedVerifiedBullets.map((item) => ({
-        ...item,
-        entryTitle: scrubForByok(item.entryTitle),
-        text: scrubForByok(item.text),
-        verifiedFacts: item.verifiedFacts.map((f) => scrubForByok(f)),
-        linkedSource: scrubForByok(item.linkedSource),
-      })),
+      modifiedBullets: cleanModifiedBullets,
+      adoptedVerifiedBullets,
       weakSpots: audit.bulletDiagnostics
         .filter((b) => b.score < 80)
         .slice(0, 5)
         .map((b) => ({
-          parentTitle: sanitizeUntrustedText(scrubForByok(b.parentTitle), 100),
-          text: sanitizeUntrustedText(scrubForByok(b.text), 200),
-          issues: b.issues.slice(0, 3),
+          parentTitle: safeText(b.parentTitle, 100),
+          text: safeText(b.text, 200),
+          issues: b.issues.slice(0, 3).map((issue) => safeText(issue, 220)),
         })),
     },
     null,
@@ -1391,7 +1377,7 @@ export async function generateInterviewPrepPackWithByok(params: {
 请根据不可信数据块中的候选人画像（求职阶段、学历背景、工作年限、执业资格与扩展成果）、真实经历、薄弱项、已核实事实（verifiedFacts）、adoptedVerifiedBullets、selectedForcedKeywords 与 modifiedBullets，生成紧凑、零造假的「面试弹药库」。
 
 求职阶段拷问视角：${stageProfile.label}（${stageProfile.promptGuidance}）
-${upgradePack.promptSnippet}${publicSectorAnonymousRule}${nonTechInterviewRule}
+${upgradePack.promptSnippet}${publicSectorAnonymousRule}${nonTechInterviewRule}${byok.guidance}${byok.exemptNeutralVerbs ? '\n- 允许保留准确反映实际分工的「负责 / 配合 / 参与」，严禁拔高职责。' : ''}
 
 硬性防造假与控长规则（必须逐条严格执行，防止截断）：
 1. 篇幅硬顶：pitch1Min ≤ 140 字；pitch3Min ≤ 260 字；固定生成 **4 道角度互异** 的 pressureQuestions；每题 whyAsked ≤ 50 字；starAnswerFramework 的 situationTask / action / result **每段 ≤ 80 字**；每题 followUpProbes 2-3 条（≥ 2 条）、redFlagsToAvoid 1-2 条（≥ 1 条）。
@@ -1456,7 +1442,7 @@ ${buildUntrustedDataGuard([wrapped.tagName])}`;
   });
 
   // Normalize category locks & align keywordDefenseNotes strictly with selectedForcedKeywords
-  const checkGrounding = buildInterviewGroundingCheck(params.doc, effectiveUiLocale);
+  const checkGrounding = buildInterviewGroundingCheck(stripped, effectiveUiLocale);
   const normalizedQuestions = rawParsed.pressureQuestions.map((q) => {
     let nextCategory = q.category;
     if (nextCategory === 'forced-keyword') {

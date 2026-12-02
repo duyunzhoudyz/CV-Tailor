@@ -9,15 +9,19 @@ import {
   ResumeLocale,
   ResumeSectionKey,
   SkillGroup,
-  sanitizeResumeForVisibility,
+  resolvePreferredPageLimit,
   type ExtensionBlock,
 } from '../core/resumeSchema';
 import {
   createResumePrivacyRedactor,
   createResumePrivacyRedactorWithOptions,
+  formatExtensionField,
   maskEmployerName,
+  orderResumeOutputSectionRefs,
+  projectResumeForOutput,
+  resolveExtensionSectionTitle,
+  resolveResumeOutputPolicy,
 } from '../core/importExport';
-import { resolvePolicySync } from '../methodology/policy';
 import { getTemplateById } from './templateCatalog';
 import {
   resolveFontStack,
@@ -2387,26 +2391,8 @@ const SectionBody: React.FC<{
   }
 };
 
-const EXTENSION_TITLES = {
-  publications: ['论文与代表作', 'Publications'],
-  credentials: ['执业资格与认证', 'Credentials'],
-  'clinical-practice': ['临床实践', 'Clinical Practice'],
-  portfolio: ['作品集', 'Portfolio'],
-  'leadership-scope': ['管理幅度', 'Leadership Scope'],
-} as const;
-
-const EXTENSION_METADATA = {
-  venue: ['期刊／会议', 'Venue'], year: ['年份', 'Year'], authorRole: ['作者角色', 'Author role'],
-  status: ['状态', 'Status'], issuer: ['颁发机构', 'Issuer'], issueDate: ['签发日期', 'Issue date'],
-  validUntil: ['有效期至', 'Valid until'], scope: ['范围', 'Scope'], department: ['科室', 'Department'],
-  role: ['角色', 'Role'], procedureCount: ['操作例数', 'Procedure count'], caseCount: ['病例数', 'Case count'],
-  teamSize: ['团队规模', 'Team size'], budget: ['预算', 'Budget'], budgetRange: ['预算范围', 'Budget range'],
-  contribution: ['个人贡献', 'Contribution'], category: ['类别', 'Category'],
-} as const satisfies Record<string, readonly [string, string]>;
-
 const ExtensionSection: React.FC<{ block: ExtensionBlock; ctx: RenderContext }> = ({ block, ctx }) => {
   if (block.kind === 'channel-dossier') return null;
-  const language = ctx.locale === 'en-US' ? 1 : 0;
   const entries = block.entries.flatMap(({ id, fields }) => {
     const anchorText = fields.title ?? fields.name;
     const title = typeof anchorText === 'string' ? ctx.redactText(cleanText(anchorText)).trim() : '';
@@ -2418,15 +2404,15 @@ const ExtensionSection: React.FC<{ block: ExtensionBlock; ctx: RenderContext }> 
         if (!ctx.privacyMask && typeof value === 'string' && URL.canParse(value) && /^https?:\/\//i.test(value.trim())) link ??= value.trim();
         continue;
       }
-      const text = ctx.redactText(cleanText(Array.isArray(value) ? value.join(' / ') : String(value))).trim();
-      if (!text) continue;
-      const labels = EXTENSION_METADATA[key as keyof typeof EXTENSION_METADATA];
-      metadata.push({ key, value: text, label: (Object.hasOwn(EXTENSION_METADATA, key) ? labels[language] : undefined) });
+      const field = formatExtensionField(key, value, ctx.locale);
+      if (!field) continue;
+      const text = ctx.redactText(cleanText(field.text)).trim();
+      if (text) metadata.push({ key, value: text, label: field.label });
     }
     return title || metadata.length || link ? [{ id, title, metadata, link }] : [];
   });
   if (!entries.length) return null;
-  const title = ctx.redactText(cleanText(block.title)).trim() || EXTENSION_TITLES[block.kind][language];
+  const title = ctx.redactText(cleanText(resolveExtensionSectionTitle(block, ctx.locale))).trim();
   return (
     <section data-resume-section={`block-${block.id}`}>
       <SectionHeading title={title} ctx={ctx} />
@@ -2699,16 +2685,17 @@ export const ResumeSheetRenderer = React.memo(function ResumeSheetRenderer({
   onPhysicalMetricsChange,
 }: ResumeSheetRendererProps) {
   const r2Runtime = useR2FontRuntime();
-  const track = rawDoc.audienceProfile?.submissionTrack;
-  const hasSlots = Boolean(rawDoc.layout.sectionSlots?.length);
+  const policy = React.useMemo(() => resolveResumeOutputPolicy(rawDoc), [rawDoc]);
+  const hasSlots = Boolean(rawDoc.layout.sectionSlots?.some((slot) => slot.visible));
+  const disableOnePageFit = policy?.track.allowOnePageFitter === false || resolvePreferredPageLimit(rawDoc) === 'unlimited-cv';
   const doc = React.useMemo(() => {
-    const projected = hasSlots || rawDoc.extensionBlocks?.length
-      ? sanitizeResumeForVisibility(rawDoc, { purpose: 'a4-pdf', track }) : rawDoc;
-    if (rawDoc.layout.preferredPageLimit !== 'unlimited-cv' && track !== 'academic-clinical-cv') return projected;
-    return { ...projected, layout: { ...projected.layout, autoBalanceOnePage: false } };
-  }, [rawDoc, hasSlots, track]);
-  const avatarUrl = track === 'international-en' && !resolvePolicySync({ submissionTrack: track }).showAvatar
-    ? null : candidateAvatarUrl;
+    const projected = policy || rawDoc.layout.sectionSlots?.length
+      ? projectResumeForOutput(rawDoc, policy, 'a4-pdf') : rawDoc;
+    if (!disableOnePageFit) return projected;
+    return { ...projected, layout: { ...projected.layout, autoBalanceOnePage: false, compactLevel: 0 } };
+  }, [rawDoc, policy, disableOnePageFit]);
+  const slotRefs = React.useMemo(() => hasSlots ? orderResumeOutputSectionRefs(doc) : [], [doc, hasSlots]);
+  const avatarUrl = policy?.showAvatar === false ? null : candidateAvatarUrl;
   const effectiveTemplateId = previewTemplateId || doc.layout.templateId;
   const template = getTemplateById(effectiveTemplateId);
   const templateManifest = getTemplateManifest(template.id);
@@ -2858,7 +2845,7 @@ export const ResumeSheetRenderer = React.memo(function ResumeSheetRenderer({
     convergeRef,
     transitionKey,
     overflowMm,
-    onOnePageFit,
+    onOnePageFit: disableOnePageFit ? undefined : onOnePageFit,
     isOnePageFitting,
     justConvergedOnePage,
     thumbnailMode,
@@ -4121,8 +4108,7 @@ export const ResumeSheetRenderer = React.memo(function ResumeSheetRenderer({
       <div style={isBannerShell ? { padding: BANNER_BODY_PADDING_VAR } : undefined}>
         {hasSlots ? (
           <div data-resume-flow-column="main" className="flex flex-col" style={{ marginTop: FLOW_TOP_MT10_VAR, gap: 'var(--rs-gap-sec)' }}>
-            {doc.layout.sectionSlots?.map(({ ref, visible }) => {
-              if (!visible) return null;
+            {slotRefs.map((ref) => {
               const id = ref.slice(ref.indexOf(':') + 1);
               if (ref.startsWith('block:')) {
                 const block = doc.extensionBlocks?.find((candidate) => candidate.id === id);

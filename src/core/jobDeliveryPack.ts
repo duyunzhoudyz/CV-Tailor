@@ -7,7 +7,8 @@ import {
 import { buildLocalInterviewPrepPack } from '../methodology/interviewPrepEngine';
 import { analyzeJdGapWithMaster, isExperienceEvidence, type JdGapAnalysisReport, type MasterEvidenceMatch } from '../methodology/jdGapAnalyzer';
 import { resolveLocalizedResumeView } from '../methodology/localizedView';
-import { buildChannelDraftCard, resolvePolicySync } from '../methodology/policy';
+import { resolvePolicySync } from '../methodology/policy/policyResolver';
+import { buildChannelDraftCard } from '../methodology/policy/resumeViewProjector';
 import type { ResumeAuditResult } from '../methodology/resumeOptimizer';
 import { getTemplateById } from '../templates/templateCatalog';
 import {
@@ -16,6 +17,8 @@ import {
   createResumePrivacyRedactorWithOptions,
   exportToDocxBlob,
   maskDocumentForPrivacy,
+  projectResumeForOutput,
+  resolveResumeOutputPolicy,
 } from './importExport';
 import { channelDossierFields, sanitizeResumeForVisibility, type ResumeDocument, type VerifiedFact } from './resumeSchema';
 import { diffResumeDocuments } from './versionDiff';
@@ -398,64 +401,107 @@ const CHANNEL_FIELD_LABELS: Record<string, string> = {
   practiceQualifications: '执业资格', politicalStatus: '政治面貌', nativePlace: '籍贯／生源地',
   ethnicity: '民族', birthDate: '出生年月', gender: '性别', maritalStatus: '婚育状况',
   photoSpecNote: '证件照规格', expectedSalary: '期望薪资', earliestStartDate: '最快到岗时间',
-  licenseNo: '证照编号',
+  linkedinUrl: 'LinkedIn 主页', workAuthorization: '工作许可／签证状态',
+  email: '电子邮箱', location: '所在地', summary: '个人简介', licenseNo: '证照编号', accessPassword: '访问密码',
 };
 
-function buildChannelDeliveryDetails({ currentDoc: doc, allowOptInIds, redacted }: JobDeliveryPackParams, md: (text: string) => string) {
+const CHANNEL_FIELD_LABELS_EN: Record<string, string> = {
+  fullName: 'Name', targetRole: 'Target role', education: 'Education', degree: 'Degree', major: 'Major',
+  fullTimeExperience: 'Full-time experience', statedExperience: 'Reported work experience', professionalTitles: 'Professional titles',
+  practiceQualifications: 'Practice qualifications', politicalStatus: 'Political affiliation', nativePlace: 'Place of origin',
+  ethnicity: 'Ethnicity', birthDate: 'Date of birth', gender: 'Gender', maritalStatus: 'Marital and parental status',
+  photoSpecNote: 'Photo requirements', expectedSalary: 'Expected salary', earliestStartDate: 'Earliest start date',
+  linkedinUrl: 'LinkedIn profile', workAuthorization: 'Work authorization',
+  email: 'Email', location: 'Location', summary: 'Summary', licenseNo: 'Credential number', accessPassword: 'Access password',
+};
+
+const EN_CHANNEL_DETAILS = {
+  'cn-institutional': { title: 'Institutional application draft', hint: 'Verify formal names, requirements and timeline dates against the posting. Keep anonymous application materials separate.' },
+  'cn-platform-card': { title: 'BOSS / Liepin online application draft', hint: 'Verify your target role, availability and platform fields before submitting.' },
+  'international-en': { title: 'English application draft', hint: 'Verify your LinkedIn profile and work authorization. Omit the photo and EEO-sensitive fields.' },
+} as const;
+type ChannelTrack = keyof typeof EN_CHANNEL_DETAILS;
+const channelTracks: readonly ChannelTrack[] = ['cn-institutional', 'cn-platform-card', 'international-en'];
+
+function buildChannelDeliveryDetails({ currentDoc: doc, allowOptInIds }: JobDeliveryPackParams, scrubChannel?: (text: string) => string) {
   if (!doc.audienceProfile && !doc.extensionBlocks?.length) return { receiptLines: [] };
-  const chosenTrack = doc.audienceProfile?.submissionTrack;
+  const policy = resolveResumeOutputPolicy(doc) ?? resolvePolicySync({ careerStage: doc.targetProfile?.careerStage });
   const dossierEntries = doc.extensionBlocks?.filter(({ kind }) => kind === 'channel-dossier').flatMap(({ entries }) => entries) ?? [];
   const hasValue = (value: unknown) => value !== undefined && (Array.isArray(value)
     ? value.some((item) => String(item).trim()) : Boolean(String(value).trim()));
-  const channelTracks = ['cn-institutional', 'cn-platform-card'] as const;
-  const channelTrack = chosenTrack === 'cn-institutional' || chosenTrack === 'cn-platform-card' ? chosenTrack
-    : channelTracks.find((track) => dossierEntries.some(({ fields }) => channelDossierFields[track].some((key) => hasValue(fields[key]))));
-  const policy = resolvePolicySync({ ...doc.audienceProfile, careerStage: doc.targetProfile?.careerStage });
-  const projected = sanitizeResumeForVisibility(doc, { purpose: 'public-export', track: policy.track.id });
+  const channelTrack = channelTracks.find((track) => track === policy.track.id)
+    ?? channelTracks.find((track) => dossierEntries.some(({ fields }) => channelDossierFields[track].some((key) => hasValue(fields[key]))));
+  const channelPolicy = channelTrack && (channelTrack === policy.track.id ? policy : resolvePolicySync({ ...policy, submissionTrack: channelTrack }));
+  const card = channelPolicy ? buildChannelDraftCard(doc, channelPolicy, { allowOptInIds }) : undefined;
+  const en = doc.locale === 'en-US';
+  const labels = en ? CHANNEL_FIELD_LABELS_EN : CHANNEL_FIELD_LABELS;
+  const colon = en ? ': ' : '：';
+  const han = /\p{Script=Han}/u;
+  const channelText = (text: string) => escapeInlineMarkdown(scrubChannel ? scrubChannel(text) : text);
+  const fieldText = (text: string) => {
+    const localized = en ? text.replace(/^(\d+) 个月全职经历$/, '$1 months full-time').replace(/^(?:至今|目前)$/, 'Present') : text;
+    const safe = channelText(localized);
+    return en && han.test(safe) ? '[Enter English translation]' : safe;
+  };
+  const projected = projectResumeForOutput(doc, policy, 'public-export');
+  const channelBlocks = channelTrack && allowOptInIds?.length
+    ? sanitizeResumeForVisibility(doc, { purpose: 'channel-draft', track: channelTrack, allowOptInIds }).extensionBlocks
+    : undefined;
   const counts = new Map<string, number>();
+  const authorized = new Set<string>();
   for (const block of doc.extensionBlocks ?? []) {
     const publicBlock = projected.extensionBlocks?.find(({ id }) => id === block.id);
+    const channelBlock = block.kind === 'channel-dossier' ? channelBlocks?.find(({ id }) => id === block.id) : undefined;
     for (const { id, fields } of block.entries) {
       const publicFields = publicBlock?.entries.find((entry) => entry.id === id)?.fields;
+      const channelFields = channelBlock?.entries.find((entry) => entry.id === id)?.fields;
       for (const [key, value] of Object.entries(fields)) {
-        if (!hasValue(value) || publicFields?.[key] !== undefined) continue;
-        const label = /^licenseNo$/i.test(key) ? CHANNEL_FIELD_LABELS.licenseNo : Object.hasOwn(CHANNEL_FIELD_LABELS, key)
-          ? CHANNEL_FIELD_LABELS[key] : '其他受保护字段';
-        counts.set(label, (counts.get(label) ?? 0) + 1);
+        if (!hasValue(value) || hasValue(publicFields?.[key])) continue;
+        const labelKey = /^licenseNo$/i.test(key) ? 'licenseNo' : /^accessPassword$/i.test(key) ? 'accessPassword' : key;
+        const label = Object.hasOwn(labels, labelKey) ? labels[labelKey] : en ? 'Other protected field' : '其他受保护字段';
+        if (channelFields?.[key] !== undefined && card?.fields[key] === String(value).trim() &&
+            fieldText(card.fields[key]) !== '[Enter English translation]' && !authorized.has(label)) {
+          authorized.add(label);
+        } else {
+          counts.set(label, (counts.get(label) ?? 0) + 1);
+        }
       }
     }
   }
   const count = [...counts.values()].reduce((sum, n) => sum + n, 0);
-  const en = doc.locale === 'en-US';
   const receiptLines = en ? [
     '', '## Submission Track and Privacy Isolation', '',
     `- Submission track: ${policy.track.id}`,
-    `- Structured fields withheld from DOCX: ${count}.`,
+    `- Structured fields withheld from DOCX and the channel draft: ${count}.`,
   ] : [
     '', '## 当前投递轨道与隐私隔离清单', '',
     `- 当前投递轨道：${policy.track.label}（${policy.track.id}）`,
-    `- 已阻止写入 DOCX 的结构化私密或隐藏字段：${count} 项`,
-    ...[...counts].map(([label, total]) => `  - ${label}：${total} 项`),
+    `- 已阻止写入 DOCX 的结构化私密或隐藏字段：${count} 项（不含本次获授权的渠道字段）`,
   ];
-  if (!channelTrack) return { receiptLines };
-  const channelPolicy = channelTrack === policy.track.id ? policy
-    : resolvePolicySync({ ...doc.audienceProfile, careerStage: doc.targetProfile?.careerStage, submissionTrack: channelTrack });
-  const card = buildChannelDraftCard(doc, channelPolicy, { allowOptInIds: redacted ? undefined : allowOptInIds });
-  const channelText = redacted ? md : escapeInlineMarkdown;
-  receiptLines.push(en
-    ? `- Separate channel draft: ${card.track}. Authorized channel fields are isolated from the DOCX.`
-    : `- 渠道草稿：${channelPolicy.track.label}。已授权的渠道字段仅写入独立草稿。`);
+  receiptLines.push(...[...counts].map(([label, total]) => `  - ${label}${colon}${total}${en ? '' : ' 项'}`));
+  if (!card || !channelTrack) return { receiptLines };
+  receiptLines.push(en ? `- Separate channel draft: ${channelTrack}.` : `- 渠道草稿：${channelPolicy?.track.label}。`);
+  if (authorized.size) receiptLines.push(en
+    ? `- Authorized fields written only to the channel draft and excluded from DOCX: ${[...authorized].join(', ')}.`
+    : `- 已获本次授权，仅写入独立渠道草稿，DOCX 不含：${[...authorized].join('、')}。`);
+
+  const tags = (en ? card.tags.filter((tag) => !han.test(tag)) : card.tags).map(channelText);
+  const englishDetails = EN_CHANNEL_DETAILS[channelTrack];
+  const summary = en ? card.summary : undefined;
+  const greeting = en ? 'Hello. I am interested in this role and would welcome the opportunity to discuss my experience.' : card.greeting;
+  const statement = en ? (summary && !han.test(summary) ? summary : 'Thank you for considering my application. Please see the attached résumé for my qualifications.') : card.summary;
+  const hints = en ? [englishDetails.hint, ...card.hints.filter((hint) => !han.test(hint) && hint !== englishDetails.hint)] : card.hints;
   return {
     receiptLines,
     channelDraftMarkdown: [
-      `# ${channelText(card.title)}`, '',
-      ...Object.entries(card.fields).map(([key, value]) => `- ${CHANNEL_FIELD_LABELS[key] ?? key}：${channelText(value)}`),
-      ...(card.tags.length ? [`- 实证标签：${card.tags.map(channelText).join('、')}`] : []),
-      ...(card.greeting ? ['', '## 招呼语', '', channelText(card.greeting)] : []),
-      ...(card.summary ? ['', '## 报名陈述', '', channelText(card.summary)] : []),
-      ...(card.timeline?.length ? ['', '## 学习与工作时间轴', '', ...card.timeline.map(({ label, startDate, endDate }) =>
-        `- ${channelText(label)}：${[startDate, endDate].map(channelText).join(' — ')}`)] : []),
-      '', '## 投递前核对', '', ...card.hints.map((hint) => `- ${channelText(hint)}`), '',
+      `# ${channelText(en ? englishDetails.title : card.title)}`, '',
+      ...Object.entries(card.fields).map(([key, value]) => `- ${labels[key] ?? key}${colon}${fieldText(value)}`),
+      ...(tags.length ? [`- ${en ? 'Evidence tags' : '实证标签'}${colon}${tags.join(en ? ', ' : '、')}`] : []),
+      ...(card.greeting && greeting ? ['', en ? '## Greeting' : '## 招呼语', '', channelText(greeting)] : []),
+      ...(card.summary && statement ? ['', en ? '## Application statement' : '## 报名陈述', '', channelText(statement)] : []),
+      ...(card.timeline?.length ? ['', en ? '## Education and work timeline' : '## 学习与工作时间轴', '', ...card.timeline.map(({ label, startDate, endDate }) =>
+        `- ${fieldText(label)}${colon}${[startDate, endDate].map(fieldText).join(' — ')}`)] : []),
+      '', en ? '## Before submitting' : '## 投递前核对', '', ...hints.map((hint) => `- ${channelText(hint)}`), '',
     ].join('\n'),
   };
 }
@@ -548,7 +594,10 @@ export function buildJobDeliveryPackPreview(params: JobDeliveryPackParams): JobD
       )
     : rawAdoptedBullets;
 
-  const { receiptLines, channelDraftMarkdown } = buildChannelDeliveryDetails(params, md);
+  const scrubChannel = redacted
+    ? createResumePrivacyRedactorWithOptions(allDocs, { includeLocations: false, includeLinks: false })
+    : undefined;
+  const { receiptLines, channelDraftMarkdown } = buildChannelDeliveryDetails(params, scrubChannel);
   const pdfExportNote = channelDraftMarkdown
     ? (isEn ? 'This ZIP contains one DOCX and four Markdown files. Export a vector PDF separately using Print.'
       : 'ZIP 含 1 份 DOCX 和 4 份 Markdown。矢量 PDF 请走打印通道单独导出。')
@@ -738,7 +787,8 @@ export async function exportJobDeliveryPackZip(
   const [resumeFile, receiptFile, letterFile, interviewFile] = deliveryFiles(basename);
   const template = getTemplateById(options?.templateId || pack.activeTemplateId || doc.layout.templateId);
   const exportDoc = { ...doc, layout: { ...doc.layout, templateId: template.id } };
-  const docx = await exportToDocxBlob(exportDoc, { privacyMask: redacted });
+  const policy = resolveResumeOutputPolicy(exportDoc) ?? resolvePolicySync({ userOverrides: { showAvatar: exportDoc.layout.showAvatar } });
+  const docx = await exportToDocxBlob(exportDoc, { privacyMask: redacted, showAvatar: policy.showAvatar });
   const docxBytes = typeof docx.arrayBuffer === 'function' ? await docx.arrayBuffer() : await new Promise<ArrayBuffer>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result as ArrayBuffer);
@@ -774,8 +824,11 @@ export async function exportJobDeliveryPackZip(
   zip.file(receiptFile.filename, scrub(receipt), fileOptions);
   zip.file(letterFile.filename, scrub(effectivePack.coverLetterMarkdown), fileOptions);
   zip.file(interviewFile.filename, scrub(effectivePack.interviewPrepMarkdown), fileOptions);
-  if (effectivePack.channelDraftMarkdown && (!redacted || effectivePack.redacted)) {
-    zip.file(CHANNEL_DRAFT_FILENAME, scrub(effectivePack.channelDraftMarkdown), fileOptions);
+  if (effectivePack.channelDraftMarkdown) {
+    const channelDraft = redacted && !effectivePack.redacted
+      ? createResumePrivacyRedactorWithOptions([doc, ...extraDocs], { includeLocations: false, includeLinks: false })(effectivePack.channelDraftMarkdown)
+      : effectivePack.channelDraftMarkdown;
+    zip.file(CHANNEL_DRAFT_FILENAME, channelDraft, fileOptions);
   }
   return {
     blob: await zip.generateAsync({ type: 'blob', mimeType: 'application/zip', compression: 'DEFLATE' }),
