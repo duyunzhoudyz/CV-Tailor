@@ -428,7 +428,7 @@ describe('Wave 1 Studio shell', () => {
     expect(masked.skills[0].items).toEqual(['Go', 'Go1.22', '[链接已脱敏]']);
   });
 
-  it('prevents cross-experience writeback when two experiences share a duplicate bullet.id', async () => {
+  it('locks duplicate bullet IDs in batch review and writes back only the selected unique bullet', async () => {
     const doc = resumeFixture();
     doc.experience = [
       {
@@ -436,7 +436,10 @@ describe('Wave 1 Studio shell', () => {
         id: 'exp-alpha',
         company: '甲骨科技',
         role: '后端工程师',
-        bullets: [{ id: 'dup-b1', text: '参与订单缓存维护。' }],
+        bullets: [
+          { id: 'dup-b1', text: '参与订单缓存维护。' },
+          { id: 'unique-b2', text: '参与消息消费逻辑维护。' },
+        ],
       },
       {
         ...doc.experience[0],
@@ -458,60 +461,41 @@ describe('Wave 1 Studio shell', () => {
     seedStudio(doc);
     saveByokConfig({ ...DEFAULT_BYOK_CONFIG, apiKey: 'sk-wave1-test-only', model: 'deepseek-chat' });
 
-    vi.spyOn(optimizer, 'optimizeFullResumeBatchWithByok').mockImplementation(async () => ({
-      polishedSummary: '',
-      originalSummary: doc.basics.summary,
-      summaryRationale: '',
-      summaryDiffTokens: [],
-      summaryDefaultChecked: false,
-      summaryUnverifiedNumbers: [],
-      summaryRiskWarnings: [],
-      bulletUpdates: [
-        {
-          bulletId: 'dup-b1',
-          rewrittenText: '参与订单缓存优化，核心查询延迟降低 37%。',
-          frameworkApplied: 'XYZ',
-          rationale: 'Highlight verified latency gain',
-        },
-      ],
-      detailedUpdates: [
-        {
-          bulletId: 'dup-b1',
-          section: 'experience',
-          itemId: 'exp-alpha',
-          contextTitle: '甲骨科技 · 后端工程师',
-          originalText: '参与订单缓存维护。',
-          rewrittenText: '参与订单缓存优化，核心查询延迟降低 37%。',
-          frameworkApplied: 'XYZ',
-          rationale: 'Highlight verified latency gain',
-          diffTokens: optimizer.computeReadableDiff(
-            '参与订单缓存维护。',
-            '参与订单缓存优化，核心查询延迟降低 37%。',
-          ),
-          defaultChecked: true,
-          unverifiedNumbers: [],
-          riskWarnings: [],
-        },
-      ],
-      reproducibilityHash: 'dup-id-test',
-      fromDeterministicCache: false,
-      seedUsed: 1,
-      latencyMs: 1,
-    }));
+    const [alpha, beta] = doc.experience;
+    const proposal = proposalFor({ ...doc, experience: [alpha] }, '', {
+      'dup-b1': '参与订单缓存优化，核心查询延迟降低 37%。',
+      'unique-b2': '维护消息消费逻辑。',
+    });
+    vi.spyOn(optimizer, 'optimizeFullResumeBatchWithByok').mockResolvedValue({
+      ...proposal,
+      detailedUpdates: proposal.detailedUpdates.map((update) => ({
+        ...update,
+        section: 'experience',
+        itemId: alpha.id,
+      })),
+    });
 
     render(<App />);
     fireEvent.click(screen.getByRole('radio', { name: /方法论体检/ }));
     fireEvent.click(await screen.findByRole('button', { name: '试修 3 条' }));
-    const review = await screen.findByRole('dialog');
-    fireEvent.click(within(review).getByRole('button', { name: /采纳已选 \(1\)/ }));
+    const review = within(await screen.findByRole('dialog'));
+    const [duplicateBullet, uniqueBullet] = review.getAllByRole('checkbox', { name: alpha.company });
+    expect(review.getByText('要点定位冲突 · 已跳过')).toBeInTheDocument();
+    expect(duplicateBullet).toBeDisabled();
+    expect(duplicateBullet).not.toBeChecked();
+    expect(uniqueBullet).toBeEnabled();
+    expect(uniqueBullet).toBeChecked();
+    const adoptSelected = review.getByRole('button', { name: '采纳已选 (1)' });
+    expect(adoptSelected).toBeEnabled();
+    fireEvent.click(adoptSelected);
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 
     const saved = flushSavedDoc();
-    expect(saved.experience[0].bullets[0].text).toBe('参与订单缓存优化，核心查询延迟降低 37%。');
-    expect(saved.experience[0].bullets[0].methodologyTag).toBe('XYZ');
-    // Second experience with the same bullet.id MUST NOT be cross-written
-    expect(saved.experience[1].bullets[0].text).toBe('负责支付对账任务。');
-    expect(saved.experience[1].bullets[0].methodologyTag).toBeUndefined();
+    expect(saved.experience[0].bullets).toEqual([
+      alpha.bullets[0],
+      { id: 'unique-b2', text: '维护消息消费逻辑。', methodologyTag: 'XYZ' },
+    ]);
+    expect(saved.experience[1].bullets).toEqual(beta.bullets);
   });
 
   it('does not abort remaining online batch chunks on a 1-char edit and blocks stale online response from overwriting offline trial draft', async () => {
