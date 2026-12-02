@@ -1,5 +1,9 @@
 import type {
   EducationItem,
+  EvidenceRecord,
+  EvidenceVisibility,
+  ExtensionBlock,
+  ExtensionBlockEntry,
   ExperienceItem,
   ProjectItem,
   ResumeDocument,
@@ -86,6 +90,19 @@ export interface ResumeVersionDiffSummary {
   certificationsChanged: number;
 }
 
+export interface RecordVersionDiff<T> {
+  id: string;
+  status: Exclude<DiffStatus, 'unchanged'>;
+  baseItem?: T;
+  targetItem?: T;
+  fieldChanges: FieldDiffItem[];
+}
+
+export interface ExtensionBlockVersionDiff extends RecordVersionDiff<ExtensionBlock> {
+  entryDiffs: RecordVersionDiff<ExtensionBlockEntry>[];
+  entryOrderChange: FieldDiffItem | null;
+}
+
 export interface ResumeVersionDiffReport {
   baseId: string;
   targetId: string;
@@ -98,6 +115,11 @@ export interface ResumeVersionDiffReport {
   projectDiffs: ProjectDiffItem[];
   skillDiffs: SkillGroupDiffItem[];
   educationDiffs: EducationDiffItem[];
+  audienceProfileChanges: FieldDiffItem[];
+  extensionBlockDiffs: ExtensionBlockVersionDiff[];
+  extensionBlockOrderChange: FieldDiffItem | null;
+  evidenceRecordDiffs: RecordVersionDiff<EvidenceRecord>[];
+  evidenceRecordOrderChange: FieldDiffItem | null;
   certifications: {
     added: string[];
     removed: string[];
@@ -257,6 +279,101 @@ function stableContentJson(value: unknown): string | undefined {
     const record = item as Record<string, unknown>;
     return Object.fromEntries(Object.keys(record).sort().map((key) => [key, record[key]]));
   });
+}
+
+function diffRecordFields(before: object = {}, after: object = {}, prefix = ''): FieldDiffItem[] {
+  const base = new Map(Object.entries(before));
+  const target = new Map(Object.entries(after));
+  const keys = new Set([...base.keys(), ...target.keys()]);
+  const changes: FieldDiffItem[] = [];
+  for (const key of keys) {
+    const a = base.get(key);
+    const b = target.get(key);
+    if (a === b) continue;
+    const aJson = stableContentJson(a);
+    const bJson = stableContentJson(b);
+    if (aJson === bJson) continue;
+    const beforeText = typeof a === 'string' && (typeof b === 'string' || b === undefined) ? a : aJson ?? '';
+    const afterText = typeof b === 'string' && (typeof a === 'string' || a === undefined) ? b : bJson ?? '';
+    const field = `${prefix}${key}`;
+    changes.push({ field, label: field, before: beforeText, after: afterText, diffTokens: computeWordDiff(beforeText, afterText) });
+  }
+  return changes;
+}
+
+function diffEvidenceEntities<T extends { id: string }>(
+  pairs: EntityPair<T>[],
+  fields: (base: T, target: T) => FieldDiffItem[],
+): RecordVersionDiff<T>[] {
+  return pairs.flatMap(({ base, target }): RecordVersionDiff<T>[] => {
+    if (!base) return [{ id: target!.id, status: 'added', targetItem: target, fieldChanges: [] }];
+    if (!target) return [{ id: base.id, status: 'removed', baseItem: base, fieldChanges: [] }];
+    const fieldChanges = fields(base, target);
+    return fieldChanges.length ? [{ id: target.id, status: 'modified', baseItem: base, targetItem: target, fieldChanges }] : [];
+  });
+}
+
+function diffExtensions(baseDoc: ResumeDocument, targetDoc: ResumeDocument) {
+  const pairs = pairByIdThenFallback(baseDoc.extensionBlocks ?? [], targetDoc.extensionBlocks ?? [], () => '');
+  const order = diffOrder('extensionBlocks', '结构化区块重排', pairs, ({ id }) => id);
+  const diffs = pairs.flatMap(({ base, target }): ExtensionBlockVersionDiff[] => {
+    const { entries: baseEntries = [], id: _baseId, ...baseFields } = base ?? {};
+    const { entries: targetEntries = [], id: _targetId, ...targetFields } = target ?? {};
+    const entryPairs = pairByIdThenFallback(baseEntries, targetEntries, () => '');
+    const entryOrderChange = diffOrder('entries', '区块条目重排', entryPairs, ({ id }) => id);
+    const entryDiffs = diffEvidenceEntities(entryPairs, (a, b) => [
+      ...diffRecordFields({ visibility: a.visibility, evidenceIds: a.evidenceIds }, { visibility: b.visibility, evidenceIds: b.evidenceIds }),
+      ...diffRecordFields(a.fields, b.fields, 'fields.'),
+    ]);
+    const fieldChanges = base && target ? diffRecordFields(baseFields, targetFields) : [];
+    if (base && target && !fieldChanges.length && !entryDiffs.length && !entryOrderChange) return [];
+    return [{
+      id: (target ?? base)!.id, status: !base ? 'added' : !target ? 'removed' : 'modified',
+      baseItem: base, targetItem: target, fieldChanges, entryDiffs, entryOrderChange,
+    }];
+  });
+  return { diffs, order };
+}
+
+const VISIBILITY_ORDER: readonly EvidenceVisibility[] = ['private', 'review-before-share', 'shareable'];
+
+function stricterVisibility(a: EvidenceVisibility, b: EvidenceVisibility): EvidenceVisibility {
+  return VISIBILITY_ORDER.indexOf(a) < VISIBILITY_ORDER.indexOf(b) ? a : b;
+}
+
+function mergeById<T extends { id: string }>(base: T[] | undefined, incoming: T[] | undefined, combine: (a: T, b: T) => T): T[] {
+  const remaining = new Map(base?.map((item) => [item.id, item]));
+  const merged = (incoming ?? []).map((item) => {
+    const old = remaining.get(item.id);
+    remaining.delete(item.id);
+    return old ? combine(old, item) : item;
+  });
+  return [...merged, ...remaining.values()];
+}
+
+/** Combine incoming P1 evidence by stable ID without replacing legacy sections or relaxing visibility. */
+export function mergeResumeEvidence(base: ResumeDocument, incoming: ResumeDocument): ResumeDocument {
+  const extensionBlocks = mergeById(base.extensionBlocks, incoming.extensionBlocks, (a, b) => {
+    if (a.kind !== b.kind) throw new Error(`扩展区块 ${a.id} 的类型不一致，无法合并`);
+    const defaultVisibility = a.kind === 'channel-dossier' ? 'private' : undefined;
+    return {
+      ...b,
+      visibility: defaultVisibility ? stricterVisibility(a.visibility ?? defaultVisibility, b.visibility ?? defaultVisibility)
+        : a.visibility && b.visibility ? stricterVisibility(a.visibility, b.visibility) : undefined,
+      entries: mergeById(a.entries, b.entries, (x, y) => {
+        const visibility = stricterVisibility(x.visibility ?? a.visibility ?? 'review-before-share',
+          y.visibility ?? b.visibility ?? 'review-before-share');
+        return {
+          ...y, fields: { ...x.fields, ...y.fields }, visibility,
+          evidenceIds: x.evidenceIds || y.evidenceIds ? [...new Set([...(y.evidenceIds ?? []), ...(x.evidenceIds ?? [])])] : undefined,
+        };
+      }),
+    };
+  });
+  const evidenceRecords = mergeById(base.evidenceRecords, incoming.evidenceRecords, (a, b) => ({
+    ...b, visibility: stricterVisibility(a.visibility, b.visibility),
+  }));
+  return { ...base, audienceProfile: incoming.audienceProfile ?? base.audienceProfile, extensionBlocks, evidenceRecords };
 }
 
 /**
@@ -585,6 +702,17 @@ export function diffResumeDocuments(
   const certAdded = certPairs.flatMap(({ base, target }) => !base && target ? [target.name] : []);
   const certRemoved = certPairs.flatMap(({ base, target }) => base && !target ? [base.name] : []);
 
+  const audienceProfileChanges = diffRecordFields(baseDoc.audienceProfile, targetDoc.audienceProfile);
+  const { diffs: extensionBlockDiffs, order: extensionBlockOrderChange } = diffExtensions(baseDoc, targetDoc);
+  const evidencePairs = pairByIdThenFallback(baseDoc.evidenceRecords ?? [], targetDoc.evidenceRecords ?? [], () => '');
+  const evidenceRecordOrderChange = diffOrder('evidenceRecords', '证据记录重排', evidencePairs, ({ id }) => id);
+  const evidenceRecordDiffs = diffEvidenceEntities(evidencePairs, (a, b) => [
+    ...diffRecordFields({ kind: a.kind, label: a.label, state: a.state, visibility: a.visibility },
+      { kind: b.kind, label: b.label, state: b.state, visibility: b.visibility }),
+    ...diffRecordFields(a.value, b.value, 'value.'),
+    ...diffRecordFields(a.sourceRef, b.sourceRef, 'sourceRef.'),
+  ]);
+
   const countBy = <T extends { status: DiffStatus }>(list: T[], status: DiffStatus): number =>
     list.filter((x) => x.status === status).length;
 
@@ -620,7 +748,9 @@ export function diffResumeDocuments(
     summary.educationAdded +
     summary.educationRemoved +
     summary.educationModified +
-    summary.certificationsChanged;
+    summary.certificationsChanged +
+    audienceProfileChanges.length + extensionBlockDiffs.length + evidenceRecordDiffs.length +
+    Number(extensionBlockOrderChange !== null) + Number(evidenceRecordOrderChange !== null);
 
   return {
     baseId: baseDoc.id,
@@ -634,6 +764,11 @@ export function diffResumeDocuments(
     projectDiffs,
     skillDiffs,
     educationDiffs,
+    audienceProfileChanges,
+    extensionBlockDiffs,
+    extensionBlockOrderChange,
+    evidenceRecordDiffs,
+    evidenceRecordOrderChange,
     certifications: {
       added: certAdded,
       removed: certRemoved,

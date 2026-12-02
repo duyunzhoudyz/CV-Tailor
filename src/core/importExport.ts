@@ -1,12 +1,16 @@
 import {
   DEFAULT_TARGET_PROFILE,
+  LayoutPreferencesSchema,
+  type ExtensionBlock,
+  type ExtensionBlockEntry,
   ResumeDocument,
-  ResumeDocumentSchema,
+  type ResumeSectionKey,
   ResumeLocale,
   RoleLevelSchema,
   createStableId,
   migrateResumeDocument,
   normalizeResumeDocument,
+  sanitizeResumeForVisibility,
 } from './resumeSchema';
 import { inferTargetProfileFromContent } from '../methodology/careerProfiles';
 import {
@@ -111,17 +115,114 @@ export interface JsonResumeStandard {
   }>;
   certificates?: Array<{
     name: string;
+    issuer?: string;
+    date?: string;
   }>;
   publications?: Array<{
     name: string;
+    publisher?: string;
+    releaseDate?: string;
+    url?: string;
     summary?: string;
   }>;
 }
 
+const EXTENSION_FIELD_LABELS: Record<string, readonly [string, string]> = {
+  venue: ['期刊／会议', 'Venue'], year: ['年份', 'Year'], status: ['状态', 'Status'],
+  authorRole: ['作者角色', 'Author role'], link: ['链接', 'Link'], note: ['备注', 'Note'],
+  category: ['类别', 'Category'], issuer: ['颁发机构', 'Issuer'], jurisdiction: ['地区／范围', 'Jurisdiction'],
+  issueDate: ['签发日期', 'Issue date'], validUntil: ['有效期至', 'Valid until'],
+  department: ['科室', 'Department'], role: ['角色', 'Role'], scope: ['范围', 'Scope'],
+  contribution: ['个人贡献', 'Contribution'], teamSize: ['团队规模', 'Team size'],
+  politicalStatus: ['政治面貌', 'Political affiliation'], nativePlace: ['籍贯／生源地', 'Place of origin'],
+  ethnicity: ['民族', 'Ethnicity'], birthDate: ['出生年月', 'Date of birth'], gender: ['性别', 'Gender'],
+  maritalStatus: ['婚育状况', 'Marital and parental status'], expectedSalary: ['期望薪资', 'Expected salary'],
+  earliestStartDate: ['最快到岗时间', 'Earliest start date'], photoSpecNote: ['证件照规格', 'Photo requirements'],
+};
+
+function formatExtensionEntry(fields: ExtensionBlockEntry['fields'], locale: ResumeLocale, omitted: readonly string[] = []): string {
+  const lines: string[] = [];
+  for (const [key, value] of Object.entries(fields)) {
+    if (value === undefined || omitted.includes(key)) continue;
+    const text = Array.isArray(value) ? value.filter(Boolean).join(', ') : String(value).trim();
+    if (!text) continue;
+    const labels = Object.hasOwn(EXTENSION_FIELD_LABELS, key) ? EXTENSION_FIELD_LABELS[key] : undefined;
+    const label = labels ? labels[locale === 'en-US' ? 1 : 0] : key.replace(/([a-z])([A-Z])/g, '$1 $2');
+    lines.push(key === 'title' || key === 'name' ? text : `${label}: ${text}`);
+  }
+  return lines.join(' · ');
+}
+
+type ExtraExportSection = { kind: 'extra'; title: string; items: string[] };
+type ExportSection = { kind: 'core'; key: ResumeSectionKey } | ExtraExportSection;
+const CORE_EXPORT_SECTIONS: readonly ResumeSectionKey[] = ['summary', 'experience', 'projects', 'skills', 'education', 'certifications'];
+
+function buildExportSections(doc: ResumeDocument): ExportSection[] {
+  const sections = new Map<string, ExportSection>();
+  for (const key of doc.layout.sectionOrder) sections.set(`core:${key}`, { kind: 'core', key });
+  for (const { id, title, items } of doc.customSections) {
+    const en = doc.enTranslation?.customSections?.[id];
+    if (items.length) sections.set(`custom:${id}`, {
+      kind: 'extra', title: resolveLocalizedStr(title || '扩展模块', en?.title, doc.locale),
+      items: items.map((item, index) => resolveLocalizedStr(item, en?.items?.[index], doc.locale)),
+    });
+  }
+  for (const block of doc.extensionBlocks ?? []) {
+    const items = block.entries.map(({ fields }) => formatExtensionEntry(fields, doc.locale)).filter(Boolean);
+    if (items.length) sections.set(`block:${block.id}`, { kind: 'extra', title: block.title || block.kind, items });
+  }
+  const ordered: ExportSection[] = [];
+  const seen = new Set<string>();
+  for (const { ref, visible } of doc.layout.sectionSlots ?? []) {
+    if (seen.has(ref)) continue;
+    seen.add(ref);
+    const section = sections.get(ref);
+    sections.delete(ref);
+    if (!visible) continue;
+    if (section) ordered.push(section);
+    else {
+      const key = CORE_EXPORT_SECTIONS.find((key) => ref === `core:${key}`);
+      if (key) ordered.push({ kind: 'core', key });
+    }
+  }
+  return [...ordered, ...sections.values()];
+}
+
+function jsonResumeExtensionEntries(block: ExtensionBlock, locale: ResumeLocale) {
+  const certificates: NonNullable<JsonResumeStandard['certificates']> = [];
+  const publications: NonNullable<JsonResumeStandard['publications']> = [];
+  const projects: NonNullable<JsonResumeStandard['projects']> = [];
+  for (const { fields } of block.entries) {
+    const text = (key: string) => typeof fields[key] === 'string' ? fields[key].trim() || undefined : undefined;
+    const name = text('title') ?? text('name') ?? block.title;
+    switch (block.kind) {
+      case 'credentials':
+        certificates.push({ name: name || formatExtensionEntry(fields, locale), issuer: text('issuer'), date: text('issueDate') });
+        break;
+      case 'publications':
+        publications.push({
+          name, publisher: text('venue'), releaseDate: fields.year === undefined ? undefined : String(fields.year), url: text('link'),
+          summary: formatExtensionEntry(fields, locale, ['title', 'name', 'venue', 'year', 'link']) || undefined,
+        });
+        break;
+      case 'portfolio':
+      case 'clinical-practice':
+      case 'leadership-scope':
+        projects.push({
+          name, url: text('link') ?? text('url'), roles: text('role') ? [text('role')!] : undefined,
+          description: formatExtensionEntry(fields, locale, ['title', 'name', 'link', 'url', 'role']) || undefined,
+        });
+        break;
+    }
+  }
+  return { certificates, publications, projects };
+}
+
 export function exportToJsonResume(doc: ResumeDocument): JsonResumeStandard {
-  const normalized = normalizeResumeDocument(doc);
+  const normalized = sanitizeResumeForVisibility(doc, { purpose: 'public-export' });
   const locale = normalized.locale || 'zh-CN';
   const en = normalized.enTranslation;
+  const extras = (normalized.extensionBlocks ?? []).map((block) => jsonResumeExtensionEntries(block, locale));
   return {
     $schema: 'https://raw.githubusercontent.com/jsonresume/resume-schema/v1.0.0/schema.json',
     basics: {
@@ -158,7 +259,7 @@ export function exportToJsonResume(doc: ResumeDocument): JsonResumeStandard {
         ),
       };
     }),
-    projects: normalized.projects.map((proj) => {
+    projects: [...normalized.projects.map((proj) => {
       const enProj = en?.projects?.[proj.id];
       return {
         name: resolveLocalizedStr(proj.name, enProj?.name, locale),
@@ -173,7 +274,7 @@ export function exportToJsonResume(doc: ResumeDocument): JsonResumeStandard {
         keywords:
           locale === 'en-US' && enProj?.techStack?.length ? enProj.techStack : proj.techStack,
       };
-    }),
+    }), ...extras.flatMap(({ projects }) => projects)],
     education: normalized.education.map((edu) => {
       const enEdu = en?.education?.[edu.id];
       return {
@@ -192,16 +293,16 @@ export function exportToJsonResume(doc: ResumeDocument): JsonResumeStandard {
         keywords: locale === 'en-US' && enSk?.items?.length ? enSk.items : group.items,
       };
     }),
-    certificates: normalized.certifications.map((c, idx) => ({
+    certificates: [...normalized.certifications.map((c, idx) => ({
       name: resolveLocalizedStr(c, en?.certifications?.[idx], locale),
-    })),
-    publications: (normalized.customSections || []).flatMap((cs) => {
+    })), ...extras.flatMap(({ certificates }) => certificates)],
+    publications: [...normalized.customSections.flatMap((cs) => {
       const enCs = en?.customSections?.[cs.id];
       const csTitle = resolveLocalizedStr(cs.title, enCs?.title, locale);
       return cs.items.map((item, idx) => ({
         name: `[${csTitle}] ${resolveLocalizedStr(item, enCs?.items?.[idx], locale)}`,
       }));
-    }),
+    }), ...extras.flatMap(({ publications }) => publications)],
   };
 }
 
@@ -227,7 +328,19 @@ function markdownLink(value: string): string {
 }
 
 export function exportToMarkdown(doc: ResumeDocument): string {
-  const normalized = normalizeResumeDocument(doc);
+  return renderResumeMarkdown(sanitizeResumeForVisibility(doc, { purpose: 'public-export' }));
+}
+
+/** Channel-only fields are opt-in by block or entry ID; selecting a track does not authorize disclosure. */
+export function exportChannelDraftMarkdown(
+  doc: ResumeDocument,
+  track: 'cn-platform-card' | 'cn-institutional',
+  allowOptInIds?: string[],
+): string {
+  return renderResumeMarkdown(sanitizeResumeForVisibility(doc, { purpose: 'channel-draft', track, allowOptInIds }));
+}
+
+function renderResumeMarkdown(normalized: ResumeDocument): string {
   const locale = normalized.locale || 'zh-CN';
   const en = normalized.enTranslation;
   const lines: string[] = [];
@@ -394,18 +507,14 @@ export function exportToMarkdown(doc: ResumeDocument): string {
     }
   };
 
-  for (const key of normalized.layout.sectionOrder) {
-    renderSection(key);
-  }
-
-  for (const cs of normalized.customSections || []) {
-    if (cs.items.length === 0) continue;
-    const enCs = en?.customSections?.[cs.id];
-    lines.push(`## ${localized(cs.title || '扩展模块', enCs?.title)}`);
-    for (let i = 0; i < cs.items.length; i++) {
-      lines.push(`- ${localized(cs.items[i], enCs?.items?.[i])}`);
+  for (const section of buildExportSections(normalized)) {
+    if (section.kind === 'core') {
+      renderSection(section.key);
+    } else {
+      lines.push(`## ${markdownInline(section.title)}`);
+      for (const item of section.items) lines.push(`- ${markdownInline(item)}`);
+      lines.push('');
     }
-    lines.push('');
   }
 
   return lines.join('\n').trim() + '\n';
@@ -1300,14 +1409,14 @@ const DOCX_NO_BORDERS_XML =
 
 /**
  * 原生 OOXML 三骨架 Word (.docx) 生成器（零新增依赖，复用已装 JSZip）。
- * 直接基于 normalizeResumeDocument(doc) 渲染经典单栏 / 顶部主题色块 / 无边框双栏 Table 骨架，
+ * 从公开可见投影渲染经典单栏 / 顶部主题色块 / 无边框双栏 Table 骨架，
  * 支持主题色三联同步、ASCII+东亚显式双字体、原生右对齐 TabStop、纯 JS 等比头像嵌入与 XML 消毒。
  */
 export async function exportToDocxBlob(
   doc: ResumeDocument,
   options?: DocxExportOptions
 ): Promise<Blob> {
-  const baseNormalized = normalizeResumeDocument(doc);
+  const baseNormalized = sanitizeResumeForVisibility(doc, { purpose: 'public-export' });
   const normalized = options?.privacyMask
     ? maskDocumentForPrivacy(baseNormalized)
     : baseNormalized;
@@ -1315,7 +1424,10 @@ export async function exportToDocxBlob(
   const locale = normalized.locale || 'zh-CN';
   const en = normalized.enTranslation;
   const manifest = getTemplateManifest(normalized.layout.templateId);
-  const skeleton = resolveDocxSkeleton(manifest);
+  const templateSkeleton = resolveDocxSkeleton(manifest);
+  // A sidebar cannot honor a single arbitrary reading order across both columns.
+  const skeleton = normalized.layout.sectionSlots?.length && templateSkeleton === 'two-column' ? 'single' : templateSkeleton;
+  const sections = buildExportSections(normalized);
   const labels = getDocxHeadingLabels(locale);
 
   // 主题色三联同步（主色 accent / 柔和底纹 softBg / 深墨色 ink）
@@ -1827,32 +1939,16 @@ export async function exportToDocxBlob(
     return out;
   };
 
-  const renderCustomSections = (
-    headingColor = accentHex,
-    borderColor = accentHex,
-    primaryColor = bodyHex,
-    bulletColor = accentHex
-  ): string[] => {
-    const out: string[] = [];
-    for (const cs of normalized.customSections || []) {
-      if (cs.items.length === 0) continue;
-      const enCs = en?.customSections?.[cs.id];
-      const title = resolveLocalizedStr(cs.title || '扩展模块', enCs?.title, locale);
-      out.push(makeSectionHeading(title, headingColor, borderColor));
-      for (let i = 0; i < cs.items.length; i++) {
-        out.push(
-          makeParagraph(
-            [
-              { text: '•  ', bold: true, color: bulletColor, sizeHalfPt: baseSizeHalfPt },
-              { text: resolveLocalizedStr(cs.items[i], enCs?.items?.[i], locale), color: primaryColor },
-            ],
-            { indentLeft: 280, hanging: 180, spaceBefore: 18, spaceAfter: 34 }
-          )
-        );
-      }
-    }
-    return out;
-  };
+  const renderExtraSection = (section: ExtraExportSection): string[] => [
+    makeSectionHeading(section.title, accentHex, accentHex),
+    ...section.items.map((text) => makeParagraph(
+      [
+        { text: '•  ', bold: true, color: accentHex, sizeHalfPt: baseSizeHalfPt },
+        { text, color: bodyHex },
+      ],
+      { indentLeft: 280, hanging: 180, spaceBefore: 18, spaceAfter: 34 }
+    )),
+  ];
 
   // A4 宽 11906 DXA，左右边距各 900 DXA，正文全宽 10106 DXA
   const FULL_CONTENT_WIDTH_DXA = 10106;
@@ -1917,10 +2013,12 @@ export async function exportToDocxBlob(
     // 右栏单元格左右内边距 220 + 140 = 360 DXA，右对齐 TabStop 对齐右栏内容右缘
     const rightTabPos = RIGHT_COL_DXA - 360;
 
-    for (const sec of normalized.layout.sectionOrder) {
-      if (sidebarSectionSet.has(sec)) {
+    for (const section of sections) {
+      if (section.kind === 'extra') {
+        rightBlocks.push(...renderExtraSection(section));
+      } else if (sidebarSectionSet.has(section.key)) {
         leftBlocks.push(
-          ...renderSectionBlocks(sec, {
+          ...renderSectionBlocks(section.key, {
             tabRightPos: LEFT_COL_DXA - 360,
             compactSidebar: true,
             headingColor: leftHeadingColor,
@@ -1931,10 +2029,9 @@ export async function exportToDocxBlob(
           })
         );
       } else {
-        rightBlocks.push(...renderSectionBlocks(sec, { tabRightPos: rightTabPos }));
+        rightBlocks.push(...renderSectionBlocks(section.key, { tabRightPos: rightTabPos }));
       }
     }
-    rightBlocks.push(...renderCustomSections());
 
     if (leftBlocks.length === 0) leftBlocks.push('<w:p/>');
     if (rightBlocks.length === 0) rightBlocks.push('<w:p/>');
@@ -2068,10 +2165,10 @@ export async function exportToDocxBlob(
     </w:tbl>`;
 
     bodyBlocks.push(bannerTable);
-    for (const sec of normalized.layout.sectionOrder) {
-      bodyBlocks.push(...renderSectionBlocks(sec, { tabRightPos: FULL_CONTENT_WIDTH_DXA }));
+    for (const section of sections) {
+      bodyBlocks.push(...(section.kind === 'extra' ? renderExtraSection(section)
+        : renderSectionBlocks(section.key, { tabRightPos: FULL_CONTENT_WIDTH_DXA })));
     }
-    bodyBlocks.push(...renderCustomSections());
   } else {
     // 经典单栏骨架（single）
     const isCenteredHeader =
@@ -2144,10 +2241,10 @@ export async function exportToDocxBlob(
       bodyBlocks.push(...headerParas);
     }
 
-    for (const sec of normalized.layout.sectionOrder) {
-      bodyBlocks.push(...renderSectionBlocks(sec, { tabRightPos: FULL_CONTENT_WIDTH_DXA }));
+    for (const section of sections) {
+      bodyBlocks.push(...(section.kind === 'extra' ? renderExtraSection(section)
+        : renderSectionBlocks(section.key, { tabRightPos: FULL_CONTENT_WIDTH_DXA })));
     }
-    bodyBlocks.push(...renderCustomSections());
   }
 
   // ECMA-376 要求 <w:body> 内 </w:tbl> 后必须有至少一个 <w:p> 再接 <w:sectPr>
@@ -2295,15 +2392,21 @@ function enforceMappedJsonBudget(doc: ResumeDocument): void {
   // The validated/mapped sections exclude binary inputs and duplicated import snapshots.
   count([doc.basics, doc.targetRole, doc.targetJd, doc.unmappedNotes, doc.experience, doc.projects,
     doc.education, doc.skills, doc.certifications, doc.customSections], true);
+  count([doc.audienceProfile, doc.extensionBlocks, doc.evidenceRecords, doc.layout.sectionSlots, doc.preservedUnknownFields], false);
   count([en?.basics, en?.experience, en?.projects, en?.education, en?.skills, en?.certifications, en?.customSections], false);
   if (en?.glossary) for (const entry of Object.entries(en.glossary)) count(entry, false);
+}
+
+/** Private, complete application backup; never apply the sharing projection here. */
+export function exportNativeResumeJson(doc: ResumeDocument): string {
+  return JSON.stringify(migrateResumeDocument(doc), null, 2);
 }
 
 /**
  * Parses either a native resumemaker-pro JSON file or an open JSON Resume v1 file.
  * Avoids polluting imported resumes with stale targetRole / targetJd / headline from fallbackBase.
  */
-export function importFromJsonPayload(rawJsonText: string, fallbackBase: ResumeDocument): ResumeDocument {
+export function importResumeJson(rawJsonText: string, fallbackBase?: ResumeDocument): ResumeDocument {
   const cleanedRaw = rawJsonText.replace(/^\uFEFF/, '').trim();
   let parsedUnknown: unknown;
   try {
@@ -2314,22 +2417,17 @@ export function importFromJsonPayload(rawJsonText: string, fallbackBase: ResumeD
     );
   }
 
-  const directTry = ResumeDocumentSchema.safeParse(parsedUnknown);
-  if (directTry.success) {
-    const native = directTry.data;
+  const raw = parsedUnknown as Partial<ResumeDocument> | null;
+  if (typeof raw?.basics?.fullName === 'string') {
+    const native = migrateResumeDocument(parsedUnknown);
     enforceMappedJsonBudget(native);
-    const raw = parsedUnknown as Partial<ResumeDocument>;
-    const inferred = inferTargetProfileFromContent({
-      headline: native.basics.headline, summary: native.basics.summary, experienceDates: native.experience,
-    });
-    return migrateResumeDocument({
-      ...native,
-      targetProfile: {
-        ...native.targetProfile,
-        roleLevel: raw.targetProfile?.roleLevel ?? (raw.targetProfile?.careerStage === 'campus-intern' ? 'intern' : inferred.roleLevel),
-      },
-      updatedAt: new Date().toISOString(),
-    });
+    if (native.schemaVersion !== '2.0' && raw.targetProfile?.roleLevel === undefined) {
+      const inferred = inferTargetProfileFromContent({
+        headline: native.basics.headline, summary: native.basics.summary, experienceDates: native.experience,
+      });
+      native.targetProfile.roleLevel = raw.targetProfile?.careerStage === 'campus-intern' ? 'intern' : inferred.roleLevel;
+    }
+    return native;
   }
 
   // Fallback: detect open JSON Resume v1 structure
@@ -2422,7 +2520,7 @@ export function importFromJsonPayload(rawJsonText: string, fallbackBase: ResumeD
       schemaVersion: '1.1',
       id: createStableId('imported'),
       title: `${basicsObj.name} 的导入简历`,
-      locale: fallbackBase.locale,
+      locale: fallbackBase?.locale ?? 'zh-CN',
       targetRole: headline,
       targetJd: '',
       targetProfile: DEFAULT_TARGET_PROFILE,
@@ -2476,9 +2574,7 @@ export function importFromJsonPayload(rawJsonText: string, fallbackBase: ResumeD
       })),
       education,
       certifications: certList.map((c) => stringField(c?.name)).filter(Boolean),
-      layout: {
-        ...fallbackBase.layout,
-      },
+      layout: { ...(fallbackBase?.layout ?? LayoutPreferencesSchema.parse({})), sectionSlots: undefined },
     };
 
     enforceMappedJsonBudget(converted);
@@ -2497,3 +2593,5 @@ export function importFromJsonPayload(rawJsonText: string, fallbackBase: ResumeD
 
   throw new Error('不支持的 JSON 结构：请上传 resumemaker-pro 导出文件或标准 JSON Resume 文件。');
 }
+
+export const importFromJsonPayload = importResumeJson;

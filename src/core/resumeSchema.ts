@@ -141,6 +141,85 @@ export const BasicsSchema = z.object({
 export const AvatarShapeSchema = z.enum(['rounded', 'circle', 'square']);
 export type AvatarShape = z.infer<typeof AvatarShapeSchema>;
 
+export const SubmissionTrackSchema = z.enum([
+  'cn-ats-resume', 'cn-platform-card', 'cn-institutional', 'academic-clinical-cv', 'international-en',
+]);
+export type SubmissionTrackId = z.infer<typeof SubmissionTrackSchema>;
+
+export const DomainFamilySchema = z.enum([
+  'general', 'software-ai', 'product-growth', 'finance-legal-consulting', 'hardware-manufacturing-eng',
+  'healthcare-pharma', 'academic-research', 'public-sector-education', 'sales-service-retail',
+  'design-creative-media', 'skilled-trades-frontline',
+]);
+export type DomainFamilyId = z.infer<typeof DomainFamilySchema>;
+
+export const CareerStateFlagSchema = z.enum([
+  'student', 'employed', 'job-seeking', 'self-employed', 'on-break', 'returning', 'switching',
+  'leading', 'confidential', 'immediate',
+]);
+export type CareerStateFlag = z.infer<typeof CareerStateFlagSchema>;
+
+export const AudienceProfileSchema = z.object({
+  domainFamily: DomainFamilySchema,
+  secondaryDomainFamily: DomainFamilySchema.optional(),
+  submissionTrack: SubmissionTrackSchema,
+  states: z.array(CareerStateFlagSchema),
+  userConfirmed: z.boolean().optional(),
+});
+export type AudienceProfile = z.infer<typeof AudienceProfileSchema>;
+
+export const EvidenceVisibilitySchema = z.enum(['private', 'review-before-share', 'shareable']);
+export type EvidenceVisibility = z.infer<typeof EvidenceVisibilitySchema>;
+export const EvidenceSourceStateSchema = z.enum(['imported', 'user-confirmed', 'document-checked', 'unresolved']);
+export type EvidenceSourceState = z.infer<typeof EvidenceSourceStateSchema>;
+
+export const ExtensionBlockKindSchema = z.enum([
+  'publications', 'credentials', 'clinical-practice', 'portfolio', 'leadership-scope', 'channel-dossier',
+]);
+export type ExtensionBlockKind = z.infer<typeof ExtensionBlockKindSchema>;
+
+const EvidenceScalarSchema = z.union([z.string(), z.number(), z.boolean()]);
+export const ExtensionBlockEntrySchema = z.object({
+  id: z.string().min(1),
+  fields: z.record(z.string(), z.union([EvidenceScalarSchema, z.array(z.string())]).optional()),
+  visibility: EvidenceVisibilitySchema.optional(),
+  evidenceIds: z.array(z.string()).optional(),
+});
+export type ExtensionBlockEntry = z.infer<typeof ExtensionBlockEntrySchema>;
+
+export const ExtensionBlockSchema = z.object({
+  id: z.string().min(1),
+  kind: ExtensionBlockKindSchema,
+  kindVersion: z.number().int().positive(),
+  title: z.string(),
+  visibility: EvidenceVisibilitySchema.optional(),
+  entries: z.array(ExtensionBlockEntrySchema),
+}).transform((block) => block.kind === 'channel-dossier' && block.visibility === undefined
+  ? { ...block, visibility: 'private' as const }
+  : block);
+export type ExtensionBlock = z.infer<typeof ExtensionBlockSchema>;
+
+export const EvidenceRecordSchema = z.object({
+  id: z.string().min(1),
+  kind: z.enum(['quantity', 'credential', 'outcome', 'text']),
+  label: z.string(),
+  value: z.record(z.string(), EvidenceScalarSchema.optional()),
+  sourceRef: z.object({
+    section: z.string(),
+    itemId: z.string().optional(),
+    fieldPath: z.string().optional(),
+    excerpt: z.string().optional(),
+  }).optional(),
+  state: EvidenceSourceStateSchema,
+  visibility: EvidenceVisibilitySchema,
+});
+export type EvidenceRecord = z.infer<typeof EvidenceRecordSchema>;
+
+export const SectionSlotSchema = z.object({ ref: z.string().min(1), visible: z.boolean() });
+export type SectionSlot = z.infer<typeof SectionSlotSchema>;
+export const PreferredPageLimitSchema = z.enum(['auto', '1-page', '2-page', 'unlimited-cv']);
+export type PreferredPageLimit = z.infer<typeof PreferredPageLimitSchema>;
+
 export const LayoutPreferencesSchema = z.object({
   templateId: z.string().default('ats-standard'),
   density: z.enum(['compact', 'standard', 'comfortable']).default('standard'),
@@ -150,6 +229,8 @@ export const LayoutPreferencesSchema = z.object({
     .array(z.enum(['summary', 'experience', 'projects', 'skills', 'education', 'certifications']))
     .default(['summary', 'experience', 'projects', 'skills', 'education', 'certifications']),
   showMethodologyBadgesInPreview: z.boolean().default(false),
+  sectionSlots: z.array(SectionSlotSchema).optional(),
+  preferredPageLimit: PreferredPageLimitSchema.default('auto'),
   headingFont: z.string().default('auto'),
   bodyFont: z.string().default('auto'),
   compactLevel: z.number().min(0).max(100).default(0),
@@ -313,8 +394,10 @@ export const EnglishTranslationOverlaySchema = z.object({
 
 export type EnglishTranslationOverlay = z.infer<typeof EnglishTranslationOverlaySchema>;
 
+export const CURRENT_SCHEMA_VERSION = '1.1';
+
 export const ResumeDocumentSchema = z.object({
-  schemaVersion: z.enum(['1.0', '1.1']).default('1.1'),
+  schemaVersion: z.enum(['1.0', '1.1', '2.0']).default(CURRENT_SCHEMA_VERSION),
   id: z.string().min(1),
   title: z.string(),
   locale: ResumeLocaleSchema.default('zh-CN'),
@@ -327,6 +410,10 @@ export const ResumeDocumentSchema = z.object({
   enTranslation: EnglishTranslationOverlaySchema.optional(),
   verifiedFacts: z.array(VerifiedFactSchema).optional().default([]),
   interviewPrep: InterviewPrepPackSchema.optional(),
+  audienceProfile: AudienceProfileSchema.optional(),
+  extensionBlocks: z.array(ExtensionBlockSchema).optional().default([]),
+  evidenceRecords: z.array(EvidenceRecordSchema).optional().default([]),
+  preservedUnknownFields: z.record(z.string(), z.unknown()).optional(),
   updatedAt: z.string(),
   basics: BasicsSchema,
   experience: z.array(ExperienceItemSchema).default([]),
@@ -355,7 +442,7 @@ export type Basics = Omit<z.infer<typeof BasicsSchema>, 'hasAvatar'> & {
 };
 export type LayoutPreferences = Omit<
   z.infer<typeof LayoutPreferencesSchema>,
-  'headingFont' | 'bodyFont' | 'compactLevel' | 'autoBalanceOnePage' | 'showAvatar' | 'avatarShape'
+  'headingFont' | 'bodyFont' | 'compactLevel' | 'autoBalanceOnePage' | 'showAvatar' | 'avatarShape' | 'preferredPageLimit'
 > & {
   headingFont?: string;
   bodyFont?: string;
@@ -363,15 +450,18 @@ export type LayoutPreferences = Omit<
   autoBalanceOnePage?: boolean;
   showAvatar?: boolean;
   avatarShape?: AvatarShape;
+  preferredPageLimit?: PreferredPageLimit;
 };
 export type ResumeSectionKey = LayoutPreferences['sectionOrder'][number];
 export type ResumeDocument = Omit<
   z.infer<typeof ResumeDocumentSchema>,
-  'basics' | 'layout' | 'verifiedFacts'
+  'basics' | 'layout' | 'verifiedFacts' | 'extensionBlocks' | 'evidenceRecords'
 > & {
   basics: Basics;
   layout: LayoutPreferences;
   verifiedFacts?: VerifiedFact[];
+  extensionBlocks?: ExtensionBlock[];
+  evidenceRecords?: EvidenceRecord[];
 };
 
 let localIdSeq = 0;
@@ -535,19 +625,52 @@ export function normalizeBulletText(raw: string): string {
     .trim();
 }
 
-/**
- * Forward-migrates legacy v1.0 saved documents without dropping user data.
- */
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
+}
+
+function parsePreservingUnknown(raw: unknown): z.infer<typeof ResumeDocumentSchema> {
+  const doc = ResumeDocumentSchema.parse(raw);
+  let preserved: Map<string, unknown> | undefined;
+  const visit = (source: unknown, parsed: unknown, parent: string): void => {
+    if (Array.isArray(source) && Array.isArray(parsed)) {
+      source.forEach((item, index) => visit(item, parsed[index], `${parent}/${index}`));
+      return;
+    }
+    const original = asRecord(source);
+    const known = asRecord(parsed);
+    if (!original || !known) return;
+    for (const [key, value] of Object.entries(original)) {
+      if (!parent && key === 'preservedUnknownFields') continue;
+      const segment = key.replace(/~/g, '~0').replace(/\//g, '~1');
+      const path = `${parent}/${segment}`;
+      if (Object.hasOwn(known, key)) {
+        visit(value, known[key], path);
+      } else {
+        preserved ??= new Map(Object.entries(doc.preservedUnknownFields ?? {}));
+        // Keep legacy root names intact; nested keys use escaped JSON Pointers.
+        const name = parent || key.startsWith('/') ? path : key;
+        let slot = name;
+        for (let i = 2; preserved.has(slot); i++) {
+          if (JSON.stringify(preserved.get(slot)) === JSON.stringify(value)) break;
+          slot = `${name}#${i}`;
+        }
+        preserved.set(slot, value);
+      }
+    }
+  };
+  visit(raw, doc, '');
+  if (preserved) doc.preservedUnknownFields = Object.fromEntries(preserved);
+  return doc;
+}
+
+/** Dual-read while 1.1 writers remain in use; never downgrade an explicit 2.0. */
 export function migrateResumeDocument(raw: unknown): ResumeDocument {
-  const obj = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {};
-  const rawBasics =
-    typeof obj.basics === 'object' && obj.basics !== null
-      ? (obj.basics as Record<string, unknown>)
-      : {};
-  const rawLayout =
-    typeof obj.layout === 'object' && obj.layout !== null
-      ? (obj.layout as Record<string, unknown>)
-      : {};
+  const obj = asRecord(raw) ?? {};
+  const rawBasics = asRecord(obj.basics) ?? {};
+  const rawLayout = asRecord(obj.layout) ?? {};
   const rawCompact = Number(rawLayout.compactLevel);
   const clampedCompact = Number.isFinite(rawCompact)
     ? Math.max(0, Math.min(100, Math.round(rawCompact)))
@@ -555,12 +678,10 @@ export function migrateResumeDocument(raw: unknown): ResumeDocument {
 
   const withDefaults = {
     ...obj,
-    schemaVersion: obj.schemaVersion === '1.0' ? '1.1' : obj.schemaVersion || '1.1',
+    schemaVersion: obj.schemaVersion === '1.0' ? CURRENT_SCHEMA_VERSION : obj.schemaVersion,
     targetProfile: {
       ...DEFAULT_TARGET_PROFILE,
-      ...(typeof obj.targetProfile === 'object' && obj.targetProfile !== null
-        ? (obj.targetProfile as Record<string, unknown>)
-        : {}),
+      ...asRecord(obj.targetProfile),
     },
     basics: {
       hasAvatar: false,
@@ -576,11 +697,19 @@ export function migrateResumeDocument(raw: unknown): ResumeDocument {
       compactLevel: clampedCompact,
     },
   };
-  return normalizeResumeDocument(ResumeDocumentSchema.parse(withDefaults));
+  return parsePreservingUnknown(withDefaults);
+}
+
+/** Upgrade explicitly, adding schema defaults without editing the user's text, dates or order. */
+export function migrateAndNormalizeResume(raw: unknown): ResumeDocument {
+  return { ...migrateResumeDocument(raw), schemaVersion: '2.0' };
 }
 
 export function normalizeResumeDocument(doc: ResumeDocument): ResumeDocument {
-  const parsed = ResumeDocumentSchema.parse(doc);
+  return normalizeParsedResumeDocument(parsePreservingUnknown(doc));
+}
+
+function normalizeParsedResumeDocument(parsed: z.infer<typeof ResumeDocumentSchema>): ResumeDocument {
   return {
     ...parsed,
     title: parsed.title.trim() || '未命名简历',
@@ -674,6 +803,115 @@ export function normalizeResumeDocument(doc: ResumeDocument): ResumeDocument {
   };
 }
 
+const PLATFORM_DOSSIER_KEYS = ['expectedSalary', 'earliestStartDate'] as const;
+const INSTITUTIONAL_DOSSIER_KEYS = [
+  'politicalStatus', 'nativePlace', 'ethnicity', 'birthDate', 'gender', 'maritalStatus', 'photoSpecNote',
+] as const;
+const PRIVATE_FIELD_NAMES = new Set([
+  ...PLATFORM_DOSSIER_KEYS, ...INSTITUTIONAL_DOSSIER_KEYS,
+  'currentSalary', 'workAuthorization', 'linkedinUrl', 'licenseNo',
+]);
+
+export interface ResumeVisibilityOptions {
+  purpose: 'a4-pdf' | 'public-export' | 'byok' | 'channel-draft';
+  track?: SubmissionTrackId;
+  allowOptInIds?: string[];
+}
+
+/** The sharing view never carries the raw import, opaque backup data or private evidence excerpts. */
+export function sanitizeResumeForVisibility(doc: ResumeDocument, options: ResumeVisibilityOptions): ResumeDocument {
+  const {
+    preservedUnknownFields: _unknown, importMeta: _import, unmappedNotes: _notes,
+    extensionBlocks, evidenceRecords, ...view
+  } = ResumeDocumentSchema.parse(doc);
+  const optIns = new Set(options.allowOptInIds);
+  const track = options.track;
+  const dossierKeys = options.purpose !== 'channel-draft' ? undefined
+    : track === 'cn-platform-card' ? PLATFORM_DOSSIER_KEYS
+    : track === 'cn-institutional' ? INSTITUTIONAL_DOSSIER_KEYS : undefined;
+  const canShare = (visibility: EvidenceVisibility, id: string, channelDossier = false) =>
+    visibility === 'shareable' || ((visibility === 'review-before-share' || channelDossier) && optIns.has(id));
+  const hidden = new Set(view.layout.sectionSlots?.filter((slot) => !slot.visible).map(({ ref }) => ref));
+  const blockedEvidenceIds = new Set<string>();
+  const blockedSourceIds = new Set<string>();
+  const blocks = extensionBlocks.flatMap((block): ExtensionBlock[] => {
+    const dossier = block.kind === 'channel-dossier';
+    const blockVisible = (!dossier || dossierKeys !== undefined) && !hidden.has(`block:${block.id}`) &&
+      (block.visibility === undefined || canShare(block.visibility, block.id, dossier));
+    if (!blockVisible || dossier) blockedSourceIds.add(block.id);
+    const entries = block.entries.flatMap((entry): ExtensionBlockEntry[] => {
+      const entryVisible = entry.visibility === undefined
+        ? block.visibility !== undefined || canShare('review-before-share', entry.id)
+        : canShare(entry.visibility, entry.id, dossier);
+      if (!blockVisible || !entryVisible || dossier) {
+        blockedSourceIds.add(entry.id);
+        for (const id of entry.evidenceIds ?? []) blockedEvidenceIds.add(id);
+      }
+      if (!blockVisible || !entryVisible) return [];
+      const keys: readonly string[] = dossierKeys ?? [];
+      const fields = Object.fromEntries(Object.entries(entry.fields).filter(([key, value]) =>
+        value !== undefined && (dossier ? keys.includes(key) : !PRIVATE_FIELD_NAMES.has(key))));
+      if (!Object.keys(fields).length) return [];
+      return [{ ...entry, fields }];
+    });
+    const title = dossier ? (track === 'cn-platform-card' ? '平台卡片信息' : '报名表信息') : block.title;
+    return entries.length ? [{ ...block, title, entries }] : [];
+  });
+
+  const records = evidenceRecords.flatMap((record): EvidenceRecord[] => {
+    if (blockedEvidenceIds.has(record.id) || !canShare(record.visibility, record.id)) return [];
+    const source = record.sourceRef;
+    if (source && (source.section === 'channel-dossier' || blockedSourceIds.has(source.section.replace(/^block:/, '')) ||
+      hidden.has(`core:${source.section}`) || hidden.has(source.section) ||
+      (source.itemId !== undefined && (blockedSourceIds.has(source.itemId) || hidden.has(`custom:${source.itemId}`))) ||
+      source.fieldPath?.split(/[./\[\]]+/).some((key) => PRIVATE_FIELD_NAMES.has(key)))) return [];
+    const value = Object.fromEntries(Object.entries(record.value).filter(([key, field]) =>
+      field !== undefined && !PRIVATE_FIELD_NAMES.has(key)));
+    if (!Object.keys(value).length) return [];
+    if (!source) return [{ ...record, value }];
+    const { excerpt: _excerpt, ...sourceRef } = source;
+    return [{ ...record, value, sourceRef }];
+  });
+  const evidenceIds = new Set(records.map(({ id }) => id));
+  for (const block of blocks) {
+    for (const entry of block.entries) {
+      if (entry.evidenceIds) entry.evidenceIds = entry.evidenceIds.filter((id) => evidenceIds.has(id));
+    }
+  }
+  const blockRefs = new Set(blocks.map(({ id }) => `block:${id}`));
+  const customSections = view.customSections.filter(({ id }) => !hidden.has(`custom:${id}`));
+  const en = view.enTranslation;
+  return normalizeParsedResumeDocument({
+    ...view,
+    unmappedNotes: '',
+    basics: hidden.has('core:summary') ? { ...view.basics, summary: '' } : view.basics,
+    experience: hidden.has('core:experience') ? [] : view.experience,
+    projects: hidden.has('core:projects') ? [] : view.projects,
+    skills: hidden.has('core:skills') ? [] : view.skills,
+    education: hidden.has('core:education') ? [] : view.education,
+    certifications: hidden.has('core:certifications') ? [] : view.certifications,
+    customSections,
+    enTranslation: en && hidden.size ? {
+      ...en,
+      basics: en.basics && hidden.has('core:summary') ? { ...en.basics, summary: undefined } : en.basics,
+      experience: hidden.has('core:experience') ? undefined : en.experience,
+      projects: hidden.has('core:projects') ? undefined : en.projects,
+      skills: hidden.has('core:skills') ? undefined : en.skills,
+      education: hidden.has('core:education') ? undefined : en.education,
+      certifications: hidden.has('core:certifications') ? undefined : en.certifications,
+      customSections: en.customSections && Object.fromEntries(Object.entries(en.customSections)
+        .filter(([id]) => !hidden.has(`custom:${id}`))),
+    } : en,
+    layout: {
+      ...view.layout,
+      sectionSlots: view.layout.sectionSlots?.filter(({ ref }) =>
+        ref.startsWith('core:') || ref.startsWith('custom:') || blockRefs.has(ref)),
+    },
+    extensionBlocks: blocks,
+    evidenceRecords: records,
+  });
+}
+
 /**
  * Deterministic 32-bit FNV-1a hash for snapshot fingerprinting and reproducible LLM seeds.
  */
@@ -686,7 +924,7 @@ export function computeDeterministicHash(input: string): number {
   return hash >>> 0;
 }
 
-export function getResumeContentFingerprint(doc: ResumeDocument): string {
+export function computeResumeContentFingerprint(doc: ResumeDocument): string {
   const normalized = normalizeResumeDocument(doc);
   const canonicalPayload = JSON.stringify({
     locale: normalized.locale,
@@ -700,6 +938,20 @@ export function getResumeContentFingerprint(doc: ResumeDocument): string {
     education: normalized.education,
     certifications: normalized.certifications,
     customSections: normalized.customSections,
+    audienceProfile: normalized.audienceProfile,
+    extensionBlocks: normalized.extensionBlocks?.length ? normalized.extensionBlocks.map((block) => ({
+      ...block,
+      entries: block.entries.map((entry) => ({
+        ...entry, fields: Object.fromEntries(Object.entries(entry.fields).sort(([a], [b]) => a < b ? -1 : a === b ? 0 : 1)),
+      })),
+    })) : undefined,
+    evidenceRecords: normalized.evidenceRecords?.length ? normalized.evidenceRecords.map((record) => ({
+      ...record, value: Object.fromEntries(Object.entries(record.value).sort(([a], [b]) => a < b ? -1 : a === b ? 0 : 1)),
+    })) : undefined,
+    sectionSlots: normalized.layout.sectionSlots,
+    preferredPageLimit: normalized.layout.preferredPageLimit === 'auto' ? undefined : normalized.layout.preferredPageLimit,
   });
   return `rmp-${computeDeterministicHash(canonicalPayload).toString(16).padStart(8, '0')}`;
 }
+
+export const getResumeContentFingerprint = computeResumeContentFingerprint;
