@@ -5,15 +5,20 @@ import {
   normalizeResumeDocument,
 } from '../core/resumeSchema';
 import { getRoleCategoryProfile } from './careerProfiles';
-import { METRIC_PLACEHOLDER_REGEX } from './aiRiskGuard';
 import {
-  containsBoundaryAwareKeyword,
   extractJobMetadataFromJd,
   parseTieredJdRequirements,
 } from './jdGapAnalyzer';
 import { isPredominantlyChinese, resolveLocalizedResumeView } from './localizedView';
+import {
+  CONTRACT_STRONG_ACTION_VERBS,
+  CONTRACT_WEAK_LEAD_PREFIXES,
+  METRIC_PLACEHOLDER_REGEX,
+  evaluateContractStrongLead,
+  getContractColumnLengthPolicy,
+} from './methodologyContract';
 import type { AuditTargetRef, ResumeAuditReport } from './resumeAuditEngine';
-import { getTemplateManifest } from '../templates/renderer/templateManifest';
+import { matchesTechTerm } from './techLexicon';
 
 export interface RecruiterSkimCheck {
   id:
@@ -72,124 +77,21 @@ export interface TemplateColumnLengthPolicy {
  * Summary: ZH ≤ 120 chars / EN ≤ 65 words.
  */
 export function getTemplateColumnLengthPolicy(templateId?: string): TemplateColumnLengthPolicy {
-  const manifest = getTemplateManifest(templateId || 'ats-standard');
-  const isMultiColumn =
-    manifest.shell === 'sidebar' ||
-    manifest.shell === 'split' ||
-    manifest.layoutVariant === 'deedy-modern';
+  const contract = getContractColumnLengthPolicy(templateId);
   return {
-    isMultiColumn,
-    bulletMaxZhChars: isMultiColumn ? 64 : 84,
-    bulletMaxEnWords: isMultiColumn ? 32 : 35,
-    summaryMaxZhChars: 120,
-    summaryMaxEnWords: 65,
-    wallThresholdZhChars: isMultiColumn ? 68 : 98,
-    wallThresholdEnWords: 38,
+    isMultiColumn: contract.isMultiColumn,
+    bulletMaxZhChars: contract.bulletMaxZhChars,
+    bulletMaxEnWords: contract.bulletMaxEnWords,
+    summaryMaxZhChars: contract.summaryMaxZhChars,
+    summaryMaxEnWords: contract.summaryMaxEnWords,
+    wallThresholdZhChars: contract.wallThresholdZhChars,
+    wallThresholdEnWords: contract.wallThresholdEnWords,
   };
 }
 
-const WEAK_LEAD_PREFIXES = [
-  '负责',
-  '参与',
-  '协助',
-  '配合',
-  '帮助',
-  '日常维护',
-  '做过',
-  '接触过',
-  '写了不少',
-  '完成领导交办',
-  '主要负责',
-  '日常负责',
-  '主要参与',
-  '协助完成',
-  'helped',
-  'assisted',
-  'worked on',
-  'responsible for',
-  'participated in',
-  'maintained',
-  'supported',
-  'developed and maintained',
-];
+export const WEAK_LEAD_PREFIXES: readonly string[] = CONTRACT_WEAK_LEAD_PREFIXES;
 
-const STRONG_LEAD_VERBS = [
-  '主导',
-  '重构',
-  '设计',
-  '构建',
-  '自研',
-  '搭建',
-  '攻克',
-  '优化',
-  '落地',
-  '推动',
-  '驱动',
-  '制定',
-  '治理',
-  '拆解',
-  '实现',
-  '统筹',
-  '孵化',
-  '精简',
-  '统一',
-  '压缩',
-  '沉淀',
-  '封装',
-  '提速',
-  '保障',
-  '压测',
-  '扩容',
-  '解耦',
-  '隔离',
-  '熔断',
-  '调度',
-  '训练',
-  '微调',
-  '蒸馏',
-  '对齐',
-  '评测',
-  '抑制',
-  '洞察',
-  '规划',
-  '操盘',
-  '撬动',
-  '定义',
-  '重塑',
-  '提炼',
-  '建立',
-  '压降',
-  'architected',
-  'engineered',
-  'spearheaded',
-  'optimized',
-  'reduced',
-  'accelerated',
-  'delivered',
-  'built',
-  'led',
-  'designed',
-  'launched',
-  'scaled',
-  'migrated',
-  'automated',
-  'improved',
-  'cut',
-  'drove',
-  'shipped',
-  'established',
-  'pioneered',
-  'streamlined',
-  'transformed',
-  'eliminated',
-  'overhauled',
-  'boosted',
-  'increased',
-  'decreased',
-  'slashed',
-  'created',
-  'implemented',
-];
+export const STRONG_LEAD_VERBS: readonly string[] = CONTRACT_STRONG_ACTION_VERBS;
 
 const GENERIC_HEADLINE_PLACEHOLDERS = /^(?:个人简历|求职简历|简历|resume|cv|curriculum vitae|应届毕业生|求职者|待业)$/i;
 
@@ -231,11 +133,12 @@ const ROLE_CATEGORY_HEADLINE_TOKENS: Record<string, string[]> = {
   operations: ['运营', '增长', '市场', '营销', '商业', '渠道', '电商', 'operations', 'marketing', 'growth', 'gtm'],
   management: ['总监', '管理', '负责人', '架构师', '技术管理', 'vp', 'cto', 'gm', 'director', 'head', 'lead', 'manager', 'pmo'],
   'general-function': ['hr', 'hrbp', '财务', '法务', '咨询', '审计', '供应链', '运营', '风控', 'finance', 'legal', 'consulting', 'hrbp', 'analyst', 'supply'],
+  'general-business': ['医师', '医生', '教师', '讲师', '工程师', '顾问', '主管', '经理', '质量', '项目', '交付', '临床', '教研', '制造', 'specialist', 'consultant', 'coordinator', 'engineer', 'physician', 'doctor', 'teacher', 'instructor', 'lead'],
 };
 
-// Matches meaningful metric anchors in top fold while excluding plain years / tech versions
+// Matches meaningful metric anchors in top fold (including GPA 3.8/4.0, rankings, KPI deltas) while excluding plain years / tech versions
 const METRIC_ANCHOR_GLOBAL_REGEX =
-  /(?:(?:P9[059]|LCP|INP|CLS|FCP|TTFT|TPOT|SLA|NPS|ROI|ROAS|CTR|CVR|ARR|MRR|GMV|DAU|MAU|QPS|TPS|RPS|FPS|AUC|NDCG)\s*(?:延迟|耗时)?\s*(?:由|从)?\s*\d+(?:\.\d+)?\s*(?:ms|s|%|％|万\+?|k|K|M|B|pp|pt)?(?:\s*(?:->|→|至|到|降至|降到|提至|提升至|缩短至)\s*\d+(?:\.\d+)?\s*(?:ms|s|%|％|万\+?|k|K|M|B|pp|pt)?)?)|(?:[¥$€]\s*\d+(?:\.\d+)?\s*[kKmMbBwW万亿]?)|(?:\d+(?:\.\d+)?\s*(?:ms|s|秒|分钟|小时|%|％|万|亿|k|K|M)\s*(?:->|→|至|到|降至|降到|提至|提升至|缩短至)\s*\d+(?:\.\d+)?\s*(?:ms|s|秒|分钟|小时|%|％|万|亿|k|K|M)?)|(?:(?:日活|月活|并发|覆盖|支撑|服务|团队|管理)\s*\d+(?:\.\d+)?\s*(?:\+|万\+?|亿|k|K|M|人|个|条|家)?)|(?:\d+(?:\.\d+)?\s*(?:%|％|pp|pt|ms|秒|倍|x|X|万\+?|亿|k\+|K\+|M\+|QPS|TPS|Stars))|(?:\d+\+\s*(?:团队|成员|人|工程师|服务|组件|产品线|engineers?|users?|teams?|services?))|(?:Top\s*\d+%?|前\s*\d+%|零故障|零事故|零差错)/gi;
+  /(?:(?:P9[059]|LCP|INP|CLS|FCP|TTFT|TPOT|SLA|NPS|ROI|ROAS|CTR|CVR|ARR|MRR|GMV|DAU|MAU|QPS|TPS|RPS|FPS|AUC|NDCG)\s*(?:延迟|耗时)?\s*(?:由|从)?\s*\d+(?:\.\d+)?\s*(?:ms|s|%|％|万\+?|k|K|M|B|pp|pt)?(?:\s*(?:->|→|至|到|降至|降到|提至|提升至|缩短至)\s*\d+(?:\.\d+)?\s*(?:ms|s|%|％|万\+?|k|K|M|B|pp|pt)?)?)|(?:(?:GPA\s*[:：]?\s*)?\d\.\d{1,2}\s*\/\s*[45](?:\.0+)?)|(?:[¥$€]\s*\d+(?:\.\d+)?\s*[kKmMbBwW万亿]?)|(?:\d+(?:\.\d+)?\s*(?:ms|s|秒|分钟|小时|%|％|万|亿|k|K|M)\s*(?:->|→|至|到|降至|降到|提至|提升至|缩短至)\s*\d+(?:\.\d+)?\s*(?:ms|s|秒|分钟|小时|%|％|万|亿|k|K|M)?)|(?:(?:日活|月活|并发|覆盖|支撑|服务|团队|管理)\s*\d+(?:\.\d+)?\s*(?:\+|万\+?|亿|k|K|M|人|个|条|家)?)|(?:\d+(?:\.\d+)?\s*(?:%|％|pp|pt|ms|秒|倍|x|X|万\+?|亿|k\+|K\+|M\+|QPS|TPS|Stars))|(?:\d+\+\s*(?:团队|成员|人|工程师|服务|组件|产品线|engineers?|users?|teams?|services?))|(?:Top\s*\d+%?|前\s*\d+%|零故障|零事故|零差错|一等奖学金|国家奖学金)/gi;
 
 function isMostlyEnglish(text: string): boolean {
   const latin = (text.match(/[A-Za-z]/g) || []).length;
@@ -314,34 +217,66 @@ interface OrderedBulletItem {
   text: string;
 }
 
-function collectOrderedBullets(doc: ResumeDocument): OrderedBulletItem[] {
-  const order: ResumeSectionKey[] =
-    Array.isArray(doc.layout.sectionOrder) && doc.layout.sectionOrder.length > 0
-      ? doc.layout.sectionOrder
-      : ['summary', 'experience', 'projects', 'skills', 'education', 'certifications'];
+const DEFAULT_SKIM_SECTION_ORDER: readonly ResumeSectionKey[] = [
+  'summary',
+  'experience',
+  'projects',
+  'skills',
+  'education',
+  'certifications',
+];
 
-  const expPos = order.indexOf('experience');
-  const projPos = order.indexOf('projects');
-  const projectsFirst = projPos !== -1 && (expPos === -1 || projPos < expPos);
+/**
+ * Mirrors ResumeSheetRenderer / AtsXrayInspector's `getEffectiveSectionOrder(doc)`:
+ * preserves the exact user-configured `doc.layout.sectionOrder` without re-injecting hidden sections.
+ */
+function resolveEffectiveSectionOrder(doc: ResumeDocument): ResumeSectionKey[] {
+  const sourceOrder = Array.isArray(doc.layout.sectionOrder)
+    ? doc.layout.sectionOrder
+    : DEFAULT_SKIM_SECTION_ORDER;
+  const seen = new Set<ResumeSectionKey>();
+  const ordered: ResumeSectionKey[] = [];
+  for (const key of sourceOrder) {
+    if (DEFAULT_SKIM_SECTION_ORDER.includes(key) && !seen.has(key)) {
+      seen.add(key);
+      ordered.push(key);
+    }
+  }
+  return ordered;
+}
 
-  const expBullets: OrderedBulletItem[] = doc.experience.flatMap((exp) =>
-    exp.bullets.map((b) => ({
-      bulletId: b.id,
-      section: 'experience' as const,
-      parentId: exp.id,
-      parentTitle: [exp.company, exp.role].filter(Boolean).join(' · '),
-      text: b.text,
-    }))
-  );
-  const projBullets: OrderedBulletItem[] = doc.projects.flatMap((proj) =>
-    proj.bullets.map((b) => ({
-      bulletId: b.id,
-      section: 'projects' as const,
-      parentId: proj.id,
-      parentTitle: proj.name,
-      text: b.text,
-    }))
-  );
+function collectOrderedBullets(
+  doc: ResumeDocument,
+  effectiveOrder: readonly ResumeSectionKey[],
+): OrderedBulletItem[] {
+  const expPos = effectiveOrder.indexOf('experience');
+  const projPos = effectiveOrder.indexOf('projects');
+  const includeExp = expPos !== -1;
+  const includeProj = projPos !== -1;
+  const projectsFirst = includeProj && (!includeExp || projPos < expPos);
+
+  const expBullets: OrderedBulletItem[] = includeExp
+    ? doc.experience.flatMap((exp) =>
+        exp.bullets.map((b) => ({
+          bulletId: b.id,
+          section: 'experience' as const,
+          parentId: exp.id,
+          parentTitle: [exp.company, exp.role].filter(Boolean).join(' · '),
+          text: b.text,
+        })),
+      )
+    : [];
+  const projBullets: OrderedBulletItem[] = includeProj
+    ? doc.projects.flatMap((proj) =>
+        proj.bullets.map((b) => ({
+          bulletId: b.id,
+          section: 'projects' as const,
+          parentId: proj.id,
+          parentTitle: proj.name,
+          text: b.text,
+        })),
+      )
+    : [];
 
   return projectsFirst ? [...projBullets, ...expBullets] : [...expBullets, ...projBullets];
 }
@@ -365,13 +300,20 @@ export function evaluateRecruiterSkimReadability(
   const columnPolicy = getTemplateColumnLengthPolicy(resolvedTemplateId);
   const { isMultiColumn } = columnPolicy;
 
-  const orderedBullets = collectOrderedBullets(doc);
+  const effectiveOrder = resolveEffectiveSectionOrder(doc);
+  const summaryVisible = effectiveOrder.includes('summary');
+  const eduPos = effectiveOrder.indexOf('education');
+  const expPos = effectiveOrder.indexOf('experience');
+  const projPos = effectiveOrder.indexOf('projects');
+  const educationInTopFold =
+    eduPos !== -1 &&
+    (eduPos <= 1 ||
+      ((expPos === -1 || eduPos < expPos) && (projPos === -1 || eduPos < projPos)));
+
+  const orderedBullets = collectOrderedBullets(doc, effectiveOrder);
   const topFoldBullets = orderedBullets.slice(0, 3);
   const leftEdgeBullets = orderedBullets.slice(0, 6);
 
-  const strongVerbSet = Array.from(
-    new Set([...STRONG_LEAD_VERBS, ...roleProfile.extraStrongVerbs])
-  );
   const bulletDiagMap = new Map(audit.bulletDiagnostics.map((d) => [d.bulletId, d]));
 
   let score = 100;
@@ -450,8 +392,16 @@ export function evaluateRecruiterSkimReadability(
   // ---------------------------------------------------------------------------
   // 2. Top-fold 112mm (top 38%) numeric eye-catching anchors ('top-fold-metrics')
   // ---------------------------------------------------------------------------
+  const topFoldEducationLines = educationInTopFold
+    ? doc.education.map((ed) =>
+        [ed.school, ed.degree, ed.major, ed.gpa ? `GPA ${ed.gpa}` : '', ed.honors || '']
+          .filter(Boolean)
+          .join(' '),
+      )
+    : [];
   const topFoldMetricSource = [
-    doc.basics.summary,
+    ...(summaryVisible ? [doc.basics.summary] : []),
+    ...topFoldEducationLines,
     ...topFoldBullets.map((b) => b.text),
   ].join('\n');
   const topFoldMetricTokens = extractMetricAnchorsFromText(topFoldMetricSource).slice(0, 10);
@@ -459,15 +409,18 @@ export function evaluateRecruiterSkimReadability(
   const firstUnquantifiedTopBullet = topFoldBullets.find(
     (b) => extractMetricAnchorsFromText(b.text).length === 0
   );
-  const topFoldMetricTargetRef: AuditTargetRef = !doc.basics.summary.trim()
-    ? { section: 'basics' }
-    : firstUnquantifiedTopBullet
-      ? {
-          section: firstUnquantifiedTopBullet.section,
-          itemId: firstUnquantifiedTopBullet.parentId,
-          bulletId: firstUnquantifiedTopBullet.bulletId,
-        }
-      : { section: 'basics' };
+  const topFoldMetricTargetRef: AuditTargetRef =
+    summaryVisible && !doc.basics.summary.trim()
+      ? { section: 'basics' }
+      : firstUnquantifiedTopBullet
+        ? {
+            section: firstUnquantifiedTopBullet.section,
+            itemId: firstUnquantifiedTopBullet.parentId,
+            bulletId: firstUnquantifiedTopBullet.bulletId,
+          }
+        : educationInTopFold && doc.education.length > 0
+          ? { section: 'education', itemId: doc.education[0].id }
+          : { section: summaryVisible ? 'basics' : 'experience' };
 
   if (topFoldMetricTokens.length >= 3) {
     checks.push({
@@ -515,25 +468,30 @@ export function evaluateRecruiterSkimReadability(
       ? tieredJd.mustHaveKeywords
       : audit.jdMatch.mustHaveKeywords;
 
-  const order = doc.layout.sectionOrder || [];
-  const skillsInTopTwo = order.indexOf('skills') !== -1 && order.indexOf('skills') <= 1;
-  const firstExp = doc.experience[0];
-  const firstProj = doc.projects[0];
+  const skillsInTopTwo = effectiveOrder.indexOf('skills') !== -1 && effectiveOrder.indexOf('skills') <= 1;
+  const certsInTopTwo =
+    effectiveOrder.indexOf('certifications') !== -1 && effectiveOrder.indexOf('certifications') <= 1;
+  const firstExp = expPos !== -1 ? doc.experience[0] : undefined;
+  const firstProj = projPos !== -1 ? doc.projects[0] : undefined;
 
   const topFoldJdCorpus = [
     doc.basics.headline,
-    doc.basics.summary,
+    ...(summaryVisible ? [doc.basics.summary] : []),
+    ...(educationInTopFold
+      ? doc.education.flatMap((ed) => [ed.school, ed.degree, ed.major, ed.gpa || '', ed.honors || ''])
+      : []),
     firstExp ? `${firstExp.role} ${firstExp.techStack.join(' ')}` : '',
     firstProj ? `${firstProj.name} ${firstProj.summary || ''} ${firstProj.techStack.join(' ')}` : '',
     ...topFoldBullets.map((b) => b.text.replace(METRIC_PLACEHOLDER_REGEX, '')),
     ...(skillsInTopTwo ? doc.skills.flatMap((s) => [s.category, ...s.items]) : []),
+    ...(certsInTopTwo ? doc.certifications : []),
   ].join(' \n ');
 
-  const matchesTopFoldKeyword = (kw: string): boolean => {
-    if (containsBoundaryAwareKeyword(topFoldJdCorpus, kw)) return true;
-    const aliases = roleProfile.synonyms[kw.toLowerCase()] || roleProfile.synonyms[kw] || [];
-    return aliases.some((alias) => containsBoundaryAwareKeyword(topFoldJdCorpus, alias));
-  };
+  const matchesTopFoldKeyword = (kw: string): boolean =>
+    matchesTechTerm(topFoldJdCorpus, kw, {
+      roleCategory: profile.roleCategory,
+      allowSynonyms: true,
+    });
 
   const topFoldMatchedMustKeywords = mustHaveKeywords.filter(matchesTopFoldKeyword);
 
@@ -604,30 +562,13 @@ export function evaluateRecruiterSkimReadability(
   const isEnContentDoc = doc.locale === 'en-US';
   const leftEdgeLeadStream: LeftEdgeLeadItem[] = leftEdgeBullets.map((item) => {
     const trimmed = item.text.trim();
-    const lower = trimmed.toLowerCase();
     const leadText = extractLeadText(trimmed, isEnContentDoc);
     const diag = bulletDiagMap.get(item.bulletId);
-
-    const strippedOpening = lower.replace(/^(?:主要|日常|独立|在项目[中内]|在团队[中内])\s*/, '');
-    const startsWeak =
-      Boolean(diag?.startsWithWeakVerb) ||
-      WEAK_LEAD_PREFIXES.some(
-        (prefix) => lower.startsWith(prefix.toLowerCase()) || strippedOpening.startsWith(prefix.toLowerCase())
-      );
-
-    const leadWindow = lower.slice(0, 22);
-    const isStarCarLead = /^(?:针对|面对|面向)/.test(trimmed);
-    const startsStrong =
-      !startsWeak &&
-      (strongVerbSet.some((verb) => {
-        const lv = verb.toLowerCase();
-        if (/^[a-z]/.test(lv)) {
-          return new RegExp(`^${lv.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(lower);
-        }
-        return lower.startsWith(lv) || strippedOpening.startsWith(lv) || leadWindow.slice(0, 6).includes(lv);
-      }) ||
-        (isStarCarLead &&
-          strongVerbSet.some((verb) => lower.includes(verb.toLowerCase()))));
+    const startsStrong = evaluateContractStrongLead(
+      trimmed,
+      roleProfile.extraStrongVerbs,
+      Boolean(diag?.startsWithWeakVerb),
+    );
 
     return {
       bulletId: item.bulletId,

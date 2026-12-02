@@ -1,7 +1,15 @@
-import { normalizeBulletText, type ResumeDocument } from '../core/resumeSchema';
+import {
+  DEFAULT_TARGET_PROFILE,
+  normalizeBulletText,
+  type ResumeDocument,
+} from '../core/resumeSchema';
 import { getTemplateManifest } from '../templates/renderer/templateManifest';
 import { verifyEditedCandidate } from './aiRiskGuard';
 import { isPredominantlyChinese, resolveLocalizedResumeView } from './localizedView';
+import {
+  simulateBulletScoreDelta,
+  type BulletScoreSimulationContext,
+} from './methodologyContract';
 import { findRepeatedOpeningVerbs, readOpeningVerb, type OpeningVerb, type OwnershipTier } from './resumeAuditEngine';
 import { computeReadableDiff, type DiffToken } from './resumeOptimizer';
 
@@ -17,6 +25,7 @@ export interface VerbClusterItem {
     section: BulletSection;
     parentTitle: string;
     recommendedAlternatives: string[];
+    estimatedScoreDelta?: number;
   }>;
 }
 
@@ -33,6 +42,7 @@ export interface WidowLineCandidate {
   linesSaved: number;
   diffTokens: DiffToken[];
   riskClean: boolean;
+  estimatedScoreDelta?: number;
 }
 
 export interface ProseTightenerReport {
@@ -71,21 +81,21 @@ function matchInitialCase(source: string, replacement: string): string {
 }
 
 const openingVerbSynonyms: Partial<Record<string, string>> = {
-  负责: '承担',
-  设计: '规划',
+  负责: '推进',
+  设计: '构建',
   构建: '搭建',
   搭建: '构建',
   重构: '改造',
   开发: '研发',
-  实现: '完成',
+  实现: '落地',
   推动: '推进',
   推进: '推动',
   落地: '实施',
   交付: '完成交付',
-  治理: '整治',
-  维护: '维持',
+  治理: '优化',
+  维护: '保障',
   自研: '自主研发',
-  攻克: '解决',
+  攻克: '突破',
   architected: 'designed',
   engineered: 'developed',
   designed: 'devised',
@@ -99,7 +109,11 @@ const openingVerbSynonyms: Partial<Record<string, string>> = {
   reduced: 'decreased',
 };
 
-function verbReplacements(text: string, opening: OpeningVerb) {
+function verbReplacements(
+  text: string,
+  opening: OpeningVerb,
+  simContext?: BulletScoreSimulationContext,
+) {
   const { verb, ownershipTier, start, end } = opening;
   const tail = text.slice(end);
   const zhObject = tail.trimStart().replace(/^了\s*/, '').split(/[，,；;。！？\r\n]/, 1)[0].trimEnd();
@@ -163,7 +177,7 @@ function verbReplacements(text: string, opening: OpeningVerb) {
       alternatives = ['独立承担'];
       break;
     case '独立承担':
-      alternatives = ['独立负责'];
+      alternatives = ['独立推进'];
       break;
     case 'scaled': {
       const direction = tail.match(/^\s+(up|down|back)\b/i);
@@ -179,7 +193,7 @@ function verbReplacements(text: string, opening: OpeningVerb) {
       const action = tail.match(/^\s*(了\s*)?(构建(?!器)|落地(?!页)|攻坚)/);
       if (!action) break;
       const [, aspect, name] = action;
-      if (name === '落地') alternatives = ['配合落地'];
+      if (name === '落地') alternatives = ['协同落地'];
       if (verb === '参与' && name === '构建') alternatives = ['协同构建'];
       if (verb === '参与' && name === '攻坚') alternatives = ['联合攻坚'];
       replacementTail = tail.slice(action[0].length);
@@ -190,14 +204,17 @@ function verbReplacements(text: string, opening: OpeningVerb) {
       alternatives = ['contributed to'];
       break;
     case 'contributed to':
-      alternatives = ['participated in'];
+      alternatives = ['collaborated on'];
       break;
     case 'assisted':
-      if (/^\s+with\s+/i.test(tail)) alternatives = ['helped'];
+    case 'helped': {
+      const withPrefix = tail.match(/^\s+with\s+/i);
+      if (withPrefix) {
+        alternatives = ['collaborated on'];
+        replacementTail = ` ${tail.slice(withPrefix[0].length)}`;
+      }
       break;
-    case 'helped':
-      if (/^\s+with\s+/i.test(tail)) alternatives = ['assisted'];
-      break;
+    }
     default: {
       const synonym = openingVerbSynonyms[verb];
       if (synonym) alternatives = [synonym];
@@ -210,13 +227,20 @@ function verbReplacements(text: string, opening: OpeningVerb) {
     if (alternative === verb || tier === undefined || tier > ownershipTier) return [];
     const replacement = matchInitialCase(text.slice(start, end), alternative);
     const candidate = text.slice(0, start) + replacement + replacementTail;
-    return isVerifiedProseEdit(text, candidate) ? [{ alternative, candidate }] : [];
+    if (!isVerifiedProseEdit(text, candidate)) return [];
+    const estimatedScoreDelta = simulateBulletScoreDelta(text, candidate, simContext);
+    if (estimatedScoreDelta < 0) return [];
+    return [{ alternative, candidate, estimatedScoreDelta }];
   });
 }
 
-export function replaceResumeOpeningVerb(text: string, alternative: string): string | undefined {
+export function replaceResumeOpeningVerb(
+  text: string,
+  alternative: string,
+  simContext?: BulletScoreSimulationContext,
+): string | undefined {
   const opening = readOpeningVerb(text);
-  return opening && verbReplacements(text, opening).find((item) => item.alternative === alternative)?.candidate;
+  return opening && verbReplacements(text, opening, simContext).find((item) => item.alternative === alternative)?.candidate;
 }
 
 const zhActions = '重构|优化|改造|升级|治理|封装|开发|设计|测试|维护|修复|排查|部署|调研|验证';
@@ -303,7 +327,13 @@ export function tightenSingleBulletProse(
     }
   }
 
-  if (!removedFluffTokens.length || !tightenedText || tightenedText.length >= text.length || !isVerifiedProseEdit(text, tightenedText)) {
+  if (
+    !removedFluffTokens.length ||
+    !tightenedText ||
+    tightenedText.length >= text.length ||
+    !isVerifiedProseEdit(text, tightenedText) ||
+    simulateBulletScoreDelta(text, tightenedText, { locale }) < 0
+  ) {
     return { tightenedText: text, removedFluffTokens: [] };
   }
   return { tightenedText, removedFluffTokens };
@@ -347,21 +377,33 @@ export function analyzeResumeProseTightening(
       ...bullet, section: 'projects' as const, parentTitle: name,
     }))),
   ].filter(({ text }) => normalizeBulletText(text));
+  const manifest = getTemplateManifest(doc.layout.templateId);
+  const isMultiColumn = options?.isMultiColumn ?? (manifest.shell === 'sidebar' || manifest.shell === 'split');
+  const simContext: BulletScoreSimulationContext = {
+    roleCategory: (doc.targetProfile || DEFAULT_TARGET_PROFILE).roleCategory,
+    locale: doc.locale,
+    templateId: doc.layout.templateId,
+    isMultiColumn,
+  };
   const repeatedVerbClusters = findRepeatedOpeningVerbs(bullets).map((group): VerbClusterItem => ({
     verb: group[0].opening.verb,
     count: group.length,
     ratio: group.length / bullets.length,
     ownershipTier: group[0].opening.ownershipTier,
-    occurrences: group.map(({ bullet, opening }) => ({
-      bulletId: bullet.id,
-      section: bullet.section,
-      parentTitle: bullet.parentTitle,
-      recommendedAlternatives: verbReplacements(bullet.text, opening).map(({ alternative }) => alternative),
-    })),
+    occurrences: group.map(({ bullet, opening }) => {
+      const verified = verbReplacements(bullet.text, opening, simContext);
+      return {
+        bulletId: bullet.id,
+        section: bullet.section,
+        parentTitle: bullet.parentTitle,
+        recommendedAlternatives: verified.map(({ alternative }) => alternative),
+        estimatedScoreDelta: verified.length > 0
+          ? Math.max(...verified.map(({ estimatedScoreDelta }) => estimatedScoreDelta))
+          : 0,
+      };
+    }),
   }));
 
-  const manifest = getTemplateManifest(doc.layout.templateId);
-  const isMultiColumn = options?.isMultiColumn ?? (manifest.shell === 'sidebar' || manifest.shell === 'split');
   const hasNarrowSectionRail = manifest.layoutVariant === 'editorial-monograph' ||
     manifest.layoutVariant === 'atelier-swiss' || manifest.layoutVariant === 'swiss-grid';
   const baseColumns = (isMultiColumn ? 29 : hasNarrowSectionRail ? 31 : 43) * (fontWidthMultiplier[doc.layout.fontScale] ?? 1);
@@ -377,6 +419,8 @@ export function analyzeResumeProseTightening(
     if (estimatedLines < 2 || lastLineFillRatio >= 0.18) continue;
     const { tightenedText } = tightenSingleBulletProse(bullet.text, doc.locale);
     if (tightenedText === bullet.text) continue;
+    const estimatedScoreDelta = simulateBulletScoreDelta(bullet.text, tightenedText, simContext);
+    if (estimatedScoreDelta < 0) continue;
 
     // Calibrate the estimate to the measured original wrap when screen metrics are supplied.
     const columns = originalLines === measured ? width / (estimatedLines - 1 + lastLineFillRatio) : baseColumns;
@@ -396,6 +440,7 @@ export function analyzeResumeProseTightening(
       linesSaved,
       diffTokens: computeReadableDiff(bullet.text, tightenedText),
       riskClean: true,
+      estimatedScoreDelta,
     });
   }
   widowCandidates.sort((a, b) => b.linesSaved - a.linesSaved || a.lastLineFillRatio - b.lastLineFillRatio);

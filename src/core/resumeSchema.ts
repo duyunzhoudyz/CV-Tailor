@@ -23,6 +23,7 @@ export const RoleCategorySchema = z.enum([
   'operations',
   'management',
   'general-function',
+  'general-business',
 ]);
 
 export const RoleLevelSchema = z.enum([
@@ -190,14 +191,34 @@ export const VerifiedFactSchema = z.object({
 
 export type VerifiedFact = z.infer<typeof VerifiedFactSchema>;
 
+export const InterviewStarFrameworkSchema = z.object({
+  situationTask: z.string(),
+  action: z.string(),
+  result: z.string(),
+});
+
+export type InterviewStarFramework = z.infer<typeof InterviewStarFrameworkSchema>;
+
+export const InterviewKeywordDefenseNoteSchema = z.object({
+  keyword: z.string(),
+  riskLevel: z.enum(['high', 'medium']).optional(),
+  talkingPoint: z.string(),
+});
+
+export type InterviewKeywordDefenseNote = z.infer<typeof InterviewKeywordDefenseNoteSchema>;
+
 export const InterviewPrepQuestionSchema = z.object({
   id: z.string().min(1),
   category: z.string(),
   question: z.string(),
   intent: z.string(),
   starAnswer: z.string(),
+  starAnswerFramework: InterviewStarFrameworkSchema.optional(),
   followUps: z.array(z.string()).default([]),
+  redFlagsToAvoid: z.array(z.string()).optional(),
   relatedKeyword: z.string().optional(),
+  linkedSource: z.string().optional(),
+  riskLevel: z.enum(['high', 'medium', 'low']).optional(),
 });
 
 export type InterviewPrepQuestion = z.infer<typeof InterviewPrepQuestionSchema>;
@@ -209,6 +230,10 @@ export const InterviewPrepPackSchema = z.object({
   intro3Min: z.string(),
   questions: z.array(InterviewPrepQuestionSchema).default([]),
   forcedKeywordNotes: z.array(z.string()).default([]),
+  keywordDefenseNotes: z.array(InterviewKeywordDefenseNoteSchema).optional(),
+  riskLevel: z.enum(['high', 'medium', 'low']).optional(),
+  generatedBy: z.enum(['byok', 'local-fallback']).optional(),
+  source: z.enum(['online-byok', 'offline-rule']).optional(),
 });
 
 export type InterviewPrepPack = z.infer<typeof InterviewPrepPackSchema>;
@@ -402,21 +427,62 @@ export function normalizeDateToken(raw: string): string {
   // YYYY.MM.DD / YYYY-MM-DD / YYYY/MM/DD / YYYY年MM月DD日
   const ymdMatch = trimmed.match(/^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?$/);
   if (ymdMatch) {
-    return `${ymdMatch[1]}.${ymdMatch[2].padStart(2, '0')}`;
+    const monthNum = Number(ymdMatch[2]);
+    const dayNum = Number(ymdMatch[3]);
+    if (monthNum >= 1 && monthNum <= 12 && dayNum >= 1 && dayNum <= 31) {
+      return `${ymdMatch[1]}.${String(monthNum).padStart(2, '0')}`;
+    }
+    return trimmed.replace(/\s+/g, ' ');
   }
-  // YYYY.MM / YYYY-MM / YYYY年M月
+  // MM/DD/YYYY or MM-DD-YYYY (US full date)
+  const mdyMatch = trimmed.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+  if (mdyMatch) {
+    const monthNum = Number(mdyMatch[1]);
+    const dayNum = Number(mdyMatch[2]);
+    if (monthNum >= 1 && monthNum <= 12 && dayNum >= 1 && dayNum <= 31) {
+      return `${mdyMatch[3]}.${String(monthNum).padStart(2, '0')}`;
+    }
+  }
+  // YYYY.MM / YYYY-MM / YYYY/MM / YYYY年M月
   const ymMatch = trimmed.match(/^(\d{4})[-/.年](\d{1,2})(?:月)?$/);
   if (ymMatch) {
-    const year = ymMatch[1];
-    const month = ymMatch[2].padStart(2, '0');
-    return `${year}.${month}`;
+    const monthNum = Number(ymMatch[2]);
+    if (monthNum >= 1 && monthNum <= 12) {
+      return `${ymMatch[1]}.${String(monthNum).padStart(2, '0')}`;
+    }
+    return trimmed.replace(/\s+/g, ' ');
   }
-  // Two-digit year e.g. 23.04 / 23/04
-  const shortYmMatch = trimmed.match(/^(\d{2})[-/.](\d{1,2})$/);
-  if (shortYmMatch) {
-    const yy = Number(shortYmMatch[1]);
-    const fullYear = yy >= 50 ? 1900 + yy : 2000 + yy;
-    return `${fullYear}.${shortYmMatch[2].padStart(2, '0')}`;
+  // MM/YYYY / MM-YYYY / MM.YYYY (e.g. "03/2024" -> "2024.03")
+  const myMatch = trimmed.match(/^(\d{1,2})[-/.](\d{4})$/);
+  if (myMatch) {
+    const monthNum = Number(myMatch[1]);
+    if (monthNum >= 1 && monthNum <= 12) {
+      return `${myMatch[2]}.${String(monthNum).padStart(2, '0')}`;
+    }
+    return trimmed.replace(/\s+/g, ' ');
+  }
+  // Two-part short token: disambiguate YY.MM ("23.04") vs US MM/YY ("03/24") with strict 1 <= m <= 12
+  const shortPairMatch = trimmed.match(/^(\d{1,2})[-/.](\d{1,2})$/);
+  if (shortPairMatch) {
+    const firstRaw = shortPairMatch[1];
+    const secondRaw = shortPairMatch[2];
+    const firstNum = Number(firstRaw);
+    const secondNum = Number(secondRaw);
+    const toFullYear = (yy: number) => (yy >= 50 ? 1900 + yy : 2000 + yy);
+
+    if (firstNum >= 1 && firstNum <= 12 && secondNum > 12 && secondRaw.length === 2) {
+      // e.g. "03/24" or "3/24" -> second > 12 cannot be month, so MM/YY -> "2024.03"
+      return `${toFullYear(secondNum)}.${String(firstNum).padStart(2, '0')}`;
+    }
+    if (firstRaw.length === 1 && firstNum >= 1 && firstNum <= 12 && secondRaw.length === 2) {
+      // Single-digit first + 2-digit second (e.g. "3/12") -> M/YY
+      return `${toFullYear(secondNum)}.${String(firstNum).padStart(2, '0')}`;
+    }
+    if (firstRaw.length === 2 && secondNum >= 1 && secondNum <= 12) {
+      // YY.MM / YY-MM / YY/MM (e.g. "23.04", "24.07")
+      return `${toFullYear(firstNum)}.${String(secondNum).padStart(2, '0')}`;
+    }
+    return trimmed.replace(/\s+/g, ' ');
   }
   // English month e.g. Jan 2023, Sept. 2022, May, 2021
   const enMatch = trimmed.match(/^([A-Za-z]+)\.?,?\s+(\d{4})$/);
@@ -435,7 +501,7 @@ export function normalizeDateToken(raw: string): string {
 
 /**
  * Converts a normalized date string to total month index (year * 12 + month) for timeline auditing.
- * Returns null if unparseable.
+ * Returns null if unparseable or month is out of range [1, 12].
  */
 export function parseDateToMonthIndex(raw: string): number | null {
   const norm = normalizeDateToken(raw);
@@ -446,7 +512,9 @@ export function parseDateToMonthIndex(raw: string): number | null {
   }
   const ym = norm.match(/^(\d{4})\.(\d{2})$/);
   if (ym) {
-    return Number(ym[1]) * 12 + Math.min(12, Math.max(1, Number(ym[2])));
+    const monthNum = Number(ym[2]);
+    if (monthNum < 1 || monthNum > 12) return null;
+    return Number(ym[1]) * 12 + monthNum;
   }
   const y = norm.match(/^(\d{4})$/);
   if (y) {

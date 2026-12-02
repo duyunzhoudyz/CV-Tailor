@@ -1,4 +1,5 @@
 import {
+  CareerStage,
   DEFAULT_TARGET_PROFILE,
   ResumeDocument,
   RoleCategory,
@@ -11,6 +12,22 @@ import {
   getRoleCategoryProfile,
 } from './careerProfiles';
 import { isPredominantlyChinese, resolveLocalizedResumeView } from './localizedView';
+import {
+  BANNED_AI_BUZZWORDS,
+  CONTRACT_METRIC_REGEX,
+  CONTRACT_STRONG_ACTION_VERBS,
+  CONTRACT_VAGUE_FILLER_WORDS,
+  CONTRACT_WEAK_OPENING_PATTERNS,
+  getContractColumnLengthPolicy,
+  isMostlyEnglishBullet,
+  stripBulletOpeningContextPrefix,
+} from './methodologyContract';
+import {
+  extractTechTermsFromText,
+  matchTechTermWithDetail,
+  matchesTechTerm,
+  type TechMatchKind,
+} from './techLexicon';
 
 export type MethodologyFramework = 'XYZ' | 'STAR' | 'CAR' | 'ATS';
 
@@ -110,6 +127,92 @@ export const METHODOLOGY_SPECS: Record<MethodologyFramework, MethodologySpec> = 
   },
 };
 
+export const METHODOLOGY_SPECS_EN: Record<MethodologyFramework, MethodologySpec> = {
+  XYZ: {
+    id: 'XYZ',
+    name: 'Google XYZ Quantified Impact Formula',
+    formula: 'Accomplished [X core outcome], as measured by [Z concrete delta/metric], by doing [Y specific approach]',
+    origin: 'Resume impact formula popularized by former Google SVP of People Operations Laszlo Bock',
+    whenToUse: 'Best for latency/throughput tuning, conversion lift, cost reduction, and reliability work with clear before/after baselines.',
+    antiPatterns: [
+      'Listing passive duties ("Responsible for daily module maintenance") with neither concrete approach nor measurable outcome',
+      'Using vague intensifiers ("significantly improved", "greatly reduced") instead of verifiable percentages or baselines',
+    ],
+    beforeExample: 'Worked on order query API performance tuning and updated caching so queries became much faster.',
+    afterExample:
+      'Refactored the high-concurrency order query path (X) using multi-tier Redis caching and read-replica indexing (Y), cutting P99 latency from 420ms to 38ms and peak DB CPU by 54% (Z).',
+    coachingQuestions: [
+      { key: 'x', label: 'X · What core deliverable or objective did you achieve?', placeholder: 'e.g. Refactored the executive analytics dashboard rendering pipeline…' },
+      { key: 'y', label: 'Y · What specific technical approach or key actions did you take?', placeholder: 'e.g. Implemented route-level code splitting, prefetching, and virtualized tables…' },
+      { key: 'z', label: 'Z · What measurable before/after metric proves the impact?', placeholder: 'e.g. Reduced LCP from 3.4s to 1.2s and cut crash rate by 92%…' },
+    ],
+  },
+  STAR: {
+    id: 'STAR',
+    name: 'STAR Situation-Action-Result Framework',
+    formula: 'Given [S/T business constraint & goal], drove [A structured execution], delivering [R verifiable outcome]',
+    origin: 'Standard Fortune 500 behavioral evaluation and structured résumé narrative model',
+    whenToUse: 'Best for 0-to-1 product launches, cross-functional alignment, platform standardization, and early-career internships.',
+    antiPatterns: [
+      'Spending two-thirds of the bullet on background context while glossing over your personal actions',
+      'Hiding behind "our team built..." so hiring managers cannot tell what you personally owned',
+    ],
+    beforeExample: 'Participated in building a cross-product UI component library with designers and rolled it out to other teams.',
+    afterExample:
+      'Addressed fragmented UI patterns across 6 product lines (S/T) by building a 46-component WCAG-compliant pnpm monorepo and visual regression pipeline (A), serving 90+ engineers and shortening page delivery time by 35% (R).',
+    coachingQuestions: [
+      { key: 'st', label: 'S/T · What business pain point or hard goal did you face?', placeholder: 'e.g. Duplicate UI implementation and inconsistent UX across 6 product lines…' },
+      { key: 'a', label: 'A · What key design and execution steps did you personally drive?', placeholder: 'e.g. Designed the token architecture and shipped 46 accessible components…' },
+      { key: 'r', label: 'R · What adoption scope, velocity gain, or business outcome followed?', placeholder: 'e.g. Adopted across 6 product lines, cutting feature delivery cycle by 35%…' },
+    ],
+  },
+  CAR: {
+    id: 'CAR',
+    name: 'CAR Challenge-Action-Result Turnaround Model',
+    formula: 'Confronted with [Challenge / bottleneck], executed [Action / root-cause fix], achieving [Result / lasting stability]',
+    origin: 'High-density narrative structure favored for Staff+, Architect, and Leadership résumés',
+    whenToUse: 'Best for high-concurrency bottlenecks, legacy debt overhauls, production incident remediation, and business turnarounds.',
+    antiPatterns: [
+      'Framing routine CRUD work as architectural heroics without stating real constraints (QPS, data volume, SLA)',
+      'Describing only a one-off bug fix without root-cause prevention or durable reliability gains',
+    ],
+    beforeExample: 'Fixed frequent JSON parsing errors from LLM responses and improved system stability.',
+    afterExample:
+      'Faced with truncated streaming LLM outputs causing production parse failures (C), engineered a fault-tolerant state-machine parser and deterministic Zod normalization pipeline (A), lifting first-pass parse success from 83.4% to 99.6% (R).',
+    coachingQuestions: [
+      { key: 'c', label: 'C · What extreme constraint, incident, or bottleneck occurred?', placeholder: 'e.g. Full-cluster broadcast triggered severe memory spikes across 100k instances…' },
+      { key: 'a', label: 'A · How did you isolate the root cause and re-architect the system?', placeholder: 'e.g. Profiled hotspots with pprof and redesigned sharded delta streaming…' },
+      { key: 'r', label: 'R · What durability, latency, or throughput gain did you achieve?', placeholder: 'e.g. Cut P99 latency by 46% with zero Sev-1 incidents over 180 days…' },
+    ],
+  },
+  ATS: {
+    id: 'ATS',
+    name: 'ATS Parseability & Semantic JD Alignment',
+    formula: 'Standard section headings + searchable vector text + natural integration of must-have JD skills',
+    origin: 'Grounded in parsing rules used by Greenhouse, Lever, Workday, Beisen, and Moka',
+    whenToUse: 'Essential baseline before submitting to any enterprise portal so multi-column gimmicks or missing keywords do not filter you out.',
+    antiPatterns: [
+      'Replacing proficiency text with skill progress bars or star icons that parse into blank noise',
+      'Exporting rasterized screenshot PDFs with zero selectable or searchable text',
+      'Stuffing invisible white keywords into page footers (flagged and penalized by modern ATS)',
+    ],
+    beforeExample: 'Familiar with mainstream frontend frameworks, build tooling, and AI interfaces.',
+    afterExample:
+      'Experienced in TypeScript and React 19 workbench architecture, with production delivery across Vite tooling, SSE streaming UIs, and Zod schema validation.',
+    coachingQuestions: [
+      { key: 'role', label: 'Standard Target Role Title', placeholder: 'e.g. Senior Frontend Architect…' },
+      { key: 'keywords', label: '3–5 Must-Have Hard Skills from the Target JD', placeholder: 'e.g. TypeScript, React 19, LCP optimization, Zod…' },
+      { key: 'proof', label: 'Where did you apply these skills in real production work?', placeholder: 'e.g. Validated streaming multi-model outputs in our AI document studio…' },
+    ],
+  },
+};
+
+export function getMethodologySpecs(
+  uiLocale: 'zh-CN' | 'en-US' = 'zh-CN',
+): Record<MethodologyFramework, MethodologySpec> {
+  return uiLocale === 'en-US' ? METHODOLOGY_SPECS_EN : METHODOLOGY_SPECS;
+}
+
 export interface BulletDiagnosticItem {
   bulletId: string;
   section: 'experience' | 'projects';
@@ -129,6 +232,8 @@ export interface JdKeywordDetail {
   keyword: string;
   tier: 'must-have' | 'nice-to-have';
   evidenceLevel: 'experience-proven' | 'skills-only' | 'missing';
+  matchKind?: TechMatchKind;
+  atsBracketHint?: string;
 }
 
 export interface JdMatchReport {
@@ -181,70 +286,9 @@ export interface ResumeAuditReport {
   }>;
 }
 
-const WEAK_OPENING_PATTERNS = [
-  '负责',
-  '参与',
-  '协助',
-  '配合',
-  '帮助',
-  '日常维护',
-  '做过',
-  '接触过',
-  '写了不少',
-  '完成领导交办',
-  'helped',
-  'assisted',
-  'worked on',
-  'responsible for',
-];
+const WEAK_OPENING_PATTERNS: readonly string[] = CONTRACT_WEAK_OPENING_PATTERNS;
 
-const STRONG_ACTION_VERBS = [
-  '主导',
-  '重构',
-  '设计',
-  '构建',
-  '自研',
-  '搭建',
-  '攻克',
-  '优化',
-  '调优',
-  '压降',
-  '重塑',
-  '提速',
-  '改进',
-  '降低',
-  '加快',
-  '牵头',
-  '推进',
-  '落地',
-  '推动',
-  '驱动',
-  '制定',
-  '治理',
-  '拆解',
-  '实现',
-  '统筹',
-  '孵化',
-  '精简',
-  '统一',
-  '压缩',
-  'architected',
-  'engineered',
-  'spearheaded',
-  'optimized',
-  'optimised',
-  'tuned',
-  'improved',
-  'coordinated',
-  'headed',
-  'reduced',
-  'accelerated',
-  'delivered',
-  'built',
-  'developed',
-  'created',
-  'led',
-];
+const STRONG_ACTION_VERBS: readonly string[] = CONTRACT_STRONG_ACTION_VERBS;
 
 export type OwnershipTier = 0 | 1 | 2;
 
@@ -253,8 +297,8 @@ const VERBS_BY_TIER = [
     ...WEAK_OPENING_PATTERNS,
     ...STRONG_ACTION_VERBS,
     ...Object.values(ROLE_CATEGORY_PROFILES).flatMap(({ extraStrongVerbs }) => extraStrongVerbs),
-    '承担', '协同构建', '配合落地', '联合攻坚', '开发', '交付', '维护', '部署', '修复', '升级',
-    '复盘', '分析', '对接', '执行', '完成', '实现', '提升', '缩短', '减少',
+    '承担', '协同构建', '协同落地', '配合落地', '联合攻坚', '开发', '交付', '维护', '部署', '修复', '升级',
+    '复盘', '分析', '对接', '执行', '完成', '实现', '提升', '缩短', '减少', '突破', '保障',
     'refactored', 'implemented', 'designed', 'deployed', 'maintained',
     'analyzed', 'assessed', 'automated', 'advanced', 'participated in', 'supported',
     '改造', '研发', '实施', '整治', '维持', '自主研发', '解决',
@@ -310,11 +354,10 @@ export function findRepeatedOpeningVerbs<T extends { text: string }>(bullets: re
     .sort((a, b) => b.length - a.length);
 }
 
-const VAGUE_FILLER_WORDS = ['很多', '不少', '大幅', '显著', '一定程度', '较好地', '各种', '等等'];
+const VAGUE_FILLER_WORDS: readonly string[] = CONTRACT_VAGUE_FILLER_WORDS;
 
 // Exclude non-achievement numbers like "2025年", "2个模块", "3人小组" unless paired with strong KPI or comparison.
-export const METRIC_REGEX =
-  /([¥$€]\s*\d+(\.\d+)?\s*[kKmMwW万亿]?)|(\d+(\.\d+)?\s*(%|％|pp|pt|ms|s|秒|分钟|小时|倍|x|X|万|亿|k|K|w|W|M|G|TB|QPS|TPS|RPS|FPS|Stars|次|元|万\+?))|(\bP9[059]\s*(?:延迟|耗时)?\s*(?:<|<=|≤|降至|降到|约|为|达)?\s*\d|\bSLA\s*\d|\bNPS\s*\d|\bROI\s*\d|\bAUC\s*(?:达|提升|为)?\s*\d|\bTop\s*\d+%?|\b前\s*\d+%|零故障|零事故|零差错|CCF-[ABC]|CVPR|NeurIPS|ACL|ICML)|(\d+(\.\d+)?\s*(?:ms|s|%|％|万|k|K|M)?\s*(?:->|→|至|到|降到|降至|提至|提升至)\s*\d+(\.\d+)?)/i;
+export const METRIC_REGEX = CONTRACT_METRIC_REGEX;
 
 const REDUNDANT_PERSONAL_PATTERNS = [
   /政治面貌[:：\s]*(中共党员|团员|群众)/,
@@ -393,38 +436,17 @@ const STOPWORDS = new Set([
   'team',
 ]);
 
-const ALL_DOMAIN_ZH_PHRASES: string[] = Array.from(
-  new Set(
-    Object.values(ROLE_CATEGORY_PROFILES).flatMap((p) => p.domainKeywordsZh)
-  )
-);
-
-function escapeRegexLiteral(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function matchesKeywordWithBoundary(corpus: string, keyword: string): boolean {
-  const lower = keyword.trim().toLowerCase();
-  if (!lower) return false;
-  // Pure ASCII short tokens need word boundaries so "go" does not match "mongodb" or "rag" match "storage"
-  if (/^[a-z0-9+#./-]+$/i.test(lower)) {
-    const escaped = escapeRegexLiteral(lower);
-    const pattern = new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i');
-    return pattern.test(corpus);
-  }
-  return corpus.includes(lower);
-}
-
 function matchesKeywordWithSynonyms(
   corpus: string,
   keyword: string,
-  roleCategory?: RoleCategory
+  roleCategory?: RoleCategory,
+  sourceType?: string
 ): boolean {
-  if (matchesKeywordWithBoundary(corpus, keyword)) return true;
-  if (!roleCategory) return false;
-  const profile = getRoleCategoryProfile(roleCategory);
-  const synList = profile.synonyms[keyword.toLowerCase()] || profile.synonyms[keyword] || [];
-  return synList.some((alias) => matchesKeywordWithBoundary(corpus, alias));
+  return matchesTechTerm(corpus, keyword, {
+    roleCategory,
+    sourceType,
+    allowSynonyms: true,
+  });
 }
 
 function splitJdPrioritySegments(jdText: string): { mustText: string; niceText: string } {
@@ -445,64 +467,11 @@ function splitJdPrioritySegments(jdText: string): { mustText: string; niceText: 
 }
 
 export function extractJdKeywords(jdText: string, roleCategory?: RoleCategory): string[] {
-  const cleaned = jdText.trim();
-  if (!cleaned) return [];
-
-  const candidates: string[] = [];
-
-  // 1. Canonical multi-word & domain English phrases for the selected role (e.g. Design System, Spring Boot, Prompt Engineering)
-  const roleEnPhrases = roleCategory ? getRoleCategoryProfile(roleCategory).domainKeywordsEn : [];
-  const lowerCleaned = cleaned.toLowerCase();
-  for (const enPhrase of roleEnPhrases) {
-    if (matchesKeywordWithBoundary(lowerCleaned, enPhrase)) {
-      candidates.push(enPhrase);
-    }
-  }
-
-  // 2. General Latin/alphanumeric tokens (e.g. TypeScript, React 19, CI/CD, A/B, LCP, Go, C++, SaaS, PLG)
-  const GENERIC_EN_WORDS = new Set([
-    'engineering',
-    'core',
-    'app',
-    'pro',
-    'dev',
-    'role',
-    'job',
-    'plus',
-    'good',
-    'high',
-    'full',
-    'time',
-  ]);
-  const techMatches = cleaned.match(/[A-Za-z][A-Za-z0-9+#.-]*(?:\s+\d+)?/g) || [];
-  for (const raw of techMatches) {
-    const token = raw.replace(/^[./-]+|[.,;:()/]+$/g, '').trim();
-    const lower = token.toLowerCase();
-    if (token.length >= 2 && !STOPWORDS.has(lower) && !GENERIC_EN_WORDS.has(lower)) {
-      candidates.push(token);
-    }
-  }
-
-  // Prioritize role-specific Chinese phrases first, then global domain dictionary
-  const rolePhrases = roleCategory ? getRoleCategoryProfile(roleCategory).domainKeywordsZh : [];
-  const orderedPhrases = Array.from(new Set([...rolePhrases, ...ALL_DOMAIN_ZH_PHRASES]));
-  for (const phrase of orderedPhrases) {
-    if (cleaned.includes(phrase)) {
-      candidates.push(phrase);
-    }
-  }
-
-  // Deduplicate case-insensitively while preserving canonical display casing
-  const seen = new Set<string>();
-  const unique: string[] = [];
-  for (const item of candidates) {
-    const lower = item.toLowerCase();
-    if (!seen.has(lower)) {
-      seen.add(lower);
-      unique.push(item);
-    }
-  }
-  return unique.slice(0, 20);
+  return extractTechTermsFromText(jdText, {
+    roleCategory,
+    maxTerms: 20,
+    extraStopwords: STOPWORDS,
+  });
 }
 
 export function buildEvidenceCorporaFromResume(doc: ResumeDocument): {
@@ -601,15 +570,164 @@ export function composeCoachingDraft(
   return `面向${role}方向，深入应用 ${keywords}，${proof}。`;
 }
 
+const STAGE_SHORT_LABEL_EN: Record<CareerStage, string> = {
+  'campus-intern': 'Internship',
+  'campus-grad': 'Campus Grad',
+  'employed-passive': 'Open to Offers',
+  'employed-active': 'Active Job Search',
+  'unemployed-immediate': 'Immediately Available',
+  'career-gap': 'Career Returner',
+  'career-switch': 'Career Pivot',
+  'management-upgrade': 'Leadership / Exec',
+};
+
+const ROLE_LABEL_EN: Record<RoleCategory, string> = {
+  backend: 'Backend & Infrastructure',
+  frontend: 'Frontend & Full-Stack',
+  'ai-algorithm': 'AI / ML & Data Science',
+  product: 'Product Management',
+  design: 'UI / UX & Design',
+  operations: 'Growth, Ops & Marketing',
+  management: 'Engineering & Business Leadership',
+  'general-function': 'Finance, Consulting & Ops',
+  'general-business': 'General Professional & Cross-Industry',
+};
+
+const ROLE_KPI_HINT_EN: Record<RoleCategory, string> = {
+  backend: 'e.g. QPS +X%, P99 latency cut from A ms to B ms, 99.99% SLA, or X% infra cost savings',
+  frontend: 'e.g. LCP reduced from A s to B s, INP under X ms, bundle size -X%, or delivery cycle -Y%',
+  'ai-algorithm': 'e.g. Recall@K / AUC +X pt, hallucination rate down to Y%, TTFT -Z%, or VRAM -W%',
+  product: 'e.g. ARR grown to $XM, paid conversion +X%, D7 retention +Y pp, or NDR at Z%',
+  design: 'e.g. task completion +X%, interaction steps reduced by Y, or Z% design-system reuse',
+  operations: 'e.g. GMV at $XM, ROI lifted to Y, CAC reduced by Z%, or repeat purchase +W%',
+  management: 'e.g. led X-person cross-functional org, owned $YM P&L, or improved throughput by Z%',
+  'general-function': 'e.g. approval cycle shortened by X days, procurement cost -Y%, or zero audit findings',
+  'general-business': 'e.g. served X+ clients/patients/learners, shortened cycle by Y%, or Z% pass/compliance rate',
+};
+
+const ROLE_STRONG_VERBS_EN: Record<RoleCategory, string[]> = {
+  backend: ['architected', 'decoupled', 'scaled', 'optimized', 'engineered'],
+  frontend: ['engineered', 'refactored', 'streamlined', 'accelerated', 'shipped'],
+  'ai-algorithm': ['fine-tuned', 'distilled', 'benchmarked', 'optimized', 'aligned'],
+  product: ['spearheaded', 'launched', 'validated', 'drove', 'defined'],
+  design: ['redesigned', 'standardized', 'prototyped', 'validated', 'unified'],
+  operations: ['orchestrated', 'scaled', 'expanded', 'accelerated', 'boosted'],
+  management: ['spearheaded', 'directed', 'restructured', 'scaled', 'drove'],
+  'general-function': ['established', 'streamlined', 'audited', 'reduced', 'delivered'],
+  'general-business': ['delivered', 'standardized', 'streamlined', 'coordinated', 'improved'],
+};
+
+const EN_PRESENT_TO_PAST_MAP: Record<string, string> = {
+  build: 'Built',
+  builds: 'Built',
+  manage: 'Managed',
+  manages: 'Managed',
+  lead: 'Led',
+  leads: 'Led',
+  design: 'Designed',
+  designs: 'Designed',
+  develop: 'Developed',
+  develops: 'Developed',
+  architect: 'Architected',
+  architects: 'Architected',
+  implement: 'Implemented',
+  implements: 'Implemented',
+  optimize: 'Optimized',
+  optimizes: 'Optimized',
+  optimise: 'Optimised',
+  optimises: 'Optimised',
+  create: 'Created',
+  creates: 'Created',
+  drive: 'Drove',
+  drives: 'Drove',
+  deliver: 'Delivered',
+  delivers: 'Delivered',
+  launch: 'Launched',
+  launches: 'Launched',
+  deploy: 'Deployed',
+  deploys: 'Deployed',
+  migrate: 'Migrated',
+  migrates: 'Migrated',
+  refactor: 'Refactored',
+  refactors: 'Refactored',
+  scale: 'Scaled',
+  scales: 'Scaled',
+  maintain: 'Maintained',
+  maintains: 'Maintained',
+  coordinate: 'Coordinated',
+  coordinates: 'Coordinated',
+  spearhead: 'Spearheaded',
+  spearheads: 'Spearheaded',
+  engineer: 'Engineered',
+  engineers: 'Engineered',
+  establish: 'Established',
+  establishes: 'Established',
+  streamline: 'Streamlined',
+  streamlines: 'Streamlined',
+  automate: 'Automated',
+  automates: 'Automated',
+  reduce: 'Reduced',
+  reduces: 'Reduced',
+  improve: 'Improved',
+  improves: 'Improved',
+  increase: 'Increased',
+  increases: 'Increased',
+  analyze: 'Analyzed',
+  analyzes: 'Analyzed',
+  resolve: 'Resolved',
+  resolves: 'Resolved',
+  overhaul: 'Overhauled',
+  overhauls: 'Overhauled',
+  run: 'Ran',
+  runs: 'Ran',
+  write: 'Wrote',
+  writes: 'Wrote',
+};
+
+function detectPresentTenseLeadInPastBullet(text: string): { presentVerb: string; suggestedPast: string } | null {
+  const cleaned = text
+    .trim()
+    .replace(/^(?:successfully|effectively|actively|independently|solely)\s+/i, '');
+  const firstToken = cleaned.match(/^([A-Za-z]+)\b/)?.[1];
+  if (!firstToken || firstToken.length < 3) return null;
+  // Ignore all-uppercase technical acronyms such as API, LED, SQL, AWS
+  if (firstToken === firstToken.toUpperCase()) return null;
+  const past = EN_PRESENT_TO_PAST_MAP[firstToken.toLowerCase()];
+  if (!past) return null;
+  return { presentVerb: firstToken, suggestedPast: past };
+}
+
+export interface AuditResumeOptions {
+  uiLocale?: 'zh-CN' | 'en-US';
+}
+
 /**
  * Pure deterministic 6-dimension audit engine, differentiated by CareerStage x RoleCategory.
  * Guaranteed 100% reproducible output for identical ResumeDocument inputs.
  */
-export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
+export function auditResumeDocument(
+  rawDoc: ResumeDocument,
+  options?: AuditResumeOptions
+): ResumeAuditReport {
+  const isEnUi = options?.uiLocale === 'en-US';
   const doc = normalizeResumeDocument(resolveLocalizedResumeView(rawDoc));
   const profile = doc.targetProfile || DEFAULT_TARGET_PROFILE;
   const stageProfile = getCareerStageProfile(profile.careerStage);
   const roleProfile = getRoleCategoryProfile(profile.roleCategory);
+  const columnPolicy = getContractColumnLengthPolicy(doc.layout.templateId);
+
+  const stageDisplayLabel = isEnUi
+    ? stageProfile.shortLabelEn || STAGE_SHORT_LABEL_EN[profile.careerStage]
+    : stageProfile.shortLabel;
+  const roleDisplayLabel = isEnUi
+    ? roleProfile.labelEn || ROLE_LABEL_EN[profile.roleCategory]
+    : roleProfile.label;
+  const roleKpiHint = isEnUi
+    ? roleProfile.kpiPlaceholderHintEn || ROLE_KPI_HINT_EN[profile.roleCategory]
+    : roleProfile.kpiPlaceholderHint;
+  const roleStrongVerbsSample = isEnUi
+    ? roleProfile.extraStrongVerbsEn || ROLE_STRONG_VERBS_EN[profile.roleCategory]
+    : roleProfile.extraStrongVerbs;
 
   const combinedStrongVerbs = Array.from(
     new Set([...STRONG_ACTION_VERBS, ...roleProfile.extraStrongVerbs])
@@ -646,7 +764,26 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
         ? stageProfile.defaultMethodology
         : roleProfile.defaultMethodology;
 
+  const nowIdx = new Date().getFullYear() * 12 + (new Date().getMonth() + 1);
+  const endedExperienceIds = new Set(
+    doc.experience
+      .filter((exp) => {
+        if (!exp.endDate || exp.endDate === '至今') return false;
+        const endIdx = parseDateToMonthIndex(exp.endDate);
+        return endIdx === null || endIdx < nowIdx;
+      })
+      .map((exp) => exp.id)
+  );
+
   const bulletDiagnostics: BulletDiagnosticItem[] = [];
+  const presentTenseHits: Array<{
+    expId: string;
+    bulletId: string;
+    company: string;
+    presentVerb: string;
+    suggestedPast: string;
+  }> = [];
+
   const allBullets: Array<{
     id: string;
     parentId: string;
@@ -674,36 +811,46 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
     ),
   ];
 
-  const isMostlyEnglish = (text: string): boolean => {
-    const latin = (text.match(/[A-Za-z]/g) || []).length;
-    const cjk = (text.match(/[\u4e00-\u9fa5]/g) || []).length;
-    return latin > cjk * 2 && latin >= 20;
-  };
-
   for (const item of allBullets) {
     const trimmed = item.text.trim();
     const lowerTrimmed = trimmed.toLowerCase();
-    // Match weak verbs strictly at sentence start (allowing optional prefix like "主要/日常/独立/在团队中")
-    const openingLead = lowerTrimmed.replace(/^(?:主要|日常|独立|在项目[中内]|在团队[中内])\s*/, '');
+    // Match weak verbs strictly at sentence start (allowing optional context/adverb prefix like "在日常项目开发过程中主要")
+    const openingLead = stripBulletOpeningContextPrefix(lowerTrimmed);
     const hasMetric = METRIC_REGEX.test(trimmed);
     const weakVerbMatched = WEAK_OPENING_PATTERNS.find((w) => {
       const lw = w.toLowerCase();
       return lowerTrimmed.startsWith(lw) || openingLead.startsWith(lw);
     });
     const startsWithWeakVerb = Boolean(weakVerbMatched);
-    const hasActionVerb = combinedStrongVerbs.some((v) =>
-      lowerTrimmed.includes(v.toLowerCase())
-    );
+    const hasActionVerb = combinedStrongVerbs.some((v) => {
+      const lv = v.toLowerCase();
+      if (BANNED_AI_BUZZWORDS.includes(lv as (typeof BANNED_AI_BUZZWORDS)[number])) return false;
+      if (/^[a-z]/.test(lv)) {
+        return new RegExp(`\\b${lv.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(lowerTrimmed);
+      }
+      return lowerTrimmed.includes(lv);
+    });
     const vagueMatched = VAGUE_FILLER_WORDS.filter((w) => trimmed.includes(w));
 
     let lengthStatus: BulletDiagnosticItem['lengthStatus'] = 'optimal';
-    const isZhBullet = isPredominantlyChinese(trimmed) || doc.locale === 'zh-CN';
-    if (!isZhBullet && (isMostlyEnglish(trimmed) || doc.locale === 'en-US')) {
+    const isZhBullet = isPredominantlyChinese(trimmed) || (doc.locale === 'zh-CN' && !isMostlyEnglishBullet(trimmed));
+    const isEnglishBullet = !isZhBullet && (isMostlyEnglishBullet(trimmed) || doc.locale === 'en-US');
+    if (isEnglishBullet) {
       const wordCount = trimmed.split(/\s+/).filter(Boolean).length;
-      lengthStatus = wordCount < 10 ? 'too-short' : wordCount > 48 ? 'too-long' : 'optimal';
+      lengthStatus =
+        wordCount < columnPolicy.auditOptimalMinEnWords
+          ? 'too-short'
+          : wordCount > columnPolicy.auditOptimalMaxEnWords
+            ? 'too-long'
+            : 'optimal';
     } else {
       const charLen = trimmed.length;
-      lengthStatus = charLen < 26 ? 'too-short' : charLen > 125 ? 'too-long' : 'optimal';
+      lengthStatus =
+        charLen < columnPolicy.auditOptimalMinZhChars
+          ? 'too-short'
+          : charLen > columnPolicy.auditOptimalMaxZhChars
+            ? 'too-long'
+            : 'optimal';
     }
 
     const issues: string[] = [];
@@ -712,37 +859,79 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
     if (startsWithWeakVerb) {
       bulletScore -= 24;
       issues.push(
-        `以被动弱动词「${weakVerbMatched}」起笔，建议替换为具体专业执行动词（重构、构建、优化、拆解、推进等）；原句无带队证据时严禁升级为「主导/统筹」`
+        isEnUi
+          ? `Opens with passive phrasing "${weakVerbMatched}"; replace with concrete execution verbs (refactored, built, optimized, streamlined) without inflating non-leadership scope.`
+          : `以被动弱动词「${weakVerbMatched}」起笔，建议替换为具体专业执行动词（重构、构建、优化、拆解、推进等）；原句无带队证据时严禁升级为「主导/统筹」`
       );
     } else if (!hasActionVerb) {
       bulletScore -= 12;
       issues.push(
-        `缺少高力度行动动词（${roleProfile.label}常用：${roleProfile.extraStrongVerbs.slice(0, 4).join('、')}）`
+        isEnUi
+          ? `Missing a crisp action verb (common for ${roleDisplayLabel}: ${roleStrongVerbsSample.slice(0, 4).join(', ')})`
+          : `缺少高力度行动动词（${roleProfile.label}常用：${roleProfile.extraStrongVerbs.slice(0, 4).join('、')}）`
       );
     }
 
     if (!hasMetric) {
       bulletScore -= profile.roleCategory === 'design' ? 18 : 28;
-      issues.push(`缺少可验证成果指标（${roleProfile.kpiPlaceholderHint}）`);
+      issues.push(
+        isEnUi
+          ? `Missing verifiable outcome metrics (${roleKpiHint})`
+          : `缺少可验证成果指标（${roleProfile.kpiPlaceholderHint}）`
+      );
     }
 
     if (vagueMatched.length > 0) {
       bulletScore -= 12;
-      issues.push(`含主观模糊词（${vagueMatched.join('、')}），建议替换为精确数据基线`);
+      issues.push(
+        isEnUi
+          ? `Contains vague qualifiers (${vagueMatched.join(', ')}); replace with exact baseline figures.`
+          : `含主观模糊词（${vagueMatched.join('、')}），建议替换为精确数据基线`
+      );
     }
 
     if (lengthStatus === 'too-short') {
       bulletScore -= 15;
-      issues.push('信息密度偏低，未完整交代「手段（Y/Action）+ 结果（Z/Result）」');
+      issues.push(
+        isEnUi
+          ? 'Low information density; include both your concrete approach (Action) and measurable result (Result).'
+          : '信息密度偏低，未完整交代「手段（Y/Action）+ 结果（Z/Result）」'
+      );
     } else if (lengthStatus === 'too-long') {
       bulletScore -= 10;
-      issues.push('单条偏长易形成阅读视觉墙，建议拆分为两条独立要点');
+      issues.push(
+        isEnUi
+          ? 'Overly dense single bullet creates a wall of text; split into two focused bullets.'
+          : '单条偏长易形成阅读视觉墙，建议拆分为两条独立要点'
+      );
+    }
+
+    if (item.section === 'experience' && endedExperienceIds.has(item.parentId) && isEnglishBullet) {
+      const tenseMismatch = detectPresentTenseLeadInPastBullet(trimmed);
+      if (tenseMismatch) {
+        presentTenseHits.push({
+          expId: item.parentId,
+          bulletId: item.id,
+          company: item.parentTitle,
+          presentVerb: tenseMismatch.presentVerb,
+          suggestedPast: tenseMismatch.suggestedPast,
+        });
+        issues.push(
+          isEnUi
+            ? `Past role opens with present-tense verb "${tenseMismatch.presentVerb}"; switch to past tense "${tenseMismatch.suggestedPast}" for chronology consistency.`
+            : `已离职历史经历使用了现在时起笔词「${tenseMismatch.presentVerb}」，建议统一改为过去式「${tenseMismatch.suggestedPast}」`
+        );
+      }
     }
 
     const suggestion =
       issues.length === 0
-        ? `结构扎实，符合${roleProfile.label}的 ${recommendedMethodology} 表达规范。`
-        : `建议改用 ${recommendedMethodology} 法则：替换弱动词并补充「${roleProfile.kpiPlaceholderHint}」。`;
+        ? isEnUi
+          ? `Well-structured bullet aligned with ${recommendedMethodology} standards for ${roleDisplayLabel}.`
+          : `结构扎实，符合${roleProfile.label}的 ${recommendedMethodology} 表达规范。`
+        : isEnUi
+          ? `Apply the ${recommendedMethodology} framework: lead with a strong verb and add concrete metrics (${roleKpiHint}).`
+          : `建议改用 ${recommendedMethodology} 法则：替换弱动词并补充「${roleProfile.kpiPlaceholderHint}」。`;
 
     bulletDiagnostics.push({
       bulletId: item.id,
@@ -769,9 +958,13 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
     checklist.push({
       id: 'ats-contact',
       severity: 'high',
-      module: '基础信息',
-      message: '姓名、邮箱或电话缺失，ATS 解析器将无法建立候选人主档案',
-      fixHint: '在「基础信息与总结」模块补全真实姓名、常用邮箱与手机号。',
+      module: isEnUi ? 'Basics & Contact' : '基础信息',
+      message: isEnUi
+        ? 'Missing full name, email, or phone number—ATS parsers cannot index a candidate record without contact details.'
+        : '姓名、邮箱或电话缺失，ATS 解析器将无法建立候选人主档案',
+      fixHint: isEnUi
+        ? 'Complete your full name, active email, and phone number under Basics & Summary.'
+        : '在「基础信息与总结」模块补全真实姓名、常用邮箱与手机号。',
       targetRef: { section: 'basics' },
     });
   }
@@ -780,9 +973,13 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
     checklist.push({
       id: 'ats-summary',
       severity: 'medium',
-      module: '个人总结',
-      message: '个人优势总结过短，不利于首屏 6 秒建立职级与方向定位',
-      fixHint: `用 2–3 句话概括「${stageProfile.shortLabel}定位 + 核心专长 + 1–2 个量化里程碑」。`,
+      module: isEnUi ? 'Executive Summary' : '个人总结',
+      message: isEnUi
+        ? 'Executive summary is too brief to establish seniority and domain positioning within a 6-second skim.'
+        : '个人优势总结过短，不利于首屏 6 秒建立职级与方向定位',
+      fixHint: isEnUi
+        ? `Summarize "${stageDisplayLabel} positioning + core strengths + 1–2 quantified milestones" in 2–3 crisp sentences.`
+        : `用 2–3 句话概括「${stageProfile.shortLabel}定位 + 核心专长 + 1–2 个量化里程碑」。`,
       targetRef: { section: 'basics' },
     });
   }
@@ -791,9 +988,13 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
     checklist.push({
       id: 'ats-exp-empty',
       severity: 'high',
-      module: '核心经历',
-      message: '工作经历与项目经历均为空',
-      fixHint: '至少添加 1–2 段核心工作/实习或代表性项目经历。',
+      module: isEnUi ? 'Core Experience' : '核心经历',
+      message: isEnUi
+        ? 'Both work experience and project sections are empty.'
+        : '工作经历与项目经历均为空',
+      fixHint: isEnUi
+        ? 'Add at least 1–2 core work, internship, or representative project entries.'
+        : '至少添加 1–2 段核心工作/实习或代表性项目经历。',
       targetRef: { section: 'experience' },
     });
   }
@@ -802,9 +1003,13 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
     checklist.push({
       id: 'ats-skills-empty',
       severity: 'medium',
-      module: '专业技能',
-      message: '缺少结构化技能分类矩阵，降低 ATS 硬技能检索召回率',
-      fixHint: '使用技能树选择器按领域分组列出标准专业名词。',
+      module: isEnUi ? 'Skills Matrix' : '专业技能',
+      message: isEnUi
+        ? 'Missing structured skill groups lowers ATS hard-skill recall.'
+        : '缺少结构化技能分类矩阵，降低 ATS 硬技能检索召回率',
+      fixHint: isEnUi
+        ? 'Group canonical domain skills cleanly using the skill taxonomy selector.'
+        : '使用技能树选择器按领域分组列出标准专业名词。',
       targetRef: { section: 'skills' },
     });
   }
@@ -814,9 +1019,13 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
       checklist.push({
         id: 'campus-edu-missing',
         severity: 'high',
-        module: '校招教育背景',
-        message: '校招/实习求职状态下缺少教育背景与毕业届别',
-        fixHint: '尽快补齐院校、学历、专业、起止年月与 GPA/荣誉。',
+        module: isEnUi ? 'Campus Education' : '校招教育背景',
+        message: isEnUi
+          ? 'Education section and graduation cohort are missing for a campus/internship profile.'
+          : '校招/实习求职状态下缺少教育背景与毕业届别',
+        fixHint: isEnUi
+          ? 'Add your university, degree, major, dates, and GPA/honors.'
+          : '尽快补齐院校、学历、专业、起止年月与 GPA/荣誉。',
         targetRef: { section: 'education' },
       });
     }
@@ -828,9 +1037,13 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
     checklist.push({
       id: 'role-portfolio-missing',
       severity: 'high',
-      module: '作品集链接',
-      message: `${roleProfile.label}岗位缺少个人作品集链接，初筛通过率会显著受损`,
-      fixHint: '在基础信息补充作品集 URL（如 Figma/Behance/个人站点）。',
+      module: isEnUi ? 'Portfolio Link' : '作品集链接',
+      message: isEnUi
+        ? `${roleDisplayLabel} roles strongly expect a portfolio URL; omitting it hurts initial screening.`
+        : `${roleProfile.label}岗位缺少个人作品集链接，初筛通过率会显著受损`,
+      fixHint: isEnUi
+        ? 'Add a portfolio URL (Figma, Behance, or personal site) under Basics.'
+        : '在基础信息补充作品集 URL（如 Figma/Behance/个人站点）。',
       targetRef: { section: 'basics' },
     });
   }
@@ -845,11 +1058,17 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
     checklist.push({
       id: 'old-resume-redundant-personal',
       severity: 'medium',
-      module: '老简历冗余项',
-      message: '检测到政治面貌、婚育、民族、籍贯或期望薪资等低价值个人信息',
-      fixHint: inBasics
-        ? '建议从个人优势/头衔中剔除无关个人属性，把黄金篇幅留给核心成果。'
-        : '该信息位于「教育·扩展 → 未归类原文备忘」中，建议核对后删除。',
+      module: isEnUi ? 'Redundant Personal Info' : '老简历冗余项',
+      message: isEnUi
+        ? 'Detected low-value personal attributes (marital status, ethnicity, height/weight, ID number, or salary expectation).'
+        : '检测到政治面貌、婚育、民族、籍贯或期望薪资等低价值个人信息',
+      fixHint: isEnUi
+        ? inBasics
+          ? 'Remove non-job-related personal attributes from your summary/headline to preserve top-fold space.'
+          : 'Located under Education & Extras -> Unmapped Notes; review and delete.'
+        : inBasics
+          ? '建议从个人优势/头衔中剔除无关个人属性，把黄金篇幅留给核心成果。'
+          : '该信息位于「教育·扩展 → 未归类原文备忘」中，建议核对后删除。',
       targetRef: { section: inBasics ? 'basics' : 'education' },
     });
   }
@@ -859,14 +1078,18 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
     checklist.push({
       id: 'old-resume-cliche',
       severity: 'medium',
-      module: '空洞自我评价',
-      message: `个人总结含套话（${matchedCliches.slice(0, 3).join('、')}），缺乏事实证据支撑`,
-      fixHint: '删除空泛形容词，改为「年限 + 领域 + 代表性量化项目产出」。',
+      module: isEnUi ? 'Generic Self-Evaluation' : '空洞自我评价',
+      message: isEnUi
+        ? `Summary contains generic filler clichés (${matchedCliches.slice(0, 3).join(', ')}) without factual proof.`
+        : `个人总结含套话（${matchedCliches.slice(0, 3).join('、')}），缺乏事实证据支撑`,
+      fixHint: isEnUi
+        ? 'Replace generic adjectives with "years of experience + domain specialization + quantified project milestones".'
+        : '删除空泛形容词，改为「年限 + 领域 + 代表性量化项目产出」。',
       targetRef: { section: 'basics' },
     });
   }
 
-  // Timeline audit: gaps, reversed dates, non-chronological ordering, short stints
+  // Timeline audit: gaps, reversed dates, overlapping full-time stints, non-chronological ordering, short stints
   const parsedTimeline = doc.experience.map((exp) => ({
     exp,
     startIdx: parseDateToMonthIndex(exp.startDate),
@@ -879,12 +1102,111 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
       checklist.push({
         id: `timeline-inverted-${item.exp.id}`,
         severity: 'high',
-        module: '时间轴异常',
-        message: `「${item.exp.company}」起止时间倒挂（${item.exp.startDate} > ${item.exp.endDate}）`,
-        fixHint: '修正该段经历的开始与结束年月。',
+        module: isEnUi ? 'Timeline Anomaly' : '时间轴异常',
+        message: isEnUi
+          ? `"${item.exp.company}" has an inverted date range (${item.exp.startDate} > ${item.exp.endDate}).`
+          : `「${item.exp.company}」起止时间倒挂（${item.exp.startDate} > ${item.exp.endDate}）`,
+        fixHint: isEnUi
+          ? 'Fix the start and end dates for this experience entry.'
+          : '修正该段经历的开始与结束年月。',
         targetRef: { section: 'experience', itemId: item.exp.id },
       });
     }
+  }
+
+  for (const proj of doc.projects) {
+    const pStart = parseDateToMonthIndex(proj.startDate);
+    const pEnd = parseDateToMonthIndex(proj.endDate);
+    if (pStart !== null && pEnd !== null && pStart > pEnd) {
+      atsScore -= 6;
+      checklist.push({
+        id: `timeline-inverted-proj-${proj.id}`,
+        severity: 'high',
+        module: isEnUi ? 'Timeline Anomaly' : '时间轴异常',
+        message: isEnUi
+          ? `Project "${proj.name}" has an inverted date range (${proj.startDate} > ${proj.endDate}).`
+          : `项目「${proj.name}」起止时间倒挂（${proj.startDate} > ${proj.endDate}）`,
+        fixHint: isEnUi
+          ? 'Fix the start and end dates for this project entry.'
+          : '修正该项目的开始与结束年月。',
+        targetRef: { section: 'projects', itemId: proj.id },
+      });
+    }
+  }
+
+  for (const edu of doc.education) {
+    const eStart = parseDateToMonthIndex(edu.startDate);
+    const eEnd = parseDateToMonthIndex(edu.endDate);
+    if (eStart !== null && eEnd !== null && eStart > eEnd) {
+      atsScore -= 6;
+      checklist.push({
+        id: `timeline-inverted-edu-${edu.id}`,
+        severity: 'high',
+        module: isEnUi ? 'Timeline Anomaly' : '时间轴异常',
+        message: isEnUi
+          ? `Education "${edu.school}" has an inverted date range (${edu.startDate} > ${edu.endDate}).`
+          : `教育经历「${edu.school}」起止时间倒挂（${edu.startDate} > ${edu.endDate}）`,
+        fixHint: isEnUi
+          ? 'Fix the enrollment and graduation dates.'
+          : '修正该段教育经历的入学与毕业年月。',
+        targetRef: { section: 'education', itemId: edu.id },
+      });
+    }
+  }
+
+  // Detect clearly overlapping full-time stints (> 1 handover month) without breaking baseline scores
+  const fullTimeDatedEntries = parsedTimeline.filter(
+    (t) =>
+      t.exp.employmentType !== 'internship' &&
+      t.exp.employmentType !== 'part-time' &&
+      t.exp.employmentType !== 'freelance' &&
+      !/(?:实习|兼职|自由职业|\bintern(?:ship)?\b|\bpart[- ]time\b|\bfreelance\b)/i.test(t.exp.role || '') &&
+      t.startIdx !== null &&
+      t.endIdx !== null &&
+      t.startIdx <= t.endIdx
+  );
+  for (let i = 0; i < fullTimeDatedEntries.length; i += 1) {
+    for (let j = i + 1; j < fullTimeDatedEntries.length; j += 1) {
+      const a = fullTimeDatedEntries[i];
+      const b = fullTimeDatedEntries[j];
+      const overlapStart = Math.max(a.startIdx!, b.startIdx!);
+      const overlapEnd = Math.min(a.endIdx!, b.endIdx!);
+      if (overlapEnd > overlapStart) {
+        const overlapMonths = overlapEnd - overlapStart + 1;
+        checklist.push({
+          id: `timeline-overlap-${a.exp.id}-${b.exp.id}`,
+          severity: 'medium',
+          module: isEnUi ? 'Timeline Overlap' : '时间线重叠提示',
+          message: isEnUi
+            ? `Full-time roles "${a.exp.company}" and "${b.exp.company}" overlap by ~${overlapMonths} months.`
+            : `全职经历「${a.exp.company}」与「${b.exp.company}」存在约 ${overlapMonths} 个月时间重叠`,
+          fixHint: isEnUi
+            ? 'Verify start/end dates, or mark internal transfers / part-time / advisory roles explicitly so background checks do not flag dual employment.'
+            : '若属集团内部晋升转岗建议注明同集团关系，若属兼职/顾问请将用工性质切换为兼职/自由职业，避免背调误判。',
+          targetRef: { section: 'experience', itemId: a.exp.id },
+        });
+      }
+    }
+  }
+
+  if (presentTenseHits.length > 0) {
+    const firstTense = presentTenseHits[0];
+    checklist.push({
+      id: 'en-past-tense-consistency',
+      severity: 'low',
+      module: isEnUi ? 'Verb Tense Consistency' : '英文时态一致性',
+      message: isEnUi
+        ? `${presentTenseHits.length} bullet(s) in past role(s) open with present-tense verbs (e.g. "${firstTense.presentVerb}" -> "${firstTense.suggestedPast}").`
+        : `检测到 ${presentTenseHits.length} 条已离职历史经历使用现在时动词起笔（如「${firstTense.presentVerb}」建议改为「${firstTense.suggestedPast}」）`,
+      fixHint: isEnUi
+        ? 'Use past-tense action verbs (Built, Managed, Led) for completed roles and reserve present tense for current roles.'
+        : '英文简历规范中，已结束的历史工作经历应统一使用过去式行动动词（Built / Managed / Led）。',
+      targetRef: {
+        section: 'experience',
+        itemId: firstTense.expId,
+        bulletId: firstTense.bulletId,
+      },
+    });
   }
 
   for (let i = 0; i < parsedTimeline.length - 1; i++) {
@@ -895,9 +1217,13 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
         checklist.push({
           id: `timeline-order-${newer.exp.id}`,
           severity: 'medium',
-          module: '时间倒序规范',
-          message: `经历排序未严格按时间倒序（${newer.exp.company} 早于 ${older.exp.company}）`,
-          fixHint: '招聘官默认自上而下阅读最近经历，请将最新工作调整至最前。',
+          module: isEnUi ? 'Reverse-Chronological Order' : '时间倒序规范',
+          message: isEnUi
+            ? `Experience entries are not in reverse-chronological order ("${newer.exp.company}" starts earlier than "${older.exp.company}").`
+            : `经历排序未严格按时间倒序（${newer.exp.company} 早于 ${older.exp.company}）`,
+          fixHint: isEnUi
+            ? 'Place your most recent role first—recruiters scan top-down.'
+            : '招聘官默认自上而下阅读最近经历，请将最新工作调整至最前。',
           targetRef: { section: 'experience', itemId: newer.exp.id },
         });
       }
@@ -906,9 +1232,13 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
         checklist.push({
           id: `timeline-gap-${newer.exp.id}`,
           severity: profile.careerStage === 'career-gap' ? 'high' : 'medium',
-          module: '时间断层预警',
-          message: `「${older.exp.company}」与「${newer.exp.company}」之间存在约 ${gapMonths} 个月空窗断层`,
-          fixHint: '建议在项目经历或技能认证中补充空窗期独立项目/开源/进修产出，正面证明持续成长。',
+          module: isEnUi ? 'Employment Gap Alert' : '时间断层预警',
+          message: isEnUi
+            ? `Detected a ~${gapMonths}-month gap between "${older.exp.company}" and "${newer.exp.company}".`
+            : `「${older.exp.company}」与「${newer.exp.company}」之间存在约 ${gapMonths} 个月空窗断层`,
+          fixHint: isEnUi
+            ? 'Surface independent projects, open-source work, or certifications during the gap to demonstrate continuous momentum.'
+            : '建议在项目经历或技能认证中补充空窗期独立项目/开源/进修产出，正面证明持续成长。',
           targetRef: { section: 'projects' },
         });
       }
@@ -918,7 +1248,6 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
   // Career-stage specific alerts
   if (parsedTimeline.length > 0) {
     const latest = parsedTimeline[0];
-    const nowIdx = new Date().getFullYear() * 12 + (new Date().getMonth() + 1);
     const isLatestCurrent = latest.exp.endDate === '至今';
 
     if (
@@ -930,9 +1259,13 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
       checklist.push({
         id: 'stage-employed-date-mismatch',
         severity: 'medium',
-        module: '求职状态一致性',
-        message: `当前求职状态为「${stageProfile.shortLabel}」，但最近一段经历结束于 ${latest.exp.endDate}`,
-        fixHint: '若仍在职请将结束时间设为「至今」；若已离职请将求职状态切换为「已离职 / 空窗期复出」以启用对应策略。',
+        module: isEnUi ? 'Career Stage Consistency' : '求职状态一致性',
+        message: isEnUi
+          ? `Career stage is set to "${stageDisplayLabel}", but your latest role ended in ${latest.exp.endDate}.`
+          : `当前求职状态为「${stageProfile.shortLabel}」，但最近一段经历结束于 ${latest.exp.endDate}`,
+        fixHint: isEnUi
+          ? 'Set the end date to "Present" if still employed, or switch your career stage to Immediately Available / Career Returner.'
+          : '若仍在职请将结束时间设为「至今」；若已离职请将求职状态切换为「已离职 / 空窗期复出」以启用对应策略。',
         targetRef: { section: 'target' },
       });
     }
@@ -953,9 +1286,13 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
         checklist.push({
           id: 'gap-no-recent-output',
           severity: 'high',
-          module: '空窗期对冲策略',
-          message: `距上一段经历结束已约 ${nowIdx - latest.endIdx} 个月，尚未展示空窗期间的独立项目/开源或认证`,
-          fixHint: '新增 1 段开源项目、作品集或专业认证（时间覆盖空窗期），并在摘要注明「可随时到岗」。',
+          module: isEnUi ? 'Career Gap Mitigation' : '空窗期对冲策略',
+          message: isEnUi
+            ? `~${nowIdx - latest.endIdx} months since your last role ended, with no recent project, open-source work, or certification shown.`
+            : `距上一段经历结束已约 ${nowIdx - latest.endIdx} 个月，尚未展示空窗期间的独立项目/开源或认证`,
+          fixHint: isEnUi
+            ? 'Add a recent project, portfolio piece, or certification covering the gap window, and note immediate availability.'
+            : '新增 1 段开源项目、作品集或专业认证（时间覆盖空窗期），并在摘要注明「可随时到岗」。',
           targetRef: { section: 'projects' },
         });
       }
@@ -978,9 +1315,13 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
       checklist.push({
         id: 'short-stint-risk',
         severity: 'medium',
-        module: '稳定性风险提示',
-        message: `检测到 ${shortFullTimeStints.length} 段不足 12 个月的全职经历，面试官大概率追问稳定性`,
-        fixHint: '强化每段短经历的独立里程碑与完整交付闭环，或合并同集团内部转岗经历。',
+        module: isEnUi ? 'Tenure Stability Risk' : '稳定性风险提示',
+        message: isEnUi
+          ? `Detected ${shortFullTimeStints.length} full-time stints under 12 months—interviewers will likely probe tenure stability.`
+          : `检测到 ${shortFullTimeStints.length} 段不足 12 个月的全职经历，面试官大概率追问稳定性`,
+        fixHint: isEnUi
+          ? 'Highlight complete delivery milestones in each short stint, or consolidate internal group transfers.'
+          : '强化每段短经历的独立里程碑与完整交付闭环，或合并同集团内部转岗经历。',
         targetRef: { section: 'experience', itemId: shortFullTimeStints[0].exp.id },
       });
     }
@@ -997,9 +1338,13 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
     checklist.push({
       id: 'order-campus-edu',
       severity: 'medium',
-      module: '模块顺序策略',
-      message: '当前为校招/实习状态，但「教育背景」排在靠后位置',
-      fixHint: '建议在「求职定位」点击一键同步校招模块顺序，将教育背景置顶。',
+      module: isEnUi ? 'Section Order Strategy' : '模块顺序策略',
+      message: isEnUi
+        ? 'Education is placed below experience despite targeting campus/internship roles.'
+        : '当前为校招/实习状态，但「教育背景」排在靠后位置',
+      fixHint: isEnUi
+        ? 'Sync the recommended campus section order under Target Role & Strategy to surface Education at the top.'
+        : '建议在「求职定位」点击一键同步校招模块顺序，将教育背景置顶。',
       targetRef: { section: 'layout' },
     });
   } else if (
@@ -1011,9 +1356,13 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
     checklist.push({
       id: 'order-social-edu',
       severity: 'low',
-      module: '模块顺序策略',
-      message: '社招/管理状态建议将「个人总结与工作经历」置顶，教育背景放至后半段',
-      fixHint: '在「模板与印前」调整分区顺序，首屏优先展示核心战功。',
+      module: isEnUi ? 'Section Order Strategy' : '模块顺序策略',
+      message: isEnUi
+        ? 'Experienced/leadership profiles should lead with Summary & Experience rather than Education.'
+        : '社招/管理状态建议将「个人总结与工作经历」置顶，教育背景放至后半段',
+      fixHint: isEnUi
+        ? 'Reorder sections under Templates & Layout so core accomplishments appear above the fold.'
+        : '在「模板与印前」调整分区顺序，首屏优先展示核心战功。',
       targetRef: { section: 'layout' },
     });
   }
@@ -1029,9 +1378,13 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
     checklist.push({
       id: 'employed-confidential-tip',
       severity: 'low',
-      module: '在职信息脱敏',
-      message: '在职看机会模式下检测到敏感绝对财务数字，存在泄露雇主商业机密风险',
-      fixHint: '建议将具体绝对营收/客户金额脱敏为相对增长比例（如同比提升 X%）或量级区间（千万级）。',
+      module: isEnUi ? 'Confidentiality Masking' : '在职信息脱敏',
+      message: isEnUi
+        ? 'Detected raw financial figures while in confidential job-search mode.'
+        : '在职看机会模式下检测到敏感绝对财务数字，存在泄露雇主商业机密风险',
+      fixHint: isEnUi
+        ? 'Replace sensitive absolute revenue figures with relative growth percentages (+X% YoY) or order-of-magnitude tiers.'
+        : '建议将具体绝对营收/客户金额脱敏为相对增长比例（如同比提升 X%）或量级区间（千万级）。',
       targetRef: { section: 'experience' },
     });
   }
@@ -1047,9 +1400,13 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
       checklist.push({
         id: 'switch-section-order',
         severity: 'medium',
-        module: '转岗模块前置',
-        message: '跨行/转岗策略下建议将「专业技能」或「目标岗实战项目」前置到旧行业经历之前',
-        fixHint: '在「求职定位」点击「一键同步推荐模板与模块顺序」，强化可迁移能力首屏呈现。',
+        module: isEnUi ? 'Career Pivot Ordering' : '转岗模块前置',
+        message: isEnUi
+          ? 'For career pivots, surface Skills or target-aligned Projects ahead of legacy-industry experience.'
+          : '跨行/转岗策略下建议将「专业技能」或「目标岗实战项目」前置到旧行业经历之前',
+        fixHint: isEnUi
+          ? 'Apply the recommended Career Pivot section order to highlight transferable proof first.'
+          : '在「求职定位」点击「一键同步推荐模板与模块顺序」，强化可迁移能力首屏呈现。',
         targetRef: { section: 'layout' },
       });
     }
@@ -1065,9 +1422,13 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
       checklist.push({
         id: 'unemployed-availability-tip',
         severity: 'low',
-        module: '到岗优势提示',
-        message: '离职求职状态下未明示「可随时到岗」，错失急招岗位的速度加分项',
-        fixHint: '在职业头衔、个人总结或到岗状态中简洁注明「可随时到岗」。',
+        module: isEnUi ? 'Immediate Availability' : '到岗优势提示',
+        message: isEnUi
+          ? 'Immediate availability is not stated—missing a key speed advantage for urgent openings.'
+          : '离职求职状态下未明示「可随时到岗」，错失急招岗位的速度加分项',
+        fixHint: isEnUi
+          ? 'Note "Immediately available" concisely in your headline, summary, or availability field.'
+          : '在职业头衔、个人总结或到岗状态中简洁注明「可随时到岗」。',
         targetRef: { section: 'target' },
       });
     }
@@ -1079,13 +1440,17 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
     profile.roleLevel === 'staff-lead'
   ) {
     const corp = buildCorpusFromResume(doc);
-    if (!/(架构|重构|并发|延迟|p99|吞吐|瓶颈|容灾|治理|规范|组件库|解耦|高可用|qps|lcp|inp)/i.test(corp)) {
+    if (!/(架构|重构|并发|延迟|p99|吞吐|瓶颈|容灾|治理|规范|组件库|解耦|高可用|qps|lcp|inp|architecture|scalability|throughput|latency|reliability|decoupl)/i.test(corp)) {
       checklist.push({
         id: 'focus-architecture-depth',
         severity: 'medium',
-        module: '架构与深度证据',
-        message: '当前定位强调「技术/架构深度」或 Staff/Lead 职级，但正文缺少系统瓶颈与架构治理词',
-        fixHint: '使用 CAR 法则补写 1–2 条复杂约束下的根因剖析与架构演进成果。',
+        module: isEnUi ? 'Architectural Depth' : '架构与深度证据',
+        message: isEnUi
+          ? 'Targeting Staff/Lead or architectural depth, but bullets lack system bottleneck and governance evidence.'
+          : '当前定位强调「技术/架构深度」或 Staff/Lead 职级，但正文缺少系统瓶颈与架构治理词',
+        fixHint: isEnUi
+          ? 'Use the CAR framework to add 1–2 bullets detailing root-cause analysis and architectural trade-offs under scale.'
+          : '使用 CAR 法则补写 1–2 条复杂约束下的根因剖析与架构演进成果。',
         targetRef: { section: 'experience' },
       });
     }
@@ -1102,9 +1467,13 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
     checklist.push({
       id: 'campus-gpa-honors-missing',
       severity: 'medium',
-      module: '校招亮点缺失',
-      message: '校招/实习模式下教育背景未填写 GPA/排名或奖学金/竞赛荣誉',
-      fixHint: '若成绩在专业前 30% 或有竞赛/奖学金经历，请补充至教育背景增强首屏竞争力。',
+      module: isEnUi ? 'Campus Highlights' : '校招亮点缺失',
+      message: isEnUi
+        ? 'Education entries omit GPA/ranking, scholarships, and academic honors in campus mode.'
+        : '校招/实习模式下教育背景未填写 GPA/排名或奖学金/竞赛荣誉',
+      fixHint: isEnUi
+        ? 'Include top-30% GPA/rank, scholarships, or competition awards under Education.'
+        : '若成绩在专业前 30% 或有竞赛/奖学金经历，请补充至教育背景增强首屏竞争力。',
       targetRef: { section: 'education' },
     });
   }
@@ -1117,13 +1486,17 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
     profile.strategyFocus.includes('leadership-scope')
   ) {
     const corp = buildCorpusFromResume(doc);
-    if (!/(人团队|带队|\d+\s*人|产线|业务线|p&l|损益|预算|梯队|总监|负责人)/i.test(corp)) {
+    if (!/(人团队|带队|\d+\s*人|产线|业务线|p&l|损益|预算|梯队|总监|负责人|\b\d+[- ]person\b|\bteam\s+of\s+\d+|\bengineers?\b|\bheadcount\b|\bbudget\b|\bdirector\b)/i.test(corp)) {
       checklist.push({
         id: 'mgmt-scope-missing',
         severity: 'high',
-        module: '管理半径缺失',
-        message: '管理/高管定位下未检出团队规模、跨线统筹范围或商业损益（P&L）描述',
-        fixHint: '在个人总结和最近一段经历明确写清管理人数、汇报线与所负责业务的商业盘子。',
+        module: isEnUi ? 'Leadership Scope' : '管理半径缺失',
+        message: isEnUi
+          ? 'Leadership/executive profile lacks explicit team headcount, cross-org scope, or P&L accountability.'
+          : '管理/高管定位下未检出团队规模、跨线统筹范围或商业损益（P&L）描述',
+        fixHint: isEnUi
+          ? 'State team size, reporting scope, and P&L / business scale in your summary and latest role.'
+          : '在个人总结和最近一段经历明确写清管理人数、汇报线与所负责业务的商业盘子。',
         targetRef: { section: 'basics' },
       });
     }
@@ -1144,9 +1517,13 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
     checklist.push({
       id: 'quant-low',
       severity: 'high',
-      module: '量化成果',
-      message: `当前仅 ${quantifiedCount}/${totalBulletsCount} 条经历含有效量化指标（${Math.round(quantificationRatio * 100)}%），低于「${stageProfile.shortLabel} · ${roleProfile.label}」建议线 ${targetPercent}%`,
-      fixHint: `点击定位待优化条目，补充「${roleProfile.kpiPlaceholderHint}」。`,
+      module: isEnUi ? 'Quantified Outcomes' : '量化成果',
+      message: isEnUi
+        ? `Only ${quantifiedCount}/${totalBulletsCount} bullets (${Math.round(quantificationRatio * 100)}%) contain verifiable metrics, below the ${targetPercent}% target for "${stageDisplayLabel} · ${roleDisplayLabel}".`
+        : `当前仅 ${quantifiedCount}/${totalBulletsCount} 条经历含有效量化指标（${Math.round(quantificationRatio * 100)}%），低于「${stageProfile.shortLabel} · ${roleProfile.label}」建议线 ${targetPercent}%`,
+      fixHint: isEnUi
+        ? `Jump to unquantified bullets and add concrete proof (${roleKpiHint}).`
+        : `点击定位待优化条目，补充「${roleProfile.kpiPlaceholderHint}」。`,
       targetRef: firstUnquantified
         ? { section: firstUnquantified.section, bulletId: firstUnquantified.bulletId }
         : { section: 'experience' },
@@ -1178,9 +1555,13 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
     checklist.push({
       id: 'weak-verbs',
       severity: 'high',
-      module: '动词力度',
-      message: `检测到 ${weakVerbBullets.length} 条经历以「${weakVerbBullets[0].weakVerbMatched}」等被动流水账词汇起笔`,
-      fixHint: `替换为「${roleProfile.extraStrongVerbs.slice(0, 5).join('/')}」，直接体现个人贡献边界。`,
+      module: isEnUi ? 'Action Verb Strength' : '动词力度',
+      message: isEnUi
+        ? `Detected ${weakVerbBullets.length} bullet(s) opening with passive phrasing such as "${weakVerbBullets[0].weakVerbMatched}".`
+        : `检测到 ${weakVerbBullets.length} 条经历以「${weakVerbBullets[0].weakVerbMatched}」等被动流水账词汇起笔`,
+      fixHint: isEnUi
+        ? `Replace with concrete execution verbs (${roleStrongVerbsSample.slice(0, 5).join(', ')}) that clarify your contribution.`
+        : `替换为「${roleProfile.extraStrongVerbs.slice(0, 5).join('/')}」，直接体现个人贡献边界。`,
       targetRef: {
         section: weakVerbBullets[0].section,
         bulletId: weakVerbBullets[0].bulletId,
@@ -1191,7 +1572,7 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
   let repeatedOpeningMessage: string | undefined;
   if (dominantOpening) {
     const { bullet, opening } = dominantOpening[0];
-    const isEn = doc.locale === 'en-US';
+    const isEn = isEnUi || doc.locale === 'en-US';
     repeatedOpeningMessage = isEn
       ? `The opening verb “${opening.verb}” repeats across ${dominantOpening.length} of ${totalBulletsCount} bullets.`
       : `起笔动词高度重复。「${opening.verb}」用于 ${totalBulletsCount} 条要点中的 ${dominantOpening.length} 条。`;
@@ -1259,9 +1640,13 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
     checklist.push({
       id: 'layout-underfill',
       severity: 'low',
-      module: 'A4 篇幅均衡',
-      message: `预计 A4 单页填充率约 ${estimatedPageFillPercent}%，下半页留白偏多`,
-      fixHint: '可补充核心项目细节要点，或在「模板与印前」切换为「舒展行距」。',
+      module: isEnUi ? 'A4 Layout Balance' : 'A4 篇幅均衡',
+      message: isEnUi
+        ? `Estimated A4 single-page fill is ~${estimatedPageFillPercent}%, leaving noticeable bottom whitespace.`
+        : `预计 A4 单页填充率约 ${estimatedPageFillPercent}%，下半页留白偏多`,
+      fixHint: isEnUi
+        ? 'Expand key project accomplishments or switch density to Comfortable under Templates & Layout.'
+        : '可补充核心项目细节要点，或在「模板与印前」切换为「舒展行距」。',
       targetRef: { section: 'layout' },
     });
   } else if (estimatedPageFillPercent > maxAllowedFill) {
@@ -1270,9 +1655,13 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
     checklist.push({
       id: 'layout-overflow',
       severity: profile.careerStage.startsWith('campus') ? 'high' : 'medium',
-      module: 'A4 篇幅均衡',
-      message: `预计篇幅占比 ${estimatedPageFillPercent}%，超出当前策略建议上限（${maxAllowedFill}%）`,
-      fixHint: '建议在排版中切换「紧凑一页纸」或精简早期次要经历要点。',
+      module: isEnUi ? 'A4 Layout Balance' : 'A4 篇幅均衡',
+      message: isEnUi
+        ? `Estimated page fill (${estimatedPageFillPercent}%) exceeds the recommended ${maxAllowedFill}% ceiling.`
+        : `预计篇幅占比 ${estimatedPageFillPercent}%，超出当前策略建议上限（${maxAllowedFill}%）`,
+      fixHint: isEnUi
+        ? 'Switch to Compact density or tighten older secondary bullets.'
+        : '建议在排版中切换「紧凑一页纸」或精简早期次要经历要点。',
       targetRef: { section: 'layout' },
     });
   }
@@ -1291,12 +1680,25 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
 
   const evidenceDetails: JdKeywordDetail[] = extractedKeywords.map((kw) => {
     const tier = mustLowerSet.has(kw.toLowerCase()) ? 'must-have' : 'nice-to-have';
-    const inExp = matchesKeywordWithSynonyms(experienceCorpus, kw, profile.roleCategory);
-    const inAny = inExp || matchesKeywordWithSynonyms(fullCorpus, kw, profile.roleCategory);
+    const inExp = matchesKeywordWithSynonyms(experienceCorpus, kw, profile.roleCategory, 'experience');
+    const inAny = inExp || matchesKeywordWithSynonyms(fullCorpus, kw, profile.roleCategory, 'skill');
+    const detailMatch = inAny
+      ? matchTechTermWithDetail(inExp ? experienceCorpus : fullCorpus, kw, {
+          roleCategory: profile.roleCategory,
+          sourceType: inExp ? 'experience' : 'skill',
+          uiLocale: options?.uiLocale,
+        })
+      : undefined;
     return {
       keyword: kw,
       tier,
       evidenceLevel: inExp ? 'experience-proven' : inAny ? 'skills-only' : 'missing',
+      ...(detailMatch?.matched
+        ? {
+            matchKind: detailMatch.matchKind,
+            ...(detailMatch.atsBracketHint ? { atsBracketHint: detailMatch.atsBracketHint } : {}),
+          }
+        : {}),
     };
   });
 
@@ -1346,27 +1748,39 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
     checklist.push({
       id: 'jd-missing-kw',
       severity: missingMustHave.length >= 3 ? 'high' : 'medium',
-      module: '目标 JD 必备缺口',
-      message: `目标 JD 必备能力中缺失 ${missingMustHave.length} 项：${missingMustHave.slice(0, 5).join('、')}`,
-      fixHint: '若确实具备真实项目经验，请优先写入工作/项目经历正文（正文实证得分高于仅堆在技能栏）。',
+      module: isEnUi ? 'JD Must-Have Gaps' : '目标 JD 必备缺口',
+      message: isEnUi
+        ? `Missing ${missingMustHave.length} must-have JD requirement(s): ${missingMustHave.slice(0, 5).join(', ')}`
+        : `目标 JD 必备能力中缺失 ${missingMustHave.length} 项：${missingMustHave.slice(0, 5).join('、')}`,
+      fixHint: isEnUi
+        ? 'If backed by real project work, weave proof into Experience/Project bullets (prose proof scores higher than skill-list tags).'
+        : '若确实具备真实项目经验，请优先写入工作/项目经历正文（正文实证得分高于仅堆在技能栏）。',
       targetRef: { section: 'target' },
     });
   } else if (hasTargetJd && missingKeywords.length > 0) {
     checklist.push({
       id: 'jd-missing-nice',
       severity: 'low',
-      module: '目标 JD 加分项',
-      message: `加分能力词尚未体现：${missingKeywords.slice(0, 4).join('、')}`,
-      fixHint: '可在对应项目或技能矩阵中补充相关真实经历以拉高区分度。',
+      module: isEnUi ? 'JD Bonus Skills' : '目标 JD 加分项',
+      message: isEnUi
+        ? `Bonus JD keywords not yet reflected: ${missingKeywords.slice(0, 4).join(', ')}`
+        : `加分能力词尚未体现：${missingKeywords.slice(0, 4).join('、')}`,
+      fixHint: isEnUi
+        ? 'Add genuine project proof or skill tags where applicable to stand out.'
+        : '可在对应项目或技能矩阵中补充相关真实经历以拉高区分度。',
       targetRef: { section: 'skills' },
     });
   } else if (!hasTargetJd) {
     checklist.push({
       id: 'jd-empty',
       severity: 'low',
-      module: '目标 JD 匹配',
-      message: '尚未粘贴目标岗位 JD，当前仅按岗位画像执行通用体检',
-      fixHint: '在「求职定位 & JD 对齐」粘贴完整招聘 JD，即可开启必备/加分三层精准诊断。',
+      module: isEnUi ? 'Target JD Alignment' : '目标 JD 匹配',
+      message: isEnUi
+        ? 'No target JD pasted yet—currently running role-baseline audit only.'
+        : '尚未粘贴目标岗位 JD，当前仅按岗位画像执行通用体检',
+      fixHint: isEnUi
+        ? 'Paste a full job description under Target Role & JD to unlock must-have vs. bonus gap analysis.'
+        : '在「求职定位 & JD 对齐」粘贴完整招聘 JD，即可开启必备/加分三层精准诊断。',
       targetRef: { section: 'target' },
     });
   }
@@ -1376,25 +1790,36 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
   const dimensions: DimensionScore[] = [
     {
       key: 'ats',
-      label: 'ATS 与结构完整度',
+      label: isEnUi ? 'ATS Readability & Structure' : 'ATS 与结构完整度',
       score: Math.max(0, atsScore),
       weight: weights.ats,
-      summary: atsScore >= 90 ? '核心分区齐全，无时间轴/冗余硬伤' : '部分关键分区、时间轴或老简历冗余项待清理',
+      summary: isEnUi
+        ? atsScore >= 90
+          ? 'Core sections complete with clean chronology and zero structural blockers'
+          : 'Some core sections, timeline dates, or legacy redundant fields need cleanup'
+        : atsScore >= 90
+          ? '核心分区齐全，无时间轴/冗余硬伤'
+          : '部分关键分区、时间轴或老简历冗余项待清理',
     },
     {
       key: 'methodology',
-      label: `${recommendedMethodology} 结构深度`,
+      label: isEnUi ? `${recommendedMethodology} Narrative Depth` : `${recommendedMethodology} 结构深度`,
       score: avgBulletScore,
       weight: weights.methodology,
-      summary: `共扫描 ${totalBulletsCount} 条经历要点，结构均分 ${avgBulletScore} 分`,
+      summary: isEnUi
+        ? `Scanned ${totalBulletsCount} bullet(s), averaging ${avgBulletScore}/100 in structural rigor`
+        : `共扫描 ${totalBulletsCount} 条经历要点，结构均分 ${avgBulletScore} 分`,
     },
     {
       key: 'quantification',
-      label: '量化指标密度',
+      label: isEnUi ? 'Quantified Outcome Density' : '量化指标密度',
       score: quantificationScore,
       weight: weights.quantification,
-      summary:
-        totalBulletsCount === 0
+      summary: isEnUi
+        ? totalBulletsCount === 0
+          ? `No bullets yet · Target >= ${targetPercent}% · Score ${quantificationScore}`
+          : `Quantified ${rawQuantPercent}% (${quantifiedCount}/${totalBulletsCount} bullets) · Target >= ${targetPercent}% · Score ${quantificationScore}`
+        : totalBulletsCount === 0
           ? `暂无经历要点 · 目标 ≥ ${targetPercent}% · 折合 ${quantificationScore} 分`
           : `原始量化率 ${rawQuantPercent}%（${quantifiedCount}/${totalBulletsCount} 条）· 目标 ≥ ${targetPercent}% · 折合 ${quantificationScore} 分`,
       rawPercent: rawQuantPercent,
@@ -1404,30 +1829,40 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
     },
     {
       key: 'verbs',
-      label: '行动动词力度',
+      label: isEnUi ? 'Action Verb Strength' : '行动动词力度',
       score: verbScore,
       weight: weights.verbs,
-      summary: repeatedOpeningMessage ?? (
-        weakVerbBullets.length === 0
-          ? '全部要点均采用主动高价值动词起笔'
-          : `发现 ${weakVerbBullets.length} 处「负责/参与」等弱起笔表达`
-      ),
+      summary:
+        repeatedOpeningMessage ??
+        (isEnUi
+          ? weakVerbBullets.length === 0
+            ? 'All bullets lead with active, high-agency execution verbs'
+            : `Found ${weakVerbBullets.length} passive opening(s) ("responsible for / assisted")`
+          : weakVerbBullets.length === 0
+            ? '全部要点均采用主动高价值动词起笔'
+            : `发现 ${weakVerbBullets.length} 处「负责/参与」等弱起笔表达`),
     },
     {
       key: 'layout',
-      label: 'A4 版面均衡度',
+      label: isEnUi ? 'A4 Layout Balance' : 'A4 版面均衡度',
       score: layoutScore,
       weight: weights.layout,
-      summary: `预计容量占比 ${estimatedPageFillPercent}%（上限 ${maxAllowedFill}%）`,
+      summary: isEnUi
+        ? `Estimated A4 capacity ${estimatedPageFillPercent}% (ceiling ${maxAllowedFill}%)`
+        : `预计容量占比 ${estimatedPageFillPercent}%（上限 ${maxAllowedFill}%）`,
     },
     {
       key: 'jdAlignment',
-      label: '岗位 JD 契合度',
+      label: isEnUi ? 'Target JD Fit' : '岗位 JD 契合度',
       score: jdScore,
       weight: weights.jdAlignment,
-      summary: hasTargetJd
-        ? `命中 ${matchedKeywords.length}/${extractedKeywords.length} 词（必备缺口 ${missingMustHave.length} 项）`
-        : `未粘贴 JD（按 ${roleProfile.label} 基准评估）`,
+      summary: isEnUi
+        ? hasTargetJd
+          ? `Matched ${matchedKeywords.length}/${extractedKeywords.length} keywords (${missingMustHave.length} must-have gap(s))`
+          : `No JD pasted (evaluated against ${roleDisplayLabel} baseline)`
+        : hasTargetJd
+          ? `命中 ${matchedKeywords.length}/${extractedKeywords.length} 词（必备缺口 ${missingMustHave.length} 项）`
+          : `未粘贴 JD（按 ${roleProfile.label} 基准评估）`,
     },
   ];
 
@@ -1443,9 +1878,13 @@ export function auditResumeDocument(rawDoc: ResumeDocument): ResumeAuditReport {
     grade,
     estimatedPageFillPercent,
     pageFitStatus,
-    appliedStrategySummary: `${stageProfile.shortLabel} × ${roleProfile.label}${
-      profile.targetIndustry ? `（${profile.targetIndustry}）` : ''
-    } · 推荐 ${recommendedMethodology} · 量化达标线 ${targetPercent}%`,
+    appliedStrategySummary: isEnUi
+      ? `${stageDisplayLabel} × ${roleDisplayLabel}${
+          profile.targetIndustry ? ` (${profile.targetIndustry})` : ''
+        } · Recommended ${recommendedMethodology} · Quantification Target ${targetPercent}%`
+      : `${stageProfile.shortLabel} × ${roleProfile.label}${
+          profile.targetIndustry ? `（${profile.targetIndustry}）` : ''
+        } · 推荐 ${recommendedMethodology} · 量化达标线 ${targetPercent}%`,
     recommendedMethodology,
     dimensions,
     bulletDiagnostics,

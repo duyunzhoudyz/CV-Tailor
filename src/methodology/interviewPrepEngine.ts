@@ -34,6 +34,7 @@ import {
 } from './careerProfiles';
 import { extractJsonObjectFromText } from './resumeOptimizer';
 import { detectUnverifiedJdSkillsAdded } from './aiRiskGuard';
+import { matchesTechTerm } from './techLexicon';
 
 export type FollowUpIssueCode =
   | 'MISSING_METRIC'
@@ -83,9 +84,11 @@ function truncateLabel(text: string, max = 28): string {
  */
 export function buildContextualFollowUpQuestions(
   doc: ResumeDocument,
-  providedAudit?: ResumeAuditReport
+  providedAudit?: ResumeAuditReport,
+  options?: { uiLocale?: 'zh-CN' | 'en-US' }
 ): ContextualFollowUpQuestion[] {
-  const audit = providedAudit ?? auditResumeDocument(doc);
+  const isEn = options?.uiLocale === 'en-US';
+  const audit = providedAudit ?? auditResumeDocument(doc, options?.uiLocale ? { uiLocale: options.uiLocale } : undefined);
   const profile = doc.targetProfile || DEFAULT_TARGET_PROFILE;
   const roleProfile = getRoleCategoryProfile(profile.roleCategory);
 
@@ -112,9 +115,15 @@ export function buildContextualFollowUpQuestions(
     pushCandidate(100 - (quantDim?.score ?? 50) + 25, {
       id: `fq-metric-${missingMetricBullet.bulletId}`,
       issueCode: 'MISSING_METRIC',
-      question: `在「${missingMetricBullet.parentTitle}」里提到“${truncateLabel(missingMetricBullet.text)}”，这件事做完后大概带来了多少量化变化（哪怕是区间或量级）？`,
-      placeholder: `口语直说即可，例如：${roleProfile.kpiPlaceholderHint}`,
-      hint: '你的口语数字会存入已核实事实池（verifiedFacts），供 AI 改写时安全引用，杜绝凭空编造。',
+      question: isEn
+        ? `In "${missingMetricBullet.parentTitle}", you wrote "${truncateLabel(missingMetricBullet.text, 44)}". What measurable change or approximate scale resulted from this work?`
+        : `在「${missingMetricBullet.parentTitle}」里提到“${truncateLabel(missingMetricBullet.text)}”，这件事做完后大概带来了多少量化变化（哪怕是区间或量级）？`,
+      placeholder: isEn
+        ? 'Plain notes work fine, e.g. latency dropped from 320ms to 45ms, or served 12 teams'
+        : `口语直说即可，例如：${roleProfile.kpiPlaceholderHint}`,
+      hint: isEn
+        ? 'Your factual notes are stored in verifiedFacts so AI rewrites never fabricate numbers.'
+        : '你的口语数字会存入已核实事实池（verifiedFacts），供 AI 改写时安全引用，杜绝凭空编造。',
       targetRef: {
         section: missingMetricBullet.section,
         bulletId: missingMetricBullet.bulletId,
@@ -129,9 +138,15 @@ export function buildContextualFollowUpQuestions(
     pushCandidate(100 - (verbDim?.score ?? 55) + 18, {
       id: `fq-verb-${weakVerbBullet.bulletId}`,
       issueCode: 'WEAK_VERB_EXECUTION',
-      question: `在「${weakVerbBullet.parentTitle}」的“${truncateLabel(weakVerbBullet.text)}”中，哪些技术选型、方案设计或关键交付是你亲自拍板主导的？`,
-      placeholder: '例如：我独立设计了核心状态机并主导代码评审，另外 2 位同学按方案配合联调',
-      hint: '明确个人主导边界，方便把「负责/参与」升级为真实可信的高力度动词。',
+      question: isEn
+        ? `In "${weakVerbBullet.parentTitle}" ("${truncateLabel(weakVerbBullet.text, 44)}"), which technical decisions, designs, or deliverables did you personally own?`
+        : `在「${weakVerbBullet.parentTitle}」的“${truncateLabel(weakVerbBullet.text)}”中，哪些技术选型、方案设计或关键交付是你亲自拍板主导的？`,
+      placeholder: isEn
+        ? 'e.g. I designed the core state machine and code reviews while 2 teammates handled integration'
+        : '例如：我独立设计了核心状态机并主导代码评审，另外 2 位同学按方案配合联调',
+      hint: isEn
+        ? 'Clarifies your exact ownership boundary so passive verbs can be replaced accurately.'
+        : '明确个人主导边界，方便把「负责/参与」升级为真实可信的高力度动词。',
       targetRef: {
         section: weakVerbBullet.section,
         bulletId: weakVerbBullet.bulletId,
@@ -148,9 +163,15 @@ export function buildContextualFollowUpQuestions(
     pushCandidate(100 - (methodDim?.score ?? 60) + 14, {
       id: `fq-impact-${noImpactBullet.bulletId}`,
       issueCode: 'NO_BUSINESS_IMPACT',
-      question: `做完「${noImpactBullet.parentTitle}」中的“${truncateLabel(noImpactBullet.text)}”后，直接帮业务方、用户或研发团队省了什么麻烦、解决了什么核心卡点？`,
-      placeholder: '例如：上线前不再需要人工通宵回归，支撑 6 条业务线稳定复用',
-      hint: '补齐「为什么做 + 谁受益」的业务闭环，让经历从执行层跃升到结果层。',
+      question: isEn
+        ? `After completing "${truncateLabel(noImpactBullet.text, 44)}" in "${noImpactBullet.parentTitle}", what concrete bottleneck did it remove for users, stakeholders, or engineers?`
+        : `做完「${noImpactBullet.parentTitle}」中的“${truncateLabel(noImpactBullet.text)}”后，直接帮业务方、用户或研发团队省了什么麻烦、解决了什么核心卡点？`,
+      placeholder: isEn
+        ? 'e.g. Eliminated manual overnight regression checks across 6 product lines'
+        : '例如：上线前不再需要人工通宵回归，支撑 6 条业务线稳定复用',
+      hint: isEn
+        ? 'Connects execution details to real downstream impact.'
+        : '补齐「为什么做 + 谁受益」的业务闭环，让经历从执行层跃升到结果层。',
       targetRef: {
         section: noImpactBullet.section,
         bulletId: noImpactBullet.bulletId,
@@ -168,9 +189,15 @@ export function buildContextualFollowUpQuestions(
     pushCandidate(100 - (jdDim?.score ?? 60) + (missingMust.length > 0 ? 22 : 10), {
       id: `fq-jd-gap-${computeDeterministicHash(focusKeywords.join(',')).toString(16).slice(0, 6)}`,
       issueCode: 'JD_KEYWORD_GAP',
-      question: `目标 JD 重点要求「${focusKeywords.join('、')}」，你过往真实经历或项目中是否实际用过这些技术/方法，或解决过同类场景？`,
-      placeholder: '只填真实用过的部分即可，例如：在旧项目中用过其中 2 项处理高并发场景，其余暂未涉及',
-      hint: '只补充真实具备的证据，绝不为了凑关键词硬塞没做过的技能。',
+      question: isEn
+        ? `The target JD highlights "${focusKeywords.join(', ')}". Have you genuinely used any of these tools/methods or solved equivalent problems in past work?`
+        : `目标 JD 重点要求「${focusKeywords.join('、')}」，你过往真实经历或项目中是否实际用过这些技术/方法，或解决过同类场景？`,
+      placeholder: isEn
+        ? 'Include only what you actually used, e.g. used 2 of them in a prior service; not exposed to the rest yet'
+        : '只填真实用过的部分即可，例如：在旧项目中用过其中 2 项处理高并发场景，其余暂未涉及',
+      hint: isEn
+        ? 'Add real evidence only—never stuff unverified skills.'
+        : '只补充真实具备的证据，绝不为了凑关键词硬塞没做过的技能。',
       targetRef: { section: 'target' },
     });
   }
@@ -181,9 +208,15 @@ export function buildContextualFollowUpQuestions(
     pushCandidate(76, {
       id: 'fq-mgmt-scope',
       issueCode: 'MANAGEMENT_SCOPE_GAP',
-      question: '你实际带队/统筹过多少人的团队或跨部门项目群，承担了哪些目标拆解、预算或损益（P&L）责任？',
-      placeholder: '例如：直接管理 8 人前端小组，跨产研统筹 25 人季度大版本交付',
-      hint: '管理岗与总监职级首屏最看重管理半径与商业结果。',
+      question: isEn
+        ? 'How many people or cross-functional streams did you lead, and what delivery, budget, or P&L scope did you own?'
+        : '你实际带队/统筹过多少人的团队或跨部门项目群，承担了哪些目标拆解、预算或损益（P&L）责任？',
+      placeholder: isEn
+        ? 'e.g. Managed an 8-engineer squad and coordinated a 25-person quarterly release'
+        : '例如：直接管理 8 人前端小组，跨产研统筹 25 人季度大版本交付',
+      hint: isEn
+        ? 'Leadership roles are evaluated immediately on team scope and business accountability.'
+        : '管理岗与总监职级首屏最看重管理半径与商业结果。',
       targetRef: { section: 'basics' },
     });
   }
@@ -195,9 +228,15 @@ export function buildContextualFollowUpQuestions(
     pushCandidate(68, {
       id: 'fq-timeline-gap',
       issueCode: 'TIMELINE_GAP',
-      question: '空窗期或经历间隔期间，你完成了哪些独立项目、开源贡献、技术深造或专业认证？',
-      placeholder: '例如：独立开发开源工具并上线 2 个版本，同时考取了行业认证',
-      hint: '用持续产出正向对冲空窗期疑虑，无需致歉式解释。',
+      question: isEn
+        ? 'During your career break or transition window, what independent projects, open-source contributions, coursework, or certifications did you complete?'
+        : '空窗期或经历间隔期间，你完成了哪些独立项目、开源贡献、技术深造或专业认证？',
+      placeholder: isEn
+        ? 'e.g. Shipped 2 releases of an open-source CLI and earned an industry certification'
+        : '例如：独立开发开源工具并上线 2 个版本，同时考取了行业认证',
+      hint: isEn
+        ? 'Demonstrates continuous momentum without apologetic framing.'
+        : '用持续产出正向对冲空窗期疑虑，无需致歉式解释。',
       targetRef: { section: 'projects' },
     });
   }
@@ -554,34 +593,54 @@ export interface InterviewPrepPackResult extends InterviewPrepPack {
   seedUsed: number;
 }
 
-function includesKeywordIgnoreCase(haystack: string, keyword: string): boolean {
+function includesSubstringIgnoreCase(haystack: string, needle: string): boolean {
   const cleanHaystack = haystack.toLowerCase();
-  const cleanKeyword = keyword.trim().toLowerCase();
-  return Boolean(cleanKeyword) && cleanHaystack.includes(cleanKeyword);
+  const cleanNeedle = needle.trim().toLowerCase();
+  return Boolean(cleanNeedle) && cleanHaystack.includes(cleanNeedle);
+}
+
+function matchesInterviewKeyword(
+  haystack: string,
+  keyword: string,
+  roleCategory?: RoleCategory,
+  sourceType?: string
+): boolean {
+  const kw = keyword.trim();
+  if (!kw || !haystack) return false;
+  return matchesTechTerm(haystack, kw, { roleCategory, sourceType });
 }
 
 function isKeywordMentionedInResume(doc: ResumeDocument, keyword: string): boolean {
   const kw = keyword.trim();
   if (!kw) return false;
-  const proseChunks: string[] = [
-    doc.basics.headline,
-    doc.basics.summary,
-    ...doc.skills.flatMap((s) => [s.category, ...s.items]),
+  const roleCategory = doc.targetProfile?.roleCategory;
+  const expProjCorpus = [
     ...doc.experience.flatMap((e) => [
       e.company,
       e.role,
-      ...e.techStack,
       ...e.bullets.map((b) => b.text),
     ]),
     ...doc.projects.flatMap((p) => [
       p.name,
       p.role,
       p.summary || '',
-      ...p.techStack,
       ...p.bullets.map((b) => b.text),
     ]),
-  ];
-  return includesKeywordIgnoreCase(proseChunks.join(' \n '), kw);
+  ].join(' \n ');
+  if (matchesTechTerm(expProjCorpus, kw, { roleCategory, sourceType: 'experience' })) {
+    return true;
+  }
+  const skillCertCorpus = [
+    doc.basics.headline,
+    doc.basics.summary,
+    ...doc.skills.flatMap((s) => [s.category, ...s.items]),
+    ...doc.experience.flatMap((e) => e.techStack),
+    ...doc.projects.flatMap((p) => p.techStack),
+    ...doc.certifications,
+    ...doc.education.flatMap((ed) => [ed.school, ed.degree, ed.major, ed.honors || '']),
+    ...(doc.customSections || []).flatMap((cs) => [cs.title, ...cs.items]),
+  ].join(' \n ');
+  return matchesTechTerm(skillCertCorpus, kw, { roleCategory, sourceType: 'skill' });
 }
 
 /**
@@ -606,33 +665,41 @@ export function selectHighRiskForcedKeywords(
   }
   if (deduped.length === 0) return [];
 
+  const roleCategory = doc.targetProfile?.roleCategory;
   const expProjProse = [
-    ...doc.experience.flatMap((e) => [...e.techStack, ...e.bullets.map((b) => b.text)]),
-    ...doc.projects.flatMap((p) => [p.summary || '', ...p.techStack, ...p.bullets.map((b) => b.text)]),
-  ]
-    .join(' \n ')
-    .toLowerCase();
-  const skillsProse = doc.skills
-    .flatMap((s) => s.items)
-    .join(' ')
-    .toLowerCase();
-  const mustHaveSet = new Set(
-    audit.jdMatch.evidenceDetails
-      .filter((d) => d.tier === 'must-have')
-      .map((d) => d.keyword.toLowerCase())
-  );
+    ...doc.experience.flatMap((e) => e.bullets.map((b) => b.text)),
+    ...doc.projects.flatMap((p) => [p.summary || '', ...p.bullets.map((b) => b.text)]),
+  ].join(' \n ');
+  const expProjStack = [
+    ...doc.experience.flatMap((e) => e.techStack),
+    ...doc.projects.flatMap((p) => p.techStack),
+  ].join(' \n ');
+  const skillsProse = [
+    ...doc.skills.flatMap((s) => [s.category, ...s.items]),
+    ...doc.certifications,
+    ...(doc.customSections || []).flatMap((cs) => [cs.title, ...cs.items]),
+  ].join(' \n ');
+  const mustHaveList = audit.jdMatch.evidenceDetails
+    .filter((d) => d.tier === 'must-have')
+    .map((d) => d.keyword);
 
   const scored = deduped.map((kw, index) => {
-    const lower = kw.toLowerCase();
-    const inProse = expProjProse.includes(lower);
-    const inSkills = skillsProse.includes(lower);
+    const inProse =
+      matchesTechTerm(expProjProse, kw, { roleCategory, sourceType: 'experience' }) ||
+      matchesTechTerm(expProjStack, kw, { roleCategory, sourceType: 'skill' });
+    const inSkills = matchesTechTerm(skillsProse, kw, { roleCategory, sourceType: 'skill' });
+    const isMustHave = mustHaveList.some(
+      (mustKw) =>
+        mustKw.toLowerCase() === kw.toLowerCase() ||
+        matchesTechTerm(mustKw, kw, { roleCategory, sourceType: 'skill' })
+    );
     let riskScore = 10;
     if (!inProse && !inSkills) {
       riskScore = 30;
     } else if (!inProse && inSkills) {
       riskScore = 20;
     }
-    if (mustHaveSet.has(lower)) {
+    if (isMustHave) {
       riskScore += 5;
     }
     return { kw, riskScore, index };
@@ -655,7 +722,7 @@ function hasUnverifiedComparison(text: string, sources: string[]): boolean {
     const claim = sentence.slice(comparison.index).trim().replace(/[.!?]+$/, '');
     const hasOptions = /(?:多[个种套项]|[两三四五几各][个种套项]|[2-9]\s*[个种套项]|不同|其他|备选|哪些)(?:技术)?(?:备选)?(?:方案|选项|实现|策略|做法)|[、，,]|\b(?:and|versus|vs\.?|alternatives?|options?)\b|(?:与|以及|和)/i.test(claim);
     if (!hasOptions || /^(?:对比|比较|对照)(?:了)?\s*(?:上线|优化|调整|改造|上线优化)?前(?:与|和)?后/.test(claim)) return false;
-    return !sources.length || sources.some((source) => !includesKeywordIgnoreCase(source, claim));
+    return !sources.length || sources.some((source) => !includesSubstringIgnoreCase(source, claim));
   });
 }
 
@@ -677,11 +744,11 @@ function buildInterviewGroundingCheck(doc: ResumeDocument) {
   return (q: InterviewStarQuestion): InterviewStarQuestion => {
     const source = q.linkedSource.trim().toLowerCase();
     const fromLink = entries.filter((entry) => source === entry.id.toLowerCase() || source === entry.label.toLowerCase() ||
-      includesKeywordIgnoreCase(source, entry.name) || (source.length >= 4 && includesKeywordIgnoreCase(entry.label, source)));
-    const inQuestion = entries.filter((entry) => includesKeywordIgnoreCase(q.question, entry.name));
+      includesSubstringIgnoreCase(source, entry.name) || (source.length >= 4 && includesSubstringIgnoreCase(entry.label, source)));
+    const inQuestion = entries.filter((entry) => includesSubstringIgnoreCase(q.question, entry.name));
     const quoted = Array.from(q.question.matchAll(/[「“]([^」”]{4,})[」”]/g), (m) => m[1]);
     const targets = inQuestion.length ? inQuestion : fromLink.length ? fromLink
-      : entries.filter((entry) => quoted.some((phrase) => includesKeywordIgnoreCase(entry.text, phrase)));
+      : entries.filter((entry) => quoted.some((phrase) => includesSubstringIgnoreCase(entry.text, phrase)));
     if (!targets.length && doc.experience.length && /(?:最近|最新)(?:的|一段)?(?:工作|任职)?经历|\bmost recent (?:job|role)\b/i.test(q.question)) {
       targets.push(entries[0]);
     }
@@ -880,8 +947,8 @@ ${buildUntrustedDataGuard([wrapped.tagName])}`;
         selectedForcedKeywords.length > 0 &&
         selectedForcedKeywords.some(
           (kw) =>
-            includesKeywordIgnoreCase(q.question, kw) ||
-            includesKeywordIgnoreCase(q.linkedSource || '', kw)
+            matchesInterviewKeyword(q.question, kw, profile.roleCategory, 'experience') ||
+            matchesInterviewKeyword(q.linkedSource || '', kw, profile.roleCategory, 'skill')
         );
       if (!matchesSelectedKeyword) {
         nextCategory = 'architecture-depth';
@@ -898,8 +965,8 @@ ${buildUntrustedDataGuard([wrapped.tagName])}`;
     const coveredSelected = selectedForcedKeywords.filter((kw) =>
       normalizedQuestions.some(
         (q) =>
-          includesKeywordIgnoreCase(q.question, kw) ||
-          includesKeywordIgnoreCase(q.linkedSource || '', kw)
+          matchesInterviewKeyword(q.question, kw, profile.roleCategory, 'experience') ||
+          matchesInterviewKeyword(q.linkedSource || '', kw, profile.roleCategory, 'skill')
       )
     );
     if (coveredSelected.length === 0) {
@@ -1006,7 +1073,7 @@ export function buildLocalInterviewPrepPack(
       audit.jdMatch.matchedKeywords.length > 0
         ? `，我的实战积累与岗位要求的 ${audit.jdMatch.matchedKeywords.slice(0, 4).join('、')} 高度重合`
         : ''
-    }，希望能把过往已验证的工程与方法论沉淀带入团队。`,
+    }，希望能把过往已验证的工程与方法论积累带入团队。`,
   ].join('\n');
 
   const pressureQuestions: InterviewStarQuestion[] = [];
@@ -1090,7 +1157,7 @@ export function buildLocalInterviewPrepPack(
       starAnswerFramework: {
         situationTask: `交代${latestExp.company}对应业务的核心约束（成本、工期、兼容性或稳定性要求）。`,
         action: `说明你提出的两套备选方案及最终权衡依据，重点突出关键风险控制手段。`,
-        result: `复盘上线后的长期收益、团队复用效果以及沉淀下来的工程规范。`,
+        result: `复盘上线后的长期收益、团队复用效果以及建立起来的工程规范。`,
       },
       followUpProbes: [
         '当时团队内部或上下游对这个方案有反对意见吗？你是如何推动达成共识的？',

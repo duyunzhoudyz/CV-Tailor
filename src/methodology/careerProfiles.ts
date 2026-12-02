@@ -21,7 +21,9 @@ export interface TreeOption {
 export interface CareerStageProfile {
   id: CareerStage;
   label: string;
+  labelEn?: string;
   shortLabel: string;
+  shortLabelEn?: string;
   description: string;
   recommendedSectionOrder: ResumeSectionKey[];
   defaultMethodology: 'XYZ' | 'STAR' | 'CAR';
@@ -43,6 +45,7 @@ export interface CareerStageProfile {
 export interface RoleCategoryProfile {
   id: RoleCategory;
   label: string;
+  labelEn?: string;
   description: string;
   subcategories: Array<{ value: string; label: string }>;
   defaultMethodology: 'XYZ' | 'STAR' | 'CAR';
@@ -53,7 +56,9 @@ export interface RoleCategoryProfile {
   domainKeywordsEn: string[];
   synonyms: Record<string, string[]>;
   extraStrongVerbs: string[];
+  extraStrongVerbsEn?: string[];
   kpiPlaceholderHint: string;
+  kpiPlaceholderHintEn?: string;
   promptGuidance: string;
 }
 
@@ -519,6 +524,37 @@ export const ROLE_CATEGORY_PROFILES: Record<RoleCategory, RoleCategoryProfile> =
     extraStrongVerbs: ['建立', '梳理', '优化', '压降', '把控', '推进', '落地', '保障'],
     kpiPlaceholderHint: '如审批周期缩短 X 天、采购/人力成本节降 Y%、招聘到面率提升 Z% 或合规审计零差错',
     promptGuidance: '通用职能岗位突出制度与流程标准化、风险合规把控、跨部门服务规模及成本/周期节约等可量化运营效率。',
+  },
+  'general-business': {
+    id: 'general-business',
+    label: '通用专业岗 / 泛行业业务',
+    labelEn: 'General Professional & Cross-Industry',
+    description: '医疗临床、教育教研、机械制造、建筑工程、综合项目及跨行业专业岗位',
+    subcategories: [
+      { value: 'healthcare-clinical', label: '医疗卫生 / 临床 / 医药专业岗' },
+      { value: 'education-training', label: '教育教学 / 教研 / 培训师' },
+      { value: 'manufacturing-eng', label: '智能制造 / 机械 / 电气 / 质量工程' },
+      { value: 'project-delivery', label: '项目管理 / 交付实施 / 客户成功' },
+      { value: 'cross-industry-pro', label: '综合专业技术与行业顾问' },
+    ],
+    defaultMethodology: 'STAR',
+    recommendedTemplateId: 'ats-standard',
+    quantificationTargetAdjust: -0.06,
+    domainKeywordsZh: [
+      '项目交付', '质量管控', '流程标准化', '安全合规', '服务满意度', '客户成功',
+      '成本控制', '周期优化', '跨部门协同', '现场实施', '方案评审', '风险排查',
+      '良率提升', '诊疗规范', '课程研发', '培训覆盖', '验收合格率',
+    ],
+    domainKeywordsEn: ['SOP', 'KPI', 'OKR', 'ROI', 'SLA', 'PMP', 'ISO', 'QA', 'QC', 'EHS', 'GMP'],
+    synonyms: {
+      '质量管控': ['质量管控', '质量保障', 'qa', 'qc', '良率提升', '验收合格率'],
+      '流程标准化': ['流程标准化', 'sop', '作业规范'],
+    },
+    extraStrongVerbs: ['推进', '构建', '优化', '保障', '梳理', '落实', '把控', '交付'],
+    extraStrongVerbsEn: ['delivered', 'standardized', 'streamlined', 'coordinated', 'improved'],
+    kpiPlaceholderHint: '如服务/接诊/授课规模达 X 人次、交付周期缩短 Y%、一次验收合格率达 Z% 或差错率下降 W%',
+    kpiPlaceholderHintEn: 'e.g. served X+ clients/patients/learners, shortened delivery cycle by Y%, or achieved Z% pass/compliance rate',
+    promptGuidance: '泛行业专业岗位严禁套用互联网前端/后端专有指标（如 LCP/QPS），应围绕本行业真实工作量级、质量合格率、服务覆盖规模、安全合规记录与效率改善展开阐述。',
   },
 };
 
@@ -1812,7 +1848,7 @@ export function getCareerStageProfile(stage: CareerStage): CareerStageProfile {
 }
 
 export function getRoleCategoryProfile(category: RoleCategory): RoleCategoryProfile {
-  return ROLE_CATEGORY_PROFILES[category] || ROLE_CATEGORY_PROFILES.frontend;
+  return ROLE_CATEGORY_PROFILES[category] || ROLE_CATEGORY_PROFILES['general-business'];
 }
 
 const ZH_DIGIT_YEARS: Record<string, number> = {
@@ -1868,21 +1904,37 @@ function estimateFullTimeExperienceYears(
   explicitYears: number | null,
 ): number | null {
   if (!experienceDates?.length) return explicitYears;
-  let totalFullTimeMonths = 0;
+  const intervals: Array<[number, number]> = [];
   let excludedCount = 0;
 
   for (const item of experienceDates) {
-    if (item.employmentType === 'internship' || item.employmentType === 'part-time' ||
-      /(?:实习|兼职|\bintern(?:ship)?\b|\bpart[- ]time\b)/i.test(item.role || '')) {
+    if (
+      item.employmentType === 'internship' ||
+      item.employmentType === 'part-time' ||
+      item.employmentType === 'freelance' ||
+      /(?:实习|兼职|自由职业|\bintern(?:ship)?\b|\bpart[- ]time\b|\bfreelance\b)/i.test(item.role || '')
+    ) {
       excludedCount += 1;
       continue;
     }
     const startIdx = parseDateToMonthIndex(item.startDate || '');
     const endIdx = parseDateToMonthIndex(item.endDate || '');
     if (startIdx !== null && endIdx !== null && endIdx >= startIdx) {
-      totalFullTimeMonths += Math.max(1, endIdx - startIdx + 1);
+      intervals.push([startIdx, endIdx]);
     }
   }
+
+  intervals.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged: Array<[number, number]> = [];
+  for (const [s, e] of intervals) {
+    const prev = merged[merged.length - 1];
+    if (prev && s <= prev[1]) {
+      prev[1] = Math.max(prev[1], e);
+    } else {
+      merged.push([s, e]);
+    }
+  }
+  const totalFullTimeMonths = merged.reduce((sum, [s, e]) => sum + Math.max(1, e - s + 1), 0);
 
   // With excluded roles, prefer dated full-time work; otherwise keep the stated years if a full-time role exists.
   if (!excludedCount && explicitYears !== null) return explicitYears;
@@ -1892,7 +1944,7 @@ function estimateFullTimeExperienceYears(
 
 /**
  * Infers an initial CareerStage + RoleCategory + RoleLevel from imported text or JSON Resume fields
- * so old resumes immediately receive tailored auditing instead of generic defaults.
+ * so old resumes immediately receive tailored auditing instead of misleading tech defaults.
  */
 export function inferTargetProfileFromContent(input: {
   headline?: string;
@@ -1910,33 +1962,55 @@ export function inferTargetProfileFromContent(input: {
   const combined = `${input.targetRole || ''} ${input.headline || ''} ${input.summary || ''}`.toLowerCase();
   const roleLead = `${input.targetRole || ''} ${input.headline || ''}`.toLowerCase();
 
-  let roleCategory: RoleCategory = 'frontend';
+  let roleCategory: RoleCategory = 'general-business';
   let roleSubcategory = '';
 
-  if (/(大模型|llm|rag|agent|算法|机器学习|深度学习|pytorch|nlp|cv|推荐算法|研究员)/i.test(combined)) {
+  const isAiResearcher =
+    /(?:ai|人工智能|算法|大模型|llm|rag|机器学习|深度学习|多模态|nlp|自然语言|计算机视觉|computer\s+vision|强化学习|pytorch|数据科学)[\s\S]{0,18}研究员|研究员[\s\S]{0,18}(?:ai|人工智能|算法|大模型|llm|rag|机器学习|深度学习|多模态|nlp|自然语言|计算机视觉|computer\s+vision|强化学习|pytorch)/i.test(
+      combined,
+    );
+  const hasAiDomainSignal =
+    /(?:大模型|\bllm\b|\brag\b|\bai\s*agent\b|智能体|推荐算法|搜索算法|广告算法|算法工程|算法专家|机器学习|深度学习|pytorch|\bnlp\b|计算机视觉|computer\s+vision|\bcv\s*(?:算法|模型|方向|工程)|\bsft\b|\brlhf\b|\bvllm\b)/i.test(
+      combined,
+    ) || isAiResearcher;
+
+  if (hasAiDomainSignal) {
     roleCategory = 'ai-algorithm';
     roleSubcategory = 'llm-agent-rag';
-  } else if (/(前端|react|vue|typescript|客户端|ios|android|全栈|web|小程序)/i.test(combined)) {
+  } else if (/(?:前端|\breact\b|\bvue\b|\btypescript\b|客户端|\bios\b|\bandroid\b|全栈|\bweb\s*(?:前端|开发|工程|应用|架构)|小程序|next\.js)/i.test(combined)) {
     roleCategory = 'frontend';
-    roleSubcategory = /(ai|大模型|llm)/i.test(combined) ? 'ai-frontend' : 'react-workbench';
-  } else if (/(后端|golang|\bgo\b|java|分布式|微服务|架构师|sre|devops|云原生|数据库|c\+\+|rust)/i.test(combined)) {
+    roleSubcategory = /(?:\bai\b|大模型|\bllm\b)/i.test(combined) ? 'ai-frontend' : 'react-workbench';
+  } else if (/(?:后端|服务端|golang|\bgo\b\s*(?:语言|开发|后端|微服务|工程)|\bjava\b|分布式|微服务|系统架构师|云原生|\bsre\b|\bdevops\b|数据库内核|c\+\+|\brust\b)/i.test(combined)) {
     roleCategory = 'backend';
-    roleSubcategory = /(go|分布式)/i.test(combined) ? 'go-distributed' : 'java-microservice';
-  } else if (/(产品经理|产品负责人|\bpm\b|saas|plg|商业化|prd)/i.test(combined)) {
+    roleSubcategory = /(?:\bgo\b|golang|分布式)/i.test(combined) ? 'go-distributed' : 'java-microservice';
+  } else if (/(?:产品经理|产品负责人|\bpm\b|\bsaas\b|\bplg\b|商业化产品|\bprd\b)/i.test(combined)) {
     roleCategory = 'product';
-    roleSubcategory = /(ai|大模型)/i.test(combined) ? 'ai-pm' : 'saas-b2b-pm';
-  } else if (/(ui|ux|交互设计|视觉设计|设计系统|figma|品牌设计)/i.test(combined)) {
+    roleSubcategory = /(?:\bai\b|大模型)/i.test(combined) ? 'ai-pm' : 'saas-b2b-pm';
+  } else if (/(?:\bui\b|\bux\b|交互设计|视觉设计|设计系统|figma|品牌设计)/i.test(combined)) {
     roleCategory = 'design';
     roleSubcategory = 'product-ux';
-  } else if (/(运营|增长|市场|投放|gmv|roi|私域|电商|新媒体)/i.test(combined)) {
+  } else if (/(?:用户运营|内容运营|活动运营|增长运营|新媒体运营|电商运营|私域|投放|\bgmv\b|\broas\b|市场营销|渠道运营)/i.test(combined) || (/(?:运营|增长|市场)/i.test(roleLead) && !/(?:医院运营|临床|财务|审计|制造)/i.test(combined))) {
     roleCategory = 'operations';
     roleSubcategory = 'user-growth-ops';
-  } else if (/(总监|vp|cto|gm|负责人|经理|主管|p&l|团队管理)/i.test(combined)) {
+  } else if (/(?:总监|\bvp\b|\bcto\b|\bgm\b|事业部负责人|研发负责人|产研负责人|技术负责人|\bp&l\b|团队管理)/i.test(combined)) {
     roleCategory = 'management';
     roleSubcategory = 'eng-director';
-  } else if (/(hr|招聘|财务|法务|合规|供应链|采购|咨询|行政|审计)/i.test(combined)) {
+  } else if (/(?:\bhr\b|hrbp|人力资源|招聘|财务|会计|税务|审计|\bcpa\b|\bcfa\b|法务|合规|律师|供应链|采购|战略咨询|管理咨询|投研|宏观经济|行业研究|证券分析|风控|行政)/i.test(combined)) {
     roleCategory = 'general-function';
-    roleSubcategory = 'hr-talent';
+    roleSubcategory = /(?:财务|会计|税务|审计|\bcpa\b|\bcfa\b|投研|宏观经济|行业研究|证券)/i.test(combined)
+      ? 'finance-audit'
+      : /(?:法务|合规|律师|风控)/i.test(combined)
+        ? 'legal-compliance'
+        : 'hr-talent';
+  } else if (/(?:医生|医师|临床|护理|药师|医药|医院)/i.test(combined)) {
+    roleCategory = 'general-business';
+    roleSubcategory = 'healthcare-clinical';
+  } else if (/(?:教师|老师|教研|讲师|班主任|教学|课程)/i.test(combined)) {
+    roleCategory = 'general-business';
+    roleSubcategory = 'education-training';
+  } else if (/(?:机械|电气|自动化|硬件|结构工程|工艺|制造|土木|建筑工程)/i.test(combined)) {
+    roleCategory = 'general-business';
+    roleSubcategory = 'manufacturing-eng';
   }
 
   let careerStage: CareerStage = 'employed-active';

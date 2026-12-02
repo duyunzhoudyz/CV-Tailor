@@ -17,7 +17,14 @@ import {
   normalizeDateToken,
 } from '../core/resumeSchema';
 import { ROLE_CATEGORY_PROFILES, getRoleCategoryProfile } from './careerProfiles';
+import {
+  METRIC_PLACEHOLDER_REGEX,
+  getMetricPlaceholderHint,
+} from './methodologyContract';
 import { extractJdKeywords } from './resumeAuditEngine';
+import { matchesTechTerm, resolveTechSynonyms } from './techLexicon';
+
+export { METRIC_PLACEHOLDER_REGEX, getMetricPlaceholderHint };
 
 export type AiRiskWarningCode =
   | 'UNVERIFIED_NUMBER'
@@ -122,47 +129,6 @@ const TECH_VERSION_EXEMPTION_REGEX =
   /\b(?:python|vue|react|angular|next(?:\.js)?|nuxt|node(?:\.js)?|java|jdk|jre|go|golang|rust|c\+\+|typescript|javascript|es|html|css|http|https|oauth|tls|ssl|ipv|mysql|postgresql|postgres|redis|kafka|docker|k8s|kubernetes|gpt|claude|qwen|glm|llama|deepseek|gemini|vite|webpack|tailwind|spring(?:\s+boot)?|cuda|tensorrt|ios|android|wcag|iso|rfc|cet|web|ts|php|ruby|swift|kotlin|dotnet|\.net|rollup|graphql|grpc|protobuf|linux|ubuntu|centos|windows|macos)\s*[/._-]?\s*v?\d+(?:\.\d+)*(?:[a-z])?\b/gi;
 
 const STANDALONE_SEMVER_REGEX = /\bv\d+(?:\.\d+)+\b/gi;
-
-const BRACKETED_PLACEHOLDER_LABEL =
-  '(?:待补充(?:量化指标|指标|数据|结果)?|待填(?:写)?|待确认|待完善|[mM][eE][tT][rR][iI][cC]\\b|[pP][lL][aA][cC][eE][hH][oO][lL][dD][eE][rR]\\b|[tT][oO][dD][oO]\\b|[tT][bB][dD]\\b|[tT][bB][aA]\\b|[fF][iI][xX][mM][eE]\\b)';
-const PLACEHOLDER_LABEL =
-  /(?:待补充(?:量化指标|指标|数据|结果)?|待填(?:写)?|待确认|待完善|metric\b|placeholder\b|todo\b|tbd\b|tba\b|fixme\b)/i;
-const BRACKETED_LABELED_PLACEHOLDER = `(?:[\\[［【]\\s*${BRACKETED_LABELED_INNER()}[\\]］】]|[(（]\\s*${BRACKETED_PAREN_INNER()}[)）])`;
-
-function BRACKETED_LABELED_INNER(): string {
-  return `${BRACKETED_PLACEHOLDER_LABEL}[^\\]］】]*`;
-}
-
-function BRACKETED_PAREN_INNER(): string {
-  return `${BRACKETED_PLACEHOLDER_LABEL}[^)）]*`;
-}
-
-const BRACKETED_ELLIPSIS_OR_BLANK =
-  '(?:[\\[［【]\\s*(?:\\.{3,}|…+|_+|[xX]{1,3}\\s*[%％]?|N\\/A)\\s*[\\]］】]|[(（]\\s*(?:\\.{3,}|…+|_+|[xX]{1,3}\\s*[%％]?|N\\/A)\\s*[)）])';
-const STANDALONE_PLACEHOLDER_TOKEN =
-  '(?:\\b(?:TBD|TODO|TBA|FIXME)\\b|待补充(?:量化指标|指标|数据|结果)?|待填写|待填|待确认|(?<![A-Za-z0-9])[Xx]{1,3}\\s*(?:%|％|倍|ms|s(?![A-Za-z])|万|亿|pp|pt)(?![A-Za-z0-9]))';
-
-export const METRIC_PLACEHOLDER_REGEX = new RegExp(
-  `${BRACKETED_LABELED_PLACEHOLDER}|${BRACKETED_ELLIPSIS_OR_BLANK}|${STANDALONE_PLACEHOLDER_TOKEN}`,
-  'g'
-);
-
-export function getMetricPlaceholderHint(placeholder: string): string {
-  const trimmed = placeholder.trim();
-  const isBracketed =
-    (trimmed.startsWith('[') && trimmed.endsWith(']')) ||
-    (trimmed.startsWith('［') && trimmed.endsWith('］')) ||
-    (trimmed.startsWith('【') && trimmed.endsWith('】')) ||
-    (trimmed.startsWith('(') && trimmed.endsWith(')')) ||
-    (trimmed.startsWith('（') && trimmed.endsWith('）'));
-  if (!isBracketed) return '';
-  const inner = trimmed
-    .slice(1, -1)
-    .replace(new RegExp(`^\\s*${PLACEHOLDER_LABEL.source}\\s*[:：]?\\s*`, 'i'), '')
-    .trim();
-  if (!inner || /^(?:\.{3,}|…+|_+|N\/A)$/i.test(inner)) return '';
-  return inner;
-}
 
 // Note: "0-1 / 从0到1" is intentionally NOT globally exempted here; it is gated by source grounding!
 const B2B_B2C_EXEMPTION_REGEX = /\b(?:b2b|b2c|c2c|o2o|b2b2c|2b|2c)\b/gi;
@@ -1924,8 +1890,11 @@ const GLOBAL_TECH_SYNONYM_GROUPS: ReadonlyArray<ReadonlyArray<string>> = [
 function containsHardSkillToken(corpus: string, skill: string): boolean {
   const trimmed = skill.trim();
   if (!trimmed) return false;
-  const lowerCorpus = corpus.normalize('NFKC').toLowerCase();
   const lowerSkill = trimmed.normalize('NFKC').toLowerCase();
+  if (lowerSkill === 'go' || lowerSkill === 'c' || lowerSkill.startsWith('.')) {
+    return matchesTechTerm(corpus, trimmed, { allowSynonyms: false });
+  }
+  const lowerCorpus = corpus.normalize('NFKC').toLowerCase();
 
   if (/^[a-z0-9+#./\s-]+$/i.test(lowerSkill)) {
     const escaped = escapeRegexLiteral(lowerSkill).replace(/\\\s+/g, '\\s+');
@@ -1941,11 +1910,14 @@ function buildSkillEquivalentSet(skill: string, roleCategory?: RoleCategory): st
 
   // Strip trailing major version so "React 19" in techStack grounds "React" in JD (and vice versa if base matches,
   // note version numbers themselves are checked separately by numeric guard!)
-  const baseWithoutVer = lower.replace(/\s+v?\d+(?:\.\d+)*$/, '').trim();
+  const baseWithoutVer = lower.replace(/\s*v?\d+(?:\.\d+)*$/, '').trim();
   if (baseWithoutVer.length >= 2) {
     equivalents.add(baseWithoutVer);
   }
 
+  for (const syn of resolveTechSynonyms(skill, roleCategory)) {
+    equivalents.add(syn.toLowerCase());
+  }
   for (const group of GLOBAL_TECH_SYNONYM_GROUPS) {
     if (group.includes(lower) || group.includes(baseWithoutVer)) {
       for (const alias of group) equivalents.add(alias);
@@ -2046,7 +2018,9 @@ export function detectUnverifiedJdSkillsAdded(params: {
     if (!containsHardSkillToken(params.rewrittenText, skill)) continue;
 
     const equivalents = buildSkillEquivalentSet(skill, params.roleCategory);
-    const isGrounded = equivalents.some((eq) => containsHardSkillToken(groundedSkillCorpus, eq));
+    const isGrounded =
+      matchesTechTerm(groundedSkillCorpus, skill, { roleCategory: params.roleCategory }) ||
+      equivalents.some((eq) => containsHardSkillToken(groundedSkillCorpus, eq));
     if (!isGrounded) {
       flaggedLower.add(lower);
       for (const eq of equivalents) flaggedLower.add(eq);

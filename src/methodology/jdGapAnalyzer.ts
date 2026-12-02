@@ -3,9 +3,15 @@ import {
   type ResumeDocument,
   type RoleCategory,
 } from '../core/resumeSchema';
-import { getRoleCategoryProfile } from './careerProfiles';
-import { METRIC_PLACEHOLDER_REGEX } from './aiRiskGuard';
+import { METRIC_PLACEHOLDER_REGEX } from './methodologyContract';
+import { resolveLocalizedResumeView } from './localizedView';
 import { METRIC_REGEX, extractJdKeywords } from './resumeAuditEngine';
+import {
+  buildTechBoundaryRegex,
+  matchTechTermWithDetail,
+  matchesTechTerm,
+  type TechMatchKind,
+} from './techLexicon';
 
 export interface JobMetadata {
   role: string;
@@ -24,6 +30,8 @@ export interface JdGapKeywordDetail {
   provenSources?: MasterEvidenceMatch[];
   masterSources?: MasterEvidenceMatch[];
   masterHasExperienceEvidence?: boolean;
+  matchKind?: TechMatchKind;
+  atsBracketHint?: string;
 }
 
 export interface MasterEvidenceMatch {
@@ -36,6 +44,7 @@ export interface MasterEvidenceMatch {
 
 export interface TieredJdHardGate {
   kind: 'degree' | 'years' | 'language-cert';
+  subKind?: 'degree' | 'years' | 'language' | 'certification';
   rawRequirement: string;
   resumeStatus: 'matched' | 'unverified' | 'gap';
   note: string;
@@ -103,15 +112,9 @@ export interface JdGapAnalysisReport {
   tieredJd?: TieredJdParseResult;
 }
 
-const CJK_CHAR_REGEX = /[\u4e00-\u9fff\u3400-\u4dbf\u3040-\u30ff\uac00-\ud7af]/;
-const ASCII_ALNUM_REGEX = /[A-Za-z0-9]/;
 const SECTION_HEADER_LINE_REGEX =
   /^(?:岗位职责|职位职责|工作职责|职位描述|岗位描述|工作内容|任职要求|岗位要求|职位要求|加分项|优先条件|关于我们|团队介绍|福利待遇|job\s*description|responsibilities|requirements|qualifications|what\s+you(?:'ll| will)\s+do|who\s+you\s+are|about\s+(?:us|the\s+role))[:：\s]*$/i;
 const ROLE_TITLE_HINT = /工程师|架构师|经理|总监|专家|研究员|科学家|分析师|设计师|专员|负责人|实习|顾问|(?:前端|后端|软件|算法|应用|系统|游戏|研发)开发|\b(?:engineer|architect|developer|manager|director|specialist|researcher|scientist|analyst|designer|intern|consultant|lead)\b/i;
-
-function escapeRegexLiteral(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
 
 function cleanMetadataValue(raw: string): string {
   return raw
@@ -249,44 +252,17 @@ export function extractJobMetadataFromJd(jd: string): JobMetadata {
  *   因此能阻止 "java" 误中 "javascript"，同时天然兼容中英紧贴（"熟练使用React开发"）。
  */
 function buildBoundaryAwareRegex(keyword: string, global = false): RegExp | null {
-  const trimmed = keyword.trim();
-  if (!trimmed) return null;
-
-  const flags = global ? 'gi' : 'i';
-  const hasCjk = CJK_CHAR_REGEX.test(trimmed);
-
-  // 将多词短语中的连续空白替换为 \s+，兼顾换行与多空格
-  const patternBody = escapeRegexLiteral(trimmed).replace(/\s+/g, '\\s+');
-
-  if (hasCjk) {
-    const firstChar = trimmed[0];
-    const lastChar = trimmed[trimmed.length - 1];
-    const leftGuard = ASCII_ALNUM_REGEX.test(firstChar) ? '(?<![A-Za-z0-9])' : '';
-    const rightGuard = ASCII_ALNUM_REGEX.test(lastChar) ? '(?![A-Za-z0-9+#])' : '';
-    return new RegExp(`${leftGuard}${patternBody}${rightGuard}`, flags);
-  }
-
-  const firstChar = trimmed[0];
-  const lastChar = trimmed[trimmed.length - 1];
-  const leftGuard = ASCII_ALNUM_REGEX.test(firstChar)
-    ? '(?<![A-Za-z0-9])'
-    : '(?<![A-Za-z0-9+#])';
-  const rightGuard = ASCII_ALNUM_REGEX.test(lastChar)
-    ? '(?![A-Za-z0-9+#])'
-    : '(?![A-Za-z0-9+#])';
-
-  return new RegExp(`${leftGuard}${patternBody}${rightGuard}`, flags);
+  return buildTechBoundaryRegex(keyword, { global });
 }
 
 /**
- * 吸收 Resume-Matcher text_match.py 的 CJK + ASCII 边界感知关键词匹配。
+ * 统一委托给 techLexicon 符号与版本感知词法边界匹配（不展开同义词图谱）。
+ * 原生保留 `.NET`、`C++`、`C#`、`Vue3 ↔ Vue`、`C++17 ↔ C++` 并阻断 `"C"` 误中 `"C++"`/`"C端"`、`"Go"` 误中 `"good"`/`"ready to go"`。
  */
 export function containsBoundaryAwareKeyword(text: string, keyword: string): boolean {
   const kw = keyword.trim();
   if (!text || !kw) return false;
-  const regex = buildBoundaryAwareRegex(kw, false);
-  if (!regex) return false;
-  return regex.test(text);
+  return matchesTechTerm(text, kw, { allowSynonyms: false });
 }
 
 /**
@@ -384,78 +360,22 @@ export function buildHighlightedSegments(
   return segments;
 }
 
-const PURE_ASCII_SHORT_TERM_REGEX = /^[A-Za-z]{1,2}$/;
-
-const GO_COMMON_ENGLISH_PHRASE_REGEX =
-  /\b(?:ready\s+to\s+go|good\s+to\s+go|on\s+the\s+go|way\s+to\s+go|let\s+go|go\s*-\s*to|go\s+to|go\s+live|go\s+through|go\s+beyond|go\s+ahead|go\s+back|go\s+on|go\s+out|go\s+into|go\s+over|go\s+with|go\s+from|go\s+up|go\s+down|go\s*\/\s*no\s*-\s*go|no\s*-\s*go)\b/gi;
-
-const GO_TECH_CONTEXT_PATTERNS: readonly RegExp[] = [
-  /(?<![A-Za-z0-9])Go\s*(?:语言|协程|微服务|服务|后端|开发|框架|生态|工程|代码|项目|程序|SDK|runtime|module|mod|1\.\d+)(?![A-Za-z0-9])/i,
-  /(?<![A-Za-z0-9-])Go(?=\s*[/+]|(?:\s+(?:and|&|with)\s+(?:Gin|Echo|Fiber|Kratos|gRPC|Protobuf|Kubernetes|K8s|Docker|Redis|Kafka|MySQL|PostgreSQL|Rust|Java|Python|C\+\+|TypeScript|Node\.js)\b))/,
-  /(?:基于|使用|采用|精通|熟悉|熟练|掌握|用)\s*Go(?![A-Za-z0-9+#-])/,
-  /\b(?:[Ww]ritten\s+in|[Bb]uilt\s+(?:in|with)|[Dd]eveloped\s+(?:in|with)|[Ss]ervices?\s+in|[Mm]icroservices?\s+in|[Bb]ackend\s+in|[Uu]sing)\s+Go(?![A-Za-z0-9+#-])/,
-  /(?<=[\u4e00-\u9fff、，,/+(（\s])Go(?=[\u4e00-\u9fff、，,/+)）])/,
-  /(?<=[\u4e00-\u9fff])Go(?=\s+(?:与|和|及|开发|构建|实现|重构|服务|后端))/,
-  /(?<![A-Za-z0-9-])Go(?=\s*\((?:1\.\d+|Gin|gRPC|Protobuf|Golang))/,
-];
-
-function matchesGoTechContext(corpus: string, isSkillToken: boolean): boolean {
-  const trimmed = corpus.trim();
-  if (!trimmed) return false;
-  if (isSkillToken && /^Go(?:\s+\d+(?:\.\d+)*)?$/i.test(trimmed)) {
-    return true;
-  }
-  const stripped = trimmed.replace(GO_COMMON_ENGLISH_PHRASE_REGEX, (m) => ' '.repeat(m.length));
-  return GO_TECH_CONTEXT_PATTERNS.some((pattern) => pattern.test(stripped));
-}
-
-function matchesStrictShortUppercaseAscii(corpus: string, term: string): boolean {
-  const upper = term.trim().toUpperCase();
-  const escaped = escapeRegexLiteral(upper);
-  return new RegExp(`(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9+#])`).test(corpus);
-}
-
 export function matchesKeywordOrSynonyms(
   corpus: string,
   keyword: string,
   roleCategory?: RoleCategory,
   sourceType?: MasterEvidenceMatch['sourceType']
 ): boolean {
-  const trimmedKw = keyword.trim();
-  const lowerKw = trimmedKw.toLowerCase();
-  const isSkillSource = sourceType === 'skill';
-  const isProseEvidence = sourceType === 'experience' || sourceType === 'project';
-
-  if (lowerKw === 'go') {
-    if (matchesGoTechContext(corpus, isSkillSource)) return true;
-  } else if (containsBoundaryAwareKeyword(corpus, trimmedKw)) {
-    return true;
-  }
-
-  if (!roleCategory) return false;
-  const profile = getRoleCategoryProfile(roleCategory);
-  const aliases = profile.synonyms[lowerKw] || profile.synonyms[trimmedKw] || [];
-  return aliases.some((alias) => {
-    const cleanAlias = alias.trim();
-    const lowerAlias = cleanAlias.toLowerCase();
-    if (!cleanAlias || lowerAlias === lowerKw) return false;
-
-    if (lowerAlias === 'go') {
-      // Never treat casual English phrases ("ready to go", "go-to") as Golang evidence.
-      return matchesGoTechContext(corpus, isSkillSource);
-    }
-
-    if (PURE_ASCII_SHORT_TERM_REGEX.test(cleanAlias) && isProseEvidence) {
-      // Short (< 3) ASCII synonyms require explicit uppercase technical token in prose evidence.
-      return matchesStrictShortUppercaseAscii(corpus, cleanAlias);
-    }
-
-    return containsBoundaryAwareKeyword(corpus, cleanAlias);
+  return matchesTechTerm(corpus, keyword, {
+    roleCategory,
+    sourceType,
+    allowSynonyms: true,
   });
 }
 
-function collectEvidenceSources(doc: ResumeDocument): MasterEvidenceMatch[] {
-  return [
+function collectEvidenceSources(rawDoc: ResumeDocument): MasterEvidenceMatch[] {
+  const doc = resolveLocalizedResumeView(rawDoc);
+  const sources: MasterEvidenceMatch[] = [
     ...doc.experience.flatMap((entry) => {
       const title = [entry.company, entry.role].filter(Boolean).join(' · ');
       return [
@@ -479,8 +399,42 @@ function collectEvidenceSources(doc: ResumeDocument): MasterEvidenceMatch[] {
     ...doc.skills.flatMap((group) => [group.category, ...group.items].map((snippet) => ({
       sourceType: 'skill' as const, sourceId: group.id, entryTitle: group.category, snippet,
     }))),
-    { sourceType: 'summary', sourceId: doc.id, entryTitle: '个人总结', snippet: doc.basics.summary },
+    ...doc.certifications.filter((cert) => cert.trim().length > 0).map((snippet, idx) => ({
+      sourceType: 'skill' as const, sourceId: `cert-${idx}`, entryTitle: '证书与荣誉', snippet,
+    })),
+    ...doc.education.flatMap((ed) => {
+      const eduText = [ed.school, ed.degree, ed.major, ed.honors || ''].filter(Boolean).join(' · ');
+      return eduText
+        ? [{ sourceType: 'summary' as const, sourceId: ed.id, entryTitle: ed.school || '教育背景', snippet: eduText }]
+        : [];
+    }),
+    ...(doc.customSections || []).flatMap((cs) =>
+      [cs.title, ...cs.items]
+        .filter((item) => item && item.trim().length > 0)
+        .map((snippet) => ({
+          sourceType: 'summary' as const,
+          sourceId: cs.id,
+          entryTitle: cs.title || '扩展模块',
+          snippet,
+        })),
+    ),
   ];
+
+  if (doc.basics.headline && doc.basics.headline.trim().length > 0) {
+    sources.push({
+      sourceType: 'summary',
+      sourceId: doc.id,
+      entryTitle: '职业头衔',
+      snippet: doc.basics.headline,
+    });
+  }
+  sources.push({
+    sourceType: 'summary',
+    sourceId: doc.id,
+    entryTitle: '个人总结',
+    snippet: doc.basics.summary,
+  });
+  return sources;
 }
 
 export function isExperienceEvidence(source: MasterEvidenceMatch): boolean {
@@ -879,34 +833,66 @@ function getDegreeLabel(rank: number): string {
   }
 }
 
+export function mergeMonthIntervals(intervals: ReadonlyArray<readonly [number, number]>): Array<[number, number]> {
+  if (intervals.length === 0) return [];
+  const sorted = [...intervals]
+    .map(([s, e]): [number, number] => [s, e])
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged: Array<[number, number]> = [sorted[0]];
+  for (let i = 1; i < sorted.length; i += 1) {
+    const current = merged[merged.length - 1];
+    const next = sorted[i];
+    if (next[0] <= current[1]) {
+      current[1] = Math.max(current[1], next[1]);
+    } else {
+      merged.push(next);
+    }
+  }
+  return merged;
+}
+
+function isNonFullTimeExperience(exp: ResumeDocument['experience'][number]): boolean {
+  if (
+    exp.employmentType === 'internship' ||
+    exp.employmentType === 'part-time' ||
+    exp.employmentType === 'freelance'
+  ) {
+    return true;
+  }
+  return /(?:实习|兼职|自由职业|\bintern(?:ship)?\b|\bpart[- ]time\b|\bfreelance\b)/i.test(exp.role || '');
+}
+
 function estimateResumeYears(doc: ResumeDocument): { years: number | null; sourceNote: string } {
   const rawYoe = (doc.basics.yearsOfExperience || '').trim();
   const explicitMatch = rawYoe.match(/(\d+(?:\.\d+)?)\s*(?:\+)?\s*(?:年|years?|yrs?)/i);
   const explicitYears = explicitMatch ? Number(explicitMatch[1]) : null;
 
-  let totalMonths = 0;
+  const fullTimeIntervals: Array<[number, number]> = [];
   for (const exp of doc.experience) {
-    if (exp.employmentType === 'internship') continue;
+    if (isNonFullTimeExperience(exp)) continue;
     const startIdx = parseDateToMonthIndex(exp.startDate);
     const endIdx = parseDateToMonthIndex(exp.endDate);
     if (startIdx !== null && endIdx !== null && endIdx >= startIdx) {
-      totalMonths += endIdx - startIdx + 1;
+      fullTimeIntervals.push([startIdx, endIdx]);
     }
   }
+
+  const mergedIntervals = mergeMonthIntervals(fullTimeIntervals);
+  const totalMonths = mergedIntervals.reduce((sum, [s, e]) => sum + (e - s + 1), 0);
   const timelineYears = totalMonths > 0 ? Number((totalMonths / 12).toFixed(1)) : null;
 
   if (explicitYears !== null && timelineYears !== null) {
     const chosen = Math.max(explicitYears, timelineYears);
     return {
       years: chosen,
-      sourceNote: `简历标注「${rawYoe}」/ 全职时间轴约 ${timelineYears} 年`,
+      sourceNote: `简历标注「${rawYoe}」/ 全职合并时间轴约 ${timelineYears} 年`,
     };
   }
   if (explicitYears !== null) {
     return { years: explicitYears, sourceNote: `简历标注「${rawYoe}」` };
   }
   if (timelineYears !== null) {
-    return { years: timelineYears, sourceNote: `全职工作时间轴累计约 ${timelineYears} 年` };
+    return { years: timelineYears, sourceNote: `全职工作时间轴合并约 ${timelineYears} 年` };
   }
   return { years: null, sourceNote: '简历未标注工作年限且缺少完整全职起止时间' };
 }
@@ -1010,60 +996,7 @@ function extractHardGates(mustHaveText: string, doc?: ResumeDocument): TieredJdH
     }
   }
 
-  // 3. Language / Certificate hard gate
-  const langCertPatterns: Array<{
-    regex: RegExp;
-    verify: (corpus: string, doc: ResumeDocument) => { status: 'matched' | 'unverified' | 'gap'; note: string };
-  }> = [
-    {
-      regex: /(?:CET-?6|大学英语六级|英语六级)/i,
-      verify: (corpus) => {
-        if (/(?:CET-?6|英语六级|大学英语六级|IELTS|雅思|TOEFL|托福|TEM-?8|专八)/i.test(corpus)) {
-          return { status: 'matched', note: '简历已注明英语六级或更高级别英文能力证明。' };
-        }
-        if (/(?:CET-?4|英语四级|大学英语四级)/i.test(corpus)) {
-          return { status: 'gap', note: '简历目前仅标注 CET-4，低于 JD 要求的 CET-6。' };
-        }
-        return { status: 'unverified', note: '简历未标注 CET-6 / 英语水平，如已通过请在证书栏补充。' };
-      },
-    },
-    {
-      regex: /(?:IELTS\s*\d(?:\.\d)?|雅思\s*\d(?:\.\d)?|TOEFL\s*\d{2,3}|托福\s*\d{2,3})/i,
-      verify: (corpus) => {
-        if (/(?:IELTS|雅思|TOEFL|托福)/i.test(corpus)) {
-          return { status: 'matched', note: '简历已包含雅思/托福成绩记录，请确认分数达标。' };
-        }
-        return { status: 'unverified', note: '简历未检出雅思/托福成绩，如持有请补充至证书荣誉。' };
-      },
-    },
-    {
-      regex:
-        /(?:(?:流利|无障碍|熟练|良好).{0,6}(?:英文|英语)(?:读写|沟通|交流|阅读)?|(?:英文|英语)(?:流利|读写熟练|作为工作语言)|\b(?:fluent|proficient)\s+(?:in\s+)?english\b|\benglish\s+(?:proficiency|fluency)\b)/i,
-      verify: (corpus, doc) => {
-        const hasEnglishEvidence =
-          /(?:CET-?6|英语六级|IELTS|雅思|TOEFL|托福|英文文档|英文\s*RFC|英文沟通|流利英语|bilingual|fluent\s+english)/i.test(
-            corpus
-          ) ||
-          doc.locale === 'en-US' ||
-          doc.locale === 'bilingual';
-        if (hasEnglishEvidence) {
-          return { status: 'matched', note: '简历具备英文证书、英文工作证明或双语版本支撑。' };
-        }
-        return { status: 'unverified', note: '简历未显式体现英文读写/沟通证明，建议在证书或技能栏补充。' };
-      },
-    },
-    {
-      regex: /\b(?:PMP|CPA|CFA|CKA|CKAD|AWS\s+Certified(?:\s+[A-Za-z-]+){0,3})\b/i,
-      verify: (corpus) => {
-        const certToken = text.match(/\b(?:PMP|CPA|CFA|CKA|CKAD|AWS\s+Certified)\b/i)?.[0] || '';
-        if (certToken && new RegExp(escapeRegexLiteral(certToken), 'i').test(corpus)) {
-          return { status: 'matched', note: `简历证书栏已命中 ${certToken} 认证。` };
-        }
-        return { status: 'unverified', note: '简历未检出该职业认证，如已持有建议在证书荣誉中显式列出。' };
-      },
-    },
-  ];
-
+  // 3a. Independent Language Capability Hard Gates (never early-break across distinct language exams)
   const resumeCertCorpus = doc
     ? [
         doc.basics.headline,
@@ -1075,27 +1008,275 @@ function extractHardGates(mustHaveText: string, doc?: ResumeDocument): TieredJdH
       ].join(' \n ')
     : '';
 
-  for (const item of langCertPatterns) {
-    const m = text.match(item.regex);
+  const languageGateSpecs: Array<{
+    key: string;
+    regex: RegExp;
+    suppressGeneralEnglish?: boolean;
+    verify: (corpus: string, d: ResumeDocument) => { status: 'matched' | 'unverified' | 'gap'; note: string };
+  }> = [
+    {
+      key: 'cet-6',
+      regex: /(?:CET-?6|大学英语六级|英语六级)/i,
+      suppressGeneralEnglish: true,
+      verify: (corpus) => {
+        if (/(?:CET-?6|英语六级|大学英语六级|IELTS|雅思|TOEFL|托福|TEM-?8|专八)/i.test(corpus)) {
+          return { status: 'matched', note: '简历已注明英语六级或更高级别英文能力证明。' };
+        }
+        if (/(?:CET-?4|英语四级|大学英语四级)/i.test(corpus)) {
+          return { status: 'gap', note: '简历目前仅标注 CET-4，低于 JD 要求的 CET-6。' };
+        }
+        return { status: 'unverified', note: '简历未标注 CET-6 / 英语水平，如已通过请在证书栏补充。' };
+      },
+    },
+    {
+      key: 'cet-4',
+      regex: /(?:CET-?4|大学英语四级|英语四级)/i,
+      suppressGeneralEnglish: true,
+      verify: (corpus) => {
+        if (/(?:CET-?4|英语四级|大学英语四级|CET-?6|英语六级|大学英语六级|IELTS|雅思|TOEFL|托福|TEM-?8|专八)/i.test(corpus)) {
+          return { status: 'matched', note: '简历已注明英语四级或更高级别英文能力证明。' };
+        }
+        return { status: 'unverified', note: '简历未标注 CET-4 / 英语水平，如已通过请在证书栏补充。' };
+      },
+    },
+    {
+      key: 'tem-8',
+      regex: /(?:TEM-?8|英语专业八级|专八)/i,
+      suppressGeneralEnglish: true,
+      verify: (corpus) => {
+        if (/(?:TEM-?8|英语专业八级|专八)/i.test(corpus)) {
+          return { status: 'matched', note: '简历已包含英语专八证明。' };
+        }
+        return { status: 'unverified', note: '简历未检出英语专八证明，如持有请补充至证书荣誉。' };
+      },
+    },
+    {
+      key: 'ielts',
+      regex: /(?:IELTS(?:\s*\d(?:\.\d)?)?|雅思(?:\s*\d(?:\.\d)?)?)/i,
+      suppressGeneralEnglish: true,
+      verify: (corpus) => {
+        if (/(?:IELTS|雅思|TOEFL|托福)/i.test(corpus)) {
+          return { status: 'matched', note: '简历已包含雅思/托福成绩记录，请确认分数达标。' };
+        }
+        return { status: 'unverified', note: '简历未检出雅思成绩，如持有请补充至证书荣誉。' };
+      },
+    },
+    {
+      key: 'toefl',
+      regex: /(?:TOEFL(?:\s*\d{2,3})?|托福(?:\s*\d{2,3})?)/i,
+      suppressGeneralEnglish: true,
+      verify: (corpus) => {
+        if (/(?:TOEFL|托福|IELTS|雅思)/i.test(corpus)) {
+          return { status: 'matched', note: '简历已包含托福/雅思成绩记录，请确认分数达标。' };
+        }
+        return { status: 'unverified', note: '简历未检出托福成绩，如持有请补充至证书荣誉。' };
+      },
+    },
+    {
+      key: 'jlpt',
+      regex: /(?:JLPT\s*N[12]|日语\s*N[12]|日语一级|日语二级)/i,
+      verify: (corpus) => {
+        if (/(?:JLPT\s*N[12]|日语\s*N[12]|日语一级|日语二级)/i.test(corpus)) {
+          return { status: 'matched', note: '简历已包含日语等级证书证明。' };
+        }
+        return { status: 'unverified', note: '简历未检出日语等级证明，如持有请补充至证书荣誉。' };
+      },
+    },
+  ];
+
+  const seenLanguageKeys = new Set<string>();
+  let matchedSpecificEnglishExam = false;
+  for (const spec of languageGateSpecs) {
+    if (spec.key === 'cet-4' && seenLanguageKeys.has('cet-6')) continue;
+    const m = text.match(spec.regex);
     if (!m) continue;
+    seenLanguageKeys.add(spec.key);
+    if (spec.suppressGeneralEnglish) matchedSpecificEnglishExam = true;
     const rawRequirement = m[0].trim();
     if (!doc) {
       gates.push({
         kind: 'language-cert',
+        subKind: 'language',
         rawRequirement,
         resumeStatus: 'unverified',
-        note: '提供简历后可自动核对语言与证书条件。',
+        note: '提供简历后可自动核对语言条件。',
       });
     } else {
-      const verified = item.verify(resumeCertCorpus, doc);
+      const verified = spec.verify(resumeCertCorpus, doc);
       gates.push({
         kind: 'language-cert',
+        subKind: 'language',
         rawRequirement,
         resumeStatus: verified.status,
         note: verified.note,
       });
     }
-    break;
+  }
+
+  if (!matchedSpecificEnglishExam) {
+    const generalEnglishMatch = text.match(
+      /(?:(?:流利|无障碍|熟练|良好).{0,6}(?:英文|英语)(?:读写|沟通|交流|阅读)?|(?:英文|英语)(?:流利|读写熟练|作为工作语言)|\b(?:fluent|proficient)\s+(?:in\s+)?english\b|\benglish\s+(?:proficiency|fluency)\b)/i,
+    );
+    if (generalEnglishMatch) {
+      const rawRequirement = generalEnglishMatch[0].trim();
+      if (!doc) {
+        gates.push({
+          kind: 'language-cert',
+          subKind: 'language',
+          rawRequirement,
+          resumeStatus: 'unverified',
+          note: '提供简历后可自动核对语言条件。',
+        });
+      } else {
+        const hasEnglishEvidence =
+          /(?:CET-?6|英语六级|IELTS|雅思|TOEFL|托福|TEM-?8|专八|英文文档|英文\s*RFC|英文沟通|流利英语|bilingual|fluent\s+english)/i.test(
+            resumeCertCorpus,
+          ) ||
+          doc.locale === 'en-US' ||
+          doc.locale === 'bilingual';
+        gates.push({
+          kind: 'language-cert',
+          subKind: 'language',
+          rawRequirement,
+          resumeStatus: hasEnglishEvidence ? 'matched' : 'unverified',
+          note: hasEnglishEvidence
+            ? '简历具备英文证书、英文工作证明或双语版本支撑。'
+            : '简历未显式体现英文读写/沟通证明，建议在证书或技能栏补充。',
+        });
+      }
+    }
+  }
+
+  // 3b. Independent Professional Qualification & License Hard Gates (collect ALL distinct certificates, never break!)
+  const certGateSpecs: Array<{
+    key: string;
+    label: string;
+    jdRegex: RegExp;
+    guardExclude?: RegExp;
+    resumeRegex: RegExp;
+  }> = [
+    {
+      key: 'PMP',
+      label: 'PMP',
+      jdRegex: /\bPMP\b|项目管理专业人士(?:认证|证书)?/i,
+      resumeRegex: /\bPMP\b|项目管理专业人士|Project\s+Management\s+Professional/i,
+    },
+    {
+      key: 'CPA',
+      label: 'CPA',
+      jdRegex: /\bCPA\b|注册会计师(?:证书|资格)?/i,
+      guardExclude: /\bCPA\s*(?:\/|\s*、\s*)?(?:CPC|CPM|ROI|ROAS|投放|买量)/i,
+      resumeRegex: /\bCPA\b|注册会计师/i,
+    },
+    {
+      key: 'CFA',
+      label: 'CFA',
+      jdRegex: /\bCFA\b|特许金融分析师/i,
+      resumeRegex: /\bCFA\b|特许金融分析师/i,
+    },
+    {
+      key: 'ACCA',
+      label: 'ACCA',
+      jdRegex: /\bACCA\b/i,
+      resumeRegex: /\bACCA\b/i,
+    },
+    {
+      key: 'FRM',
+      label: 'FRM',
+      jdRegex: /\bFRM\b/i,
+      resumeRegex: /\bFRM\b/i,
+    },
+    {
+      key: 'CKA',
+      label: 'CKA',
+      jdRegex: /\bCKA\b|Certified\s+Kubernetes\s+Administrator/i,
+      resumeRegex: /\bCKA\b|Certified\s+Kubernetes\s+Administrator/i,
+    },
+    {
+      key: 'CKAD',
+      label: 'CKAD',
+      jdRegex: /\bCKAD\b|Certified\s+Kubernetes\s+Application\s+Developer/i,
+      resumeRegex: /\bCKAD\b|Certified\s+Kubernetes\s+Application\s+Developer/i,
+    },
+    {
+      key: 'CKS',
+      label: 'CKS',
+      jdRegex: /\bCKS\b|Certified\s+Kubernetes\s+Security\s+Specialist/i,
+      resumeRegex: /\bCKS\b|Certified\s+Kubernetes\s+Security\s+Specialist/i,
+    },
+    {
+      key: 'AWS-CERTIFIED',
+      label: 'AWS Certified',
+      jdRegex: /\bAWS\s+Certified(?:\s+[A-Za-z-]+){0,3}\b/i,
+      resumeRegex: /\bAWS\s+Certified\b/i,
+    },
+    {
+      key: 'CISSP',
+      label: 'CISSP/CISP',
+      jdRegex: /\b(?:CISSP|CISP)\b/i,
+      resumeRegex: /\b(?:CISSP|CISP)\b/i,
+    },
+    {
+      key: 'LEGAL-BAR',
+      label: '法律职业资格/法考',
+      jdRegex: /(?:法律职业资格(?:证[书A-C]?)?|通过法考|司法考试|法考(?:\s*A\s*证)?|律师执业证)/i,
+      resumeRegex: /(?:法律职业资格|法考|司法考试|律师执业证)/i,
+    },
+    {
+      key: 'MEDICAL-LICENSE',
+      label: '执业医师资格',
+      jdRegex: /(?:执业医师(?:资格证)?|医师资格证|住院医师规范化培训合格证|规培证)/i,
+      resumeRegex: /(?:执业医师|医师资格证|住院医师规范化培训|规培证)/i,
+    },
+    {
+      key: 'TEACHER-CERT',
+      label: '教师资格证',
+      jdRegex: /教师资格证/i,
+      resumeRegex: /教师资格证/i,
+    },
+    {
+      key: 'CONSTRUCTOR-CERT',
+      label: '注册执业建造/工程资格',
+      jdRegex: /(?:一级建造师|二级建造师|注册建筑师|注册结构工程师|注册电气工程师)/i,
+      resumeRegex: /(?:一级建造师|二级建造师|注册建筑师|注册结构工程师|注册电气工程师)/i,
+    },
+  ];
+
+  const seenCertKeys = new Set<string>();
+  for (const certSpec of certGateSpecs) {
+    if (seenCertKeys.has(certSpec.key)) continue;
+    if (certSpec.guardExclude && certSpec.guardExclude.test(text) && !/证书|资格|持证|持有/.test(text)) {
+      continue;
+    }
+    const m = text.match(certSpec.jdRegex);
+    if (!m) continue;
+    seenCertKeys.add(certSpec.key);
+    const rawRequirement = m[0].trim();
+    if (!doc) {
+      gates.push({
+        kind: 'language-cert',
+        subKind: 'certification',
+        rawRequirement,
+        resumeStatus: 'unverified',
+        note: `提供简历后可自动核对 ${certSpec.label} 职业资格证书。`,
+      });
+    } else if (certSpec.resumeRegex.test(resumeCertCorpus)) {
+      gates.push({
+        kind: 'language-cert',
+        subKind: 'certification',
+        rawRequirement,
+        resumeStatus: 'matched',
+        note: `简历证书栏已命中 ${certSpec.label} 认证。`,
+      });
+    } else {
+      gates.push({
+        kind: 'language-cert',
+        subKind: 'certification',
+        rawRequirement,
+        resumeStatus: 'unverified',
+        note: `简历未检出 ${certSpec.label} 认证，如已持有建议在证书荣誉中显式列出。`,
+      });
+    }
   }
 
   return gates;
@@ -1549,7 +1730,26 @@ export function analyzeJdGapWithMaster(params: {
     const provenSources = currentMatches.filter(isExperienceEvidence);
     const masterMatches = masterSources.filter(matches);
     const masterHasExperienceEvidence = masterMatches.some(isExperienceEvidence);
-    const sourceDetail = { keyword: kw, provenSources, masterSources: masterMatches, masterHasExperienceEvidence };
+    const primaryHitSource = provenSources[0] ?? currentMatches[0];
+    const hitDetail = primaryHitSource
+      ? matchTechTermWithDetail(
+          primaryHitSource.snippet.replace(METRIC_PLACEHOLDER_REGEX, ''),
+          kw,
+          { roleCategory, sourceType: primaryHitSource.sourceType },
+        )
+      : undefined;
+    const sourceDetail: Omit<JdGapKeywordDetail, 'status'> = {
+      keyword: kw,
+      provenSources,
+      masterSources: masterMatches,
+      masterHasExperienceEvidence,
+      ...(hitDetail?.matched
+        ? {
+            matchKind: hitDetail.matchKind,
+            ...(hitDetail.atsBracketHint ? { atsBracketHint: hitDetail.atsBracketHint } : {}),
+          }
+        : {}),
+    };
 
     if (provenSources.length > 0) {
       matchedKeywords.push(kw);

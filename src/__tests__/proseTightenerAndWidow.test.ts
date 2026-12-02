@@ -109,7 +109,7 @@ describe('resume prose tightening', () => {
     const clusters = analyzeResumeProseTightening(doc).repeatedVerbClusters;
     expect(clusters.map(({ verb, ownershipTier }) => [verb, ownershipTier])).toEqual([['参与', 0], ['主导', 1]]);
     expect(clusters[0].occurrences.map(({ recommendedAlternatives }) => recommendedAlternatives)).toEqual([
-      ['协同构建'], ['配合落地'], ['联合攻坚'],
+      ['协同构建'], ['协同落地'], ['联合攻坚'],
     ]);
     expect(clusters[1].occurrences.map(({ recommendedAlternatives }) => recommendedAlternatives[0])).toEqual(['统筹', '推进', '牵头']);
     const before = doc.experience[0].bullets[0].text;
@@ -142,21 +142,21 @@ describe('resume prose tightening', () => {
   });
 
   it.each([
-    ['负责', '告警平台，覆盖 8 个服务。', '承担'],
-    ['设计', '故障监控方案，覆盖 8 个服务。', '规划'],
+    ['负责', '告警平台，覆盖 8 个服务。', '推进'],
+    ['设计', '故障监控方案，覆盖 8 个服务。', '构建'],
     ['构建', '自动化测试平台，覆盖 8 个服务。', '搭建'],
     ['搭建', '持续集成平台，覆盖 8 个服务。', '构建'],
     ['重构', '订单查询模块，覆盖 8 个服务。', '改造'],
     ['开发', '告警系统，覆盖 8 个服务。', '研发'],
-    ['实现', '跨机房容灾功能，覆盖 8 个服务。', '完成'],
+    ['实现', '跨机房容灾功能，覆盖 8 个服务。', '落地'],
     ['推动', '日志标准统一，覆盖 8 个服务。', '推进'],
     ['推进', '监控体系升级，覆盖 8 个服务。', '推动'],
     ['落地', '自动化部署方案，覆盖 8 个服务。', '实施'],
     ['交付', '统一日志平台，覆盖 8 个服务。', '完成交付'],
-    ['治理', '接口重复告警，覆盖 8 个服务。', '整治'],
-    ['维护', '故障应急流程，覆盖 8 个服务。', '维持'],
+    ['治理', '接口重复告警，覆盖 8 个服务。', '优化'],
+    ['维护', '故障应急流程，覆盖 8 个服务。', '保障'],
     ['自研', '查询分析工具，覆盖 8 个服务。', '自主研发'],
-    ['攻克', '缓存一致性问题，覆盖 8 个服务。', '解决'],
+    ['攻克', '缓存一致性问题，覆盖 8 个服务。', '突破'],
     ['Architected', ' a gateway for 8 services.', 'designed'],
     ['Engineered', ' a test harness for 8 services.', 'developed'],
     ['Designed', ' a rollout plan for 8 services.', 'devised'],
