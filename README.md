@@ -18,7 +18,7 @@
 
 **一份母版，按岗位 JD 零编造定制可检索的 A4 简历。**
 
-面向技术人、产品商业岗与双语求职者的本地优先（Local-First）Web 简历工作台：免注册、数据默认只存浏览器；先用确定性规则引擎跑完六维 ATS 体检与 JD 缺口分析，再按需接入你自己的模型密钥（BYOK）做防编造改写与增量双语翻译，最后按真实 `210mm × 297mm` 物理标尺导出可检索矢量 A4 PDF、原生 OOXML `.docx` 与单岗位投递包。
+面向各类求职者（校招应届、社招跳槽、职场晋升、科研学术、外企双语及各行业岗位）的本地优先（Local-First）免费 Web 简历工作台：免注册、数据默认只存浏览器；先用确定性规则引擎跑完六维 ATS 体检与 JD 缺口分析，再按需接入你自己的模型密钥（BYOK）做防编造改写与增量双语翻译，最后按真实 `210mm × 297mm` 物理标尺导出可检索矢量 A4 PDF、原生 OOXML `.docx` 与单岗位投递包。
 
 作者：[duyunzhoudyz](https://github.com/duyunzhoudyz) · 全仓源码以 [MIT 协议](./LICENSE) 开源，支持自由自托管与二次开发；官方托管站 [cv-tailor.win](https://cv-tailor.win) 免注册即开即用（商业边界透明声明见 [`LICENSING.md`](./LICENSING.md)）。
 
@@ -31,9 +31,9 @@
 [![Node.js](https://img.shields.io/badge/Node-%3E%3D22.13.0-339933.svg?logo=node.js&logoColor=white)](./.nvmrc)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6.svg?logo=typescript&logoColor=white)](./tsconfig.json)
 [![Tests](https://img.shields.io/badge/tests-940_passing-2EA043.svg)](./docs/VERIFICATION_REPORT.md)
-[![Deploy](https://img.shields.io/badge/Deploy-Cloudflare_Pages_%7C_Vercel_%7C_GitHub_Pages-111827.svg)](#三平台自托管能力对照)
+[![Local-First](https://img.shields.io/badge/Privacy-Local--First_No_Signup-111827.svg)](#解决什么问题和常见方案有什么不同)
 
-[在线体验](https://cv-tailor.win) · [本质区别](#解决什么问题和常见方案有什么不同) · [五大核心引擎](#工作台实景与五大核心引擎) · [快速开始](#快速开始与三平台部署) · [Free vs Pro](#免费基础版-vs-官方托管-pro) · [21 套模板](#21-套-a4-模板库概览) · [Agent 速查](#agent--developer-quick-reference) · [文档导航](#项目文档导航)
+[在线体验](https://cv-tailor.win) · [本质区别](#解决什么问题和常见方案有什么不同) · [五大核心引擎](#工作台实景与五大核心引擎) · [快速开始](#快速开始) · [Free vs Pro](#免费基础版-vs-官方托管-pro) · [21 套模板](#21-套-a4-模板库概览) · [Agent 速查](#agent--developer-quick-reference) · [文档导航](#项目文档导航)
 
 </div>
 
@@ -66,7 +66,7 @@
 
 ## 解决什么问题，和常见方案有什么不同
 
-直接让聊天 AI 改简历，问题不在文笔，而在**你没法验证它顺手补上的「QPS 提升 300%」和把「参与」吹成的「主导」**；用 Word 或订阅制模板站，问题不在模板多不多，而在**改出十几个岗位版本后弄丢母版细节，导出时还要么碰上付费水印、要么拿到一张 ATS 读成空白的截图 PDF**。
+直接让聊天 AI 改简历，问题不在文笔，而在**你没法验证它顺手补上的「业绩暴涨 300%」「主导千万级项目」，以及把「参与」吹成的「主导」**；用 Word 或订阅制模板站，问题不在模板多不多，而在**改出十几个岗位版本后弄丢母版细节，导出时还要么碰上付费水印、要么拿到一张 ATS 读成空白的截图 PDF**。
 
 CV-Tailor 把母版管理、确定性体检、防编造改写、双轨机筛和物理 A4 印前导出收进同一个免注册的纯前端工作台：
 
@@ -149,19 +149,21 @@ API Key 默认只存当前标签页 `sessionStorage`（关闭即销毁），并�
 
 ---
 
-## 快速开始与三平台部署
+## 快速开始
 
-### 在线即用与三入口路由
+### 在线即用（免注册）
 
-不想装环境？直接打开 **[https://cv-tailor.win](https://cv-tailor.win)**，或直奔 **[`#/ats`](https://cv-tailor.win/#/ats)** 跑一次完整六维体检——免注册，也不用填 Key。双兼容路由（`src/core/appRouter.ts`）提供三个入口：
+不想装环境？直接打开官方全功能主站 **[https://cv-tailor.win](https://cv-tailor.win)**（已上线 Pro 权益核销、无日志 BYOK 中继与 R2 切片字体），或直奔 **[`#/ats`](https://cv-tailor.win/#/ats)** 跑一次完整六维体检——免注册，也不用填 Key。如需纯静态备用镜像，也可访问 **[https://duyunzhoudyz.github.io/CV-Tailor/](https://duyunzhoudyz.github.io/CV-Tailor/)**（支持全部纯前端功能、CORS 直连 BYOK 与本机 Ollama）。
 
-| Hash 路由 | Path 路由（Cloudflare / Vercel） | 用途 | 登录 / API Key |
+双兼容路由（`src/core/appRouter.ts`）提供三个入口：
+
+| Hash 路由 | Path 路由（主站 / 自托管） | 用途 | 登录 / API Key |
 | --- | --- | --- | --- |
 | `#/` | `/` | 官网首页：实时切换 A4 模板与色板、加载 4 套求职样本 | 免登录 / 无需 Key |
 | `#/studio` | `/studio` | 主工作台：母版管理、批量 JD 队列、方法论诊室、翻译与导出 | 免登录（仅在线 AI 改写/精译需自有 Key） |
 | `#/ats` | `/ats` | 独立 ATS 体检台：拖入 PDF/DOCX 或粘贴文本即刻六维诊断并一键导入工作台 | 免登录 / 无需 Key |
 
-### 本地开发启动（3 行命令）
+### 本地启动与自托管（开发者）
 
 环境要求：**Node.js `>=22.13.0`**（根目录 [`.nvmrc`](./.nvmrc) 已锁定 22）、**npm `>=10.0.0`**。
 
@@ -173,21 +175,7 @@ npm run dev
 
 打开终端输出地址（默认 `http://localhost:5173`）。开发模式下 `vite.config.ts` 会自动挂载 `/api/byok-proxy` 与 `/api/license` 中间件，无需额外启动后端。
 
-### 三平台自托管能力对照
-
-[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fduyunzhoudyz%2FCV-Tailor)
-
-| 能力项 | Cloudflare Pages（官方主站同构） | Vercel 全栈部署 | GitHub Pages 纯静态镜像 |
-| --- | --- | --- | --- |
-| `#/`、`#/studio`、`#/ats` 路由 | 完整支持（Path + Hash） | 完整支持（Path + Hash） | 完整支持（自动 Hash，零 404） |
-| 六维体检、双轨 ATS、批量 JD、离线试修、A4 导出 | 完整支持（纯前端本地执行） | 完整支持（纯前端本地执行） | 完整支持（纯前端本地执行） |
-| CORS 直连 BYOK 服务商与本机 Ollama | 完整支持 | 完整支持 | 完整支持 |
-| `/api/byok-proxy` 零日志防 SSRF 中继 | **开箱内置**（`functions/api/byok-proxy.ts`） | **开箱内置**（`api/byok-proxy.ts`） | 不可用（无 Serverless 运行时） |
-| `/api/license` 卡密核销与换机迁移 | **开箱内置**（`functions/api/license.ts` + Upstash Redis） | **开箱内置**（`api/license.ts` + Upstash Redis） | 不可用（运行社区免费版） |
-| `CSP` / `HSTS` / `X-Frame-Options` 安全响应头 | 自动下发（[`public/_headers`](./public/_headers)） | 自动下发（`vercel.json`） | GitHub Pages 默认头 |
-| R2 `cn-font-split` 切片字体（可选） | 原生 Cloudflare R2（`2500ms` 回退） | 可选（自建 R2 / CDN） | 可选（自建 R2 / CDN） |
-
-环境变量与运维说明见 [`.env.example`](./.env.example)、[`docs/DEPLOYMENT.md`](./docs/DEPLOYMENT.md)、[`docs/LICENSE_AND_SHOP_OPERATIONS.md`](./docs/LICENSE_AND_SHOP_OPERATIONS.md) 与 [`docs/R2_FONT_SPLIT.md`](./docs/R2_FONT_SPLIT.md)。
+如需在 Cloudflare Pages、Vercel、GitHub Pages 或 Node/Docker 环境自托管，部署步骤、环境变量、卡密运维与可选 R2 切片字体配置请直接查看 [`docs/DEPLOYMENT.md`](./docs/DEPLOYMENT.md)、[`.env.example`](./.env.example)、[`docs/LICENSE_AND_SHOP_OPERATIONS.md`](./docs/LICENSE_AND_SHOP_OPERATIONS.md) 与 [`docs/R2_FONT_SPLIT.md`](./docs/R2_FONT_SPLIT.md)。
 
 ---
 

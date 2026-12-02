@@ -18,7 +18,7 @@
 
 **One master résumé, tailored into searchable A4 PDFs for every role — with zero fabricated metrics.**
 
-A no-signup, local-first web résumé studio for engineers, product builders, and bilingual candidates: a deterministic rules engine runs six-dimension ATS auditing and JD gap analysis completely offline, your own model key (BYOK) steps in only when you opt into guarded rewrites or incremental translation, and export ends as a searchable `210mm × 297mm` vector A4 PDF, native OOXML `.docx`, and per-role delivery pack.
+A no-signup, local-first web résumé studio for every job seeker — students and new grads, experienced hires across all industries, academic researchers, and international or bilingual candidates: a deterministic rules engine runs six-dimension ATS auditing and JD gap analysis completely offline, your own model key (BYOK) steps in only when you opt into guarded rewrites or incremental translation, and export ends as a searchable `210mm × 297mm` vector A4 PDF, native OOXML `.docx`, and per-role delivery pack.
 
 Author: [duyunzhoudyz](https://github.com/duyunzhoudyz) · 100% open source under the [MIT License](./LICENSE) for self-hosting and customization; instant zero-signup access at [cv-tailor.win](https://cv-tailor.win) (commercial transparency in [`LICENSING.md`](./LICENSING.md)).
 
@@ -31,9 +31,9 @@ If this project saves you from résumé-tailoring busywork, leave a [Star](https
 [![Node.js](https://img.shields.io/badge/Node-%3E%3D22.13.0-339933.svg?logo=node.js&logoColor=white)](./.nvmrc)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6.svg?logo=typescript&logoColor=white)](./tsconfig.json)
 [![Tests](https://img.shields.io/badge/tests-940_passing-2EA043.svg)](./docs/VERIFICATION_REPORT.md)
-[![Deploy](https://img.shields.io/badge/Deploy-Cloudflare_Pages_%7C_Vercel_%7C_GitHub_Pages-111827.svg)](#self-hosting-platform-matrix)
+[![Local-First](https://img.shields.io/badge/Privacy-Local--First_No_Signup-111827.svg)](#what-problem-this-solves-and-how-it-differs)
 
-[Live Studio](https://cv-tailor.win) · [Why CV-Tailor](#what-problem-this-solves-and-how-it-differs) · [Core Engines](#workbench-preview-and-five-core-engines) · [Quick Start](#quick-start-and-deployment) · [Free vs Pro](#free-edition-vs-hosted-pro) · [21 Templates](#21-a4-template-catalog-summary) · [Agent Reference](#agent--developer-quick-reference) · [Docs](#documentation-map)
+[Live Studio](https://cv-tailor.win) · [Why CV-Tailor](#what-problem-this-solves-and-how-it-differs) · [Core Engines](#workbench-preview-and-five-core-engines) · [Quick Start](#quick-start) · [Free vs Pro](#free-edition-vs-hosted-pro) · [21 Templates](#21-a4-template-catalog-summary) · [Agent Reference](#agent--developer-quick-reference) · [Docs](#documentation-map)
 
 </div>
 
@@ -66,7 +66,7 @@ If this project saves you from résumé-tailoring busywork, leave a [Star](https
 
 ## What problem this solves, and how it differs
 
-Asking a generic AI chat to rewrite your résumé fails on verification: **it invents plausible percentages, inflates "assisted" into "spearheaded", and pads bullets with clichés that collapse under technical screening**. Word copies and subscription builders fail on maintenance and export: **master project details disappear across role-specific files, and export hits paywall watermarks or rasterized screenshot PDFs that ATS parsers read as blank noise**.
+Asking a generic AI chat to rewrite your résumé fails on verification: **it invents plausible metrics (like "boosted results by 300%"), inflates "assisted" into "spearheaded", and pads bullets with clichés that collapse under interview scrutiny**. Word copies and subscription builders fail on maintenance and export: **master experience details disappear across role-specific files, and export hits paywall watermarks or rasterized screenshot PDFs that ATS parsers read as blank noise**.
 
 CV-Tailor puts master-to-tailored version control, deterministic auditing, fabrication-guarded rewrites, dual-track ATS simulation, and physical A4 typography in one zero-account browser studio:
 
@@ -149,19 +149,21 @@ CV-Tailor bundles no platform keys. API keys default to tab-scoped `sessionStora
 
 ---
 
-## Quick start and deployment
+## Quick Start
 
-### Try online & application routes
+### Use online immediately (no sign-up)
 
-No local setup needed: open **[https://cv-tailor.win](https://cv-tailor.win)**, or jump straight to **[`#/ats`](https://cv-tailor.win/#/ats)** for a full six-dimension checkup with no account or key. Dual path/hash routing (`src/core/appRouter.ts`) serves three entry points:
+No local setup needed: open the official full-featured site **[https://cv-tailor.win](https://cv-tailor.win)** (with Pro redemption, zero-log BYOK relay, and R2 sliced fonts live), or jump straight to **[`#/ats`](https://cv-tailor.win/#/ats)** for a full six-dimension checkup with no account or key. A pure-static backup mirror is also available at **[https://duyunzhoudyz.github.io/CV-Tailor/](https://duyunzhoudyz.github.io/CV-Tailor/)** (full client-side workflow, direct-CORS BYOK, and local Ollama).
 
-| Hash Route | Path Route (Cloudflare / Vercel) | Purpose | Login / API Key |
+Dual path/hash routing (`src/core/appRouter.ts`) serves three entry points:
+
+| Hash Route | Path Route (Official / Self-Hosted) | Purpose | Login / API Key |
 | --- | --- | --- | --- |
 | `#/` | `/` | Landing page: live A4 template/palette switcher and 4 career sample personas | None |
 | `#/studio` | `/studio` | Main workbench: Master library, batch JD queue, Methodology Clinic, translation, exports | No login (own key only for live LLM calls) |
 | `#/ats` | `/ats` | Standalone ATS check: drop a PDF/DOCX or paste text for 6-dim audit and 1-click studio import | None |
 
-### Run locally in 3 commands
+### Run locally & self-hosting (developers)
 
 Prerequisites: **Node.js `>=22.13.0`** (pinned in [`.nvmrc`](./.nvmrc)) and **npm `>=10.0.0`**.
 
@@ -173,21 +175,7 @@ npm run dev
 
 Open the printed URL (default `http://localhost:5173`). During `npm run dev`, `vite.config.ts` mounts `/api/byok-proxy` and `/api/license` middleware automatically — no separate backend needed.
 
-### Self-hosting platform matrix
-
-[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fduyunzhoudyz%2FCV-Tailor)
-
-| Capability | Cloudflare Pages (`cv-tailor.win`) | Vercel (Full-Stack) | GitHub Pages (Static Mirror) |
-| --- | --- | --- | --- |
-| `#/`, `#/studio`, `#/ats` routes | Full support (Path + Hash) | Full support (Path + Hash) | Full support (Hash routing, zero 404s) |
-| 6-dim audit, dual-track ATS, batch JD, offline lab, A4 exports | Full support (client-side) | Full support (client-side) | Full support (client-side) |
-| Direct-CORS BYOK providers & local Ollama | Full support | Full support | Full support |
-| `/api/byok-proxy` zero-log SSRF-hardened relay | **Built-in** (`functions/api/byok-proxy.ts`) | **Built-in** (`api/byok-proxy.ts`) | Unavailable (no Serverless runtime) |
-| `/api/license` redemption & device transfer | **Built-in** (`functions/api/license.ts` + Upstash Redis) | **Built-in** (`api/license.ts` + Upstash Redis) | Unavailable (runs Free edition) |
-| `CSP` / `HSTS` / `X-Frame-Options` security headers | Automatic ([`public/_headers`](./public/_headers)) | Automatic (`vercel.json`) | GitHub Pages defaults |
-| Optional R2 `cn-font-split` sliced fonts | Native Cloudflare R2 (`2500ms` fallback) | Optional (self-hosted R2/CDN) | Optional (self-hosted R2/CDN) |
-
-Environment variables and setup guides live in [`.env.example`](./.env.example), [`docs/DEPLOYMENT.md`](./docs/DEPLOYMENT.md), [`docs/LICENSE_AND_SHOP_OPERATIONS.md`](./docs/LICENSE_AND_SHOP_OPERATIONS.md), and [`docs/R2_FONT_SPLIT.md`](./docs/R2_FONT_SPLIT.md).
+Want to self-host on Cloudflare Pages, Vercel, GitHub Pages, or Node/Docker? See [`docs/DEPLOYMENT.md`](./docs/DEPLOYMENT.md), [`.env.example`](./.env.example), [`docs/LICENSE_AND_SHOP_OPERATIONS.md`](./docs/LICENSE_AND_SHOP_OPERATIONS.md), and [`docs/R2_FONT_SPLIT.md`](./docs/R2_FONT_SPLIT.md) for deployment setup, security headers, licensing, and optional R2 sliced fonts.
 
 ---
 
