@@ -37,7 +37,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@noble/curves": "^1.9.7",
+    "@noble/curves": "^2.4.0",
     "@remixicon/react": "^4.9.0",
     "jszip": "^3.10.2",
     "mammoth": "^1.13.0",
