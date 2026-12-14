@@ -40,7 +40,7 @@
     "@noble/curves": "^1.9.7",
     "@remixicon/react": "^4.9.0",
     "jszip": "^3.10.2",
-    "mammoth": "^1.13.0",
+    "mammoth": "^1.13.1",
     "motion": "^12.42.2",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.1.0",
